@@ -191,6 +191,8 @@ def test_stale_revision_and_lease_do_not_write(make_run):
         code_rev="b",
         source_hash="c",
         dependency_hash="d",
+        slot_at=millis(r.clock.now()),
+        next_slot_at=millis(r.clock.now()) + DAY * 1000,
         end_at=millis(r.clock.now()) + DAY * 1000,
     )
     old = Job.acquire(r.store, r.clock, "fixture", key, values)

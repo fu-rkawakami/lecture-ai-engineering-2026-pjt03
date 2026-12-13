@@ -20,18 +20,20 @@ def dispatch(event: object, service: Collector, sources: tuple[Source, ...]) -> 
     except TypeError, ValueError, OverflowError:
         return {"status": "FAILED", "reason": "INVALID_EVENT", "results": []}
 
+    started = service.clock.monotonic()
     results = []
     for source in sources:
         try:
-            result = service.collect(source, at).public()
+            result = service.collect(source, at, invocation_start=started).public()
         except Exception:
             # Neither log nor re-raise exception text: it may contain RSS or credentials.
             # A CALLING job will be reconciled after lease expiry.
             result = {"source_id": source.source_id, "status": "FAILED", "reason": "UNEXPECTED"}
         results.append(result)
-    if not results:
-        return {"status": "SKIPPED", "reason": "NO_DUE_SLOT", "results": []}
+    due = [row for row in results if row["reason"] != "NO_DUE_SLOT"]
+    if not due:
+        return {"status": "SKIPPED", "reason": "NO_DUE_SLOT", "results": results}
     return {
-        "status": "DONE" if all(row["status"] == "DONE" for row in results) else "INCOMPLETE",
+        "status": "DONE" if all(row["status"] == "DONE" for row in due) else "INCOMPLETE",
         "results": results,
     }

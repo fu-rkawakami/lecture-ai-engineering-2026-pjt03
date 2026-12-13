@@ -45,6 +45,63 @@ def test_observation_does_not_display_content(make_run):
     assert not {"title", "url", "items", "payload"} & report.keys()
 
 
+def test_nothing_due_before_first_slot(make_run):
+    r = make_run(at=START, purpose="observe")
+    out = dispatch({"scheduled_at": START.isoformat()}, r.collector, (r.source,))
+    assert out["status"] == "SKIPPED" and out["reason"] == "NO_DUE_SLOT"
+    assert not r.transport.requests
+
+
+def test_missing_tick_then_304_needs_full_snapshot(make_run, xml):
+    snapshot = Reply(200, xml, {"ETag": '"one"'})
+    r = make_run(snapshot, Reply(304), snapshot, hours=HOURS)
+    first = r.tick()
+    assert first.status == "DONE"
+    # The 00:00 slot has no invocation. The 06:00 validator cannot fill the gap.
+    assert r.tick(12 * 3600).reason == "NOT_MODIFIED"
+    assert r.state()["force_unconditional"]
+    assert r.tick(6 * 3600).status == "DONE"
+    assert r.transport.requests == [{}, {"If-None-Match": '"one"'}, {}]
+    assert "unobserved_since" not in r.state()
+
+
+def test_one_time_budget_for_all_sources(make_run, monkeypatch):
+    r = make_run()
+    sources = (r.source, replace(r.source, source_id="fixture_b"))
+    get = r.transport.get
+
+    def slow(*args):
+        result = get(*args)
+        r.clock.advance(580)
+        return result
+
+    monkeypatch.setattr(r.transport, "get", slow)
+    event = {"scheduled_at": r.clock.now().isoformat()}
+    out = dispatch(event, r.collector, sources)
+    first, second = out["results"]
+    assert out["status"] == "INCOMPLETE"
+    assert first["status"] == "DONE"
+    assert second["reason"] == "TIME_SLICE" and second["attempt_no"] == 0
+    assert len(r.transport.requests) == 1
+
+
+def test_slow_reservation_does_not_send_over_budget(make_run, monkeypatch):
+    r = make_run()
+    commit = r.store.commit
+
+    def delayed_commit(*rows, **kwargs):
+        commit(*rows, **kwargs)
+        if any(row.get("status") == "RESERVED" for row in rows):
+            r.clock.advance(2)
+
+    monkeypatch.setattr(r.store, "commit", delayed_commit)
+    out = r.collector.collect(r.source, r.clock.now(), invocation_start=-574)
+    assert out.reason == "TIME_SLICE" and out.attempt_no == 1
+    assert not r.transport.requests
+    assert r.tick(898).status == "DONE"
+    assert len(r.transport.requests) == 1
+
+
 def test_14_days_of_scheduled_checks(make_run, xml):
     # An unchanged representation after the first snapshot. No IDs or article content in the report.
     rss = xml.replace(b"27 Dec 2026", b"13 Dec 2026").replace(b"28 Dec 2026", b"13 Dec 2026")
@@ -73,6 +130,7 @@ def test_14_days_of_scheduled_checks(make_run, xml):
     for _ in range(14 * 96):
         at = r.clock.now()
         output = dispatch({"scheduled_at": at.isoformat()}, r.collector, sources)
+        assert output["status"] == "DONE"
         assert len(output["results"]) == 3
         for i, (s, row) in enumerate(zip(sources, output["results"], strict=True)):
             if at in observation_slots(s):

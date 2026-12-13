@@ -97,6 +97,12 @@ class Job:
                 return existing.result("TOO_EARLY")
             run["resume_count"] += 1
         else:
+            # No RUN is created for a missed wake-up. A later 304 cannot verify
+            # that interval, so request a full snapshot on the next scheduled GET.
+            expected = state.get("next_expected_at")
+            if expected is not None and initial["slot_at"] > expected:
+                state.setdefault("unobserved_since", expected)
+            state["next_expected_at"] = initial["next_slot_at"]
             run = dict(
                 pk=pk,
                 sk=f"RUN#{key}",

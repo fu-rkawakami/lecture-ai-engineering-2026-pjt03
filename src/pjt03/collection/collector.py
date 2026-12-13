@@ -61,8 +61,11 @@ class Collector:
         elif not isinstance(transport, FixtureTransport) or store.settings.env != "local":
             raise ConfigError("PURPOSE_DENIED")
 
-    def collect(self, source: Source, scheduled_at: datetime) -> Result:
-        start = self.clock.monotonic()
+    def collect(
+        self, source: Source, scheduled_at: datetime, *, invocation_start: float | None = None
+    ) -> Result:
+        # A single scheduled invocation shares its work budget across all feeds.
+        start = self.clock.monotonic() if invocation_start is None else invocation_start
         now = self.clock.now()
         at = utc(scheduled_at)
         slot, following = schedule(at, source.hours_jst)
@@ -140,6 +143,9 @@ class Collector:
             before, self.clock.now().astimezone(JST).date()
         ):
             return job.fail(attempt, Failure("WINDOW_CLOSED"))
+        if out_of_time(25):
+            # The reservation is durable, but the request has not left the process.
+            return job.fail(attempt, Failure("TIME_SLICE", temporary=True, cause="internal"))
         interval = source.min_interval_s * 1000
         if job.attempt > 1 and not can_retry(
             before, interval, job.run["next_slot_at"], job.run["end_at"]
