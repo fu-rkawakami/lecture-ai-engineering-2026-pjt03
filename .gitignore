@@ -1,0 +1,21 @@
+# Terraform の作業ディレクトリ、状態、保存した計画、環境固有の設定
+.terraform/
+*.tfstate*
+.terraform.tfstate.lock.info
+*.tfplan
+tfplan
+*.tfvars
+*.tfvars.json
+backend.hcl
+*.backend.hcl
+crash.log
+crash.*.log
+
+# プロバイダーの依存ロックファイルはバージョン管理する
+!.terraform.lock.hcl
+
+# ローカル設定とデプロイ用の生成物
+.env
+.env.*
+!.env.example
+*.zip

@@ -6,13 +6,13 @@
 
 ## 用途ごとの読み書き
 
-テーブル名は `pjt03-{env}-{purpose}`。`env` と `purpose` は[起動時の設定](01-common.md)から決める。F01の初回は用途別に初期化したローカルの試験用テーブルと講座AWSの `pjt03-course-observe` だけを対象にする。以降の用途は使う直前に作成する。
+テーブル名は `pjt03-{env}-{purpose}`。`env` と `purpose` は[起動時の設定](01-common.md)から決める。先行収集では `pjt03-course-observe` を使う。[代替観測](10-infrastructure.md#observation)の `pjt03-local-observe` は試験と異なるDBディレクトリに置く。後続の用途は使う直前に作成する。
 
 | `purpose` | 読み書きを許す範囲 | 拒否する処理 |
 | --- | --- | --- |
 | `dev` 開発 | 自作入力、12月13日18時以前の許可済み実記事。観測終了後の追加は[分離条件](../requirements.md#separation)を満たすものだけ。 | 観測用テーブルの直接参照、未確定の候補の利用 |
-| `observe` 観測 | [観測枠](04-collection.md#window)のメタデータ保存、機械集計。開発者への出力は件数と取得状態に限定。 | 本文保存、生成、投稿、個別記事の開発画面表示 |
-| `compare` 作業時間比較 | 固定済みの対象群だけ。計測開始後に指定した方式で利用。 | 開始前の本文閲覧、手作業中のモデル利用、全計測前の対象外率の一括判定 |
+| `observe` 観測 | [観測枠](04-collection.md#window)のメタデータ保存、機械集計。許可がある場合だけ[比較資料](#materials)を別表に書き込む。 | 観測表への説明文・本文保存、比較資料の閲覧、生成、投稿、個別記事の表示 |
+| `compare` 作業時間比較 | 事前に固定した群と資料だけ。計測開始後に指定した方式で利用。 | 開始前の個別記事・資料閲覧、手作業中のモデル利用、全計測前の対象外率の一括判定 |
 | `candidate` 評価候補 | 期間内の記事の記録、URL照合と人による分類 | 分割前のモデル利用・埋め込み・配信 |
 | `tune` 調整 | 確定した調整用だけでモデル比較・設定変更 | 最終評価用の参照 |
 | `final` 最終評価 | 記事・正解・設定の固定後に初回出力を保存。採点時だけ正解を結合。 | 未固定の実行、初回結果の上書き、正解のモデル入力 |
@@ -22,6 +22,21 @@
 
 用途を移す場合は、確定した対象ID・版・移動元・移動先・判定日時・対象一覧のハッシュを残し、別の処理で許可した項目だけを複製する。比較用の選定が締め切られるまでは全観測分を隔離する。選定後も[同じ出来事の別報道](../requirements.md#f08)を開発用に移さない。
 
+<a name="materials"></a>
+
+## 2月の比較に使う資料
+
+**先行収集の既定はメタデータだけ。** [04の許可条件](04-collection.md#source)を満たしたときだけ、同じRSSに含まれる説明文または本文の許可部分を次の形式で分離する。比較資料の保存が認められなければ表を作らない。
+
+| 場所 | キーと内容 |
+| --- | --- |
+| `pjt03-{env}-observe-materials` | `pk=ITEM#{source_id}#{article_id}`、`sk=INPUT#{version_id}#{material_id}`。`kind`（`description` / `body`）、許可範囲の平文 `text`、`policy_id`、`captured_at`、`expires_at`。 |
+| 観測表の `PART.items` | 記事ごとの任意の `material_id` と `kind`、取得日時、許可の記録ID。説明文・本文は含めない。参照がなければメタデータだけ。 |
+
+- `material_id` は `[kind, text, policy_id, expires_at]` を[04と同じJSON形式](04-collection.md#identity)で符号化したSHA-256。見出しが同じでも説明文の変更は別の入力になる。許可された範囲を1項目256 KiB以内で保存する。超過・欠落・保存不能は `MATERIAL_UNAVAILABLE` として数え、黙って切り詰めない。
+- 収集側は資料を条件付きで新規登録するだけ。既存キーは上書きしない。`PART` から参照する前に書き込みを確定し、完了した枠の参照だけを使う。閲覧側は計測開始、対象群、操作別の許可、実時刻が期限より前であること、内容のハッシュを毎回確認する。未確定の資料も含め、利用終了・許可撤回・期限のうち最も早い時点で削除し記録する。
+- 6群を決める際に、対象記事ごとに基準時点で利用できた版、資料参照の有無と許可範囲を固定する。後日の別版やリンク先の現在の本文で補わない。人とツールには[同じ規則](../requirements.md#work-comparison)を適用する。手作業ではモデルを呼ばない。
+
 <a name="keys"></a>
 
 ## F01のキーと属性
@@ -30,19 +45,19 @@
 
 | `pk` | `sk` | 属性と読み方 |
 | --- | --- | --- |
-| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`blocked`。取得元ごとに1件。 |
+| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`force_unconditional`、`blocked`。取得元ごとに1件。 |
 | `SRC#{s}` | `RUN#{k}` | `status`、`owner`、`lease_until`、`resume_count`、`attempt_no`、`retry_at`、`reason`、`cause`、`config_hash`、`code_rev`、`started_at`、`completed_at`。取得元別に枠の範囲で検索する。 |
-| `JOB#{s}#{k}` | `TRY#{n}` | `status`、`reserved_at`、`finished_at`、`http_status`、`bytes`、`cost_day`、`reserved_micro_usd`、`actual_micro_usd`。試行番号を再利用しない。 |
-| `JOB#{s}#{k}` | `PART#{i}` | `digest`、対象記事の `items`、重なりの判定用の `url_hashes`。同じ枠で中断したときの再開用。本文・XMLは含めない。 |
+| `JOB#{s}#{k}` | `TRY#{n}` | `status`、`reason`、`reserved_at`、`finished_at`、`http_status`、`bytes`、`part_count`、`manifest_hash`、`cost_day`、`reserved_micro_usd`、`actual_micro_usd`。試行番号を再利用しない。 |
+| `JOB#{s}#{k}` | `PART#{n}#{i}` | `digest`、対象記事の `items`、重なりの判定用の `url_hashes`。試行別に保存し、別の試行のページを混ぜない。本文・XMLは含めない。 |
 | `ARTICLE#{a}` | `META` | `canonical_url`、`first_seen_at`。正規化した同じURLで1件。 |
 | `ARTICLE#{a}` | `VER#{v}` | `source_id`、`title`、`published_at`、`fetched_at`、`categories`、`first_slot`。取得版は変更しない。別の取得元からの出現はその枠の `PART` で追う。 |
 | `SRC#{s}` | `GAP#{k}` | `from_at`、`to_at`、`reason`、`status`（`OPEN` / `RESOLVED`）、`evidence_id`、`resolved_at`。未解消の期間を選別する。 |
 
-`STATE.revision` は初期値0の整数。成功位置・保留・実行枠を変更するときは読み取った版との一致を条件に1増やす。初回の `blocked` は偽。日時と識別子は保管済みの値がある場合だけ使う。
+`STATE.revision` は初期値0の整数。成功位置・保留・実行枠を変更するときは読み取った版との一致を条件に1増やす。初回の `blocked` と `force_unconditional` は偽。日時と識別子は保管済みの値がある場合だけ使う。
 
-`RUN` には保存進捗 `part_count`、`manifest_hash`、`next_item` と、`fetched_at`、`oldest_at`、`newest_at`、`overlap_count`、`counts`、応答の `etag`・`last_modified` を持たせる。`counts` は[04の結果形式](04-collection.md#source)を使う。未知の値は属性を省き、0と区別する。日別の入力は取得元別の完了枠から `PART` をたどって復元する。304の枠で過去の件数を再加算しない。
+`RUN` には保存進捗 `staged_attempt`、`part_count`、`manifest_hash`、`next_item` と、`fetched_at`、`oldest_at`、`newest_at`、`overlap_count`、`counts`、資料を確保できなかった件数 `material_unavailable_count`、応答の `etag`・`last_modified` を持たせる。`counts` は[04の結果形式](04-collection.md#source)を使う。未知の値は属性を省き、0と区別する。日別の入力は取得元別の完了枠の `staged_attempt` から同じ試行番号の `PART` をたどって復元する。304の枠で過去の件数を再加算しない。
 
-有料処理を始める時点でのみ、用途をまたぐ予算表 `pjt03-{env}-cost` を使う。`pk=DAY#{YYYY-MM-DD}`、`sk=TOTAL` に `limit_micro_usd`、`reserved_micro_usd`、`spent_micro_usd`、`revision` を置く。日付は予約時の日本時間。F01の無料RSS取得には権限もテーブルも不要。
+有料処理を始める時点でのみ、用途をまたぐ予算表 `pjt03-{env}-cost` を使う。`pk=DAY#{YYYY-MM-DD}`、`sk=TOTAL` に `limit_micro_usd`、`reserved_micro_usd`、`spent_micro_usd`、`revision` を置く。日付は予約時の日本時間。F01の無料RSS取得には予算表への権限は不要。
 
 F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強い整合性で読む](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)。一覧は [`LastEvaluatedKey`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html) がなくなるまで取得する。論点検索のGSIはD03の実装前にこのファイルで定義する。
 
@@ -52,7 +67,7 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 
 [実行権と状態](03-run-control.md#states)の条件は各トランザクションの `RUN` 更新に含める。競合時は元の行を読み直し、旧実行や同じ進捗の二重加算を拒否する。
 
-1. **入力の固定**　200の解析後、対象記事を記事ID・版の順に固定する。正規化済みのメタデータと全フィードのURLハッシュを分割し、属性名込みで1行256 KiB以下の `PART` に保存する。全ページの件数とハッシュを照合してから `RUN` を `STAGED` にする。未完成の入力からは後続処理を開始しない。
+1. **入力の固定**　200の解析後、対象記事を記事ID・版の順に固定する。予定ページ数と全体ハッシュを試行の `TRY` に記録し、正規化済みのメタデータと全フィードのURLハッシュを分割し、属性名込みで1行256 KiB以下の `PART` に保存する。全ページの件数とハッシュを照合してから `RUN.staged_attempt` と `STAGED` を同時に確定する。途中で停止した場合も、同じ試行の件数・全体ハッシュを復元して照合できればその入力を使い、未完成と確認できた断片は無視する。DB自体を読めない間は再取得を保留する。未完成の入力からは後続処理を開始しない。
 2. **記事の保存**　`next_item` が指す1件について、未登録の `META`・`VER` を条件付きで追加し、同じトランザクションで保存位置と件数を更新する。既存なら一致を確認した行を再作成しない。新規・更新・既知を分ける。クラッシュ後は固定済みの入力と保存位置を読み直す。
 3. **完了**　全件保存済みの条件で `RUN` の完了、`STATE` の成功位置・条件付き取得用の値、必要な `GAP` をまとめて確定する。`active_slot` と実行権を解放する。後続に渡すのは完了枠の参照だけ。304と空の応答の扱いは[04](04-collection.md#response)に従う。
 
@@ -66,3 +81,5 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 | T01-更新 | 同じURL・同じ版、続いて見出しを変えた版を登録 | `META` は1件、`VER` は2件。旧版を復元できる。 |
 | T05-競合 | 同じ `next_item` で二つの更新を競合させる | 進捗と件数は1回だけ増える。手元は競合例外を模擬し、講座AWSでの結果と分ける。 |
 | T11-隔離 | `dev` の入口から `observe` を読む、`candidate` を生成に渡す | どちらも `PURPOSE_DENIED`。対象の読み取り・生成は0回。 |
+| T05-入力の混在 | 初回の2ページ中1ページを保存後に停止。再取得時は別の2ページ | 2回目のページだけで件数とハッシュを照合。初回が全ページ保存済みなら再取得0回。 |
+| T11-比較資料 | 説明文の保存不可、計測開始前、期限ちょうど、同じ見出しで説明文だけ変更 | 順に資料書き込み0件、閲覧拒否、閲覧拒否、別の `material_id`。採用済みの参照は変えない。 |

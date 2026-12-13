@@ -15,6 +15,11 @@
   "enabled": false,
   "allow_fetch": false,
   "allow_metadata": false,
+  "allow_description": false,
+  "allow_body": false,
+  "allow_model_input": false,
+  "policy_id": null,
+  "expires_at": null,
   "reviewed_on": null,
   "min_interval_s": null,
   "hours_jst": [18],
@@ -22,17 +27,23 @@
 }
 ```
 
-`Source` はこの1要素を検査した値。`source_id` は英小文字で始まる英小文字・数字・アンダースコアの1〜32文字で重複不可。既定は例のとおりで、IDとURLは必須。取得条件の確認日（`YYYY-MM-DD`）、正の整数の最低間隔、取得とメタデータ保存の両方の許可を要求する。無効・未確認なら `SOURCE_DISABLED` とし、HTTP要求を作らない。実行時は一覧のIDを一意とし、`hours_jst` は0〜23の重複しない整数、`strip_query_keys` は文字列の配列とする。
+`Source` はこの1要素を検査した値。`source_id` は英小文字で始まる英小文字・数字・アンダースコアの1〜32文字で重複不可。IDとURLは必須。その他の既定値は例のとおり。取得条件の確認日（`YYYY-MM-DD`）、正の整数の最低間隔、取得とメタデータ保存の両方の許可を要求する。無効・未確認なら `SOURCE_DISABLED` とし、HTTP要求を作らない。実行時は一覧のIDを一意とし、`hours_jst` は0〜23の重複しない整数、`strip_query_keys` は文字列の配列とする。
+
+- `policy_id` は取得元・用途・許可項目・利用方法・根拠URL・確認日を記録した非公開台帳の識別子（文字列）。実取得には台帳との一致も必要。`hours_jst` は空にできない。日をまたぐ隣接枠も含めて許可間隔を下回る時刻表は見直す。初回と再試行の計3回を確保できなくても設定エラーにしない。
+- `allow_description` はRSSの説明文、`allow_body` は `content:encoded` 内の許可部分の保存を表す。どちらも既定は偽。同時に真なら `CONFIG_INVALID`。保存を有効にするときは、許可範囲を限定でき、`expires_at`（UTCのUnixミリ秒、整数）が実時刻より後であることが必要。期限切れ・許可不明なら資料は破棄し、メタデータの可否を独立に判定する。
+- `allow_model_input` は台帳に記録した項目・用途だけに有効。保存や要約・配信の許可とは分ける。F01の観測中は値にかかわらずモデルを呼ばない。
 
 | 関数 | 出力と副作用 |
 | --- | --- |
 | `collect(source: Source, slot: datetime, ctx: Context) -> Result` | 用途を検査し、[実行権と試行枠](03-run-control.md)を取得。外部呼び出し・保存・終了を制御する。 |
 | `request_headers(state: State) -> dict[str, str]` | 条件付き取得のヘッダー。テーブルの更新は行わない。 |
-| `parse_feed(payload: bytes, source: Source) -> Feed` | RSSの項目、原件数、公開日時の範囲、URLハッシュ集合、保留件数を返す。 |
+| `parse_feed(payload: bytes, source: Source) -> Feed` | 項目、原件数、公開日時の範囲、URLハッシュ集合、保留件数と、許可を確認した場合だけ比較資料の候補を返す。 |
 | `classify(feed: Feed, ctx: Context) -> Batch` | 対象外と重複を分け、保存するメタデータと欠落の疑いを返す。 |
 | `persist(batch: Batch, lease: Lease) -> Result` | [02の保存手順](02-database.md#commit)で確定し、完了した枠の件数を返す。 |
 
-`Feed` の各項目は `link: str`、`title: str`、`published_at: datetime`、`categories: list[str]`。RSSの `pubDate` を時差付き日時に変換し、カテゴリがない場合は空配列にする。`Batch` は保存対象の項目、比較用のURLハッシュ集合、公開日時の範囲、保留理由、欠落の疑いを持つ。入力は常にデータとして読み、本文要素を後段に渡さない。
+`Feed` の各項目は `link: str`、`title: str`、`published_at: datetime`、`categories: list[str]`、`material: Material | None`。RSSの `pubDate` を時差付き日時に変換し、カテゴリがない場合は空配列にする。`Material` は `kind` と `text` を持つ。HTMLを実行せず、台帳で許可した平文だけを取り出す。説明文に本文相当の内容が含まれ、範囲を限定できなければ `None`。別の項目で代用しない。
+
+`Batch` は保存対象の項目、比較用のURLハッシュ集合、公開日時の範囲、保留理由、欠落の疑いを持つ。観測期間外の資料は破棄し、対象分は[02の隔離先](02-database.md#materials)だけに渡す。生のXML、説明文、本文をログや `Result` に含めない。
 
 `Result` は `slot_id`、`source_id`、`status`、`reason`、`counts`。件数の内訳は `received`（原項目）、`outside`（期間外）、`held`（保留）、`duplicate`（同一応答内の重複）、`created`、`updated`、`known`。有効な200応答の処理完了時に後ろ6項目の和が `received` と一致する。記事データを戻り値に含めない。
 
@@ -57,26 +68,33 @@
 1. フィードは許可したHTTPSの接続先だけを使い、リダイレクト先や記事の本文リンクへ自動で移動しない。RSS内の指示・HTMLを実行しない。外部実体やDTDを含むXMLは拒否する。接続先の許可はフィード単位で照合し、すべての接続でHTTPSの証明書を検証する。
 2. 記事リンクはスキームとホストを小文字にして既定ポートとフラグメントを外す。パスの大小文字と末尾のスラッシュを維持し、取得元別に登録した追跡パラメータだけを除く。他のクエリの順序・値は保持する。正規化不能な項目は保留する。
 3. `article_id = sha256(UTF-8(canonical_url))`。`version_id` はJSON配列 `[article_id, title, published_at, categories]` のUTF-8のSHA-256。どちらも小文字の16進表記。見出し・カテゴリは前後の空白を除きUnicode NFCに統一し、カテゴリは重複を除いて昇順に並べる。公開日時はUTCミリ秒。JSONは `ensure_ascii=False`、`separators=(",", ":")` とする。
-4. 取得日時とRSSのGUIDは版に含めない。同じID・版は1件。別URLの同一発表の判断はF08に渡す。観測時は記事本文を取得しないため、本文だけの変更は検出対象外とする。
+4. 取得日時とRSSのGUIDは版に含めない。同じID・版は1件。別URLの同一発表の判断はF08に渡す。`version_id` はメタデータの一致だけを示す。比較資料の同一性は別の `material_id` で照合する。
 
 <a name="response"></a>
 
 ## 応答と欠落の判定
 
-保存済みの比較対象があるとき、ETagを `If-None-Match` に設定する。ない場合はLast-Modifiedを `If-Modified-Since` に使う。どちらもなければ通常取得する。クライアント側の自動再送は無効。接続・読み取り時間は1回につきそれぞれ5秒・20秒を初期上限とし、[残り時間](03-run-control.md)を優先する。
+比較対象がなければ条件を送らない。保存済みの非空の応答にETagがあれば `If-None-Match`、Last-Modifiedだけなら `If-Modified-Since` を使う。両方なければ通常取得する。空のRSS・解析失敗・不正な304では `force_unconditional=true` とし、次の正常な非空200まで条件を送らない。クライアント側の自動再送は無効。接続・読み取り時間は1回につきそれぞれ5秒・20秒を初期上限とし、[残り時間](03-run-control.md)を優先する。
 
 | 応答・事象 | 今回の処理 | 次回へ引き継ぐ値 |
 | --- | --- | --- |
-| 有効な200 | 対象期間で絞る前のフィード全体で前回と比較し、対象だけを保存する。 | 保存完了後に `snapshot_slot` と成功位置を更新。今回ない条件ヘッダーの値は消す。 |
+| 有効な非空の200 | 対象期間で絞る前のフィード全体で前回と比較し、対象だけを保存する。 | 保存完了後に `snapshot_slot` と成功位置を更新。`force_unconditional=false` に戻し、今回ない条件ヘッダーの値は消す。 |
 | 正常な空のRSS | 件数0を記録する。空のHTTP本文や解析不能とは区別する。 | 成功枠は進め、直前の非空スナップショットは維持。次は条件なしで確認する。 |
-| 比較対象がある304 | `NOT_MODIFIED`。記事の追加・再生成なし。 | 成功日時と枠を進め、非空スナップショットと未解決の欠落を維持する。 |
-| 比較対象のない304、壊れたXML | `INVALID_FEED`。原因を記録する。 | 成功位置・比較用の値を更新しない。 |
-| 明示的な拒否、許可の撤回 | `FETCH_REFUSED`。取得元の `blocked` を有効にする。 | 運営が再確認するまで次の取得も拒否。 |
-| 一時失敗の確定、または成否不明 | 503の失敗応答を確認したら残り試行枠に従う。送信後に応答が失われたら要照合。 | [03の状態表](03-run-control.md#states)に従い、前回の成功位置を維持する。 |
+| 条件送信済みで比較対象がある304 | `NOT_MODIFIED`。記事の追加・再生成なし。 | 成功日時と枠を進め、非空スナップショットと未解決の欠落を維持する。 |
+| 条件未送信または比較対象のない304、壊れたXML、空のHTTP本文 | `INVALID_FEED`。当該枠を `FAILED` とする。 | 前回の成功位置を維持し、次の定時取得で条件なしの確認を行う。 |
+| 401・403・451、明示的な拒否、許可の撤回 | `FETCH_REFUSED`。残りの試行を使わず停止する。 | `blocked=true`。運営が再確認するまで次の枠も送信しない。 |
+| 304以外の3xx、404・410、証明書検証の失敗 | `FETCH_CONFIG_ERROR`。転送先をたどらず、検証を緩めない。 | `FAILED`。取得元を停止し、接続先と条件を再確認する。 |
+| 408・429・500・502・503・504、接続タイムアウト | `TEMPORARY_FAILURE`。送信前に失敗しても予約番号を再利用しない。 | [03の許可時刻と上限](03-run-control.md#retry-time)を守る。 |
+| 読取タイムアウト、通信断、取得中の実行権切れ | 無料のRSS GETだけ[復元と再取得](03-run-control.md#states)を判定。受信済みの拒否・待機条件を優先。 | 取得の成否不明は `UNKNOWN`。確認済みの成功位置を巻き戻さない。 |
+| その他の想定外の応答 | `FETCH_CONFIG_ERROR`。自動再試行を止め、応答コードを記録。 | `FAILED`。運営の確認まで取得元を停止する。 |
 
-比較には今回と `STATE.snapshot_slot` の非空の正常応答を使う。`current.oldest_at > previous.newest_at`、または両者のURL集合に重なりがない場合は `GAP_SUSPECTED`。日付不明も確認対象にする。初回は比較する前回がないため、観測開始より最古の公開日時が後なら、その手前を未確認として記録する。
+判定はHTTPの[再試行の性質](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)、[403](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.4)、[429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)、[Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)を踏まえた本ツールの方針。再試行の可否はアプリだけで判断する。失敗時は全区分で前回の成功位置を維持する。
 
-欠落が疑われても取得できた項目を保存する。後続の200・304や無関係な重複では `GAP` を閉じない。許可された履歴から確認した範囲と根拠を記録した後だけ `RESOLVED` にする。未解決の日は比較用の抽出から外す。
+**未取得枠と欠落の疑い**　取得できなかった枠は失敗理由とともに残す。その枠だけでは `GAP` を確定しない。次の正常な非空200と `STATE.snapshot_slot` を比較し、`current.oldest_at > previous.newest_at` またはURLの重なりが0件なら `GAP_SUSPECTED`。日付不明・初回に届かない範囲も記録する。
+
+前後の範囲とURLが重なれば、未取得枠があるだけでその日を除外しない。全件取得の証明には使わない。正常な304はその枠の成功だが、未確認の区間や既存の `GAP` は閉じない。未取得枠の直後が304なら `force_unconditional=true` として次の定時取得で再び範囲を調べる。初回・末尾・未取得後に比較できる正常応答がない区間は未確認のままにする。日別の扱いは[作業時間比較](../requirements.md#work-comparison)に従う。
+
+欠落が疑われても取得できた項目を保存する。開いた `GAP` は、許可された履歴から確認した範囲と根拠を記録した後だけ `RESOLVED` にする。
 
 <a name="example"></a>
 
@@ -93,6 +111,8 @@ T01の模擬取得元を有効にし、空のローカルDBで `candidate` の20
 
 - **初回**　`received=4`、`outside=1`、`duplicate=1`、`created=2`、その他0。記事の `META` と `VER` が各2件。モデル・埋め込み・記事投稿の呼び出しはすべて0回。
 - **同じ枠を再実行**　`ALREADY_DONE`。新しいHTTP要求・記事追加とも0回。初回の実績を保持する。
-- **次の枠で同じ200**　`created=0`、`known=2`。ETag優先、更新日時だけ、両方なしの3通りで送信ヘッダーを照合する。
+- **条件付き取得**　Last-Modifiedだけなら `If-Modified-Since` を送り、304で成功位置だけを進める。両方なしなら条件を付けず、次の同じ200で `created=0`、`known=2`。模擬サーバーが両方を返す場合はETagを優先する。
+- **応答別**　403の後は次の枠を含め追加送信0回。301・404・410・証明書不正も停止し、301の転送先への要求は0回。429・503では秒数とHTTP日時で同じ待機期限を試す。
 - **欠落の試験**　前回の最新より今回の最古が新しい入力、同時刻で全URLが違う入力、直後の304を使う。どちらの疑いも304だけで消えない。補完した区間だけ解消する。
-- **停止と復帰**　無効な取得元は送信0回。部分保存は[02の試験](02-database.md#commit)、一時失敗と要照合は[03の試験](03-run-control.md#states)に従う。
+- **未取得の前後**　6時が未取得で0時と12時の正常な200に日時・URLの重なりがあれば未取得1枠、新規の疑い0件。重なりがなければ疑いを記録。12時が304だけなら6時の区間は未確認。
+- **停止と復帰**　無効な取得元は送信0回。部分保存は[02の試験](02-database.md#commit)、一時失敗と実行権切れは[03の試験](03-run-control.md#states)に従う。
