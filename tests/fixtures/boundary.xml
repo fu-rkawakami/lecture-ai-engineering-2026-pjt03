@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>架空の情報源</title>
+    <link>https://news.example.invalid/</link>
+    <description>T01</description>
+    <item>
+      <guid>before</guid><title>架空の予告</title>
+      <link>https://news.example.invalid/before</link>
+      <pubDate>Sun, 27 Dec 2026 14:59:59 GMT</pubDate>
+    </item>
+    <item>
+      <guid>start</guid><title>架空の更新</title>
+      <link>https://news.example.invalid/start</link>
+      <pubDate>Sun, 27 Dec 2026 15:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <guid>late</guid><title>架空の施設案内</title>
+      <link>https://news.example.invalid/late</link>
+      <pubDate>Mon, 28 Dec 2026 09:00:01 GMT</pubDate>
+    </item>
+    <item>
+      <guid>late-copy</guid><title>架空の施設案内</title>
+      <link>https://news.example.invalid/late</link>
+      <pubDate>Mon, 28 Dec 2026 09:00:01 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,13 @@
+[
+  {
+    "source_id": "fixture",
+    "feed_url": "https://news.example.invalid/feed/",
+    "policy_id": "t01-synthetic",
+    "reviewed_on": "2026-12-14",
+    "enabled": true,
+    "allow_fetch": true,
+    "allow_metadata": true,
+    "min_interval_s": 60,
+    "hours_jst": [18]
+  }
+]

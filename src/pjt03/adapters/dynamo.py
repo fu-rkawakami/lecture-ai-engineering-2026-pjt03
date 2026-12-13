@@ -1,0 +1,149 @@
+"""One DynamoDB write path for fixtures, DynamoDB Local and future deployment."""
+
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+import boto3
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, Settings
+
+type Row = dict[str, Any]
+SER = TypeSerializer()
+DES = TypeDeserializer()
+
+
+class Conflict(Exception):
+    """The transaction lost a race. Re-read the RUN on the next wake-up."""
+
+
+def _decode(obj):
+    if isinstance(obj, Decimal):
+        if obj != int(obj):
+            raise ValueError("non-integral database number")
+        return int(obj)
+    if isinstance(obj, dict):
+        return {k: _decode(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_decode(x) for x in obj]
+    return obj
+
+
+def pack(row: Row) -> dict:
+    return {k: SER.serialize(v) for k, v in row.items() if v is not None}
+
+
+def unpack(row: dict) -> Row:
+    return _decode({k: DES.deserialize(v) for k, v in row.items()})
+
+
+def test_client(endpoint: str | None = None):
+    """Only used inside mock_aws() or with an explicit loopback URL."""
+    if endpoint not in (None, LOCAL_ENDPOINT):
+        raise ConfigError()
+    return boto3.session.Session().client(
+        "dynamodb",
+        region_name="us-east-1",
+        endpoint_url=endpoint,
+        aws_access_key_id="fixture",
+        aws_secret_access_key="fixture",
+        config=Config(
+            retries={"total_max_attempts": 1},
+            proxies={},
+            connect_timeout=2,
+            read_timeout=5,
+            ignore_configured_endpoint_urls=True,
+        ),
+    )
+
+
+def create_fixture_table(client, name: str) -> None:
+    if not name.startswith("pjt03-local-"):
+        raise ConfigError("PURPOSE_DENIED")
+    client.create_table(
+        TableName=name,
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[{"AttributeName": key, "AttributeType": "S"} for key in ("pk", "sk")],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+class Store:
+    def __init__(self, client, settings: Settings, *, test_id: UUID | None = None):
+        self.client = client
+        self.settings = settings
+        self.table = settings.table
+        if test_id is not None:
+            if settings.env != "local" or settings.fetch_enabled:
+                raise ConfigError("PURPOSE_DENIED")
+            self.table += "-test-" + test_id.hex
+
+    def get(self, pk: str, sk: str) -> Row:
+        response = self.client.get_item(
+            TableName=self.table, Key=pack({"pk": pk, "sk": sk}), ConsistentRead=True
+        )
+        return unpack(response.get("Item", {}))
+
+    def query(self, pk: str, prefix: str):
+        args = {
+            "TableName": self.table,
+            "ConsistentRead": True,
+            "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
+            "ExpressionAttributeValues": pack({":pk": pk, ":prefix": prefix}),
+        }
+        while True:
+            response = self.client.query(**args)
+            for item in response["Items"]:
+                yield unpack(item)
+            if not response.get("LastEvaluatedKey"):
+                return
+            args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    def commit(self, *rows: Row, guard: tuple[str, int] | None = None) -> None:
+        """Use the previous revision of every changed row as a compare-and-swap.
+        For an owned operation the first item is RUN. It also checks owner and expiry
+        inside that same Put, including when a worker releases its lease.
+        """
+        actions = []
+        for index, row in enumerate(rows):
+            rev = row.get("revision", 0)
+            put = {"TableName": self.table, "Item": pack(dict(row, revision=rev + 1))}
+            if rev:
+                put.update(
+                    ConditionExpression="#rev = :rev",
+                    ExpressionAttributeNames={"#rev": "revision"},
+                    ExpressionAttributeValues=pack({":rev": rev}),
+                )
+            else:
+                put["ConditionExpression"] = "attribute_not_exists(pk)"
+            if guard is not None and index == 0:
+                if not rev or not row["sk"].startswith("RUN#"):
+                    raise ValueError("missing run revision")
+                owner, now = guard
+                put["ConditionExpression"] += " AND #who = :who AND lease_until > :now"
+                put["ExpressionAttributeNames"]["#who"] = "owner"
+                put["ExpressionAttributeValues"].update(pack({":who": owner, ":now": now}))
+            actions.append({"Put": put})
+        try:
+            self.client.transact_write_items(TransactItems=actions)
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            reasons = {r.get("Code") for r in exc.response.get("CancellationReasons", [])} - {
+                "None",
+                None,
+            }
+            if code in ("TransactionConflictException", "ConditionalCheckFailedException") or (
+                code == "TransactionCanceledException"
+                and reasons
+                and reasons <= {"ConditionalCheckFailed", "TransactionConflict"}
+            ):
+                raise Conflict from None
+            raise
+        for row in rows:
+            row["revision"] = row.get("revision", 0) + 1

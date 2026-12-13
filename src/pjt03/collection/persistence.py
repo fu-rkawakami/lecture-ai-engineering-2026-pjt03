@@ -1,0 +1,230 @@
+"""Crash-safe pages for one attempt followed by one transaction per article."""
+
+from collections.abc import Callable
+
+from pjt03.adapters.dynamo import Conflict, Row, Store
+from pjt03.adapters.feed_http import Reply
+from pjt03.collection.feed import Batch, in_window, zero_counts
+from pjt03.collection.snapshot import coverage, manifest, pages
+from pjt03.common.config import ConfigError, digest, encoded
+from pjt03.common.result import Result
+from pjt03.run_control.job import Job
+from pjt03.run_control.policy import Failure
+
+
+def _read_parts(store: Store, pk: str, attempt: Row) -> list[dict] | None:
+    if "manifest_hash" not in attempt:
+        return None
+    number = attempt["sk"].split("#")[-1]
+    prefix = f"PART#{number}#"
+    parts = []
+    for i, row in enumerate(store.query(pk, prefix)):
+        part = {k: row[k] for k in ("items", "url_hashes")}
+        if row["sk"] != f"{prefix}{i:06d}" or row["digest"] != digest(encoded(part)):
+            raise Conflict()
+        parts.append(part)
+    if len(parts) != attempt["part_count"]:
+        return None
+    if manifest(parts) != attempt["manifest_hash"]:
+        raise Conflict()
+    return parts
+
+
+def _snapshot(job: Job) -> tuple[Row, set[str]]:
+    slot = job.state.get("snapshot_slot")
+    if not slot:
+        return {}, set()
+    prior = job.store.get(job.state["pk"], f"RUN#{slot}")
+    pk = f"JOB#{job.source_id}#{slot}"
+    attempt = job.store.get(pk, f"TRY#{prior['staged_attempt']}")
+    parts = _read_parts(job.store, pk, attempt)
+    if parts is None:
+        raise Conflict()
+    return prior, {h for p in parts for h in p["url_hashes"]}
+
+
+def _promote(job: Job, attempt: Row) -> None:
+    attempt["status"] = "SETTLED"
+    job.run.update(
+        status="STAGED",
+        staged_attempt=job.attempt,
+        manifest_hash=attempt["manifest_hash"],
+        part_count=attempt["part_count"],
+        next_item=0,
+    )
+    job.save(attempt)
+
+
+def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> list[Row]:
+    previous, urls = _snapshot(job)
+    overlap, gap = coverage(batch, previous, urls, start, job.clock.now())
+    parts = list(pages(batch))
+    attempt.update(
+        part_count=len(parts),
+        manifest_hash=manifest(parts),
+        finished_at=job.now(),
+        status="SETTLED",
+        reason="OK",
+    )
+    job.run.update(
+        fetched_at=attempt["received_at"],
+        oldest_at=batch.oldest_at,
+        newest_at=batch.newest_at,
+        channel_at=batch.channel_at,
+        counts=batch.counts,
+        overlap_count=overlap,
+        gap=gap,
+        gap_from=previous.get("fetched_at", start),
+        etag=response.header("etag"),
+        last_modified=response.header("last-modified"),
+    )
+    job.save(attempt)
+    for i, part in enumerate(parts):
+        job.save(
+            dict(pk=job.pk, sk=f"PART#{job.attempt}#{i:06d}", digest=digest(encoded(part)), **part)
+        )
+    return restore(job, attempt)
+
+
+def restore(job: Job, attempt: Row) -> list[Row] | None:
+    parts = _read_parts(job.store, job.pk, attempt)
+    if parts is None:
+        return None
+    if job.run["status"] == "CALLING":
+        _promote(job, attempt)
+    if (
+        job.run["manifest_hash"] != attempt["manifest_hash"]
+        or job.run["staged_attempt"] != job.attempt
+    ):
+        raise Conflict()
+    return [item for part in parts for item in part["items"]]
+
+
+def recover(job: Job) -> list[Row] | Result:
+    attempt = job.store.get(job.pk, f"TRY#{job.attempt}")
+    if not attempt:
+        raise Conflict()
+    rows = restore(job, attempt)
+    if rows is not None:
+        return rows
+    if job.run["status"] == "STAGED":
+        raise Conflict()
+    # A partial successful response is known, a reservation with no response is not.
+    failure = (
+        Failure("TEMPORARY_FAILURE", temporary=True, cause="internal")
+        if attempt["status"] == "SETTLED"
+        else Failure("OUTCOME_UNKNOWN", temporary=True, unknown=True)
+    )
+    for key in (
+        "fetched_at",
+        "oldest_at",
+        "newest_at",
+        "channel_at",
+        "counts",
+        "overlap_count",
+        "gap",
+        "gap_from",
+        "etag",
+        "last_modified",
+    ):
+        job.run.pop(key, None)
+    return job.fail(attempt, failure)
+
+
+def _write_one(job: Job, item: Row) -> None:
+    if not in_window(job.store.settings.purpose, item["published_at"]):
+        raise ConfigError("PURPOSE_DENIED")
+    pk = f"ARTICLE#{item['article_id']}"
+    ver = f"VER#{item['version_id']}"
+    meta = job.store.get(pk, "META")
+    existing = job.store.get(pk, ver)
+    additions = []
+    if not meta:
+        if existing:
+            raise Conflict()
+        additions.append(
+            dict(
+                pk=pk,
+                sk="META",
+                canonical_url=item["canonical_url"],
+                first_seen_at=job.run["fetched_at"],
+            )
+        )
+    elif meta["canonical_url"] != item["canonical_url"]:
+        raise Conflict()
+    fields = {k: item[k] for k in ("title", "published_at", "categories")}
+    if not existing:
+        additions.append(
+            dict(
+                pk=pk,
+                sk=ver,
+                source_id=job.source_id,
+                first_slot=job.slot,
+                fetched_at=job.run["fetched_at"],
+                **fields,
+            )
+        )
+    elif any(existing[k] != v for k, v in fields.items()):
+        raise Conflict()
+    status = "known" if existing else ("updated" if meta else "created")
+    job.run["counts"][status] += 1
+    job.run["next_item"] += 1
+    job.save(*additions)
+
+
+def publish_progress(job: Job, items: list[Row], out_of_time: Callable[[], bool]) -> Result:
+    while job.run["next_item"] < len(items):
+        if out_of_time():
+            return job.pause("TIME_SLICE")
+        _write_one(job, items[job.run["next_item"]])
+    counts = job.run["counts"]
+    if 2 * counts["received"] != sum(counts.values()):
+        raise Conflict()
+    rows = []
+    if job.run["gap"]:
+        rows.append(
+            dict(
+                pk=job.state["pk"],
+                sk=f"GAP#{job.slot}",
+                from_at=job.run["gap_from"],
+                to_at=job.run["fetched_at"],
+                reason="GAP_SUSPECTED",
+                status="OPEN",
+            )
+        )
+    if counts["received"] and job.run.get("oldest_at") is not None:
+        job.state.update(
+            snapshot_slot=job.slot,
+            etag=job.run.get("etag"),
+            last_modified=job.run.get("last_modified"),
+            force_unconditional=False,
+        )
+        job.state.pop("unobserved_since", None)
+    else:
+        job.state["force_unconditional"] = True
+    if job.run.get("channel_at") is not None:
+        job.state["last_channel_at"] = job.run["channel_at"]
+    job.state.update(last_success_slot=job.slot, last_success_at=job.run["fetched_at"])
+    return job.finish("DONE", "GAP_SUSPECTED" if rows else "OK", *rows)
+
+
+def unchanged(job: Job, attempt: Row) -> Result:
+    when = attempt["received_at"]
+    attempt.update(status="SETTLED", reason="NOT_MODIFIED", finished_at=job.now())
+    job.run.update(counts=zero_counts(), fetched_at=when)
+    job.state.update(last_success_slot=job.slot, last_success_at=when)
+    if "unobserved_since" in job.state:
+        job.state["force_unconditional"] = True
+    return job.finish("DONE", "NOT_MODIFIED", attempt)
+
+
+def resolve_gap(
+    store: Store, source_id: str, slot: str, evidence_id: str, resolved_at: int
+) -> bool:
+    """Operator only. Require an opaque evidence reference for this exact interval."""
+    row = store.get(f"SRC#{source_id}", f"GAP#{slot}")
+    if not row or row["status"] != "OPEN" or not evidence_id.strip() or resolved_at < row["to_at"]:
+        return False
+    row.update(status="RESOLVED", evidence_id=evidence_id, resolved_at=resolved_at)
+    store.commit(row)
+    return True
