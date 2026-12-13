@@ -30,6 +30,42 @@ def _read_parts(store: Store, pk: str, attempt: Row) -> list[dict] | None:
     return parts
 
 
+def completed_items(store: Store, source_id: str, slot: str) -> list[Row]:
+    """Only finished, consistent development batches can enter the editorial demo."""
+    settings = store.settings
+    if settings.env != "local" or settings.purpose != "dev" or settings.fetch_enabled:
+        raise ConfigError("PURPOSE_DENIED")
+    run = store.get(f"SRC#{source_id}", f"RUN#{slot}")
+    if run.get("status") != "DONE":
+        raise Conflict()
+    if run.get("reason") == "NOT_MODIFIED":
+        return []
+    number = run.get("staged_attempt")
+    pk = f"JOB#{source_id}#{slot}"
+    attempt = store.get(pk, f"TRY#{number}")
+    if (
+        not number
+        or attempt.get("status") != "SETTLED"
+        or attempt.get("manifest_hash") != run.get("manifest_hash")
+        or attempt.get("part_count") != run.get("part_count")
+    ):
+        raise Conflict()
+    parts = _read_parts(store, pk, attempt)
+    if parts is None:
+        raise Conflict()
+    items = [item for page in parts for item in page["items"]]
+    if len(items) != run.get("next_item"):
+        raise Conflict()
+    for item in items:
+        aid = digest(item["canonical_url"].encode())
+        vid = digest(encoded([aid, item["title"], item["published_at"], item["categories"]]))
+        if aid != item["article_id"] or vid != item["version_id"]:
+            raise Conflict()
+        if not in_window(settings.purpose, item["published_at"]):
+            raise ConfigError("PURPOSE_DENIED")
+    return items
+
+
 def _snapshot(job: Job) -> tuple[Row, set[str]]:
     slot = job.state.get("snapshot_slot")
     if not slot:

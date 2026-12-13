@@ -1,0 +1,420 @@
+[
+  {
+    "id": "search",
+    "url": "https://kairo.example.invalid/search",
+    "title": "Kairo reports higher search accuracy with a revised question set",
+    "when": "2026-12-01T14:30:00+09:00",
+    "announcement": {
+      "issuer": "Kairo Lab",
+      "product": "Kairo Search",
+      "day": "2026-12-01",
+      "release": "3",
+      "change": "検索精度の検証",
+      "official": "https://kairo.example.invalid/search"
+    },
+    "facts": [
+      "Kairo Lab reported that search accuracy rose from 76% to 84% after a ranking change.",
+      "The old system was tested on support tickets. The new system was tested on shorter FAQ questions."
+    ],
+    "responses": {
+      "select": {
+        "primary": 4,
+        "related": [
+          5
+        ],
+        "topic": "K04",
+        "relation": "再考",
+        "strength": "強",
+        "reason": "検索方式に加えて質問の構成も変わっており、改善の原因を切り分けるには比較条件をそろえる必要がある。",
+        "evidence": 0,
+        "condition": 1,
+        "deadline": null,
+        "deadline_evidence": null
+      },
+      "article": {
+        "title": "検索の正答率が上昇。何が効いたのか",
+        "summary": "Kairo Labは検索結果の並べ方を変更し、正答率が76%から84%に上がったと報告した。旧方式には問い合わせ記録を、新方式には短いFAQの質問を使った。",
+        "explanation": "質問の長さや難しさにも差がある。新しい方式で得点が上がっても、どれだけが並べ方の効果かは、この結果だけでは判断できない。",
+        "focus": "新旧の方式に同じ質問を渡した結果を探そう。",
+        "discussion": "新しい方式の採用を決める前に、どんな再試験を頼みますか？"
+      },
+      "check": {
+        "summary": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        },
+        "explanation": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        }
+      },
+      "question": {
+        "topic": "K04",
+        "situation": "問い合わせ対応の検索を改善したい。新旧どちらの方式も動かせる。追加の試験を一度だけ行うなら、どう比べる？",
+        "choices": [
+          "新旧に同じ質問を渡し、共通の基準で採点する",
+          "新方式に実際の問い合わせを増やし、結果のばらつきを調べる",
+          "新旧をそれぞれの想定利用者に使ってもらい、満足度を比べる"
+        ],
+        "reasons": [
+          "質問の件数を増やすと、正答率の推定が安定するから",
+          "質問の難しさの影響を抑え、方式の違いを見たいから",
+          "利用者ごとの期待に合った検索かどうかを確かめたいから"
+        ],
+        "answer": [
+          0,
+          1
+        ],
+        "rationale": "今回は検索方式の効果を知りたいので、比較する質問と採点基準を固定する。件数を増やすだけでは、質問の難しさの差は残る。",
+        "conditions": [
+          "方式の違いだけを比べたいとき。",
+          "新方式だけの正答率をより正確に見積もりたいとき。",
+          "利用者層ごとに、運用全体の満足度を確認したいとき。"
+        ]
+      }
+    }
+  },
+  {
+    "id": "search-notes",
+    "url": "https://relay.example.invalid/search-notes",
+    "title": "検索の並べ替えを見直したKairo Lab、検証結果を公表",
+    "when": "2026-12-01T16:20:00+09:00",
+    "announcement": {
+      "issuer": "Kairo Lab",
+      "product": "Kairo Search",
+      "day": "2026-12-01",
+      "release": "3",
+      "change": "検索精度の検証",
+      "official": "https://kairo.example.invalid/search#result"
+    },
+    "facts": [
+      "Kairo Labが検索方式の比較結果を公表した。",
+      "質問集は新旧で異なる。"
+    ],
+    "responses": {}
+  },
+  {
+    "id": "sources",
+    "url": "https://nami.example.invalid/sources",
+    "title": "社内検索に出典の該当箇所を表示",
+    "when": "2026-12-01T15:15:00+09:00",
+    "announcement": {
+      "issuer": "ナミ文庫",
+      "product": "Nami Notes",
+      "day": "2026-12-01",
+      "release": "1",
+      "change": "根拠箇所の表示",
+      "official": "https://nami.example.invalid/sources"
+    },
+    "facts": [
+      "ナミ文庫は検索結果の引用元を文書単位から段落単位に切り替えた。",
+      "試験では、回答を確かめる担当者に該当箇所を表示した。"
+    ],
+    "responses": {
+      "select": {
+        "primary": 5,
+        "related": [
+          4
+        ],
+        "topic": "K05",
+        "relation": "実践",
+        "strength": "中",
+        "reason": "検索で得た記述が回答を支えるかを確認するため、該当箇所まで追えるようにした。",
+        "evidence": 0,
+        "condition": null,
+        "deadline": null,
+        "deadline_evidence": null
+      },
+      "article": {
+        "title": "引用元を段落までたどれる社内検索",
+        "summary": "ナミ文庫は、担当者が回答の裏付けを確認する際、文書の名前だけでなく該当する段落まで開けるようにした。",
+        "explanation": "引用が表示されても、文章が回答のすべてを裏付けるとは限らない。適用対象や例外の範囲も確かめる必要がある。",
+        "focus": "出典の一文で、回答のどの部分を確かめられるか。",
+        "discussion": "正しい出典があっても、判断を誤る例はありますか？"
+      },
+      "check": {
+        "summary": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        },
+        "explanation": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "deadline",
+    "url": "https://sora.example.invalid/deadline",
+    "title": "自動処理に付与する権限が変更へ",
+    "when": "2026-12-01T09:10:00+09:00",
+    "announcement": {
+      "issuer": "空工房",
+      "product": "Sora Tasks",
+      "day": "2026-12-01",
+      "release": "2",
+      "change": "閲覧と公開の分離",
+      "official": "https://sora.example.invalid/deadline"
+    },
+    "facts": [
+      "空工房は、自動処理用の閲覧権限と公開権限を分離すると発表した。",
+      "新規の連携には閲覧権限だけを割り当てる。",
+      "既存の連携を確認する期限は2026-12-06T12:00:00+09:00。"
+    ],
+    "responses": {
+      "select": {
+        "primary": 12,
+        "related": [
+          6
+        ],
+        "topic": "K15",
+        "relation": "更新",
+        "strength": "中",
+        "reason": "連携ごとに必要な権限を選び直す実例で、期限までに既存の付与状況を確認する。",
+        "evidence": 0,
+        "condition": null,
+        "deadline": "2026-12-06T12:00:00+09:00",
+        "deadline_evidence": 2
+      },
+      "article": {
+        "title": "自動処理に公開権限は必要か",
+        "summary": "空工房は、自動処理で文書を読む権限と公開する権限を分ける。新しい連携は閲覧だけで始まり、既存の連携には確認期限が設けられた。",
+        "explanation": "情報の収集と公開を別の担当に分けると、下書きを作る処理が誤って配信する範囲を狭められる。",
+        "focus": "担当する仕事ごとに必要な操作を書き出そう。",
+        "discussion": "閲覧担当と公開担当で、どの操作を分けるべきでしょう？"
+      },
+      "check": {
+        "summary": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1,
+            2
+          ]
+        },
+        "explanation": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1,
+            2
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "expo",
+    "url": "https://relay.example.invalid/expo",
+    "title": "AI展示会の会場が決定",
+    "when": "2026-12-01T10:00:00+09:00",
+    "announcement": {
+      "issuer": "リレイ",
+      "product": "展示会",
+      "day": "2026-12-01",
+      "release": "1",
+      "change": "会場案内",
+      "official": "https://relay.example.invalid/expo"
+    },
+    "facts": [
+      "AI製品の展示会の会場が変更された。"
+    ],
+    "responses": {
+      "select": {
+        "primary": null,
+        "related": [],
+        "topic": null,
+        "relation": null,
+        "strength": "該当なし",
+        "reason": "AIという語があるだけで技術的な判断や具体的な活用例を含まない。",
+        "evidence": null,
+        "condition": null,
+        "deadline": null,
+        "deadline_evidence": null
+      }
+    }
+  },
+  {
+    "id": "garden",
+    "url": "https://nami.example.invalid/garden",
+    "title": "中庭の改修作業が終了",
+    "when": "2026-12-01T08:00:00+09:00",
+    "announcement": {
+      "issuer": "ナミ文庫",
+      "product": "中庭",
+      "day": "2026-12-01",
+      "release": "1",
+      "change": "完成",
+      "official": "https://nami.example.invalid/garden"
+    },
+    "facts": [
+      "中庭の散歩道にベンチを設けた。"
+    ],
+    "responses": {
+      "select": {
+        "primary": null,
+        "related": [],
+        "topic": null,
+        "relation": null,
+        "strength": "該当なし",
+        "reason": "施設に関する案内で講義への具体的な接点がない。",
+        "evidence": null,
+        "condition": null,
+        "deadline": null,
+        "deadline_evidence": null
+      }
+    }
+  },
+  {
+    "id": "hold",
+    "url": "https://kairo.example.invalid/hold",
+    "title": "Ticket routing trial at Kairo Lab",
+    "when": "2026-12-01T11:05:00+09:00",
+    "announcement": {
+      "issuer": "Kairo Lab",
+      "product": "仕分け",
+      "day": "2026-12-01",
+      "release": "1",
+      "change": "試験報告",
+      "official": "https://kairo.example.invalid/hold"
+    },
+    "facts": [
+      "Kairo Lab tested automatic ticket routing.",
+      "The team reviewed 20 cases in the pilot."
+    ],
+    "responses": {
+      "select": {
+        "primary": 11,
+        "related": [
+          4
+        ],
+        "topic": "K13",
+        "relation": "実践",
+        "strength": "強",
+        "reason": "仕分けの導入効果を検討する際に試験の規模を確認できる。",
+        "evidence": 0,
+        "condition": 1,
+        "deadline": null,
+        "deadline_evidence": null
+      },
+      "article": {
+        "title": "自動振り分けの試験結果",
+        "summary": "Kairo Labは自動振り分けを使って200件を確認した。",
+        "explanation": "試験の件数を確かめてから導入効果を考えたい。",
+        "focus": "比較対象を確認しよう。",
+        "discussion": "人による再確認が必要な割合をどう測りますか？"
+      },
+      "check": {
+        "summary": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        },
+        "explanation": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "latency",
+    "url": "https://sumire.example.invalid/latency",
+    "title": "Sumire tested a faster classifier",
+    "when": "2026-12-08T12:15:00+09:00",
+    "announcement": {
+      "issuer": "スミレ技術室",
+      "product": "Sumire Sort",
+      "day": "2026-12-08",
+      "release": "1",
+      "change": "応答時間の計測",
+      "official": "https://sumire.example.invalid/latency"
+    },
+    "facts": [
+      "Sumire compared two classifiers and reported latency falling from 90 ms to 55 ms.",
+      "The slower classifier processed batches of requests. The other was measured with one request at a time."
+    ],
+    "responses": {
+      "select": {
+        "primary": 4,
+        "related": [
+          8,
+          10
+        ],
+        "topic": "K04",
+        "relation": "実践",
+        "strength": "強",
+        "reason": "モデルと同時処理数がともに変わった実験で、比較条件の確認を応用できる。",
+        "evidence": 0,
+        "condition": 1,
+        "deadline": null,
+        "deadline_evidence": null
+      },
+      "article": {
+        "title": "分類モデルの応答時間が短縮。測り方は同じか",
+        "summary": "スミレ技術室は、分類モデルの応答時間が90ミリ秒から55ミリ秒になったと発表した。旧モデルには複数の要求をまとめて送り、新モデルは個別に測定した。",
+        "explanation": "応答時間には待ち行列も影響する。異なる負荷で測った値だけから、モデルの処理速度の違いを切り分けることは難しい。",
+        "focus": "モデル以外に、何を固定して測るとよいだろう。",
+        "discussion": "同じ処理速度でも、利用者の体感はどう変わるでしょう？"
+      },
+      "check": {
+        "summary": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        },
+        "explanation": {
+          "verdict": "一致",
+          "evidence": [
+            0,
+            1
+          ]
+        }
+      },
+      "question": {
+        "topic": "K04",
+        "situation": "窓口の自動分類を置き換える前に、モデルだけを変えたときの速度差を知りたい。両方を同じ環境で再試験できる。どの試験を選ぶ？",
+        "choices": [
+          "新モデルだけを混雑時間帯に動かす",
+          "現行の稼働記録と新モデルの単体測定を比べる",
+          "両モデルに同じ入力を同じ同時処理数で渡す"
+        ],
+        "reasons": [
+          "運用実績がある測定値を基準に使いたいから",
+          "混雑時の最大待ち時間を把握したいから",
+          "処理の重さや待ち行列の差を小さくできるから"
+        ],
+        "answer": [
+          2,
+          2
+        ],
+        "rationale": "比べたいのはモデルの違い。入力と同時処理数をそろえれば、負荷の差による待ち時間の影響を抑えられる。",
+        "conditions": [
+          "新モデルが繁忙時の目標を満たすか確かめたいとき。",
+          "既存の記録から次の検証の仮説を立てたいとき。",
+          "同じ条件でモデルの違いを評価したいとき。"
+        ]
+      }
+    }
+  }
+]

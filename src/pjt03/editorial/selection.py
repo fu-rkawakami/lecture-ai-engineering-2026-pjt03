@@ -1,0 +1,176 @@
+"""F02, D01. A model proposes. The application validates, separates and ranks."""
+
+import json
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from pjt03.common.clock import millis
+from pjt03.common.config import digest
+from pjt03.editorial.events import Event
+
+ROOT = Path(__file__).resolve().parents[3]
+TOPIC_BYTES = (ROOT / "config" / "topics.json").read_bytes()
+TOPICS = json.loads(TOPIC_BYTES)
+TOPIC_HASH = digest(TOPIC_BYTES)
+WEEK_MS = 7 * 86400 * 1000
+RELATIONS = ("実践", "発展", "反例", "更新", "再考")
+
+
+class Hold(ValueError):
+    """An editorial decision, without any externally supplied text in the error."""
+
+    def __init__(self, reason="INVALID_OUTPUT"):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def exact(value: object, keys: str) -> dict:
+    if type(value) is not dict or value.keys() != set(keys.split()):
+        raise Hold()
+    return value
+
+
+def fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def check_exclusions(text: str, banned: tuple[str, ...]) -> None:
+    base = "".join(fold(text).split())
+    if any(word.strip() and "".join(fold(word).split()) in base for word in banned):
+        raise Hold("EXCLUDED_TERM")
+
+
+def plain(value: object, *, jp=True) -> str:
+    if type(value) is not str or not value.strip() or len(value) > 2000:
+        raise Hold()
+    text = fold(value)
+    if (
+        re.search(
+            r"[/\\]{2}|[<>]|(?:https?|ftp|mailto|javascript|data):|\bwww\.|@(?:here|channel|everyone)\b|[a-z0-9-]+\.[a-z]{2,}\b",
+            text,
+        )
+        or any(unicodedata.category(c) in ("Cf", "Cc") for c in text)
+        or (jp and not re.search(r"[ぁ-んァ-ヶ一-龯]", text))
+    ):
+        raise Hold("UNSAFE_TEXT")
+    return value.strip()
+
+
+def index(value: object, length: int) -> int:
+    if type(value) is not int or not 0 <= value < length:
+        raise Hold("BAD_REFERENCE")
+    return value
+
+
+def lecture(value: object) -> int:
+    if type(value) is not int or not 1 <= value <= 13:
+        raise Hold("INVALID_LECTURE")
+    return value
+
+
+@dataclass(frozen=True)
+class Selection:
+    event: Event
+    primary: int | None
+    related: tuple[int, ...]
+    topic: str | None
+    relation: str | None
+    strength: str
+    reason: str
+    evidence: int | None
+    condition: int | None
+    deadline: int | None
+    deadline_evidence: int | None
+
+    @property
+    def included(self) -> bool:
+        return self.strength != "該当なし"
+
+
+def select(event: Event, output: object) -> Selection:
+    d = exact(
+        output,
+        "primary related topic relation strength reason evidence condition deadline deadline_evidence",
+    )
+    reason = plain(d["reason"])
+    strength = d["strength"]
+    if strength == "該当なし":
+        keys = (
+            "primary",
+            "relation",
+            "topic",
+            "deadline",
+            "evidence",
+            "condition",
+            "deadline_evidence",
+        )
+        if d["related"] != [] or any(d[k] is not None for k in keys):
+            raise Hold()
+        return Selection(event, None, (), None, None, strength, reason, None, None, None, None)
+    if strength not in ("強", "中") or d["relation"] not in RELATIONS:
+        raise Hold()
+    primary = lecture(d["primary"])
+    if not isinstance(d["related"], list):
+        raise Hold("INVALID_LECTURE")
+    related = tuple(sorted(lecture(i) for i in d["related"]))
+    if primary in related or len(set(related)) != len(related):
+        raise Hold("INVALID_LECTURE")
+    topic = d["topic"]
+    if topic is not None and (not isinstance(topic, str) or topic not in TOPICS):
+        raise Hold("UNKNOWN_TOPIC")
+    facts = event.lead.facts
+    evidence = index(d["evidence"], len(facts))
+    condition = d["condition"]
+    if condition is None and strength == "強":
+        raise Hold("EVIDENCE_REQUIRED")
+    if condition is not None:
+        index(condition, len(facts))
+    raw, anchor = d["deadline"], d["deadline_evidence"]
+    deadline = None
+    if raw is not None or anchor is not None:
+        if (
+            d["relation"] != "更新"
+            or not isinstance(raw, str)
+            or raw not in facts[index(anchor, len(facts))]
+        ):
+            raise Hold("UNVERIFIED_DEADLINE")
+        try:
+            if not re.fullmatch(
+                r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3}0{0,3})?(?:Z|[+-]\d\d:\d\d)", raw
+            ):
+                raise ValueError
+            deadline = millis(datetime.fromisoformat(raw))
+        except ValueError, OverflowError:
+            raise Hold("UNVERIFIED_DEADLINE") from None
+    return Selection(
+        event,
+        primary,
+        related,
+        topic,
+        d["relation"],
+        strength,
+        reason,
+        evidence,
+        condition,
+        deadline,
+        anchor,
+    )
+
+
+def priority(item: Selection, delivery_at: datetime) -> tuple:
+    at = millis(delivery_at)
+    if not item.included:
+        raise Hold("NOT_RELEVANT")
+    if item.deadline is not None and item.deadline <= at:
+        raise Hold("DEADLINE_PASSED")
+    urgent = item.deadline is not None and item.deadline <= at + WEEK_MS
+    return (
+        item.strength != "強",
+        not urgent,
+        item.deadline if urgent else 0,
+        -item.event.lead.published_at,
+        item.event.lead.url,
+    )
