@@ -1,0 +1,98 @@
+# 04 収集
+
+対象 [F01](../requirements.md#f01)・[N01](../requirements.md#n01)・[N03](../requirements.md#n03)・[N06](../requirements.md#n06)　｜　基本設計 [05 収集と生成](../basic-design.md#intake)　｜　実装 `src/pjt03/collection/`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)
+
+<a name="source"></a>
+
+## 取得元と呼び出し口
+
+`config/sources.json` の1要素は次の形式。これは通信しない架空例。実際に有効にできる取得元は[N01の確認結果](../requirements.md#n01)で決める。
+
+```json
+{
+  "source_id": "fixture",
+  "feed_url": "https://news.example.invalid/feed/",
+  "enabled": false,
+  "allow_fetch": false,
+  "allow_metadata": false,
+  "reviewed_on": null,
+  "min_interval_s": null,
+  "hours_jst": [18],
+  "strip_query_keys": []
+}
+```
+
+`Source` はこの1要素を検査した値。`source_id` は英小文字で始まる英小文字・数字・アンダースコアの1〜32文字で重複不可。既定は例のとおりで、IDとURLは必須。取得条件の確認日（`YYYY-MM-DD`）、正の整数の最低間隔、取得とメタデータ保存の両方の許可を要求する。無効・未確認なら `SOURCE_DISABLED` とし、HTTP要求を作らない。実行時は一覧のIDを一意とし、`hours_jst` は0〜23の重複しない整数、`strip_query_keys` は文字列の配列とする。
+
+| 関数 | 出力と副作用 |
+| --- | --- |
+| `collect(source: Source, slot: datetime, ctx: Context) -> Result` | 用途を検査し、[実行権と試行枠](03-run-control.md)を取得。外部呼び出し・保存・終了を制御する。 |
+| `request_headers(state: State) -> dict[str, str]` | 条件付き取得のヘッダー。テーブルの更新は行わない。 |
+| `parse_feed(payload: bytes, source: Source) -> Feed` | RSSの項目、原件数、公開日時の範囲、URLハッシュ集合、保留件数を返す。 |
+| `classify(feed: Feed, ctx: Context) -> Batch` | 対象外と重複を分け、保存するメタデータと欠落の疑いを返す。 |
+| `persist(batch: Batch, lease: Lease) -> Result` | [02の保存手順](02-database.md#commit)で確定し、完了した枠の件数を返す。 |
+
+`Feed` の各項目は `link: str`、`title: str`、`published_at: datetime`、`categories: list[str]`。RSSの `pubDate` を時差付き日時に変換し、カテゴリがない場合は空配列にする。`Batch` は保存対象の項目、比較用のURLハッシュ集合、公開日時の範囲、保留理由、欠落の疑いを持つ。入力は常にデータとして読み、本文要素を後段に渡さない。
+
+`Result` は `slot_id`、`source_id`、`status`、`reason`、`counts`。件数の内訳は `received`（原項目）、`outside`（期間外）、`held`（保留）、`duplicate`（同一応答内の重複）、`created`、`updated`、`known`。有効な200応答の処理完了時に後ろ6項目の和が `received` と一致する。記事データを戻り値に含めない。
+
+<a name="window"></a>
+
+## 対象期間
+
+予定枠は[10の時刻表](10-infrastructure.md#schedule)から求め、記事の振り分けは公開日時で行う。下表の日時は日本時間。時刻が読めない記事や取得時刻より未来の記事は保留し、次の取得でも確認する。
+
+| 用途 | 含める範囲 | 境界での扱い |
+| --- | --- | --- |
+| `observe` | 2026年12月13日18時より後、12月27日18時以下 | [観測日](01-common.md#clock)に集計。初回に取得できなかった時間帯は未確認。 |
+| `candidate` | 2026年12月28日0時以上、2027年1月25日0時未満 | 翌日に取得した前日分を含める。[期間延長](../requirements.md#sampling)が確定した場合だけ上限を2月1日0時に変える。 |
+| `daily` | 初回は予定時刻から遡って最大7日。その後は取得済みの版と照合 | 取得期間が短くても空白を0件で埋めない。既知URLの更新と遅着を落とさない。 |
+
+12月27日18時を過ぎて同日中に公開された記事は観測にも評価候補にも加えない。開発に移せるかは[02の用途判定](02-database.md#purpose)で確認する。取得日時を公開日時として代用しない。
+
+<a name="identity"></a>
+
+## 記事と取得版の識別
+
+1. フィードは許可したHTTPSの接続先だけを使い、リダイレクト先や記事の本文リンクへ自動で移動しない。RSS内の指示・HTMLを実行しない。外部実体やDTDを含むXMLは拒否する。接続先の許可はフィード単位で照合し、すべての接続でHTTPSの証明書を検証する。
+2. 記事リンクはスキームとホストを小文字にして既定ポートとフラグメントを外す。パスの大小文字と末尾のスラッシュを維持し、取得元別に登録した追跡パラメータだけを除く。他のクエリの順序・値は保持する。正規化不能な項目は保留する。
+3. `article_id = sha256(UTF-8(canonical_url))`。`version_id` はJSON配列 `[article_id, title, published_at, categories]` のUTF-8のSHA-256。どちらも小文字の16進表記。見出し・カテゴリは前後の空白を除きUnicode NFCに統一し、カテゴリは重複を除いて昇順に並べる。公開日時はUTCミリ秒。JSONは `ensure_ascii=False`、`separators=(",", ":")` とする。
+4. 取得日時とRSSのGUIDは版に含めない。同じID・版は1件。別URLの同一発表の判断はF08に渡す。観測時は記事本文を取得しないため、本文だけの変更は検出対象外とする。
+
+<a name="response"></a>
+
+## 応答と欠落の判定
+
+保存済みの比較対象があるとき、ETagを `If-None-Match` に設定する。ない場合はLast-Modifiedを `If-Modified-Since` に使う。どちらもなければ通常取得する。クライアント側の自動再送は無効。接続・読み取り時間は1回につきそれぞれ5秒・20秒を初期上限とし、[残り時間](03-run-control.md)を優先する。
+
+| 応答・事象 | 今回の処理 | 次回へ引き継ぐ値 |
+| --- | --- | --- |
+| 有効な200 | 対象期間で絞る前のフィード全体で前回と比較し、対象だけを保存する。 | 保存完了後に `snapshot_slot` と成功位置を更新。今回ない条件ヘッダーの値は消す。 |
+| 正常な空のRSS | 件数0を記録する。空のHTTP本文や解析不能とは区別する。 | 成功枠は進め、直前の非空スナップショットは維持。次は条件なしで確認する。 |
+| 比較対象がある304 | `NOT_MODIFIED`。記事の追加・再生成なし。 | 成功日時と枠を進め、非空スナップショットと未解決の欠落を維持する。 |
+| 比較対象のない304、壊れたXML | `INVALID_FEED`。原因を記録する。 | 成功位置・比較用の値を更新しない。 |
+| 明示的な拒否、許可の撤回 | `FETCH_REFUSED`。取得元の `blocked` を有効にする。 | 運営が再確認するまで次の取得も拒否。 |
+| 一時失敗の確定、または成否不明 | 503の失敗応答を確認したら残り試行枠に従う。送信後に応答が失われたら要照合。 | [03の状態表](03-run-control.md#states)に従い、前回の成功位置を維持する。 |
+
+比較には今回と `STATE.snapshot_slot` の非空の正常応答を使う。`current.oldest_at > previous.newest_at`、または両者のURL集合に重なりがない場合は `GAP_SUSPECTED`。日付不明も確認対象にする。初回は比較する前回がないため、観測開始より最古の公開日時が後なら、その手前を未確認として記録する。
+
+欠落が疑われても取得できた項目を保存する。後続の200・304や無関係な重複では `GAP` を閉じない。許可された履歴から確認した範囲と根拠を記録した後だけ `RESOLVED` にする。未解決の日は比較用の抽出から外す。
+
+<a name="example"></a>
+
+## F01で最初に通す試験
+
+T01の模擬取得元を有効にし、空のローカルDBで `candidate` の2026年12月29日18時枠を実行する。架空RSSは下表の4項目。リンクは `https://news.example.invalid` にパスを連結し、時刻は日本時間で示す。
+
+| GUID | パス | 見出し | 公開日時 | 期待値 |
+| --- | --- | --- | --- | --- |
+| `before` | `/before` | 架空の予告 | 12月27日 23:59:59 | 期間外 |
+| `start` | `/start` | 架空の更新 | 12月28日 00:00:00 | 新規 |
+| `late` | `/late` | 架空の施設案内 | 12月28日 18:00:01 | 遅着の新規 |
+| `late-copy` | `/late` | 架空の施設案内 | 12月28日 18:00:01 | 同一応答内の重複 |
+
+- **初回**　`received=4`、`outside=1`、`duplicate=1`、`created=2`、その他0。記事の `META` と `VER` が各2件。モデル・埋め込み・記事投稿の呼び出しはすべて0回。
+- **同じ枠を再実行**　`ALREADY_DONE`。新しいHTTP要求・記事追加とも0回。初回の実績を保持する。
+- **次の枠で同じ200**　`created=0`、`known=2`。ETag優先、更新日時だけ、両方なしの3通りで送信ヘッダーを照合する。
+- **欠落の試験**　前回の最新より今回の最古が新しい入力、同時刻で全URLが違う入力、直後の304を使う。どちらの疑いも304だけで消えない。補完した区間だけ解消する。
+- **停止と復帰**　無効な取得元は送信0回。部分保存は[02の試験](02-database.md#commit)、一時失敗と要照合は[03の試験](03-run-control.md#states)に従う。

@@ -1,0 +1,68 @@
+# 02 データと権限
+
+対象 [F01](../requirements.md#f01)・[N06](../requirements.md#n06)・[N07](../requirements.md#n07)　｜　基本設計 [04 データと権限](../basic-design.md#records)・[08 用途の分離](../basic-design.md#evaluation)　｜　実装 `src/pjt03/adapters/`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T11](../requirements.md#t11)
+
+<a name="purpose"></a>
+
+## 用途ごとの読み書き
+
+テーブル名は `pjt03-{env}-{purpose}`。`env` と `purpose` は[起動時の設定](01-common.md)から決める。F01の初回は用途別に初期化したローカルの試験用テーブルと講座AWSの `pjt03-course-observe` だけを対象にする。以降の用途は使う直前に作成する。
+
+| `purpose` | 読み書きを許す範囲 | 拒否する処理 |
+| --- | --- | --- |
+| `dev` 開発 | 自作入力、12月13日18時以前の許可済み実記事。観測終了後の追加は[分離条件](../requirements.md#separation)を満たすものだけ。 | 観測用テーブルの直接参照、未確定の候補の利用 |
+| `observe` 観測 | [観測枠](04-collection.md#window)のメタデータ保存、機械集計。開発者への出力は件数と取得状態に限定。 | 本文保存、生成、投稿、個別記事の開発画面表示 |
+| `compare` 作業時間比較 | 固定済みの対象群だけ。計測開始後に指定した方式で利用。 | 開始前の本文閲覧、手作業中のモデル利用、全計測前の対象外率の一括判定 |
+| `candidate` 評価候補 | 期間内の記事の記録、URL照合と人による分類 | 分割前のモデル利用・埋め込み・配信 |
+| `tune` 調整 | 確定した調整用だけでモデル比較・設定変更 | 最終評価用の参照 |
+| `final` 最終評価 | 記事・正解・設定の固定後に初回出力を保存。採点時だけ正解を結合。 | 未固定の実行、初回結果の上書き、正解のモデル入力 |
+| `daily` 通常配信 | 通常配信用の候補、承認した掲載版 | 比較用の出来事、評価終了前の最終評価用の出来事の流用 |
+
+`authorize(context, operation, item) -> None` は接続前に用途・実行経路・テーブルを、各書き込み前に記事の公開日時・入力の由来・利用可能な操作を照合する。未設定、用途違い、必要な確定記録の欠落は `PURPOSE_DENIED`。取得専用ロールは他用途のテーブルを読めない。ローカル試験では同じ用途名でも `local` の空テーブルを使い、実際の観測・評価の記録を読み込まない。
+
+用途を移す場合は、確定した対象ID・版・移動元・移動先・判定日時・対象一覧のハッシュを残し、別の処理で許可した項目だけを複製する。比較用の選定が締め切られるまでは全観測分を隔離する。選定後も[同じ出来事の別報道](../requirements.md#f08)を開発用に移さない。
+
+<a name="keys"></a>
+
+## F01のキーと属性
+
+パーティションキー `pk` とソートキー `sk` は文字列。以下で `s` は取得元ID、`k` は[予定枠ID](01-common.md#clock)、`a` と `v` は[記事IDと取得版](04-collection.md#identity)。`n` は1始まりの試行番号、`i` は0始まりの6桁の連番。時刻は整数ミリ秒、金額は整数マイクロ米ドルで保存する。
+
+| `pk` | `sk` | 属性と読み方 |
+| --- | --- | --- |
+| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`blocked`。取得元ごとに1件。 |
+| `SRC#{s}` | `RUN#{k}` | `status`、`owner`、`lease_until`、`resume_count`、`attempt_no`、`retry_at`、`reason`、`cause`、`config_hash`、`code_rev`、`started_at`、`completed_at`。取得元別に枠の範囲で検索する。 |
+| `JOB#{s}#{k}` | `TRY#{n}` | `status`、`reserved_at`、`finished_at`、`http_status`、`bytes`、`cost_day`、`reserved_micro_usd`、`actual_micro_usd`。試行番号を再利用しない。 |
+| `JOB#{s}#{k}` | `PART#{i}` | `digest`、対象記事の `items`、重なりの判定用の `url_hashes`。同じ枠で中断したときの再開用。本文・XMLは含めない。 |
+| `ARTICLE#{a}` | `META` | `canonical_url`、`first_seen_at`。正規化した同じURLで1件。 |
+| `ARTICLE#{a}` | `VER#{v}` | `source_id`、`title`、`published_at`、`fetched_at`、`categories`、`first_slot`。取得版は変更しない。別の取得元からの出現はその枠の `PART` で追う。 |
+| `SRC#{s}` | `GAP#{k}` | `from_at`、`to_at`、`reason`、`status`（`OPEN` / `RESOLVED`）、`evidence_id`、`resolved_at`。未解消の期間を選別する。 |
+
+`STATE.revision` は初期値0の整数。成功位置・保留・実行枠を変更するときは読み取った版との一致を条件に1増やす。初回の `blocked` は偽。日時と識別子は保管済みの値がある場合だけ使う。
+
+`RUN` には保存進捗 `part_count`、`manifest_hash`、`next_item` と、`fetched_at`、`oldest_at`、`newest_at`、`overlap_count`、`counts`、応答の `etag`・`last_modified` を持たせる。`counts` は[04の結果形式](04-collection.md#source)を使う。未知の値は属性を省き、0と区別する。日別の入力は取得元別の完了枠から `PART` をたどって復元する。304の枠で過去の件数を再加算しない。
+
+有料処理を始める時点でのみ、用途をまたぐ予算表 `pjt03-{env}-cost` を使う。`pk=DAY#{YYYY-MM-DD}`、`sk=TOTAL` に `limit_micro_usd`、`reserved_micro_usd`、`spent_micro_usd`、`revision` を置く。日付は予約時の日本時間。F01の無料RSS取得には権限もテーブルも不要。
+
+F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強い整合性で読む](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)。一覧は [`LastEvaluatedKey`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html) がなくなるまで取得する。論点検索のGSIはD03の実装前にこのファイルで定義する。
+
+<a name="commit"></a>
+
+## 保存の境界
+
+[実行権と状態](03-run-control.md#states)の条件は各トランザクションの `RUN` 更新に含める。競合時は元の行を読み直し、旧実行や同じ進捗の二重加算を拒否する。
+
+1. **入力の固定**　200の解析後、対象記事を記事ID・版の順に固定する。正規化済みのメタデータと全フィードのURLハッシュを分割し、属性名込みで1行256 KiB以下の `PART` に保存する。全ページの件数とハッシュを照合してから `RUN` を `STAGED` にする。未完成の入力からは後続処理を開始しない。
+2. **記事の保存**　`next_item` が指す1件について、未登録の `META`・`VER` を条件付きで追加し、同じトランザクションで保存位置と件数を更新する。既存なら一致を確認した行を再作成しない。新規・更新・既知を分ける。クラッシュ後は固定済みの入力と保存位置を読み直す。
+3. **完了**　全件保存済みの条件で `RUN` の完了、`STATE` の成功位置・条件付き取得用の値、必要な `GAP` をまとめて確定する。`active_slot` と実行権を解放する。後続に渡すのは完了枠の参照だけ。304と空の応答の扱いは[04](04-collection.md#response)に従う。
+
+[TransactWriteItemsの制約](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)に従い、同一項目に対する条件検査と更新は1操作にまとめる。記事ごとに保存するため、再開の単位も1件となる。
+
+## 試験例
+
+| ID | 操作 | 期待値 |
+| --- | --- | --- |
+| T01-部分保存 | 2件中1件を確定後に停止し、実行権の引き継ぎ後に再開 | 再取得0回、残り1件だけ保存。成功位置は2件目の後で進む。 |
+| T01-更新 | 同じURL・同じ版、続いて見出しを変えた版を登録 | `META` は1件、`VER` は2件。旧版を復元できる。 |
+| T05-競合 | 同じ `next_item` で二つの更新を競合させる | 進捗と件数は1回だけ増える。手元は競合例外を模擬し、講座AWSでの結果と分ける。 |
+| T11-隔離 | `dev` の入口から `observe` を読む、`candidate` を生成に渡す | どちらも `PURPOSE_DENIED`。対象の読み取り・生成は0回。 |
