@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from platform import python_version
+from urllib.parse import urlsplit
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.adapters.feed_http import FixtureTransport, HttpsFeed, Transport, request_headers
@@ -81,6 +82,11 @@ class Collector:
         observe = settings.purpose == "observe"
         begin = OBSERVE_AFTER if observe else CANDIDATE_START
         end = CANDIDATE_START if observe else CANDIDATE_END + timedelta(days=1)
+        if settings.purpose == "dev":
+            if not urlsplit(source.feed_url).hostname.endswith(".invalid"):
+                return Result(source.source_id, key, "SKIPPED", "PURPOSE_DENIED")
+            begin = self.activated_at - timedelta(days=7)
+            end = OBSERVE_AFTER + timedelta(milliseconds=1)
         if slot < self.activated_at or slot < begin or slot >= end or (observe and slot <= begin):
             return Result(source.source_id, key, "SKIPPED", "NO_DUE_SLOT")
         if at > now:

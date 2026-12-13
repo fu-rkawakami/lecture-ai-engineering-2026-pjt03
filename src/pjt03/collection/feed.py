@@ -63,6 +63,8 @@ def instant(text: str) -> int:
 
 
 def in_window(purpose: Purpose, when: int) -> bool:
+    if purpose == "dev":
+        return when <= millis(OBSERVE_AFTER)
     if purpose == "observe":
         return millis(OBSERVE_AFTER) < when <= millis(OBSERVE_THROUGH)
     if purpose == "candidate":

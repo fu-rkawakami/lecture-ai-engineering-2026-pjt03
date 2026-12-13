@@ -7,7 +7,7 @@ from datetime import date
 from typing import Literal
 from urllib.parse import urlsplit
 
-Purpose = Literal["observe", "candidate"]
+Purpose = Literal["dev", "observe", "candidate"]
 LOCAL_ENDPOINT = "http://127.0.0.1:8000"
 IDENTIFIER = re.compile("[a-z][a-z0-9_]{0,31}")
 
@@ -34,7 +34,9 @@ class Settings:
     local_observe: bool = False
 
     def __post_init__(self):
-        if self.purpose not in ("observe", "candidate"):
+        if self.purpose == "dev" and (self.env != "local" or self.fetch_enabled):
+            raise ConfigError("PURPOSE_DENIED")
+        if self.purpose not in ("dev", "observe", "candidate"):
             raise ConfigError("PURPOSE_DENIED")
         if type(self.fetch_enabled) is not bool or type(self.local_observe) is not bool:
             raise ConfigError()

@@ -65,6 +65,8 @@ class Job:
     ) -> Job | Result:
         pk = f"SRC#{source_id}"
         state = store.get(pk, "STATE") or dict(pk=pk, sk="STATE", blocked=False)
+        if "retired_at" in state:
+            return Result(source_id, slot, "BLOCKED", "WINDOW_CLOSED")
         requested = store.get(pk, f"RUN#{slot}")
         if requested.get("status") in TERMINAL:
             reason = "ALREADY_DONE" if requested["status"] == "DONE" else None
