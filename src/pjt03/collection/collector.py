@@ -8,6 +8,7 @@ from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.adapters.feed_http import FixtureTransport, HttpsFeed, Transport, request_headers
 from pjt03.collection.feed import InvalidFeed, parse_feed
 from pjt03.collection.persistence import publish_progress, recover, stage, unchanged
+from pjt03.collection.snapshot import eastern_day
 from pjt03.common.clock import (
     CANDIDATE_END,
     CANDIDATE_START,
@@ -27,6 +28,7 @@ from pjt03.run_control.policy import (
     TIMEOUT_MARGIN,
     WORK_SECONDS,
     Failure,
+    can_retry,
     http_failure,
     retry_after_ms,
 )
@@ -128,10 +130,24 @@ class Collector:
             return attempt
         headers = request_headers(job.state)
         before = job.assert_owner()
+        if source.feed_kind == "daily" and (
+            "last_channel_at" not in job.state
+            or eastern_day(job.state["last_channel_at"]) != eastern_day(before)
+        ):
+            # Validators for yesterday's issue cannot confirm today's coverage.
+            headers = {}
         if before >= job.run["end_at"] or not source.permitted(
             before, self.clock.now().astimezone(JST).date()
         ):
             return job.fail(attempt, Failure("WINDOW_CLOSED"))
+        interval = source.min_interval_s * 1000
+        if job.attempt > 1 and not can_retry(
+            before, interval, job.run["next_slot_at"], job.run["end_at"]
+        ):
+            return job.fail(attempt, Failure("WINDOW_CLOSED"))
+        # Account for transaction latency when computing the next allowed request.
+        attempt["sent_after"] = before
+        job.state["next_allowed_at"] = max(job.state["next_allowed_at"], before + interval)
         response = self.transport.get(source, headers)
         received = job.assert_owner()
         if isinstance(response, Failure):
@@ -148,6 +164,14 @@ class Collector:
                 if not failure.block:
                     failure = Failure("FETCH_CONFIG_ERROR", block=True)
             return job.fail(attempt, failure, deadline)
+        if response.header("retry-after") is not None:
+            try:
+                job.state["next_allowed_at"] = max(
+                    job.state["next_allowed_at"],
+                    retry_after_ms(response.header("retry-after"), received),
+                )
+            except ValueError:
+                return job.fail(attempt, Failure("FETCH_CONFIG_ERROR", block=True))
         if response.status == 304:
             if not headers:
                 return job.fail(attempt, Failure("INVALID_FEED"))
@@ -159,6 +183,4 @@ class Collector:
         except InvalidFeed:
             return job.fail(attempt, Failure("INVALID_FEED"))
         rows = stage(job, attempt, batch, response, begin)
-        if rows is None:
-            raise Conflict()
         return publish_progress(job, rows, out_of_time)

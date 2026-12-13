@@ -56,7 +56,14 @@ def _promote(job: Job, attempt: Row) -> None:
 
 
 def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> list[Row]:
-    previous, urls = _snapshot(job)
+    if batch.channel_at is not None:
+        previous = {
+            "channel_at": job.state.get("last_channel_at"),
+            "fetched_at": job.state.get("last_success_at", start),
+        }
+        urls = set()
+    else:
+        previous, urls = _snapshot(job)
     overlap, gap = coverage(batch, previous, urls, start, job.clock.now())
     parts = list(pages(batch))
     attempt.update(
@@ -78,12 +85,15 @@ def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> 
         etag=response.header("etag"),
         last_modified=response.header("last-modified"),
     )
-    job.save(attempt)
+    job.save(job.state, attempt)
     for i, part in enumerate(parts):
         job.save(
             dict(pk=job.pk, sk=f"PART#{job.attempt}#{i:06d}", digest=digest(encoded(part)), **part)
         )
-    return restore(job, attempt)
+    rows = restore(job, attempt)
+    if rows is None:
+        raise Conflict()
+    return rows
 
 
 def restore(job: Job, attempt: Row) -> list[Row] | None:
@@ -178,7 +188,7 @@ def publish_progress(job: Job, items: list[Row], out_of_time: Callable[[], bool]
             return job.pause("TIME_SLICE")
         _write_one(job, items[job.run["next_item"]])
     counts = job.run["counts"]
-    if 2 * counts["received"] != sum(counts.values()):
+    if counts["received"] != sum(value for key, value in counts.items() if key != "received"):
         raise Conflict()
     rows = []
     if job.run["gap"]:

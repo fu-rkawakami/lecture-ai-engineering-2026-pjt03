@@ -76,6 +76,12 @@ def create_fixture_table(client, name: str) -> None:
 
 class Store:
     def __init__(self, client, settings: Settings, *, test_id: UUID | None = None):
+        if (
+            settings.env == "local"
+            and settings.fetch_enabled
+            and client.meta.endpoint_url != LOCAL_ENDPOINT
+        ):
+            raise ConfigError("PURPOSE_DENIED")
         self.client = client
         self.settings = settings
         self.table = settings.table
