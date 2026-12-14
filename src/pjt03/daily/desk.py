@@ -1,0 +1,275 @@
+"""One durable review queue. CAS the approved content, listing and question together."""
+
+from datetime import date, datetime, time
+
+from pjt03.common.clock import JST, millis
+from pjt03.common.config import digest, encoded
+from pjt03.editorial.selection import Hold, fold, index, lecture, plain
+
+NEWS = "NEWS"
+ISSUE = "ISSUE"
+MAX_AGE = 72 * 3600 * 1000
+
+
+def minute(day, hour, minute=0):
+    return datetime.combine(day, time(hour, minute), JST)
+
+
+def _rank(row, at):
+    item = row["item"]
+    due = row.get("deadline")
+    soon = bool(due and due <= at + 7 * 86400000)
+    return (
+        item["strength"] != "強",
+        not soon,
+        due if soon else 0,
+        -row["published_at"],
+        item["url"],
+    )
+
+
+def _view(row, private=False):
+    item = dict(
+        row["item"], version=row["revision"], state=row["state"], date=row.get("listed", row["due"])
+    )
+    if private:
+        return dict(item, **row["evidence"])
+    if not row["with_question"]:
+        item["question"] = None
+    return item
+
+
+def _seal(row):
+    basis = row["evidence"]
+    return digest(
+        encoded(
+            [row[k] for k in ("sk", "grant", "item", "published_at", "due", "with_question")]
+            + [
+                row.get("approved_at"),
+                row.get("deadline"),
+                (
+                    row["retired_hash"]
+                    if "retired_hash" in row and not basis["facts"]
+                    else digest(encoded([basis["original_title"], basis["facts"]]))
+                ),
+                basis["reference"],
+                basis["source_version"],
+                basis["claims"],
+            ]
+        )
+    )
+
+
+def _approved(row):
+    return row.get("seal") == _seal(row)
+
+
+class Desk:
+    def __init__(self, store, clock, permit):
+        if (store.settings.purpose, permit.purpose) not in (("daily", "daily"), ("dev", "demo")):
+            raise Hold("PURPOSE_DENIED")
+        self.store, self.clock, self.permit = store, clock, permit
+
+    def now(self):
+        return self.clock.now().astimezone(JST)
+
+    def enqueue(self, day, event, record):
+        self.permit.check(self.now())
+        story = event.lead
+        eid = event.event_id
+        if eid in self.permit.excluded or record["status"] != "DRAFT" or record["event_id"] != eid:
+            raise Hold("PURPOSE_DENIED")
+        if self.store.get(NEWS, eid):
+            return False
+        s = record["selection"]
+        item = dict(
+            id=eid,
+            **record["article"],
+            url=story.url,
+            source=story.announcement.issuer,
+            primary=s["primary"],
+            related=s["related"],
+            topic=s["topic"],
+            relation=s["relation"],
+            strength=s["strength"],
+            why=s["reason"],
+            question=record.get("question"),
+        )
+        evidence = dict(
+            facts=list(story.facts),
+            original_title=story.title,
+            claims=record["proof"]["claims"],
+            reference=record["proof"]["reference"],
+            source_version=story.version,
+        )
+        self.store.commit(
+            dict(
+                pk=NEWS,
+                sk=eid,
+                item=item,
+                evidence=evidence,
+                state="READY",
+                grant=self.permit.grant,
+                review_until=min(self.permit.until, millis(minute(day, 7, 15))) // 1000,
+                published_at=story.published_at,
+                deadline=s["deadline"],
+                due=day.isoformat(),
+                with_question=False,
+            )
+        )
+        return True
+
+    def rows(self):
+        self.permit.check(self.now())
+        return [r for r in self.store.query(NEWS, "") if r["grant"] == self.permit.grant]
+
+    def admin(self):
+        def current(row):
+            view = _view(row, True)
+            if self.permit.purpose == "daily" and millis(self.now()) // 1000 >= row["review_until"]:
+                view.update(facts=[], original_title="審査期限終了")
+            return view
+
+        return [
+            current(r)
+            for r in sorted(self.rows(), key=lambda r: (r["state"] != "READY", -r["published_at"]))
+        ]
+
+    def decide(self, id, version, action, reason):
+        row = self.store.get(NEWS, id)
+        if not row or row["revision"] != version:
+            raise Hold("REVISION_MISMATCH")
+        now = self.now()
+        self.permit.check(now, row["grant"])
+        note = plain(reason, jp=False)
+        if action == "hide" and row["state"] in ("PUBLISHED", "APPROVED"):
+            row.update(state="HIDDEN", hidden_at=millis(now))
+        elif row["state"] != "READY":
+            raise Hold("REVISION_MISMATCH")
+        elif action == "reject":
+            row.update(state="REJECTED")
+        elif action in ("approve", "approve_both"):
+            if self.permit.purpose == "daily" and millis(now) // 1000 >= row["review_until"]:
+                raise Hold("WINDOW_CLOSED")
+            if action == "approve_both" and not row["item"]["question"]:
+                raise Hold("NO_QUESTION")
+            row.update(
+                state="APPROVED", approved_at=millis(now), with_question=action == "approve_both"
+            )
+            row["seal"] = _seal(row)
+        else:
+            raise Hold("INVALID_ACTION")
+        log = dict(
+            pk="DECISION#" + id,
+            sk=f"V#{version}",
+            at=millis(now),
+            action=action,
+            reason=note,
+            grant=row["grant"],
+            seal=row.get("seal"),
+        )
+        self.store.commit(row, log)
+
+    def publish(self):
+        now = self.now()
+        day = now.date()
+        key = day.isoformat()
+        if now.time() < time(7):
+            raise Hold("TOO_EARLY")
+        self.permit.check(now)
+        existing = self.store.get(ISSUE, key)
+        if existing:
+            self.permit.check(now, existing["grant"])
+            return existing
+        cutoff = millis(minute(day, 6, 45))
+        at = millis(now)
+        ready = []
+        pending = stale = 0
+        for row in self.rows():
+            if row["due"] > key or row["state"] not in ("APPROVED", "READY"):
+                continue
+            if (
+                not 0 <= at - row["published_at"] <= MAX_AGE
+                or (row.get("deadline") or at + 1) <= at
+            ):
+                stale += 1
+            elif row["state"] == "READY" or row["approved_at"] > cutoff or not _approved(row):
+                pending += 1
+            else:
+                ready.append(row)
+        selected = sorted(ready, key=lambda r: _rank(r, at))[:3]
+        for rank, row in enumerate(selected, 1):
+            row.update(state="PUBLISHED", listed=key, rank=rank)
+        night = self.store.get("NIGHT", key)
+        partial = night.get("state") != "DONE" or night.get("grant") != self.permit.grant
+        issue = dict(
+            pk=ISSUE,
+            sk=key,
+            at=at,
+            grant=self.permit.grant,
+            ids=[r["sk"] for r in selected],
+            seals=[r["seal"] for r in selected],
+            pending=pending,
+            stale=stale,
+            carry=len(ready) - len(selected),
+            partial=partial,
+        )
+        self.permit.check(self.now())
+        self.store.commit(issue, *selected)
+        return issue
+
+    def detail(self, id):
+        row = self.store.get(NEWS, id)
+        if not row or row["state"] != "PUBLISHED" or not _approved(row):
+            raise Hold("UNAVAILABLE")
+        self.permit.check(self.now(), row["grant"])
+        return _view(row)
+
+    def answer(self, id, version, choice, reason):
+        item = self.detail(id)
+        quiz = item["question"]
+        if item["version"] != version or not quiz:
+            raise Hold("UNAVAILABLE")
+        index(choice, len(quiz["choices"]))
+        index(reason, len(quiz["reasons"]))
+        return item, dict(choice=choice, reason=reason)
+
+    def listing(self, q="", lecture_no="", since="", through=""):
+        try:
+            start = date.fromisoformat(since) if since else date.min
+            end = date.fromisoformat(through) if through else date.max
+            number = lecture(int(lecture_no)) if lecture_no else None
+            if start > end or len(q) > 120:
+                raise ValueError
+        except TypeError, ValueError:
+            raise Hold("INVALID_FILTER") from None
+        matches = []
+        today = self.now().date().isoformat()
+        visible = 0
+        for row in self.rows():
+            if row["state"] != "PUBLISHED" or not _approved(row):
+                continue
+            item = _view(row)
+            visible += int(item["date"] == today)
+            if (
+                start <= date.fromisoformat(item["date"]) <= end
+                and (not number or number in (item["primary"], *item["related"]))
+                and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
+            ):
+                matches.append((row["rank"], item))
+        matches.sort(key=lambda p: (-date.fromisoformat(p[1]["date"]).toordinal(), p[0]))
+        issue = self.store.get(ISSUE, today)
+        if not issue or issue["grant"] != self.permit.grant:
+            status = "本日の更新待ち"
+        elif visible:
+            status = f"本日の新着 {visible} 件"
+        elif issue["pending"] or issue["ids"]:
+            status = "本日の掲載は見送り"
+        else:
+            status = "本日の新着なし"
+        if issue.get("partial"):
+            status = (status + "（一部未確認）") if visible else "本日の更新は未完了です"
+        if issue and issue.get("at"):
+            updated = datetime.fromtimestamp(issue["at"] / 1000, JST)
+            status += f"　{updated:%H時%M分} 更新"
+        return [item for _, item in matches], status

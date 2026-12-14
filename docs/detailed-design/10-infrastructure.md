@@ -180,3 +180,63 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | T10 稼働確認 | 予定日時→実行ID→保存枠を照合する。正常時に次の15分枠が追加送信しないこと、障害時に旧枠から再開し、監視に記録が残ることを確かめる。 |
 | 引き継ぎ | 旧処理を停止し、稼働を取得元ごとに一つに限定する。同じ用途では確定済みの枠・記事・比較記録を許可範囲で移し、件数とハッシュを照合する。未完了の試行と固定入力の保存位置も引き継ぐ。用途変更時は記事を混ぜず、取得元の停止状態・待機期限を維持する。移行先に比較対象がなければ初回は条件なしで取得する。 |
 | 後片付け | 保存が認められた記録の件数・復元を確認し、停止したスケジュールと不要なリソースを特定する。講座指定の共用資源は削除対象にしない。 |
+
+<a name="daily-local"></a>
+
+## ローカル日次運転と評価候補の隔離
+
+対象　M-1〜M-8、F01〜F05、N01〜N07　｜　実装　[日次処理](../../src/pjt03/daily/)　｜　試験　[模擬結合](../../tests/test_daily_cycle.py)・[停止条件](../../tests/test_daily_guards.py)
+
+架空データでの確認は [README](../../README.md) の `make daily-demo` で完結する。以下は別途運用を許可した場合の手順。既存AWS観測や開発用の手動Lambdaとは連動しない。自動では有効にならない。
+
+### 初期化と用途の固定
+
+1. Python 3.14 と uv を準備する。DynamoDB Local を専用の非同期フォルダに永続化し、127.0.0.1 だけで待ち受ける。開発端末のほかの利用者もDBに接続できるため、専用端末に限定する。テスト用のインメモリDBを本番の保存に使わない。
+2. 運営が取得元の許諾、取得条件、最小間隔、既存収集の停止と待機状態、実行期間を確認する。以下の設定ファイルはリポジトリ外に置く。運転中の編集は停止扱い。失効・撤回前に別用途へ転用しない。
+3. `init` は空の専用表を新設し、既存の停止・待機だけを引き継ぐ。既存表の上書きは行わない。前の取得が成否不明の場合や停止中は新たな取得を拒否する。
+
+```sh
+export PYTHONPATH="$PWD/src" UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv"
+mkdir -p "$HOME/.local/share/pjt03/db"
+docker run -d --name pjt03-news-local -p 127.0.0.1:8000:8000 \
+  -v "$HOME/.local/share/pjt03/db:/home/dynamodblocal/data" \
+  amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -dbPath ./data -disableTelemetry
+```
+
+`prior.json` は前の運転の `blocked`・`active`（停止・未解決の要求があるか、各真偽値）、`next_allowed_at`・`retry_at`（次回可能時刻・待機期限、Unixミリ秒、制約なしは0）の4項目。未確認の値を0や偽で埋めない。
+
+[許可ファイル](../../src/pjt03/daily/policy.py) は次の項目だけを持つJSONオブジェクト。確認した値を入力し、APIキーは含めない。
+
+| 用途 | 項目と型 |
+| --- | --- |
+| 共通 | `policy_id` は審査記録ID、`purpose` は daily または candidate、`source` は arxiv_cs_cl、`basis` は [arXivの利用条件](https://info.arxiv.org/help/api/tou.html) のURL、`expires_at` は時差付きISO日時。取得とメタデータ保存を許可した場合のみ `fetch` と `metadata` は true。 |
+| 共通 | `excluded_event_ids` は開発・観測・比較・評価のうち別用途で使った出来事のSHA-256配列。版なしの論文URLと文字列 source を [実装](../../src/pjt03/daily/harvest.py) の順で符号化し、改訂を含めて除く。除外台帳の完全性は運営が確認する。 |
+| candidateだけ | `extended` は真偽値。通常は false。1月24日までで標本不足の場合だけ再審査する。モデル入力・要旨保存の設定は受け付けない。 |
+| dailyだけ | `retain_abstract`（確認時までの要旨保管）、`openai_paid`・`google_paid`（各社への有料送信）、`local_web`（要約・解説の掲載）を個別に審査し、すべて true の場合のみ動く。`limit_micro_usd` は日ごとの正の整数。100万で1米ドル。 |
+
+### 実行
+
+`PRIVATE` は上記ファイルのあるリポジトリ外の絶対パスとする。用途ごとに別のファイルを使う。次の例は評価候補の収集。実際のRSSへ接続する。終了時は Ctrl+C。通常は12月28日〜1月24日の18時に1日1回、最後の18時以後を補うため翌0時にも期間内の公開分だけを照会する。RSSに残っていない項目は復元できない。
+
+```sh
+uv run --locked python -m pjt03.daily init candidate --policy "$PRIVATE/candidate.json" --prior "$PRIVATE/prior.json"
+uv run --locked python -m pjt03.daily schedule candidate --policy "$PRIVATE/candidate.json"
+uv run --locked python -m pjt03.daily export candidate --policy "$PRIVATE/candidate.json" --out "$PRIVATE/candidates.json"
+```
+
+出力は[抽出用のひな形](08-trial-evaluation.md)。比較と開発の実績を補い、延長時は新しい専用DBに新許可で初期化して旧候補との整合を照合する。
+
+通常配信の最初の対象は2027年2月7日18時。定期処理だけに秘密管理機能から環境変数 `PJT03_OPENAI_KEY` と `PJT03_GEMINI_KEY` を渡す。コマンドやファイルにはキーを書かない。運営画面は別のターミナルから鍵なしで起動し、`http://127.0.0.1:8765/admin` で審査する。ユーザー名は admin、起動時のパスワードはASCII英数字16文字以上。受講生用の入口は同一端末の `/`。外部に転送しない。
+
+```sh
+uv run --locked python -m pjt03.daily init daily --policy "$PRIVATE/daily.json" --prior "$PRIVATE/prior-daily.json"
+uv run --locked python -m pjt03.daily schedule daily --policy "$PRIVATE/daily.json"
+# 別のターミナルでも PYTHONPATH と UV_PROJECT_ENVIRONMENT、PRIVATE を設定
+uv run --locked python -m pjt03.daily serve daily --policy "$PRIVATE/daily.json"
+uv run --locked python -m pjt03.daily status daily --policy "$PRIVATE/daily.json"
+```
+
+- 端末の時刻を日本時間に変換する。18時から翌6時台まで15分ごとに起動し、6時45分以降の新規生成は禁止。7時・5分後・10分後に承認済み版を最大3件確定。7時15分にDBと一覧処理を照合する。画面を閉じても定期処理は継続する。端末のスリープやプロセス停止中は実行されない。外部からのHTTP監視・Slack通知はこの経路に含まない。
+- `tick` は現在時刻の処理を1回だけ実行する。再起動後も保存した枠と版を使う。モデルの応答不明は予約を残して保留し、請求上限・認証エラーは該当経路を停止する。取得失敗、処理保留、鮮度超過、承認待ち、掲載済みを別に判定する。
+- `pjt03-local-news-{purpose}` の `SETUP/READY` で許可版を固定。`INBOX#cs.CL` の RUN・ITEM は取得枠と確定済み資料、NIGHT は配信日別進捗、CACHE は要求別の再開用応答、REVIEW は保留・除外等、NEWS は出来事ID別の審査・公開状態、DECISION は版別操作、ISSUE は配信日別の掲載順、MONITOR は照合結果を保持する。費用は PROBE_DAY で呼出日別に管理する。
+- 要旨は許可期限と翌7時15分の早い方まで。審査終了後は要旨を除き、照合ハッシュと確認済みの版を使う。DynamoDB Local の消去は次の起動時に走る。許可を撤回するときは定期処理とWebを停止し、対象用途を指定して `uv run --locked python -m pjt03.daily revoke daily --confirm-delete` を実行する。候補は daily を candidate に変更。対象表の資料と記事・応答を削除し、監査行の自由記述を除く。再実行時の処理数0を確認し、書き出し済みの資料も別途消去する。停止・費用の記録は残す。

@@ -11,7 +11,7 @@ from pjt03.editorial.claims import reference
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.rehearsal import rehearse
-from pjt03.learning.practice import AnonymousCounter, Profile
+from pjt03.learning.practice import AnonymousCounter, Profile, grade
 
 DAY = datetime(2026, 12, 2, 7, tzinfo=JST)
 CUTOFF = DAY - timedelta(minutes=15)
@@ -201,7 +201,7 @@ def test_edit_resets_only_affected_approvals(nights):
     book = Book()
     (item,) = book.publish(DAY, [r])
     edited = replace(report, question=replace(report.question, situation="問いを明確に修正した。"))
-    r.revise(old, edited, AT, "再確認")
+    r.revise(old, edited, AT, "再確認", question)
     assert r.article_ok and r.question_ok is None and item.visible(AT) and not item.can_answer(AT)
     with pytest.raises(Hold):
         r.approve_question(question, AT, "旧版の確認")
@@ -387,3 +387,124 @@ def test_approval_cannot_follow_replaced_report(nights):
     review.report = another(r, "another")
     assert review.article_ok is None and review.question_ok is None
     assert not Book().publish(DAY, [review])
+
+
+def test_hidden_duplicate_after_link_events_rejected_consistently(nights):
+    book = Book()
+    r = case(nights[0])
+    first, other = book.publish(DAY, [approval(another(r, "a")), approval(another(r, "b"))])
+    exp = AT + timedelta(minutes=5)
+    counter_before = AnonymousCounter()
+    profile_before = Profile()
+    assert counter_before.record("pre", exp, other, other.question_id, AT, 0, 1) is not None
+    profile_before.answer("pre", other, other.question_id, AT, 0, 2)
+
+    book.link_events({"a": "new", "b": "new"})
+    assert book.find(AT) == [first]
+    assert book.read(other.key, AT) is None
+    assert not other.visible(AT) and not other.can_answer(AT)
+    assert first.visible(AT) and first.can_answer(AT)
+
+    counter = AnonymousCounter()
+    profile = Profile()
+    for op in (
+        lambda: grade(other, other.question_id, AT, 0, 1),
+        lambda: counter.record("op", exp, other, other.question_id, AT, 0, 1),
+        lambda: profile.answer("op", other, other.question_id, AT, 0, 1),
+        lambda: counter_before.record("pre", exp, other, other.question_id, AT, 0, 1),
+        lambda: profile_before.answer("pre", other, other.question_id, AT, 0, 2),
+    ):
+        with pytest.raises(Hold, match="STALE_QUESTION"):
+            op()
+    assert not counter.counts and not counter.receipts and not profile.history
+    assert profile_before.plan("K04", DUE, book).status == "NONE"
+    assert grade(first, first.question_id, AT, 0, 1)
+    assert counter.record("first", exp, first, first.question_id, AT, 0, 1)
+    assert profile.answer("first", first, first.question_id, AT, 0, 1)
+
+    first.review.close(first.article_id, AT, "先発を取り下げ")
+    assert book.read(other.key, AT) == other
+    assert other.visible(AT) and other.can_answer(AT)
+    assert grade(other, other.question_id, AT, 0, 1)
+
+
+def test_post_publication_merge_hides_duplicate_from_answering(nights):
+    book = Book()
+    r = case(nights[0])
+    first, other = book.publish(DAY, [approval(another(r, "a")), approval(another(r, "b"))])
+    base = another(r, "ab")
+    merged_event = replace(base.event, previous_ids=("a", "b"))
+    merged = rebind_fixture(
+        replace(base, event=merged_event, selection=replace(base.selection, event=merged_event)),
+        CUTOFF + timedelta(days=1),
+    )
+    later = DAY + timedelta(days=1)
+    assert not book.publish(later, [approval(merged, CUTOFF + timedelta(days=1))])
+    assert book.read(other.key, later) is None
+    assert not other.visible(later) and not other.can_answer(later)
+    with pytest.raises(Hold, match="STALE_QUESTION"):
+        grade(other, other.question_id, later, 0, 1)
+    with pytest.raises(Hold, match="STALE_QUESTION"):
+        AnonymousCounter().record(
+            "op", later + timedelta(minutes=2), other, other.question_id, later, 0, 1
+        )
+    with pytest.raises(Hold, match="STALE_QUESTION"):
+        Profile().answer("op", other, other.question_id, later, 0, 1)
+    assert book.read(first.key, later) == first and first.can_answer(later)
+
+
+def test_question_only_revise_requires_current_question_version(nights):
+    report = case(nights[0])
+    r = approval(report)
+    old_article = r.article_id
+    q1 = r.question_id
+    edited1 = replace(report, question=replace(report.question, situation="問い案1。"))
+    edited2 = replace(report, question=replace(report.question, situation="問い案2。"))
+
+    for bad in (
+        lambda: r.revise(old_article, edited1, AT, "設問版なし"),
+        lambda: r.revise(old_article, edited1, AT, "空の設問版", None),
+        lambda: r.revise(old_article, edited1, AT, "誤った設問版", "wrong"),
+    ):
+        with pytest.raises(Hold, match="REVISION_MISMATCH"):
+            bad()
+    assert r.question_id == q1 and len(r.actions) == 2
+
+    r.revise(old_article, edited1, AT, "設問1に更新", q1)
+    q2 = r.question_id
+    assert r.article_id == old_article and q2 != q1
+    assert r.article_ok is not None and r.question_ok is None
+
+    for stale in (
+        lambda: r.revise(old_article, edited2, AT, "旧設問版", q1),
+        lambda: r.revise(old_article, edited2, AT, "設問版省略"),
+    ):
+        with pytest.raises(Hold, match="REVISION_MISMATCH"):
+            stale()
+    assert r.report == edited1 and r.question_id == q2
+
+    r.revise(old_article, edited2, AT, "設問2に更新", expected_question=q2)
+    q3 = r.question_id
+    assert q3 not in (q1, q2)
+
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        r.revise(old_article, edited2, AT, "古い版で無変更", q2)
+    with pytest.raises(Hold, match="UNCHANGED"):
+        r.revise(old_article, edited2, AT, "無変更", q3)
+
+    revised = replace(edited2, article=replace(edited2.article, summary="記事も訂正。"))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        r.revise(old_article, revised, AT, "古い設問版で記事訂正", q2)
+    r.revise(old_article, revised, AT, "記事を訂正")
+    assert r.article_id != old_article and r.article_ok is None and r.question_ok is None
+
+    no_quiz = replace(report, question=None, question_issue="NO_TOPIC")
+    added = Review(no_quiz)
+    added.approve_article(added.article_id, CUTOFF, "記事のみ承認")
+    assert added.question_id is None
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        added.revise(added.article_id, report, AT, "設問版の明示なし")
+    added.revise(added.article_id, report, AT, "設問を追加", None)
+    assert added.question_id is not None and added.article_ok is not None
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        added.revise(added.article_id, edited1, AT, "古い追加競合", None)

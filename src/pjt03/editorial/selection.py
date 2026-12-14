@@ -15,7 +15,9 @@ from pjt03.editorial.events import Event
 ROOT = Path(__file__).resolve().parents[3]
 TOPIC_BYTES = (ROOT / "config" / "topics.json").read_bytes()
 TOPICS = json.loads(TOPIC_BYTES)
-TOPIC_HASH = digest(TOPIC_BYTES)
+LECTURE_BYTES = (ROOT / "config" / "lectures.json").read_bytes()
+LECTURES = json.loads(LECTURE_BYTES)
+TOPIC_HASH = digest(TOPIC_BYTES + b"\x00" + LECTURE_BYTES)
 WEEK_MS = 7 * 86400 * 1000
 RELATIONS = ("実践", "発展", "反例", "更新", "再考")
 

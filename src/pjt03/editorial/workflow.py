@@ -20,6 +20,7 @@ from pjt03.editorial.events import Event
 from pjt03.editorial.permissions import Permissions
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import (
+    LECTURES,
     ROOT,
     TOPIC_HASH,
     TOPICS,
@@ -248,7 +249,7 @@ class _Work:
         self.grants = self.session.permitted_now(self.event, None)
         for s in self.event.stories:
             check_exclusions("\n".join((s.title, *s.facts)), self.session.banned)
-        payload = self.call("select", lectures=list(range(1, 14)), topics=TOPICS)
+        payload = self.call("select", lectures=LECTURES, topics=TOPICS)
         self.selection = select(self.event, payload)
         check_exclusions(self.selection.reason, self.session.banned)
         if not self.selection.included:

@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import ConfigError, PilotLedger, digest, encoded
+from pjt03.common.config import ConfigError, DailyLedger, PilotLedger, digest, encoded
 from pjt03.editorial.selection import Hold
 
 
@@ -115,6 +115,8 @@ class Budget:
 
     def __post_init__(self):
         conf = self.store.settings
+        if type(conf) is DailyLedger and conf.purpose == "daily" and self.store.table == conf.table:
+            return
         if type(conf) is PilotLedger and self.store.table == PilotLedger.table:
             return
         if conf.env != "local" or conf.purpose != "dev" or conf.fetch_enabled:

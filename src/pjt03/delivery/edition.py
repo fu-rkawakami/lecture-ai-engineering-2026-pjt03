@@ -19,11 +19,14 @@ class Listing:
     question_id: str | None = None
     question_at: datetime | None = None
 
+    def __post_init__(self) -> None:
+        self._book: Book | None = None
+
     @property
     def event_id(self) -> str:
         return self.review.report.event.event_id
 
-    def visible(self, now: datetime) -> bool:
+    def _published(self, now: datetime) -> bool:
         r = self.review
         if (
             r.closed
@@ -37,6 +40,11 @@ class Listing:
         except Hold, ConfigError:
             return False
         return True
+
+    def visible(self, now: datetime) -> bool:
+        if not self._published(now):
+            return False
+        return self._book is None or self._book._allows(self, now)
 
     def can_answer(self, now: datetime) -> bool:
         return bool(
@@ -70,6 +78,26 @@ class Book:
     # The rehearsal has immutable fixture sources. Bind Registry.current for a mutable catalog.
     source_current: Callable[[Source], bool] | None = None
 
+    def __post_init__(self) -> None:
+        self._bind()
+
+    def _bind(self) -> None:
+        for edition in self.editions.values():
+            for item in edition:
+                item._book = self
+
+    def _first(self, now: datetime) -> dict[str, Listing]:
+        first: dict[str, Listing] = {}
+        for _, edition in sorted(self.editions.items()):
+            for item in edition:
+                item._book = self
+                if item._published(now):
+                    first.setdefault(self.canonical(item.event_id), item)
+        return first
+
+    def _allows(self, item: Listing, now: datetime) -> bool:
+        return self._first(now).get(self.canonical(item.event_id)) is item
+
     def canonical(self, eid: str, extra: dict[str, str] | None = None) -> str:
         links = self.aliases if not extra else self.aliases | extra
         seen = set()
@@ -84,6 +112,7 @@ class Book:
         for old in changes:
             self.canonical(old, changes)
         self.aliases.update(changes)
+        self._bind()
 
     def publish(self, now: datetime, reviews: Iterable[Review]) -> tuple[Listing, ...]:
         day = now.astimezone(JST).date()
@@ -144,13 +173,14 @@ class Book:
             if eid in published:
                 continue
             key = digest(encoded([day.isoformat(), eid, version]))
-            item = Listing(key, r, version, now)
-            item.attach(cutoff, now)
-            chosen.append(item)
+            chosen.append(Listing(key, r, version, now))
             published.add(eid)
             if len(chosen) == 3:
                 break
         self.editions[day] = tuple(chosen)
+        self._bind()
+        for item in chosen:
+            item.attach(cutoff, now)
         return self.editions[day]
 
     def find(
@@ -163,16 +193,12 @@ class Book:
         through: date | None = None,
     ) -> list[Listing]:
         visible = []
-        first = {}
-        for _, edition in sorted(self.editions.items()):
-            for item in edition:
-                if item.visible(now):
-                    first.setdefault(self.canonical(item.event_id), item.key)
+        first = self._first(now)
         for day, edition in sorted(self.editions.items(), reverse=True):
             if (since and day < since) or (through and day > through):
                 continue
             for item in edition:
-                if first.get(self.canonical(item.event_id)) != item.key:
+                if first.get(self.canonical(item.event_id)) is not item:
                     continue
                 report = item.review.report
                 chosen = report.selection

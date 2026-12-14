@@ -1,0 +1,103 @@
+"""Explicit expiry on DynamoDB Local. Stop writers before revoking a ledger."""
+
+from datetime import datetime
+
+from botocore.exceptions import ClientError
+
+from pjt03.adapters.dynamo import Store, pack, unpack
+from pjt03.common.clock import millis
+from pjt03.common.config import DailyLedger, digest, encoded
+from pjt03.daily.inbox import PK
+from pjt03.editorial.selection import Hold
+
+
+def _decisions(store):
+    # A prior partial purge may already have removed NEWS. Do not use it as
+    # an index. Project only keys and revisions, never the free text.
+    request = dict(
+        TableName=store.table,
+        ConsistentRead=True,
+        FilterExpression="begins_with(pk, :prefix) AND attribute_exists(#reason)",
+        ProjectionExpression="pk, sk, #rev",
+        ExpressionAttributeNames={"#reason": "reason", "#rev": "revision"},
+        ExpressionAttributeValues=pack({":prefix": "DECISION#"}),
+    )
+    while True:
+        result = store.client.scan(**request)
+        for raw in result["Items"]:
+            yield unpack(raw)
+        if not result.get("LastEvaluatedKey"):
+            return
+        request["ExclusiveStartKey"] = result["LastEvaluatedKey"]
+
+
+def _purge(store, row, *, redact=False, expiry=None):
+    revision = row.get("revision")
+    if type(revision) is not int or revision <= 0:
+        raise Hold("STORE_CONFLICT")
+    request = dict(
+        TableName=store.table,
+        Key=pack({"pk": row["pk"], "sk": row["sk"]}),
+        ConditionExpression="#rev = :rev",
+        ExpressionAttributeNames={"#rev": "revision"},
+        ExpressionAttributeValues=pack({":rev": revision}),
+    )
+    if expiry is not None:
+        request["ConditionExpression"] += " AND expires_at = :expiry"
+        request["ExpressionAttributeValues"].update(pack({":expiry": expiry}))
+    try:
+        if redact:
+            request["ExpressionAttributeNames"]["#reason"] = "reason"
+            request["ExpressionAttributeValues"].update(pack({":next": revision + 1}))
+            store.client.update_item(**request, UpdateExpression="SET #rev = :next REMOVE #reason")
+        else:
+            store.client.delete_item(**request)
+        return 1
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        current = store.get(row["pk"], row["sk"])
+        if not current or (redact and "reason" not in current):
+            return 0
+        raise Hold("STORE_CONFLICT") from None
+
+
+def expire(store: Store, now: datetime, *, revoke=False) -> int:
+    """Count deleted and redacted rows. A race leaves the newer revision untouched."""
+    if (
+        type(store.settings) is not DailyLedger
+        or store.settings.purpose not in ("daily", "candidate")
+        or store.settings.env != "local"
+        or store.table != store.settings.table
+        or type(revoke) is not bool
+    ):
+        raise Hold("PURPOSE_DENIED")
+    at = millis(now) // 1000
+    count = 0
+    targets = [(PK, "ITEM#"), ("CACHE", "")]
+    if revoke:
+        targets.extend([("NEWS", ""), ("REVIEW", "")])
+    for pk, prefix in targets:
+        for row in store.query(pk, prefix):
+            expiry = row.get("expires_at")
+            if revoke:
+                count += _purge(store, row)
+            elif type(expiry) is int and expiry <= at:
+                count += _purge(store, row, expiry=expiry)
+    if not revoke and store.settings.purpose == "daily":
+        # The viewer only needs the signed, reviewed output. Clear the evidence at
+        # the end of review, even if an unapproved article never got a listing.
+        for row in store.query("NEWS", ""):
+            if row.get("review_until", at + 1) <= at and row["evidence"].get("facts"):
+                row["retired_hash"] = digest(
+                    encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
+                )
+                row["evidence"].update(facts=[], original_title="審査期限終了")
+                if row["state"] == "READY":
+                    row.update(state="REJECTED")
+                store.commit(row)
+                count += 1
+    if revoke:
+        for row in _decisions(store):
+            count += _purge(store, row, redact=True)
+    return count

@@ -1,0 +1,67 @@
+# 08 試読と評価
+
+対象 M-7・N02・D03・D04 ｜ [基本設計](../basic-design.md) ｜ 実装 `src/pjt03/evaluation/` ｜ [T11](../requirements.md#t11)
+
+## X01 試読の採点
+
+[実験の割り付け](../requirements.md#sec08)を `metrics.ALLOCATION` で固定する。入力は試読終了後に運営が用意する。初日には形式練習と教材Cのみ回答を求め、採点対象は7日後の9問のみとする。試読画面の認証・日程制御・表示の検査はこの集計器の対象外。
+
+- `trial.questions` は形式練習1問、教材X・Y・Z、確認問題X・Y・Z各3問の順。各行に一意の `event`、`topic`、`key` を置く。論点は形式練習以外、順にK04・K05・K10。正解は判断と理由の0始まりの番号の組。
+- `trial.participants` は匿名の割付番号 `01`〜`06` をキーとする。欠席者の行は省く。各行の `delayed` はX・Y・Zそれぞれ3組。両方一致で1点、回答見送りは `[]` で0点、提示不能は `null` で欠測。各条件の得点率は提示できた全問を分母とする。個人差の平均には比較対象の6問をすべて提示できた人だけを数える。
+- 任意の `lookup_s` は指定記事への到達秒、`reuse` は再利用希望の真偽値、`intent` は題材別の初日・7日後の5段階評定の組。未回答者は各指標の分母から除く。欠測理由・時間の内訳は非公開の運営記録に残す。
+
+## オフライン実行
+
+Python 3.14のプロジェクト環境でリポジトリ直下から実行する。次の最初のコマンドだけで、架空入力の選定、分割、採点、工数・費用の集計を再現できる。結果の `mode=synthetic` は実測値として使わない。
+
+```sh
+PYTHONPATH=src python -m pjt03.evaluation demo
+python -m pytest -q tests/test_evaluation.py
+```
+
+実測は非公開ディレクトリに入力を用意し、各段階の出力JSONを次の入力の該当キーにオブジェクトとして入れる。次は `private` に作業ディレクトリを設定済みの場合。CLIは外部接続せず、絶対パスに解決してリポジトリ内の入出力、上書き、重複キーを拒否する。結果は0600で新規作成する。記事・正解・採点前の記録と出力はGitに入れない。
+
+```sh
+export PYTHONPATH=src
+python -m pjt03.evaluation compare "$private/observation.json" "$private/groups.json"
+python -m pjt03.evaluation order "$private/candidates.json" "$private/order.json"
+python -m pjt03.evaluation split "$private/labeled.json" "$private/split.json"
+python -m pjt03.evaluation report "$private/measurements.json" "$private/report.json"
+```
+
+各段階の入力例は [demo.py](../../src/pjt03/evaluation/demo.py) の `observation()`、`selection()`、`labeled(order)`、`records()` を参照。出力の `sha256` は自分自身を除くキー順固定のUTF-8 JSONのハッシュ。後続処理は種別とハッシュを検証する。これは取り違えの検出用で、原記録の真正性や権限を証明しない。実行時のGitコミット、取得元・許可の版、母集団の抜け、欠測の理由も別途保存する。
+
+## 比較群と評価セット
+
+**共通の入力**　記事の識別にはF01で正規化済みの `canonical_url`、人が付けた出来事ID `event`、任意の公式URL `official` を使う。URLまたは出来事IDの一致を推移的に統合する。開発済みの識別子を `development` 配列に記録する。記事行にはさらに `source, language, version_id, primary, published_at, fetched_at` が必要。primaryは一次情報の真偽値、時刻はUnixミリ秒。本文と要旨は渡さない。
+
+1. **compare**　観測終了後 `closed=true` とし、確認済みの日付を `complete_days`、全候補を `observe` に入れる。各行に既読の真偽 `seen`、`title, categories`、任意の `announce_type` を付ける。18時区切りで正常な0件の日を含めた候補数の中央値を計算する。未確認、既読、開発利用、0件の日を選定から除く。中央値との差、対象外見込み率と全体の差、日付の順に、出来事の重複がない日を最大6日選ぶ。候補数の差、対象外見込み率の差、取得元と言語の同時分布の全変動距離の合計が最小の組合せを採る。同点なら日付順。出力には日別の候補のハッシュを残す。見出しとURLは出さない。
+2. **order**　`compare` に前段の出力を置く。`development` は既存の除外を維持し、比較群を含めない。`sources` に事前登録した取得元の配列、`extended=false`、`candidates` に全候補を入れる。記事行ごとに許諾等を満たすかを `usable`、モデル・埋め込み利用歴を `model_used` で入力する。利用歴ありは処理を拒否する。開発・比較と重なる出来事を除き、[代表と固定順](../requirements.md#sampling)を適用する。入力と除外理由は運営側で保持する。
+3. **split**　`order` に前段の出力を置き、`labels` を代表の `id` ごとに記録する。各ラベルには `class`（related・ai・other）、`lectures`（講義回の配列、対象外は空）、`topic`（論点IDまたはnull）、`reason, facts`（文字列）を付ける。人手で順に判定し、途中を飛ばせない。必要数に届くと判定を打ち切る。最終30・5・5件、調整15・3・2件。不足なら `state=extend` となり両集合を出さない。延長時は全期間を `extended=true` で再処理し、初回のsplit出力を `prior` に付ける。旧候補・除外対象・取得元の維持を検査する。`state=fixed` で初めて集合が確定する。未充足は `missing` に残す。
+
+## report の入力と判定
+
+`mode` に `measurement` または `synthetic` を指定し、下表の項目を1つ以上添える。未入力の項目は報告しない。割合は `n, d, rate`、分母0の率や未検証の達成判定は `null`。集計値には識別用の原文・正解・個別回答を出さない。
+
+| キー | 入力と扱い |
+| --- | --- |
+| trial | 上記の試読記録。 |
+| accuracy | 確定した `split`、`settings_version`、`settings_fixed_at, first_run_at`（Unixミリ秒）、最終評価ID別の `results`。設定固定前の実行を拒否する。各結果に同一の `version_id` と主講義回 `primary`（対象外はnull、未判定は0）。関連の各行に `draft_correct`（生成失敗はnull）、`held`、誤りなら `reversed, same_error`、`approved_correct`（未承認はnull）、`question`（as_is・revise・reject・unavailable）を付ける。設問なしは却下。最終40件に満たない場合は参考値。 |
+| artificial | N02の独立した最大20行の配列。各行に一意の `id`、人の判定 `has_error`、機械の保留 `held`。誤りの `type` は number・unit・actor・comparison・cause 各2件。 |
+| operations | `days` は2月8〜21日の配信日別。各行に `completed_at`（時差付きISO日時か未完了はnull）、`candidates`（締切時候補数）、`published`（新規掲載数）、`notified, duplicate`（真偽）、`failures`（internal・external・unknownの配列）、任意で配信後照合済みの誤り件数 `errors`。Webのみは `web_only=true`。一部取得失敗でも定刻に配信した日は配信率に算入。 |
+| operations 内の費用 | `charges` 各行に一意の `id`、`delivery_day`、`reserved_micro_usd, actual_micro_usd`（整数、未精算の実額はnull）。未掲載・失敗分を配信日に含め、`ledger_complete` が真かつ全14日精算済みで目標判定。任意の `infrastructure_micro_usd` を別掲。単価の根拠や自己負担額は台帳に保存。 |
+| work | `compare` と基準日ごとの `measurements`。各行に `selected, selection_s, active_s, wait_s, same_policy`。基準日18時を鮮度判定に使い、実際の作業秒は別の時計で測る。絞り込みだけなら合計秒はnull。3件を両方式で同条件で完了した3組で判定。任意の一括事後判定 `post`（日付別の対象外数と判定不能数の組）は全6群、`timing_locked=true`、`judge_version` が必要。 |
+| engagement | 希望人数 `volunteers`、2月16〜22日の `days` に通知から24時間以内の希望者の詳細閲覧件数。通知なしはnull。運営・自動プレビューは事前に除く。 |
+| recommendation | 架空履歴の初回確認記録の配列。設問 `id`、`topic`、時差付きISO日時 `published_at`、前半7日の設問は7日後同時刻の `checked_at` と `result`（hit・withdrawn・none・same_event・unapproved）。撤回、期間外は別掲。 |
+
+このCLIは隔離・許可済みの記録の抽出と再計算を担当する。取得漏れの判定、利用許可、設定固定時刻、モデル利用歴、閲覧の除外、D03の候補判定などは元の記録と照合する。試読者の募集や実際の運転、外部モデル採点、時間計測の実施を架空例の成功から推定しない。
+
+## cs.CL の収集記録を order に渡す
+
+[候補の取り出し](../../src/pjt03/daily/export.py)の `candidate_input(store, permit, now)` は、candidate 用の許可を読み出し前後で確認し、同じ許可版の確定分だけから非公開の入力ひな形を作る。除外対象は版なし出来事IDで全版を除き、除外した版の件数を `excluded_count` に残す。見出し・要旨・照合ハッシュ・許可の内容は出力しない。同じ論文の改訂は共通の版なしURLでまとめ、版は `version_id` で固定する。言語は取得記録から確定できないので `und` とする。
+
+1. ひな形の `development` に開発で使った出来事とURLを反映し、`compare` に実際の比較群の出力全体（`sha256` を含む）を追加する。ハッシュは電子署名ではない。比較対象が0群の場合も、実際の観測結果から compare を実行して不足を記録する。架空の群で代用しない。
+2. 取り出した候補は許可済みのメタデータの範囲で `usable=true`、収集経路内では `model_used=false` とする。実行前に利用権と別経路での処理履歴、別報道の出来事ID、取りこぼしを照合する。取得0件は未確定・許可版の違いでも生じる。件数だけで収集完了を判定しない。モデルへの送信許可はこの操作では付与されない。
+3. 期間延長では `extended` の変更で許可の版が変わる。旧版の記録の利用が引き続き認められ、除外条件にも変更がないことを確認して、初回の非公開入力の `candidates` と延長分を統合する。同一版が再出現した場合は初回記録を維持する。初回入力をそのまま含まない場合は split の照合に失敗する。撤回・期限切れ・条件変更時は旧記録の再利用を止め、不足理由を記録する。
+
+接続試験は `python -m pytest -q tests/test_daily_export.py tests/test_evaluation.py`。架空のRSSからMoto上の候補用保存先を経て、除外と版の統合を行う。

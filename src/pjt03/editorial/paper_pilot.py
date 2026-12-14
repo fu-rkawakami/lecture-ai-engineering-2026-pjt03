@@ -11,7 +11,7 @@ from pjt03.common.config import Source, digest, encoded
 from pjt03.editorial.checks import article, check_hints, question
 from pjt03.editorial.claims import criteria, reference, selection_data, sentences, verify_claims
 from pjt03.editorial.events import Announcement, Event, Story
-from pjt03.editorial.selection import ROOT, TOPICS, Hold, exact, priority, select
+from pjt03.editorial.selection import LECTURES, ROOT, TOPICS, Hold, exact, priority, select
 from pjt03.run_control.costs import ROUTES
 
 PURPOSE = "paper-pilot"
@@ -92,10 +92,11 @@ def load_batch(rows: object, expected: str) -> tuple[Event, ...]:
     return tuple(events.values())
 
 
-def inputs(event, stage, **fields):
+def inputs(event, stage, *, daily=False, **fields):
     story = event.lead
     prompt = (ROOT / "prompts" / f"{stage}.txt").read_text(encoding="utf-8")
-    prompt += (ROOT / "prompts" / "paper.txt").read_text(encoding="utf-8")
+    supplement = (ROOT / "prompts" / "paper.txt").read_text(encoding="utf-8")
+    prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
     data = encoded(
         dict(
             source_data={"version": story.version, "title": story.title, "facts": story.facts},
@@ -110,12 +111,17 @@ def inputs(event, stage, **fields):
 
 def run(events, grant: str, now: datetime, invoke):
     """Use existing validators. These outputs have no approval or publishing interface."""
+    return edit_events(events, grant, now, invoke, refill=False)
+
+
+def edit_events(events, grant: str, now: datetime, invoke, *, refill: bool):
+    """Finish selection before drafting. The pilot never calls a fourth article."""
     ranked, rows = [], []
     for event in events:
         row = dict(id=event.lead.version, event_id=event.event_id, status="HELD")
         rows.append(row)
         try:
-            sel = select(event, invoke(event, "select", lectures=list(range(1, 14)), topics=TOPICS))
+            sel = select(event, invoke(event, "select", lectures=LECTURES, topics=TOPICS))
             row["selection"] = selection_data(sel)
             if not sel.included:
                 row.update(status="EXCLUDED", reason="NOT_RELEVANT")
@@ -125,9 +131,10 @@ def run(events, grant: str, now: datetime, invoke):
             row.update(status="DEFERRED", reason="DRAFT_LIMIT")
         except Hold as exc:
             row["reason"] = exc.reason
+    drafted = 0
     for rank, (_, sel, row) in enumerate(sorted(ranked, key=lambda item: item[0]), 1):
         row["rank"] = rank
-        if rank > DRAFTS:
+        if rank > DRAFTS + int(refill) or drafted >= DRAFTS:
             continue
         event = sel.event
         try:
@@ -143,6 +150,7 @@ def run(events, grant: str, now: datetime, invoke):
         except Hold as exc:
             row.update(status="HELD", reason=exc.reason)
             continue
+        drafted += 1
         row.update(
             status="DRAFT", reason="REVIEW_REQUIRED", article=asdict(draft), proof=asdict(proof)
         )

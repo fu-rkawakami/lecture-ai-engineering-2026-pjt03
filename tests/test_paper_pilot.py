@@ -75,14 +75,13 @@ def test_fixed_scope():
 
 @pytest.fixture
 def env(make_run, monkeypatch):
-    client = make_run(purpose="dev").store.client
+    # Reuse the fixture's per-test table, including its Local teardown.
+    # A fixed pilot table leaks the previous test's one-shot lock.
+    isolated = make_run(purpose="dev").store
+    client = isolated.client
+    monkeypatch.setattr(PilotLedger, "table", isolated.table)
+    monkeypatch.setattr(app, "FUNCTION", isolated.table)
     store = Store(client, PilotLedger())
-    client.create_table(
-        TableName=store.table,
-        BillingMode="PAY_PER_REQUEST",
-        KeySchema=[dict(AttributeName=k, KeyType=t) for k, t in [("pk", "HASH"), ("sk", "RANGE")]],
-        AttributeDefinitions=[dict(AttributeName=k, AttributeType="S") for k in ("pk", "sk")],
-    )
     clock = FixtureClock(AT)
     sent = []
 

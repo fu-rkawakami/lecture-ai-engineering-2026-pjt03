@@ -12,7 +12,7 @@ from pjt03.editorial.checks import article
 from pjt03.editorial.claims import selection_data
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.response import parse_response
-from pjt03.editorial.selection import ROOT, TOPIC_HASH, Hold, select
+from pjt03.editorial.selection import ROOT, TOPIC_BYTES, Hold, select
 from pjt03.run_control import costs, model_policy
 from pjt03.run_control.costs import Budget, Route, Usage
 
@@ -112,7 +112,8 @@ def probe(
     except TypeError, ValueError:
         raise ConfigError() from None
     files = {rel: _pinned(rel) for rel in PINNED_SHA256}
-    if TOPIC_HASH != PINNED_SHA256[_TOPICS]:
+    # Keep the original connectivity probe identical to its pinned v1 inputs.
+    if digest(TOPIC_BYTES) != PINNED_SHA256[_TOPICS]:
         raise ConfigError("MATERIAL_UNAVAILABLE")
     row, topics = json.loads(files[_SYNTH])[0], json.loads(files[_TOPICS])
     prompt_bytes, facts = files[f"prompts/{stage}.txt"], tuple(row["facts"])

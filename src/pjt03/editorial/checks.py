@@ -8,9 +8,26 @@ from pjt03.editorial.selection import Hold, Selection, check_exclusions, exact, 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
 WORD = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
 NUMBER = re.compile(
-    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*(%|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|ドル|円|ポイント)?"
+    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*(%|percentage\s+points?(?![a-z])|percent(?![a-z])|days?(?![a-z])|hours?(?![a-z])|hrs?(?![a-z])|時間|日|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|ドル|円|ポイント|kg|km|tokens?|トークン|weeks?|週間|months?|か月|tb|kb|kwh|khz|mhz|ghz|hz|fps|flops|watts?|ワット)?"
 )
 UNITS = {
+    "week": "週間",
+    "weeks": "週間",
+    "month": "か月",
+    "months": "か月",
+    "token": "トークン",
+    "tokens": "トークン",
+    "watt": "ワット",
+    "watts": "ワット",
+    "hour": "時間",
+    "hours": "時間",
+    "hr": "時間",
+    "hrs": "時間",
+    "day": "日",
+    "days": "日",
+    "percentage point": "ポイント",
+    "percentage points": "ポイント",
+    "percent": "%",
     "case": "件",
     "cases": "件",
     "ms": "ミリ秒",
@@ -48,7 +65,11 @@ def quantities(text: str, *, measured_only: bool = False) -> set:
         lambda m: m[0].replace(",", ""),
         fold(text),
     )
-    return {(n, UNITS.get(u, u)) for n, u in NUMBER.findall(normalized) if u or not measured_only}
+    return {
+        (n, UNITS.get(" ".join(u.split()), u))
+        for n, u in NUMBER.findall(normalized)
+        if u or not measured_only
+    }
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,153 @@
+"""Daily-only model calls. Recheck material and policy before every reservation and send."""
+
+import os
+import re
+from dataclasses import asdict
+from datetime import timedelta
+
+from pjt03.adapters import models
+from pjt03.collection.feed import normalize
+from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
+from pjt03.common.clock import millis
+from pjt03.common.config import DailyLedger, digest, encoded
+from pjt03.daily.desk import minute
+from pjt03.daily.harvest import DAILY_START
+from pjt03.editorial.paper_pilot import LIMITS, inputs
+from pjt03.editorial.response import parse_response
+from pjt03.editorial.selection import TOPIC_HASH, Hold
+from pjt03.run_control.costs import ROUTES, Budget
+from pjt03.run_control.model_policy import classify_failure
+
+
+class Pause(Exception):
+    """Stop the entire pass before ranking partially evaluated candidates."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def check_input(event, permit, now):
+    story = event.lead
+    base = story.version.rsplit("v", 1)[0]
+    url = "https://arxiv.org/abs/" + base
+    if not (
+        permit.purpose == "daily"
+        and event.event_id not in permit.excluded
+        and story.source.source_id == "arxiv_cs_cl"
+        and story.source.feed_url == ALLOWED_LIVE_FEED_URL
+        and story.source.policy_id == "arxiv-cs-cl-daily-v1"
+        and re.fullmatch(r"[0-9]{4}\.[0-9]{5}v[1-9][0-9]*", story.version)
+        and story.url == "https://arxiv.org/abs/" + story.version
+        and event.event_id == digest(encoded(("source", url)))
+        and story.facts
+        and digest(normalize("\n".join(story.facts)).encode()) == story.description_hash
+        and millis(DAILY_START) <= story.published_at <= millis(now)
+    ):
+        raise Hold("PURPOSE_DENIED")
+
+
+class Calls:
+    def __init__(self, desk, day):
+        if type(desk.store.settings) is not DailyLedger or desk.store.settings.purpose != "daily":
+            raise Hold("PURPOSE_DENIED")
+        self.desk = desk
+        self.day = day
+        self.start = desk.clock.monotonic()
+
+    def guard(self, event):
+        now = self.desk.now()
+        if now >= minute(self.day, 6, 45) or now < minute(self.day - timedelta(days=1), 18):
+            raise Pause("WINDOW_CLOSED")
+        if self.desk.clock.monotonic() - self.start >= 600:
+            raise Pause("TIME_SLICE")
+        self.desk.permit.check(now)
+        check_input(event, self.desk.permit, now)
+        return now
+
+    def __call__(self, event, stage, **fields):
+        desk = self.desk
+        store = desk.store
+        permit = desk.permit
+        self.guard(event)
+        prompt, data = inputs(event, stage, daily=True, **fields)
+        route, limits = ROUTES[stage], LIMITS[stage]
+        fingerprint = digest(
+            encoded(
+                [
+                    self.day.isoformat(),
+                    permit.grant,
+                    event.event_id,
+                    stage,
+                    TOPIC_HASH,
+                    asdict(route),
+                    limits,
+                    digest(prompt.encode()),
+                    digest(data),
+                ]
+            )
+        )
+        cached = store.get("CACHE", fingerprint)
+        if cached:
+            if digest(cached["text"].encode()) != cached["hash"]:
+                raise Hold("REVISION_MISMATCH")
+            return parse_response(cached["text"], stage)
+        key = os.environ.get(
+            {"openai": "PJT03_OPENAI_KEY", "google": "PJT03_GEMINI_KEY"}[route.provider]
+        )
+        if not key:
+            raise Pause("MISSING_KEY")
+        budget = Budget(store, permit.limit, *limits)
+        now = self.guard(event)
+        ticket = budget.reserve(self.day, now, event.event_id, stage, fingerprint, simulated=False)
+        try:
+            at = self.guard(event)
+            if at.date() != now.date():
+                raise Pause("RESERVATION_DAY_CHANGED")
+        except (Hold, Pause) as exc:
+            budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
+            raise
+        try:
+            reply = models.send_once(route, prompt, data, limits[1], api_key=key)
+            text, usage = models.decode_reply(route, reply)
+        except Exception:
+            budget.settle(ticket, desk.now(), "UNKNOWN", reason="OUTCOME_UNKNOWN")
+            raise Hold("OUTCOME_UNKNOWN") from None
+        at = desk.now()
+        if reply.status != 200:
+            decision = classify_failure(
+                route.provider, reply.status, reply.code, reply.retry_after, at
+            )
+            budget.settle(
+                ticket,
+                at,
+                decision.outcome,
+                reason=decision.reason,
+                stop_route=decision.stop,
+                retry_at=decision.retry_at,
+            )
+            if decision.outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
+                raise Pause(decision.reason)
+            raise Hold(decision.reason)
+        out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
+        try:
+            cost = budget.settle(ticket, at, "DONE", usage=usage, output_hash=out)
+        except Hold as exc:
+            if exc.reason == "USAGE_UNKNOWN":
+                budget.settle(ticket, at, "UNKNOWN", reason=exc.reason)
+            raise
+        if cost > route.micros(*limits):
+            raise Hold("COST_OVERRUN")
+        permit.check(at)
+        result = parse_response(text, stage)
+        if millis(at) < millis(minute(self.day, 7, 15)):
+            store.commit(
+                dict(
+                    pk="CACHE",
+                    sk=fingerprint,
+                    hash=out,
+                    text=text,
+                    expires_at=min(permit.until, millis(minute(self.day, 7, 15))) // 1000,
+                )
+            )
+        return result

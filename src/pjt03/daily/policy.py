@@ -1,0 +1,86 @@
+"""A private, version-bound opt-in. Never infer rights from credentials or a feed URL."""
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from pjt03.common.clock import millis
+from pjt03.common.config import digest, encoded
+from pjt03.editorial.paper_pilot import TERMS
+from pjt03.editorial.selection import ROOT, Hold, exact
+
+
+@dataclass(frozen=True)
+class Permit:
+    purpose: str
+    grant: str
+    until: int
+    excluded: frozenset[str]
+    limit: int = 0
+    extended: bool = False
+    path: Path | None = None
+
+    def check(self, now, expected=None):
+        if millis(now) >= self.until or expected is not None and expected != self.grant:
+            raise Hold("PERMISSION_CHANGED")
+        if self.path is None:
+            if self.purpose != "demo":
+                raise Hold("PERMISSION_DENIED")
+        elif read_permit(self.path, self.purpose) != self:
+            raise Hold("PERMISSION_CHANGED")
+
+
+def read_permit(path, purpose):
+    try:
+        path = Path(path).resolve(strict=True)
+        if path.is_relative_to(ROOT) or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise ValueError
+        row = json.loads(path.read_bytes())
+        common = "policy_id purpose source basis expires_at fetch metadata excluded_event_ids"
+        if purpose == "daily":
+            exact(
+                row, common + " retain_abstract openai_paid google_paid local_web limit_micro_usd"
+            )
+            limit = row["limit_micro_usd"]
+            if (
+                type(limit) is not int
+                or limit <= 0
+                or not all(
+                    row[key] is True
+                    for key in ("retain_abstract", "openai_paid", "google_paid", "local_web")
+                )
+            ):
+                raise ValueError
+        elif purpose == "candidate":
+            exact(row, common + " extended")
+            if type(row["extended"]) is not bool:
+                raise ValueError
+            limit = 0
+        else:
+            raise ValueError
+        ids = row["excluded_event_ids"]
+        if not (
+            row["purpose"] == purpose
+            and row["source"] == "arxiv_cs_cl"
+            and row["basis"] == TERMS
+            and row["fetch"] is True
+            and row["metadata"] is True
+            and type(row["policy_id"]) is str
+            and row["policy_id"].strip()
+            and type(ids) is list
+            and all(re.fullmatch("[a-f0-9]{64}", x) for x in ids)
+        ):
+            raise ValueError
+        return Permit(
+            purpose,
+            digest(encoded(row)),
+            millis(datetime.fromisoformat(row["expires_at"])),
+            frozenset(ids),
+            limit,
+            row.get("extended", False),
+            path,
+        )
+    except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError:
+        raise Hold("PERMISSION_DENIED") from None

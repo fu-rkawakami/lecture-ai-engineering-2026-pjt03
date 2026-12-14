@@ -8,6 +8,25 @@
 
 **実論文での試運転**　講座AWSから開発用の過去の論文10件を処理し、9件で選定結果を得た。上位3件のうち2件が日本語の原稿・判断問題まで進み、1件は数値照合で保留となった。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results)・[本人用の確認手順](infra/paper-pilot/README.md)。非公開の入力、出力、認証情報は同梱していない。
 
+### まず試す　朝のニュースと過去記事の検索
+
+Python 3.14、uv、make を用意し、リポジトリ直下で実行する。AWS接続・APIキー・Dockerは不要。初回は依存パッケージを取得する。
+
+```sh
+make daily-demo
+make daily-web
+```
+
+最初のコマンドは架空の2日分で収集から承認、掲載、再実行までを確認する。2つ目は同じデータでローカルWebを起動する。運営用の一時パスワードを英数字16文字以上で入力し、[一覧](http://127.0.0.1:8765/)を開く。別の管理画面が同じポートを使っている場合は先に終了する。
+
+1. 12月9日と2日の記事を検索する。語句「正答率」、第4回、期間を2026年12月2日だけに絞り、記事を開く。
+2. 判断と理由を選ぶと、出典の結果をどんな条件で使えるか読める。架空の原文リンクは接続できない。
+3. [運営画面](http://127.0.0.1:8765/admin) に admin と起動時のパスワードで入り、根拠を確認して掲載を取り下げる。古い画面から回答できなくなる。Ctrl+Cで終了すると、このデモの記録は消える。
+
+**特に評価してほしい点**　講義で習った考え方をニュースで試し、別の事例でも使えるかを測れるようにした。要約の事実と考察を分けて根拠を確認でき、記事だけを承認して設問を保留することもできる。
+
+**実際の運転**　[日次処理の設定、定期起動と停止](docs/detailed-design/10-infrastructure.md#daily-local)を参照。通常配信は arXiv cs.CL の新着から最大3件を審査し、朝7時に同一端末のWebへ掲載する構成。評価候補は専用表に隔離する。実行には別途許可が必要で、今回の試験では外部取得とモデル応答を模擬した。講座AWSで稼働を確認した範囲は観測、接続、過去の論文での手動試験。Slack送信・受講生への公開・学習効果の測定は未実施。
+
 ### 1. 架空のニュースで7日後の復習を試す
 
 Python 3.14、[uv](https://docs.astral.sh/uv/) と make を用意し、リポジトリ直下で実行する。初回はロックされた依存パッケージを取得する。仮想環境の既定の保存先は `~/.cache/pjt03/venv`。デモと通常のテストには、AWSの認証情報もDockerも必要ない。
@@ -113,10 +132,38 @@ make model-probe  # 自作例1件で3社の担当工程と費用計算を再現�
 
 [原稿検査用の架空20例](tests/fixtures/news/checks.json)では、通過12件、数値不一致4件、判断見送り2件、書式不正2件が想定どおりになった。検査の境界を試すために件数を決めた例で、Bedrockの保留率や評価用20件の測定値には使わない。
 
-選定内容、要約、独立した照合結果、設問は[固定応答](tests/fixtures/news/synthetic.json)。入力との照合、保留、順位、承認の版管理、採点、推薦はPythonで行う。デモの運営操作は模擬入力で、ブラウザには事前計算した結果と例題の正解も含まれる。実配信や試読実験には使わない。
+選定内容、要約、独立した照合結果、設問は[固定応答](tests/fixtures/news/synthetic.json)。入力との照合、保留、順位、承認の版管理、採点、推薦はPythonで行う。静的な `make preview` の運営操作は模擬入力で、ブラウザには事前計算した結果と例題の正解も含まれる。日次Webの一般閲覧では正解を回答後に返す。実配信や試読実験には使わない。
 
 通常のデモと `make model-probe` は固定応答と模擬費用を使う。[手動の接続試験](docs/detailed-design/10-infrastructure.md#model-probe)は自作した架空記事1件だけを扱う。観測・比較用の要旨は使わない。
 
 2026年12月14日、講座AWSの[接続確認用Lambda](infra/editorial-check/README.md)から、GPT-6 LunaとGemini 4 Neonのモデル情報を取得した。両社ともHTTP 200でモデル名が一致した。実論文の推論は[別の関数](infra/paper-pilot/README.md)で行った。別途行った架空記事の試験では、手元から呼んだGeminiの原稿は形式検査に合格し、講座AWSのNova Liteの原稿は保留となった。[検証結果と未確認の範囲](docs/detailed-design/11-testing.md#auth-results)を参照。
 
-今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査の精度、承認履歴と回答集計の永続化、通常閲覧・試読用WebとSlack送達を個別に検証する。
+今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査の精度、承認履歴の運用と匿名集計の永続化、別端末からの通常閲覧・試読用WebとSlack送達を個別に検証する。
+
+### 7. 評価手順を再現する（M-7）
+
+リポジトリ直下で実行する。初回の開発環境構築後は、APIキーやAWS接続を使わずに試せる。
+
+```sh
+export UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv"
+PYTHONPATH=src uv run --locked python -m pjt03.evaluation demo
+uv run --locked python -m pytest -q tests/test_evaluation.py
+```
+
+デモは架空の観測14日分から比較用の6日分を決め、別の候補を最終評価40件と調整20件に分ける。結果は `mode=synthetic` と表示する。例えば、取得元が一部停止しても別の記事が定刻に届けば、システム成功率では失敗、承認込み配信率では成功となる。分母0の率や判定を保留した目標は `null` と表示する。
+
+実測には[非公開JSONを使った抽出・採点手順](docs/detailed-design/08-trial-evaluation.md)を使う。承認前後の正確さ、誤り検知、設問、作業時間、費用、7日後の正答率の差などを記録から再計算する。架空の回答や稼働ログで確認したのは抽出と計算の再現性まで。受講生の学習効果、運営の時間短縮、14日間の稼働目標の達成は実測後に判断する。
+
+### 8. ライセンスと利用条件（M-9）
+
+本プロジェクトで作成したソースコードは [Apache License 2.0](LICENSE) で公開する。リポジトリには架空の試験データ、設定例、依存関係の定義を含める。実際の論文・教材、試読用の問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを組み込んだLambda用ZIPは配布対象から外す。
+
+| 区分 | 利用するものと確認先 |
+| --- | --- |
+| Python実行時の直接依存 | [Boto3](https://github.com/boto/boto3) は Apache-2.0、[defusedxml](https://github.com/tiran/defusedxml) は Python Software Foundation License v2。 |
+| AWS SDKの間接依存 | botocore・s3transfer は Apache-2.0、jmespath・six・urllib3 は MIT。[python-dateutil](https://github.com/dateutil/dateutil) は同梱のBSD条項と、対象の寄与分に適用されるApache-2.0の記載を参照。 |
+| 開発・試験 | [Moto](https://github.com/getmoto/moto) は Apache-2.0、[pytest](https://github.com/pytest-dev/pytest) と [Ruff](https://github.com/astral-sh/ruff) は MIT。ブラウザ試験の [Playwright](https://github.com/microsoft/playwright-python)、[DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html)、環境構築用の [Terraform](https://github.com/hashicorp/terraform) と [AWS Provider](https://github.com/hashicorp/terraform-provider-aws) は別途取得し、使用版の条件を確認する。 |
+| 外部API・クラウド | 生成・照合等には [OpenAI](https://openai.com/policies/)、[Gemini API](https://ai.google.dev/gemini-api/terms)、[Amazon Bedrockを含むAWS](https://aws.amazon.com/service-terms/) を利用する経路がある。契約、入力データの送信許可、保存条件、費用上限を実行前に確認する。講座のAWS環境は利用できる権限と期間の範囲で使う。 |
+| 情報源 | [arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱う。本文・PDFの権利は個別に扱い、記事には出典と要旨ページへのリンクを添える。AWSブログやOpenAI Newsは候補であり、RSSの公開だけで自動取得・保存・モデル入力・再配信の許可を判断しない。[取得元別の方針](docs/requirements.md#n01)を参照。 |
+
+Pythonの依存関係は [pyproject.toml](pyproject.toml) と [uv.lock](uv.lock) を参照。上記のPythonライブラリのライセンス表記は開発環境の配布メタデータと同梱LICENSEに基づく。別環境やパッケージを同梱する配布物では、実際に含む全依存の版・著作権表示・ライセンス文・NOTICEの有無を確認する。

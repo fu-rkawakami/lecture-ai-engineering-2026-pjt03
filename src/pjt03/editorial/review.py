@@ -9,6 +9,13 @@ from pjt03.editorial.selection import Hold
 from pjt03.editorial.workflow import Report
 
 
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
 @dataclass(frozen=True)
 class Action:
     at: int
@@ -92,12 +99,23 @@ class Review:
         self.closed = True
         self._article = self._question = None
 
-    def revise(self, expected: str, new: Report, when: datetime, reason: str):
+    def revise(
+        self,
+        expected: str,
+        new: Report,
+        when: datetime,
+        reason: str,
+        expected_question: str | None | _Unset = _UNSET,
+    ):
         if new.status != "READY" or new.event.event_id != self.report.event.event_id:
             raise Hold("NOT_READY")
         if self.article_id != expected:
             raise Hold("REVISION_MISMATCH")
         changed = self.closed or new.article_version != self.report.article_version
+        if (not changed and expected_question is _UNSET) or (
+            expected_question is not _UNSET and expected_question != self.question_id
+        ):
+            raise Hold("REVISION_MISMATCH")
         if not changed and self.report.question_version == new.question_version:
             raise Hold("UNCHANGED")
         self._audit("REVISE_ARTICLE" if changed else "REVISE_QUESTION", when, reason)

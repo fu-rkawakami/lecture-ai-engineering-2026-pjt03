@@ -25,6 +25,7 @@ MODULES = (
 )
 RULES = (
     "config/topics.json",
+    "config/lectures.json",
     *(f"prompts/{step}.txt" for step in ("select", "article", "check", "question", "paper")),
 )
 

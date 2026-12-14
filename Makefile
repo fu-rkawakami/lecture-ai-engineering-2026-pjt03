@@ -50,3 +50,11 @@ lint:
 check: lint test demo
 
 check-local: lint test-local demo
+
+.PHONY: daily-demo daily-web
+
+daily-demo:
+	$(RUN) python -m pjt03.daily demo
+
+daily-web:
+	$(RUN) python -m pjt03.daily demo --serve

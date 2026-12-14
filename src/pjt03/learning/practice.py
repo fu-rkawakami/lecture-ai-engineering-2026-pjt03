@@ -51,9 +51,13 @@ class Grade:
         return self.choice and self.reason
 
 
-def grade(item: Listing, version: str, when: datetime, choice: int, reason: int) -> Grade:
+def _require_question(item: Listing, version: str, when: datetime) -> None:
     if not item.can_answer(when) or item.question_id != version:
         raise Hold("STALE_QUESTION")
+
+
+def grade(item: Listing, version: str, when: datetime, choice: int, reason: int) -> Grade:
+    _require_question(item, version, when)
     q = item.review.report.question
     a, b = q.answer
     return Grade(index(choice, 3) == a, index(reason, 3) == b, q.answer, q.rationale, q.conditions)
@@ -85,8 +89,9 @@ class Profile:
     def answer(
         self, operation: str, item: Listing, version: str, when: datetime, choice: int, reason: int
     ) -> Grade:
-        if not operation or not item.can_answer(when) or item.question_id != version:
+        if not operation:
             raise Hold("STALE_QUESTION")
+        _require_question(item, version, when)
         prior = self.history.get(operation)
         if prior:
             if prior.listing != item.key or prior.version != version:
@@ -160,6 +165,7 @@ class AnonymousCounter:
         self.receipts = {k: v for k, v in self.receipts.items() if v > current}
         if not operation or current >= millis(expires):
             raise Hold("STALE_OPERATION")
+        _require_question(item, version, when)
         if operation in self.receipts:
             return None
         result = grade(item, version, when, choice, reason)

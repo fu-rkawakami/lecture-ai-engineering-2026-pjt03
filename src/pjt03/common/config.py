@@ -85,6 +85,23 @@ class Settings:
 
 
 @dataclass(frozen=True)
+class DailyLedger:
+    """Loopback-only operational stores, separate from observations and fixtures."""
+
+    purpose: str = "daily"
+    env = "local"
+    fetch_enabled = True
+
+    def __post_init__(self):
+        if self.purpose not in ("daily", "candidate"):
+            raise ConfigError("PURPOSE_DENIED")
+
+    @property
+    def table(self):
+        return "pjt03-local-news-" + self.purpose
+
+
+@dataclass(frozen=True)
 class PilotLedger:
     """Fixed ledger only. This cannot be selected via the feed environment."""
 

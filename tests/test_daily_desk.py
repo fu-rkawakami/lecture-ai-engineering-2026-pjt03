@@ -1,0 +1,238 @@
+"""The real daily queue, publication slots and viewer, using only fictional stories."""
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from moto import mock_aws
+from test_daily_pages import sample
+
+from pjt03.common.clock import JST, FixtureClock, millis
+from pjt03.common.config import LOCAL_ENDPOINT
+from pjt03.daily.demo import build, demo_store
+from pjt03.daily.desk import Desk
+from pjt03.daily.policy import Permit
+from pjt03.editorial.selection import Hold
+
+MORNING = datetime(2027, 2, 8, 7, tzinfo=JST)
+CUTOFF = MORNING - timedelta(minutes=15)
+DAY = MORNING.date()
+
+
+@pytest.fixture
+def desk():
+    with mock_aws():
+        store = demo_store()
+        try:
+            permit = Permit("demo", "demo-grant", millis(MORNING + timedelta(days=3)), frozenset())
+            yield Desk(store, FixtureClock(CUTOFF - timedelta(seconds=1)), permit)
+        finally:
+            store.client.close()
+
+
+def night(desk, day=DAY, state="DONE"):
+    desk.store.commit(dict(pk="NIGHT", sk=day.isoformat(), state=state, grant=desk.permit.grant))
+
+
+def queue(desk, key, *, age=24, strength="強"):
+    item = sample()
+    lead = SimpleNamespace(
+        title=item["original_title"],
+        announcement=SimpleNamespace(issuer=item["source"]),
+        published_at=millis(MORNING - timedelta(hours=age)),
+        facts=item["facts"],
+        url="https://example.org/" + key,
+        version="sample-v1",
+    )
+    record = dict(
+        status="DRAFT",
+        event_id=key,
+        article={k: item[k] for k in ("title", "summary", "explanation", "focus", "discussion")},
+        selection=dict(
+            primary=4,
+            related=[5],
+            topic="K04",
+            relation="実践",
+            strength=strength,
+            reason=item["why"],
+            deadline=None,
+        ),
+        proof=dict(reference="authored", claims=item["claims"]),
+        question=item["question"],
+    )
+    event = SimpleNamespace(event_id=key, lead=lead)
+    assert desk.enqueue(DAY, event, record)
+    assert not desk.enqueue(DAY, event, record)
+
+
+def _check_demo(store):
+    desk, results = build(store)
+    assert [x["published"] for x in results] == [3, 1]
+    assert all(x["replayed_without_duplicate"] for x in results)
+    first, second = [x["day"] for x in results]
+    restored = Desk(store, desk.clock, desk.permit)
+    issue = restored.publish()
+    assert issue == store.get("ISSUE", second) and issue["revision"] == 1
+    rows, _ = restored.listing()
+    assert [i["date"] for i in rows] == [second, first, first, first]
+    assert [i["id"] for i in rows] == issue["ids"] + store.get("ISSUE", first)["ids"]
+    assert len({i["id"] for i in rows}) == 4
+    assert restored.listing(since=first, through=first)[0] == rows[1:]
+    first_day = rows[1]
+    assert first_day["question"] and first_day["related"]
+    assert restored.listing(first_day["title"], str(first_day["related"][0]), first, first)[0] == [
+        first_day
+    ]
+    assert restored.listing(first_day["summary"], str(first_day["primary"]), first, second)[0] == [
+        first_day
+    ]
+    assert restored.listing(first_day["title"], since=second)[0] == []
+    assert restored.detail(first_day["id"]) == first_day
+    assert "facts" not in first_day
+    return restored, first_day
+
+
+def test_reboot_replay_past_search_answer_and_withdrawal(desk):
+    restored, item = _check_demo(desk.store)
+    key, version = item["id"], item["version"]
+    choice, reason = item["question"]["answer"]
+    assert restored.answer(key, version, choice, reason) == (
+        item,
+        dict(choice=choice, reason=reason),
+    )
+    with pytest.raises(Hold):
+        restored.answer(key, version, 3, reason)
+    with pytest.raises(Hold):
+        restored.answer(key, version - 1, choice, reason)
+    with pytest.raises(Hold):
+        restored.decide(key, version - 1, "hide", "別の版")
+    restored.decide(key, version, "hide", "訂正のため")
+    with pytest.raises(Hold):
+        restored.detail(key)
+    with pytest.raises(Hold):
+        restored.answer(key, version, choice, reason)
+    assert restored.listing(item["title"])[0] == []
+    assert len(restored.listing()[0]) == 3
+    assert desk.store.get("DECISION#" + key, f"V#{version}")["reason"] == "訂正のため"
+
+
+def test_local_reboot_replay_and_search(request):
+    if not request.config.getoption("--dynamodb-local"):
+        pytest.skip("requires DynamoDB Local")
+    store = demo_store(LOCAL_ENDPOINT)
+    try:
+        _check_demo(store)
+    finally:
+        store.client.delete_table(TableName=store.table)
+        store.client.close()
+
+
+def test_cutoff_with_delayed_recovery_and_question_approval(desk):
+    night(desk)
+    for key in ("before", "exact", "late"):
+        queue(desk, key)
+    desk.decide("before", 1, "approve", "記事のみ")
+    desk.clock.at = CUTOFF
+    desk.decide("exact", 1, "approve_both", "設問も確認")
+    desk.clock.advance(1)
+    desk.decide("late", 1, "approve", "締切後")
+    with pytest.raises(Hold, match="TOO_EARLY"):
+        desk.publish()
+    desk.clock.at = MORNING + timedelta(minutes=5)
+    issue = desk.publish()
+    assert issue["ids"] == ["before", "exact"] and issue["pending"] == 1
+    assert desk.detail("before")["question"] is None
+    assert desk.detail("exact")["question"]
+    with pytest.raises(Hold):
+        desk.answer("before", 3, 0, 1)
+    desk.clock.advance(300)
+    assert desk.publish() == issue
+    night(desk, DAY + timedelta(days=1))
+    desk.clock.at = MORNING + timedelta(days=1)
+    assert desk.publish()["ids"] == ["late"]
+
+
+def test_rank_three_slots_and_carry_to_next_issue(desk):
+    night(desk)
+    for key, age in (("middle", 20), ("old", 24), ("new", 15), ("weak", 14)):
+        queue(desk, key, age=age, strength="中" if key == "weak" else "強")
+        desk.decide(key, 1, "approve", "確認済み")
+    desk.clock.at = MORNING
+    issue = desk.publish()
+    assert issue["ids"] == ["new", "middle", "old"] and issue["carry"] == 1
+    night(desk, DAY + timedelta(days=1))
+    desk.clock.advance(86400)
+    assert desk.publish()["ids"] == ["weak"]
+    assert [x["id"] for x in desk.listing()[0]] == ["weak", "new", "middle", "old"]
+
+
+def test_freshness_at_publication_and_seal_before_and_after(desk):
+    night(desk)
+    for key, age in (("edge", 72), ("stale", 72 + 1 / 3600), ("changed", 17)):
+        queue(desk, key, age=age)
+        desk.decide(key, 1, "approve_both", "確認済み")
+    row = desk.store.get("NEWS", "changed")
+    row["item"]["title"] = "承認後に書き換え"
+    desk.store.commit(row)
+    desk.clock.at = MORNING
+    issue = desk.publish()
+    assert issue["ids"] == ["edge"] and issue["stale"] == 1
+    row = desk.store.get("NEWS", "edge")
+    row["evidence"]["facts"] = ["公開後に根拠を変更"]
+    desk.store.commit(row)
+    assert desk.listing()[0] == []
+    with pytest.raises(Hold):
+        desk.detail("edge")
+
+
+def test_changed_grant_and_expiration_block_publication_and_reading(desk):
+    night(desk)
+    queue(desk, "article")
+    desk.decide("article", 1, "approve_both", "確認済み")
+    desk.clock.at = MORNING
+    desk.publish()
+    version = desk.detail("article")["version"]
+    replaced = Desk(desk.store, desk.clock, replace(desk.permit, grant="new-grant"))
+    assert not replaced.admin() and not replaced.listing()[0]
+    with pytest.raises(Hold):
+        replaced.publish()
+    with pytest.raises(Hold):
+        replaced.answer("article", version, 0, 1)
+    desk.clock.advance(3 * 86400)
+    for fn in (desk.listing, desk.publish, desk.admin, lambda: desk.detail("article")):
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            fn()
+
+
+def test_no_news_is_distinct_from_pending_and_failed_even_without_visible_records(desk):
+    assert "更新待ち" in desk.listing()[1]
+    day = DAY
+    for state, expected in (("DONE", "新着なし"), ("FAILED", "未完了"), ("DONE", "見送り")):
+        if expected == "見送り":
+            queue(desk, "pending", age=13)
+        night(desk, day, state)
+        desk.clock.at = datetime(day.year, day.month, day.day, 7, tzinfo=JST)
+        issue = desk.publish()
+        assert issue["ids"] == [] and issue["partial"] == (state == "FAILED")
+        assert expected in desk.listing()[1]
+        day += timedelta(days=1)
+
+
+def test_partial_failure_and_pending_review_preserve_previous_issue(desk):
+    night(desk)
+    queue(desk, "past", age=16)
+    desk.decide("past", 1, "approve", "確認済み")
+    desk.clock.at = MORNING
+    assert desk.publish()["ids"] == ["past"]
+    queue(desk, "pending", age=15)
+    queue(desk, "rejected")
+    desk.decide("rejected", 1, "reject", "根拠不足")
+    with pytest.raises(Hold):
+        desk.decide("rejected", 2, "approve", "却下済み")
+    night(desk, DAY + timedelta(days=1), "FAILED")
+    desk.clock.advance(86400)
+    issue = desk.publish()
+    assert issue["pending"] == 1 and issue["partial"] and not issue["ids"]
+    archive, status = desk.listing()
+    assert [i["id"] for i in archive] == ["past"] and "新着なし" not in status

@@ -1,0 +1,263 @@
+"""Server-rendered daily editions. Public HTML never embeds the operator's record."""
+
+import re
+from html import escape
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+_STYLE = (Path(__file__).parent / "assets" / "daily.css").read_text(encoding="utf-8")
+CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'"
+_STATES = {
+    "READY": "確認待ち",
+    "APPROVED": "承認済み",
+    "PUBLISHED": "掲載中",
+    "HIDDEN": "取り下げ",
+    "REJECTED": "却下",
+}
+
+
+def _e(value) -> str:
+    return escape(str(value))
+
+
+def _page(title: str, content: str, *, operator=False) -> str:
+    label = "運営専用" if operator else "講義とニュース"
+    return f"""<!doctype html>
+<html lang="ja"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="{CSP}">
+<title>{_e(title)}｜AIE ニュース</title>
+<style>{_STYLE}</style></head>
+<body><header><div class="shell bar">
+<a class="brand" href="/" aria-label="AIE ニュースの記事一覧">
+<svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+<rect x="1" y="1" width="38" height="38" rx="11" fill="#16483e"/>
+<path d="M9 12c6 0 8 1 11 4v14c-3-3-6-4-11-4z" fill="#fff"/>
+<path d="M22 16c3-3 6-4 10-4v14c-5 0-7 1-10 4z" fill="#bfe6a2"/>
+<circle cx="21" cy="10" r="2" fill="#bfe6a2"/></svg>
+AIE ニュース</a><span class="eyebrow">{label}</span>
+</div></header>
+<main class="shell">{content}</main>
+<footer class="shell">AI Engineering 2026　 /　 PJT03</footer></body></html>"""
+
+
+def _source(item: dict) -> str:
+    name = _e(item["source"])
+    url = item["url"]
+    if not isinstance(url, str) or re.search(r'[\s\x00-\x1f\x7f\\<>"]', url):
+        return name
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or "%" in parts.netloc
+            or parts.port not in (443, None)
+        ):
+            return name
+    except ValueError:
+        return name
+    return (
+        f'<a href="{_e(url)}" target="_blank" rel="noopener noreferrer">'
+        f'{name} の原文を開く <span aria-hidden="true">↗</span></a>'
+    )
+
+
+def _meta(item: dict) -> str:
+    related = "・".join(f"第{_e(n)}回" for n in item["related"])
+    extra = f"<span>関連　{related}</span>" if related else ""
+    return f"""<div class="meta">
+    <span class="tag">第{_e(item["primary"])}回</span>{extra}
+    <time>{_e(item["date"])}</time></div>"""
+
+
+def _card(item: dict) -> str:
+    path = quote(str(item["id"]), safe="")
+    label = "記事を読む・判断を試す" if item.get("question") else "記事を読む"
+    return f"""<article class="card">
+    {_meta(item)}
+    <h2><a href="/news/{path}">{_e(item["title"])}</a></h2>
+    <p>{_e(item["summary"])}</p>
+    <div class="tail"><span>{_e(item["source"])}</span>
+    <span class="next">{label} →</span></div></article>"""
+
+
+def index(
+    items: list[dict], status: str, query: str, lecture: str, since: str, through: str
+) -> str:
+    options = "".join(
+        f'<option value="{n}"{" selected" if str(lecture) == str(n) else ""}>第{n}回</option>'
+        for n in range(1, 14)
+    )
+    cards = "".join(_card(i) for i in items if i.get("state") == "PUBLISHED")
+    empty = (
+        '該当する記事がありません。<a href="/">検索条件を解除する</a>'
+        if any((query, lecture, since, through))
+        else "掲載中の記事はありません。"
+    )
+    listing = cards or f'<p class="panel">{empty}</p>'
+    return _page(
+        "記事一覧",
+        f"""
+    <div class="heading"><h1>記事一覧</h1><p role="status">{_e(status)}</p></div>
+    <div class="columns">
+    <form class="panel filters" action="/" method="get" role="search">
+    <h2>記事を探す</h2>
+    <label>見出し・要約<input type="search" name="q" maxlength="120" value="{_e(query)}"
+     placeholder="キーワードを入力"></label>
+    <label>講義回<select name="lecture"><option value="">すべての回</option>{options}</select></label>
+    <label>配信日（開始）<input type="date" name="since" value="{_e(since)}"></label>
+    <label>配信日（終了）<input type="date" name="through" value="{_e(through)}"></label>
+    <button type="submit">検索する</button><a href="/">条件を解除</a>
+    </form>
+    <section class="feed" aria-label="配信した記事">{listing}</section></div>""",
+    )
+
+
+def _identity(item: dict) -> str:
+    return (
+        f'<input type="hidden" name="id" value="{_e(item["id"])}">'
+        f'<input type="hidden" name="version" value="{_e(item["version"])}">'
+    )
+
+
+def _options(name: str, legend: str, texts: list) -> str:
+    rows = "".join(
+        f'<label class="option"><input type="radio" name="{name}" value="{i}" required>'
+        f"<b>{'ABC'[i] if name == 'choice' else i + 1}</b><span>{_e(text)}</span></label>"
+        for i, text in enumerate(texts)
+    )
+    return f"<fieldset><legend>{legend}</legend>{rows}</fieldset>"
+
+
+def _exercise(item: dict) -> str:
+    q = item["question"]
+    return f"""<section class="panel exercise"><h2>判断を試す</h2>
+    <p>{_e(q["situation"])}</p>
+    <form method="post" action="/answer">{_identity(item)}
+    {_options("choice", "どの案を選びますか？", q["choices"])}
+    {_options("reason", "その理由は何ですか？", q["reasons"])}
+    <button type="submit">回答して解説を読む</button>
+    <p class="note">判断と理由を一つずつ選んでください。</p></form></section>"""
+
+
+def _feedback(q: dict, result: dict | None) -> str:
+    choice, reason = q["answer"]
+    title = "正解と根拠"
+    picked = ""
+    if result is not None:
+        a, b = int(result["choice"]), int(result["reason"])
+        title = "判断も理由も正解です" if (a, b) == (choice, reason) else "解答例と比べてみよう"
+        picked = (
+            f"<p>選んだ判断　{'ABC'[a]}（{'正解' if a == choice else '不正解'}）<br>"
+            f"選んだ理由　{b + 1}（{'正解' if b == reason else '不正解'}）</p>"
+        )
+    rows = "".join(
+        f"<li><b>{_e(text)}</b><p>{_e(condition)}</p></li>"
+        for text, condition in zip(q["choices"], q["conditions"], strict=True)
+    )
+    reasons = "".join(
+        f"<li>{'正解　' if i == reason else ''}{_e(text)}</li>"
+        for i, text in enumerate(q["reasons"])
+    )
+    return f"""<section class="feedback">
+    <h2>{title}</h2><p>{_e(q["situation"])}</p>{picked}
+    <h3>正しい判断　{"ABC"[choice]}</h3><p>{_e(q["choices"][choice])}</p>
+    <h3>理由　{reason + 1}</h3><p>{_e(q["reasons"][reason])}</p><p>{_e(q["rationale"])}</p>
+    <h3>各案が成立する条件</h3><ol type="A">{rows}</ol>
+    <details><summary>理由の選択肢</summary><ol>{reasons}</ol></details></section>"""
+
+
+def _commentary(item: dict) -> str:
+    return f"""<section class="commentary"><h2>講義とのつながり</h2>
+    <span class="tag">{_e(item["relation"])}</span>
+    <p>{_e(item["why"])}</p><p>{_e(item["explanation"])}</p>
+    <h3>着眼点</h3><p>{_e(item["focus"])}</p>
+    <div class="idea"><h3>話し合うなら</h3><p>{_e(item["discussion"])}</p></div></section>"""
+
+
+def detail(item: dict, result: dict | None = None) -> str:
+    if item.get("state") != "PUBLISHED":
+        return error("現在この記事は閲覧できません。")
+    question = item.get("question")
+    exercise = bool(question and result is None)
+    response = _feedback(question, result) if question and result is not None else ""
+    return _page(
+        item["title"],
+        f"""<div class="reader">
+    <a href="/">← 記事一覧</a>
+    <article class="panel">{_meta(item)}
+    <h1>{_e(item["title"])}</h1><p>{_e(item["summary"])}</p>
+    <div class="by">{_source(item)}</div>
+    {response}{"" if exercise else _commentary(item)}</article>
+    {_exercise(item) if exercise else ""}
+    </div>""",
+    )
+
+
+def _claim(claim: dict) -> str:
+    fact = claim["kind"] == "fact"
+    refs = claim["evidence"] if fact else claim["premise_ids"]
+    keys = "、".join(str(idx + 1) for idx in refs)
+    return f"""<li><b>{_e(claim["text"])}</b>
+    <p>{"事実・出典" if fact else "考察・前提の主張"} {keys}　
+    <span class="tag">{_e(claim["verdict"])}</span></p><p>{_e(claim["reason"])}</p></li>"""
+
+
+def _decision(item: dict, token: str) -> str:
+    if item["state"] == "READY":
+        actions = {"approve": "記事のみ承認", "reject": "却下"}
+        if item.get("question"):
+            actions["approve_both"] = "記事と設問を承認"
+    elif item["state"] in ("PUBLISHED", "APPROVED"):
+        actions = {"hide": "取り下げ"}
+    else:
+        return ""
+    controls = "".join(
+        f'<button name="action" value="{key}" type="submit">{label}</button>'
+        for key, label in actions.items()
+    )
+    return f"""<form action="/admin" method="post" class="decision">
+    {_identity(item)}<input type="hidden" name="token" value="{_e(token)}">
+    <label>判断の理由（必須）<textarea name="reason" maxlength="2000" rows="2" required></textarea></label>
+    <div class="actions">{controls}</div></form>"""
+
+
+def _review(item: dict, token: str) -> str:
+    facts = "".join(f"<li>{_e(text)}</li>" for text in item["facts"])
+    claims = "".join(_claim(c) for c in item["claims"])
+    quiz = _feedback(item["question"], None) if item.get("question") else ""
+    return f"""<details class="panel review">
+    <summary><span class="tag">{_STATES.get(item["state"], "要確認")}</span>
+    {_e(item["date"])}　{_e(item["title"])}</summary>
+    <p class="note">原稿版　{_e(item["version"])}　出典版　{_e(item.get("source_version", "未設定"))}</p>
+    <div class="compare">
+    <section><h2>出典と照合</h2><p>{_e(item["original_title"])}</p>{_source(item)}
+    <h3>出典の根拠</h3><ol>{facts}</ol>
+    <h3>主張の判定</h3><ol>{claims}</ol></section>
+    <section><h2>原稿</h2>{_meta(item)}
+    <p>関連度　{_e(item["strength"])}　論点　{_e(item.get("topic") or "未設定")}</p>
+    <p>{_e(item["summary"])}</p>{_commentary(item)}{quiz}</section></div>
+    {_decision(item, token)}</details>"""
+
+
+def admin(items: list[dict], token: str) -> str:
+    records = "".join(_review(item, token) for item in items) or "<p>確認する記事はありません。</p>"
+    return _page(
+        "出典照合と承認",
+        f"""<div class="heading"><h1>出典照合と承認</h1>
+    <p>記事を開き、原稿と根拠を確認してください。</p></div>{records}""",
+        operator=True,
+    )
+
+
+def error(message: str) -> str:
+    return _page(
+        "ご案内",
+        f"""<div class="reader panel"><h1>ご案内</h1>
+    <p>{_e(message)}</p><p><a href="/">記事一覧に戻る</a></p></div>""",
+    )
