@@ -142,7 +142,8 @@ def test_lost_slot_304_and_normal_recovery(make_run, xml):
     )
     r.tick()
     missed = r.tick(21600)
-    assert r.tick(21600).reason == "NOT_MODIFIED"
+    assert r.tick(21600).reason == "INVALID_FEED"
+    assert r.transport.requests[-1] == {}
     assert r.record(missed.slot_id)["status"] == "MISSED"
     assert r.state()["force_unconditional"]
     assert r.tick(21600).reason == "OK"

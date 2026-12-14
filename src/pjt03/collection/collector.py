@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from platform import python_version
-from urllib.parse import urlsplit
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.adapters.feed_http import FixtureTransport, HttpsFeed, Transport, request_headers
@@ -21,12 +20,13 @@ from pjt03.common.clock import (
     slot_id,
     utc,
 )
-from pjt03.common.config import ConfigError, Source
+from pjt03.common.config import ConfigError, Source, fixture_url
 from pjt03.common.result import Result
 from pjt03.run_control.job import Job, LeaseLost
 from pjt03.run_control.policy import (
     TERMINAL,
     TIMEOUT_MARGIN,
+    WAIT_REVIEW_MS,
     WORK_SECONDS,
     Failure,
     can_retry,
@@ -83,7 +83,7 @@ class Collector:
         begin = OBSERVE_AFTER if observe else CANDIDATE_START
         end = CANDIDATE_START if observe else CANDIDATE_END + timedelta(days=1)
         if settings.purpose == "dev":
-            if not urlsplit(source.feed_url).hostname.endswith(".invalid"):
+            if not fixture_url(source.feed_url):
                 return Result(source.source_id, key, "SKIPPED", "PURPOSE_DENIED")
             begin = self.activated_at - timedelta(days=7)
             end = OBSERVE_AFTER + timedelta(milliseconds=1)
@@ -168,22 +168,23 @@ class Collector:
             http_status=response.status, received_at=received, bytes=len(response.payload)
         )
         failure = http_failure(response.status)
+        try:
+            deadline = retry_after_ms(response.header("retry-after"), received)
+        except ValueError:
+            deadline = 0
+            attempt["warning"] = "INVALID_RETRY_AFTER"
+            if response.status != 200 and not (failure and failure.block):
+                failure = Failure("FETCH_CONFIG_ERROR", block=True)
+        if deadline - received > WAIT_REVIEW_MS:
+            # Honor the full deadline. Never convert an excessive wait to a shorter retry.
+            attempt["warning"] = "RETRY_AFTER_REVIEW"
+            if failure is None:
+                job.run["block_after_finish"] = "RETRY_AFTER_REVIEW"
+            elif not failure.block:
+                failure = Failure("RETRY_AFTER_REVIEW", block=True)
         if failure:
-            try:
-                deadline = retry_after_ms(response.header("retry-after"), received)
-            except ValueError:
-                deadline = 0
-                if not failure.block:
-                    failure = Failure("FETCH_CONFIG_ERROR", block=True)
             return job.fail(attempt, failure, deadline)
-        if response.header("retry-after") is not None:
-            try:
-                job.state["next_allowed_at"] = max(
-                    job.state["next_allowed_at"],
-                    retry_after_ms(response.header("retry-after"), received),
-                )
-            except ValueError:
-                return job.fail(attempt, Failure("FETCH_CONFIG_ERROR", block=True))
+        job.state["next_allowed_at"] = max(job.state["next_allowed_at"], deadline)
         if response.status == 304:
             if not headers:
                 return job.fail(attempt, Failure("INVALID_FEED"))

@@ -106,6 +106,8 @@ class Batch:
     newest_at: int | None = None
     channel_at: int | None = None
     uncertain: bool = False
+    issue_weekdays: tuple[int, ...] = tuple(range(7))
+    published: dict[str, int] = field(default_factory=dict)
 
 
 def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: datetime) -> Batch:
@@ -121,7 +123,7 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
     if root.tag != "rss" or len(channels) != 1:
         raise InvalidFeed()
     channel = channels[0]
-    batch = Batch()
+    batch = Batch(issue_weekdays=source.issue_weekdays)
     if source.feed_kind == "daily":
         try:
             batch.channel_at = instant(channel.findtext("pubDate", ""))
@@ -143,6 +145,7 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
             batch.uncertain = True
             continue
         batch.url_hashes.add(aid)
+        batch.published[aid] = max(published, batch.published.get(aid, published))
         batch.oldest_at = published if batch.oldest_at is None else min(batch.oldest_at, published)
         batch.newest_at = published if batch.newest_at is None else max(batch.newest_at, published)
         if not in_window(purpose, published):

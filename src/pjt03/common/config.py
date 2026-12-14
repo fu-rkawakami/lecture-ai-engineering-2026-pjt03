@@ -12,6 +12,15 @@ LOCAL_ENDPOINT = "http://127.0.0.1:8000"
 IDENTIFIER = re.compile("[a-z][a-z0-9_]{0,31}")
 
 
+def fixture_url(value: str) -> bool:
+    """Host boundary for authored examples, separate from the runtime use policy."""
+    try:
+        host = urlsplit(value).hostname
+    except ValueError:
+        return False
+    return bool(host and host.endswith(".invalid"))
+
+
 class ConfigError(ValueError):
     def __init__(self, reason: str = "CONFIG_INVALID"):
         super().__init__(reason)
@@ -94,6 +103,7 @@ class Source:
     hours_jst: tuple[int, ...] = (18,)
     strip_query_keys: tuple[str, ...] = ()
     feed_kind: Literal["rolling", "daily"] = "rolling"
+    issue_weekdays: tuple[int, ...] = tuple(range(7))
 
     def __post_init__(self):
         if not isinstance(self.source_id, str) or not IDENTIFIER.fullmatch(self.source_id):
@@ -123,6 +133,15 @@ class Source:
                 getattr(self, f.name)
             ) is not bool:
                 raise ConfigError()
+        days = self.issue_weekdays
+        if (
+            not isinstance(days, tuple)
+            or not days
+            or any(type(i) is not int or not 0 <= i <= 6 for i in days)
+            or tuple(sorted(set(days))) != days
+            or (self.feed_kind != "daily" and days != tuple(range(7)))
+        ):
+            raise ConfigError()
         if self.feed_kind not in ("rolling", "daily"):
             raise ConfigError()
         if self.policy_id is not None and (
@@ -182,7 +201,7 @@ def load_sources(data: bytes) -> tuple[Source, ...]:
         for row in rows:
             if not isinstance(row, dict):
                 raise ConfigError()
-            for key in ("hours_jst", "strip_query_keys"):
+            for key in ("hours_jst", "strip_query_keys", "issue_weekdays"):
                 if key in row:
                     if not isinstance(row[key], list):
                         raise ConfigError()

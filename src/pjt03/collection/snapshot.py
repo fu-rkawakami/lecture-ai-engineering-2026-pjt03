@@ -36,17 +36,28 @@ def eastern_day(ms: int):
     return (EPOCH + timedelta(milliseconds=ms)).astimezone(ZoneInfo("America/New_York")).date()
 
 
-def missing_issue(previous_ms: int | None, current_ms: int, fetched_at: datetime) -> bool:
+def missing_issue(
+    previous_ms: int | None, current_ms: int, fetched_at: datetime, weekdays: tuple[int, ...]
+) -> bool:
     """A daily feed can replace every URL. Never infer a missing issue from that alone."""
     eastern = ZoneInfo("America/New_York")
     issue = eastern_day(current_ms)
     today = fetched_at.astimezone(eastern).date()
-    if issue != today:
+    expected = next(
+        today - timedelta(days=i)
+        for i in range(7)
+        if (today - timedelta(days=i)).weekday() in weekdays
+    )
+    if issue != expected:
         return True
     if previous_ms is None:
         return False
     prior = eastern_day(previous_ms)
-    return any((prior + timedelta(days=i)).weekday() < 5 for i in range(1, (issue - prior).days))
+    if issue < prior or (issue - prior).days > 7:
+        return True
+    return any(
+        (prior + timedelta(days=i)).weekday() in weekdays for i in range(1, (issue - prior).days)
+    )
 
 
 def coverage(
@@ -55,7 +66,7 @@ def coverage(
     overlap = len(previous_urls & batch.url_hashes)
     if batch.channel_at is not None:
         return overlap, batch.uncertain or missing_issue(
-            prior.get("channel_at"), batch.channel_at, fetched_at
+            prior.get("channel_at"), batch.channel_at, fetched_at, batch.issue_weekdays
         )
     if batch.uncertain:
         return overlap, True
@@ -63,4 +74,9 @@ def coverage(
         return overlap, False
     if not prior:
         return overlap, batch.oldest_at > start
-    return overlap, batch.oldest_at > prior["newest_at"] or not overlap
+    # An old pinned item can overlap even if the previous leading entries rolled off.
+    last = prior["newest_at"]
+    stale_only = batch.newest_at > last and not any(
+        batch.published[aid] >= last for aid in previous_urls & batch.url_hashes
+    )
+    return overlap, batch.oldest_at > last or not overlap or stale_only

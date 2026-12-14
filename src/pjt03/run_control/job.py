@@ -148,6 +148,8 @@ class Job:
             raise LeaseLost()
         if status in {"MISSED", "FAILED"}:
             self.state.setdefault("unobserved_since", self.run["slot_at"])
+        if self.run.get("block_after_finish"):
+            self.state.update(blocked=True, blocked_reason=self.run["block_after_finish"])
         self.state.pop("active_slot")
         self.save(self.state, *rows, release=True)
         return self.result()
@@ -249,6 +251,8 @@ def close_expired(
     run.pop("owner", None)
     run.pop("lease_until", None)
     state.pop("active_slot")
+    if run.get("block_after_finish"):
+        state.update(blocked=True, blocked_reason=run["block_after_finish"])
     state.setdefault("unobserved_since", run["slot_at"])
     state["force_unconditional"] = True
     gap = dict(

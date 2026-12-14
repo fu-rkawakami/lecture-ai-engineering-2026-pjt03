@@ -174,6 +174,8 @@ def recover(job: Job) -> list[Row] | Result:
         "last_modified",
     ):
         job.run.pop(key, None)
+    if job.run.get("block_after_finish"):
+        failure = Failure(job.run["block_after_finish"], block=True)
     return job.fail(attempt, failure)
 
 
@@ -259,8 +261,6 @@ def unchanged(job: Job, attempt: Row) -> Result:
     attempt.update(status="SETTLED", reason="NOT_MODIFIED", finished_at=job.now())
     job.run.update(counts=zero_counts(), fetched_at=when)
     job.state.update(last_success_slot=job.slot, last_success_at=when)
-    if "unobserved_since" in job.state:
-        job.state["force_unconditional"] = True
     return job.finish("DONE", "NOT_MODIFIED", attempt)
 
 

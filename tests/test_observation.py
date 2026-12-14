@@ -58,10 +58,11 @@ def test_missing_tick_then_304_needs_full_snapshot(make_run, xml):
     first = r.tick()
     assert first.status == "DONE"
     # The 00:00 slot has no invocation. The 06:00 validator cannot fill the gap.
-    assert r.tick(12 * 3600).reason == "NOT_MODIFIED"
+    assert r.tick(12 * 3600).reason == "INVALID_FEED"
+    assert "unobserved_since" in r.state()
     assert r.state()["force_unconditional"]
     assert r.tick(6 * 3600).status == "DONE"
-    assert r.transport.requests == [{}, {"If-None-Match": '"one"'}, {}]
+    assert r.transport.requests == [{}, {}, {}]
     assert "unobserved_since" not in r.state()
 
 

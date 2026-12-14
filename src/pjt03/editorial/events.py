@@ -5,11 +5,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import combinations
-from urllib.parse import urlsplit
 
 from pjt03.collection.feed import canonical_url, normalize
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import ConfigError, Source, digest, encoded
+from pjt03.common.config import ConfigError, Source, digest, encoded, fixture_url
 
 
 @dataclass(frozen=True)
@@ -38,8 +37,8 @@ class Story:
             self.source.permitted(millis(now), now.astimezone(JST).date())
             and self.source.allow_model_input
             and self.source.allow_description_hash
-            and urlsplit(self.source.feed_url).hostname.endswith(".invalid")
-            and urlsplit(self.url).hostname.endswith(".invalid")
+            and fixture_url(self.source.feed_url)
+            and fixture_url(self.url)
             and self.published_at <= millis(now)
         ):
             raise ConfigError("PURPOSE_DENIED")
@@ -106,7 +105,7 @@ def official(story: Story) -> str | None:
     if raw is None:
         return None
     url = canonical_url(raw, ())
-    if not urlsplit(url).hostname.endswith(".invalid"):
+    if not fixture_url(url):
         raise ConfigError("PURPOSE_DENIED")
     return url
 

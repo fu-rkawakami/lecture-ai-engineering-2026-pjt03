@@ -95,3 +95,29 @@ def test_redacted_diagnostics(make_run, monkeypatch, caplog):
     assert item["module"] == "pjt03.collection.collector" and item["function"] == "_process"
     assert item["error_type"] == "RuntimeError" and item["line"] > 0
     assert "DO_NOT_SHOW_THIS" not in caplog.text and caplog.records[-1].exc_info is None
+
+
+def test_concurrent_claims_have_one_winner(make_run, request, monkeypatch):
+    """Issue the same two conditional transactions after both have read the state."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    if not request.config.getoption("--dynamodb-local"):
+        pytest.skip("requires DynamoDB Local conditional transactions")
+    r = make_run()
+    start = r.clock.now()
+    barrier = Barrier(2)
+    commit = r.store.commit
+
+    def concurrent(*rows, guard=None):
+        if guard is None and rows[0]["sk"].startswith("RUN#"):
+            barrier.wait(timeout=10)
+        return commit(*rows, guard=guard)
+
+    monkeypatch.setattr(r.store, "commit", concurrent)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        futures = [workers.submit(r.collector.collect, r.source, start) for _ in range(2)]
+        results = [f.result(timeout=15) for f in futures]
+    assert sorted(s.reason for s in results) == ["OK", "STORE_CONFLICT"]
+    assert len(r.transport.requests) == 1
+    assert r.record(results[0].slot_id)["attempt_no"] == 1

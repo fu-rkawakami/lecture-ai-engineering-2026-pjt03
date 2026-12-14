@@ -87,6 +87,7 @@ def test_daily_weekend_issue_does_not_reuse_weekday_etag(make_run):
         kind="daily",
         at=datetime(2027, 1, 1, 18, tzinfo=JST),
     )
+    r.source = replace(r.source, issue_weekdays=(0, 1, 2, 3, 4))
     assert r.tick().status == "DONE"
     assert r.tick(3 * 86400).reason == "OK"
     assert r.transport.requests == [{}, {}]
@@ -131,3 +132,107 @@ def test_lost_lease_during_get_does_not_publish(make_run, monkeypatch, xml):
     assert not r.state().get("last_success_at")
     assert r.tick().reason == "OUTCOME_UNKNOWN"
     assert r.tick(119).counts["created"] == 2
+
+
+@pytest.mark.parametrize("status", [200, 429, 503])
+def test_excessive_wait_preserved_and_visible(make_run, xml, status):
+    from pjt03.common.clock import millis
+
+    r = make_run(Reply(status, xml, {"Retry-After": "31536000"}))
+    expected = millis(r.clock.now()) + 31536000_000
+    result = r.tick()
+    if status == 200:
+        assert result.counts["created"] == 2 and result.status == "DONE"
+    assert r.state()["blocked_reason"] == "RETRY_AFTER_REVIEW"
+    assert r.state()["next_allowed_at"] == expected
+    assert r.tick(86400).status == "BLOCKED" and len(r.transport.requests) == 1
+
+
+@pytest.mark.parametrize("header", ["??", "86400"])
+def test_valid_response_does_not_discard_items(make_run, xml, header):
+    r = make_run(Reply(200, xml, {"Retry-After": header}), Reply(200, xml))
+    out = r.tick()
+    assert out.counts["created"] == 2 and not r.state()["blocked"]
+    attempt = r.store.get("JOB#fixture#" + out.slot_id, "TRY#1")
+    assert attempt.get("warning") == ("INVALID_RETRY_AFTER" if header == "??" else None)
+    assert r.tick(86400).status == "DONE"
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_weekend_retains_fridays_issue_only_if_confirmed(make_run, confirmed):
+    friday = Reply(
+        200, b"<rss><channel><pubDate>Fri, 01 Jan 2027 00:00:00 -0500</pubDate></channel></rss>"
+    )
+    r = make_run(*([friday] * 4), kind="daily", at=datetime(2027, 1, 1, 18, tzinfo=JST))
+    if confirmed:
+        r.source = replace(r.source, issue_weekdays=(0, 1, 2, 3, 4))
+    assert r.tick().reason == "OK"
+    for _ in range(2):
+        assert r.tick(86400).reason == ("OK" if confirmed else "GAP_SUSPECTED")
+    assert r.tick(86400).reason == "GAP_SUSPECTED"
+
+
+def test_stale_pinned_link_alone_cannot_prove_continuity(make_run, xml):
+    changed = (
+        xml.replace(b"/start", b"/new1")
+        .replace(b"/late", b"/new2")
+        .replace(b"28 Dec 2026", b"29 Dec 2026")
+    )
+    r = make_run(Reply(200, xml), Reply(200, changed))
+    r.tick()
+    assert r.tick(86400).reason == "GAP_SUSPECTED"
+
+
+def test_interrupted_handshake():
+    import ssl
+
+    from pjt03.adapters.feed_http import network_failure
+
+    for issue in (ssl.SSLEOFError(), ssl.SSLZeroReturnError()):
+        assert network_failure(issue, False).temporary
+        assert network_failure(issue, True).unknown
+    assert network_failure(ssl.SSLCertVerificationError(), False).block
+
+
+def test_overall_deadline_includes_slow_response(monkeypatch, source):
+    import socket
+    from threading import Event
+
+    import pjt03.adapters.feed_http as feed
+
+    ended = Event()
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            self.sock = self
+
+        def connect(self):
+            pass
+
+        def settimeout(self, value):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def shutdown(self, how):
+            assert how == socket.SHUT_RDWR
+            ended.set()
+
+        def getresponse(self):
+            assert ended.wait(1)
+            raise ConnectionResetError()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(feed, "HTTPSConnection", Connection)
+    monkeypatch.setattr(feed, "RESPONSE_SECONDS", 0.03)
+    reply = HttpsFeed({source.policy_id: source.fingerprint}).get(source, {})
+    assert reply.unknown and ended.is_set()
+
+
+@pytest.mark.parametrize("days", [(), (5, 1), (2, 2), (False,), (-1,), (7,)])
+def test_invalid_daily_calendar(source, days):
+    with pytest.raises(ConfigError):
+        replace(source, feed_kind="daily", issue_weekdays=days)
