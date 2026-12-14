@@ -84,7 +84,7 @@
 
 有料処理を始める時点でのみ、用途をまたぐ予算表 `pjt03-{env}-cost` を使う。`pk=DAY#{YYYY-MM-DD}`、`sk=TOTAL` に `limit_micro_usd`、`reserved_micro_usd`、`spent_micro_usd`、`revision` を置く。日付は予約時の日本時間。F01の無料RSS取得には予算表への権限は不要。
 
-編集の手元試験は `dev` 専用テーブル内で同じキーを用い、全試行に `simulated=true` を付ける。日次の支出と配信別の集計を分ける。以下の各行には `revision` を持たせる。
+固定応答の編集試験は `dev` 専用テーブル内で同じキーを用い、全試行に `simulated=true` を付ける。日次の支出と配信別の集計を分ける。以下の各行には `revision` を持たせる。
 
 | pk | sk | 検査・記録対象 |
 | --- | --- | --- |
@@ -94,7 +94,18 @@
 | 同上 | `PENDING#{hash}` | 出来事IDと工程の組のSHA-256を使う。処理が未確定の間は `active` に要求を識別するキーを置く。設定や指示文を変えても同じ工程を再送しない。 |
 | 同上 | `DRAFTS` | 生成開始済みの出来事IDを最大4件。別版への修正は同一IDとして扱い、費用は各回で確保する。 |
 
-`Budget.totals(day)` は `TRY#` で始まる全行から精算済み額と未精算予約額を別に返す。0時をまたいだ再開でも同じ配信日の費用となる。実運用では用途をキーに加え、共通の予算表と用途別の表をまたぐトランザクションを別途試験する。
+`Budget.totals(day)` は 固定応答の `TRY#` 行から精算済み額と未精算予約額を別に返す。0時をまたいだ再開でも同じ配信日の費用となる。実運用では用途をキーに加え、共通の予算表と用途別の表をまたぐトランザクションを別途試験する。
+
+<a name="probe-cost"></a>
+
+**接続試験の実費**　手動の実接続では永続化した DynamoDB Local の `pjt03-local-dev` に次のキーを設ける。各行を版条件で保護する。`Budget.totals(day, simulated=False)` だけが実費とその未精算額を返す。
+
+| pk | sk | 用途 |
+| --- | --- | --- |
+| `PROBE_DAY#{予約日}` | `TOTAL` | 全社の実費・予約・上限。上限はその日の初回予約時に固定する。 |
+| `PROBE#{試験日}` | `RUN#{key}`、`TRY#{key}#{試行番号}`、`DRAFTS` | 日本時間の日付。実送信のキーは事業者を含む出来事ID・工程・nullの配列から計算。要求ハッシュは別に保存し、設定変更による再試行回数のリセットを防ぐ。 |
+| `PROBE_PENDING` | `PENDING#{出来事IDと工程のハッシュ}` | 送信前に確保し、精算時に解放する。日付に依存せず、未精算の間は同一記事・事業者・工程の再送を止める。 |
+| `PROBE_STOP` | 事業者 | 認証・請求の拒否は精算と同時に停止。別の要求や翌日にも適用する。通常のコマンドに自動解除は設けない。 |
 
 F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強い整合性で読む](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)。一覧は [`LastEvaluatedKey`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html) がなくなるまで取得する。論点検索のGSIはD03の実装前にこのファイルで定義する。
 

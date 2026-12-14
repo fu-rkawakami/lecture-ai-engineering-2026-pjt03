@@ -76,6 +76,8 @@
 4. 未課金が確実な一時失敗は `WAITING` とし、次の15分境界と待機指定の遅い方以降に再予約する。3試行後は停止する。認証・請求・支出枠による拒否を一時的な混雑と区別し、その経路を停止する。SDKには再試行させない。
 5. 完了した要求については再予約を拒否する。手元の固定応答だけは架空データから復元し、結果ハッシュと使用量を照合する。再開時に実モデルを呼び直して復元しない。
 
+[実接続の台帳](02-database.md#probe-cost)では、同一事業者・記事・工程で同日に完了した要求を重ねない。HTTP 402、[OpenAIの支出上限](https://developers.openai.com/api/docs/guides/error-codes)などを `BILLING_BLOCKED`、認証拒否を `AUTH_BLOCKED` として事業者単位で停止する。429は事業者別の一時制限コードのときだけ、`Retry-After` と次の15分境界をともに満たす最初の境界から再試行可能とする。タイムアウト・5xx・分類できない429・不正な待機指定は `UNKNOWN` とする。再実行は手動に限る。
+
 [OpenAIの推論分](https://developers.openai.com/api/docs/guides/reasoning)は出力総数の内数、[Geminiの思考分](https://aistudio.google.com/docs/thinking#pricing)は可視出力への加算とする。`Usage` の入力・可視出力・推論・キャッシュ読取・書込は非負整数。未知値を0で代用しない。料金に変更がある場合は実行前に上限を再計算する。
 
 <a name="retry-time"></a>

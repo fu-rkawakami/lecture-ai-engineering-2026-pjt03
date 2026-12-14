@@ -13,6 +13,22 @@
 3. 架空記事の根拠は元の入力から別に渡す。正規化した説明文と許可された照合用ハッシュが一致することを確認する。照合できない資料、利用期限を過ぎた資料、外部入力が許可されていない資料を生成に渡さない。説明文・本文を収集表やログに書かない。
 4. [出典別の送信許可](02-database.md#grants)を開始時と各要求前に読み直す。除外語は入力と生成結果の両方で確認する。運営による確認時と掲載時には当該版を再照合する。
 
+<a name="probe"></a>
+
+### 架空記事による接続試験
+
+`probe(provider, budget, clock, *, live=False, ...)` は実行のたびに自作例、論点表、選定・原稿用指示文のSHA-256を照合する。自作例の先頭1件に限り、選定には事実と論点表、原稿には事実と固定した選定結果を渡す。試験入口は外部のファイル名、任意のモデル、出典URLを入力に取らない。
+
+| 事業者 | 工程とAPI | 応答と使用量 |
+| --- | --- | --- |
+| `openai` | 選定、GPT-6 Luna、[Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | 最後のメッセージの `output_text`。出力の合計に含まれる推論数を表示分から引く。 |
+| `google` | 原稿、Gemini 4 Neon、[Interactions](https://aistudio.google.com/api-reference/interactions-api) | `Api-Revision: 2026-05-20`。最後の `steps` 要素が `model_output` でテキストが1つ。表示出力数と推論数を合算する。 |
+| `bedrock` | 原稿、Nova Lite、[Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) | `end_turn` でアシスタントのテキストが1つ。推論数は0。 |
+
+[APIアダプター](../../src/pjt03/adapters/models.py)は `WireReply` を返し、応答の本文と課金対象を別々に判定する。中断や形式違反でも使用量が確定すれば精算して `HELD` とする。使用量欠落やキャッシュ計上は `UNKNOWN` として予約を残す。`OK` は既存の選定・原稿検査を通ったことを表す。事実の独立照合、人による承認、配信は含まない。
+
+原稿が保留のときは、最終テキストなしを `ENVELOPE`、JSONの構文や形の違反を `JSON`、必須項目の過不足を `FIELDS`、値の不備を `VALUES` として `failed_check` に残す。判定見送りの空オブジェクトは `MODEL_ABSTAINED` とする。応答に含まれる項目名・値・エラー文は記録しない。
+
 ### 工程ごとの呼び出し
 
 `prepare_many(events, session)` は統合済みの出来事を受け取り、入力順の `Report` で返す。同一IDの重複入力は拒否する。`Session` に時計、費用台帳、許可照会、モデルを選ぶ関数、配信日時、コード版、除外語を注入する。送信は配信日の6時45分00秒未満に限る。手元では `fixed-response-v1` の固定応答だけを許し、実APIの利用量や精度として扱わない。

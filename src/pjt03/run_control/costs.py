@@ -1,4 +1,4 @@
-"""Offline model cost rehearsal. USD micros, rounded up once per individual request."""
+"""Isolated ledgers for fixed responses and opt-in model probes. USD micros, rounded up once per individual request."""
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
@@ -35,13 +35,14 @@ class Route:
     ) -> Usage:
         # OpenAI's output already includes reasoning. Gemini reports it separately.
         if (
-            self.provider not in ("openai", "google")
+            self.provider not in ("openai", "google", "bedrock")
             or not all(
                 type(n) is int and n >= 0
                 for n in (inputs, outputs, thinking, cache_read, cache_write)
             )
             or cache_read
             or cache_write
+            or ((self.provider == "bedrock" or self.effort == "none") and thinking)
         ):
             raise Hold("USAGE_UNKNOWN")
         visible = outputs - thinking if self.provider == "openai" else outputs
@@ -59,12 +60,32 @@ class Route:
 
 NEON = Route("google", "gemini-4-neon", "low", 3000, 15000)
 HYDROGEN = Route("google", "gemini-4-hydrogen", "low", 1500, 7500)
+NOVA_LITE = Route("bedrock", "amazon.nova-lite-v1:0", "none", 60, 240)
 ROUTES = {
     "select": Route("openai", "gpt-6-luna", "low", 100, 500),
     "article": NEON,
     "check": Route("openai", "gpt-6.2-sol", "medium", 2000, 10000),
     "question": NEON,
 }
+_APPROVED_ROUTES = {
+    "select": (ROUTES["select"],),
+    "article": (NEON, NOVA_LITE),
+    "check": (ROUTES["check"],),
+    "question": (NEON, HYDROGEN),
+}
+
+
+def _approved_route(stage: str, route: Route | None) -> Route:
+    selected = ROUTES[stage] if route is None else route
+    if not isinstance(selected, Route) or not all(
+        type(n) is int for n in (selected.input_nano_usd, selected.output_nano_usd)
+    ):
+        raise Hold("ROUTE_DENIED")
+    if selected not in _APPROVED_ROUTES[stage]:
+        raise Hold("ROUTE_DENIED")
+    return selected
+
+
 # Fictional token counts for the cost example, not measurements or per-request limits.
 EXAMPLE_TOKENS = {
     "select": (2400, 400),
@@ -104,7 +125,15 @@ class Budget:
             raise Hold("RESERVATION_CONFLICT") from None
 
     def reserve(
-        self, day: date, now: datetime, event_id: str, stage: str, request_hash: str
+        self,
+        day: date,
+        now: datetime,
+        event_id: str,
+        stage: str,
+        request_hash: str,
+        *,
+        route: Route | None = None,
+        simulated: bool = True,
     ) -> Attempt:
         if (
             not all(
@@ -114,12 +143,14 @@ class Budget:
             or stage not in ROUTES
         ):
             raise Hold("BUDGET_BLOCKED")
-        route = ROUTES[stage]
-        amount = route.micros(self.max_inputs, self.max_outputs)
+        if type(simulated) is not bool:
+            raise Hold("ROUTE_DENIED")
+        selected = _approved_route(stage, route)
+        amount = selected.micros(self.max_inputs, self.max_outputs)
         now_ms = millis(now)
         cost_day = now.astimezone(JST).date().isoformat()
-        pk = "EDIT#" + day.isoformat()
-        key = digest(encoded([event_id, stage, request_hash]))
+        pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
+        key = digest(encoded([event_id, stage, request_hash if simulated else None]))
         run = self.store.get(pk, "RUN#" + key) or dict(
             pk=pk, sk="RUN#" + key, attempt_no=0, status="READY"
         )
@@ -127,20 +158,36 @@ class Budget:
             raise Hold("OUTCOME_UNKNOWN")
         if run["status"] == "SETTLED":
             raise Hold("ALREADY_SETTLED")
+        stop_row = None
+        if not simulated:
+            stop_row = self.store.get("PROBE_STOP", selected.provider) or dict(
+                pk="PROBE_STOP", sk=selected.provider, stopped=False
+            )
+            if stop_row.get("stopped"):
+                reason = stop_row.get("reason")
+                raise Hold(
+                    reason if reason in ("AUTH_BLOCKED", "BILLING_BLOCKED") else "ROUTE_BLOCKED"
+                )
         if (
             run["status"] not in ("READY", "WAITING")
             or run["attempt_no"] >= 3
             or now_ms < run.get("retry_at", 0)
         ):
             raise Hold("RETRY_BLOCKED")
+        if run.get("request_hash", request_hash) != request_hash:
+            raise Hold("REVISION_MISMATCH")
+        if "route" in run and run["route"] != asdict(selected):
+            raise Hold("ROUTE_DENIED")
         # A changed prompt or setting must not evade an unresolved attempt.
         pending_key = "PENDING#" + digest(encoded([event_id, stage]))
-        pending = self.store.get(pk, pending_key) or dict(pk=pk, sk=pending_key)
+        pending_pk = pk if simulated else "PROBE_PENDING"
+        pending = self.store.get(pending_pk, pending_key) or dict(pk=pending_pk, sk=pending_key)
         if pending.get("active"):
             raise Hold("OUTCOME_UNKNOWN")
         pending.update(active=key)
-        total = self.store.get("DAY#" + cost_day, "TOTAL") or dict(
-            pk="DAY#" + cost_day,
+        total_pk = ("DAY#" if simulated else "PROBE_DAY#") + cost_day
+        total = self.store.get(total_pk, "TOTAL") or dict(
+            pk=total_pk,
             sk="TOTAL",
             spent_micro_usd=0,
             reserved_micro_usd=0,
@@ -153,22 +200,29 @@ class Budget:
         ):
             raise Hold("BUDGET_BLOCKED")
         total["reserved_micro_usd"] += amount
-        run.update(status="RESERVED", attempt_no=run["attempt_no"] + 1)
+        run.update(
+            status="RESERVED",
+            attempt_no=run["attempt_no"] + 1,
+            route=asdict(selected),
+            request_hash=request_hash,
+        )
         ticket = Attempt(pk, key, run["attempt_no"])
         attempt = dict(
             pk=pk,
             sk=ticket.sk,
             event_id=event_id,
             stage=stage,
-            route=asdict(route),
+            route=asdict(selected),
             request_hash=request_hash,
             cost_day=cost_day,
             reserved_at=now_ms,
             reserved_micro_usd=amount,
             status="RESERVED",
-            simulated=True,
+            simulated=simulated,
         )
         changes = [run, attempt, total, pending]
+        if stop_row is not None:
+            changes.append(stop_row)
         if stage == "article":
             slots = self.store.get(pk, "DRAFTS") or dict(pk=pk, sk="DRAFTS", events=[])
             if event_id not in slots["events"]:
@@ -188,8 +242,20 @@ class Budget:
         usage: Usage | None = None,
         retry_at: int = 0,
         output_hash: str = "",
+        stop_route: bool = False,
+        reason: str = "",
+        failed_check: str = "",
     ) -> int | None:
         """UNKNOWN keeps the reservation. Only a confirmed no-charge failure may retry."""
+        if (
+            type(stop_route) is not bool
+            or type(reason) is not str
+            or failed_check not in ("", "ENVELOPE", "JSON", "FIELDS", "VALUES")
+            or (failed_check and outcome != "DONE")
+            or type(retry_at) is not int
+            or retry_at < 0
+        ):
+            raise Hold("INVALID_OUTCOME")
         row = self.store.get(ticket.pk, ticket.sk)
         run = self.store.get(ticket.pk, "RUN#" + ticket.key)
         if (
@@ -201,31 +267,42 @@ class Budget:
         ):
             raise Hold("ALREADY_SETTLED")
         pending_key = "PENDING#" + digest(encoded([row["event_id"], row["stage"]]))
-        pending = self.store.get(ticket.pk, pending_key)
+        pending = self.store.get(ticket.pk if row["simulated"] else "PROBE_PENDING", pending_key)
         if pending.get("active") != ticket.key:
             raise Hold("RESERVATION_CONFLICT")
         if outcome == "UNKNOWN":
+            if usage is not None or stop_route:
+                raise Hold("INVALID_OUTCOME")
             run["status"] = row["status"] = outcome
+            if reason:
+                row["reason"] = reason
             self._commit(run, row)
             return None
         if outcome not in ("DONE", "CHARGED_FAILURE", "TEMPORARY_FAILURE", "STOPPED", "CANCELLED"):
             raise Hold("INVALID_OUTCOME")
+        if stop_route and outcome in ("DONE", "TEMPORARY_FAILURE"):
+            raise Hold("INVALID_OUTCOME")
         at = millis(now)
+        simulated = row.get("simulated", True)
+        route = Route(**row["route"])
         if outcome in ("DONE", "CHARGED_FAILURE"):
             if (
                 not isinstance(usage, Usage)
                 or not all(type(n) is int and n >= 0 for n in asdict(usage).values())
                 or usage.cache_read
                 or usage.cache_write
+                or ((route.provider == "bedrock" or route.effort == "none") and usage.thinking)
             ):
                 raise Hold("USAGE_UNKNOWN")
-            actual = Route(**row["route"]).micros(usage.inputs, usage.outputs)
+            _approved_route(row["stage"], route)
+            actual = route.micros(usage.inputs, usage.outputs)
             row.update(usage=asdict(usage), output_hash=output_hash)
         else:
             if usage is not None:
                 raise Hold("INVALID_OUTCOME")
             actual = 0
-        total = self.store.get("DAY#" + row["cost_day"], "TOTAL")
+        total_pk = ("DAY#" if simulated else "PROBE_DAY#") + row["cost_day"]
+        total = self.store.get(total_pk, "TOTAL")
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
         row.update(
@@ -235,26 +312,51 @@ class Budget:
             actual_micro_usd=actual,
             overrun_micro_usd=max(0, actual - row["reserved_micro_usd"]),
         )
+        if reason:
+            row["reason"] = reason
+        if failed_check:
+            row["failed_check"] = failed_check
         if outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
             run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
         else:
             run.update(status="SETTLED" if outcome == "DONE" else "STOPPED")
         pending.pop("active")
-        self._commit(run, row, total, pending)
+        changes = [run, row, total, pending]
+        if stop_route and not simulated:
+            stop_row = self.store.get("PROBE_STOP", route.provider) or dict(
+                pk="PROBE_STOP", sk=route.provider
+            )
+            stop_row.update(
+                stopped=True,
+                reason=reason or stop_row.get("reason") or "ROUTE_BLOCKED",
+                stopped_at=at,
+            )
+            changes.append(stop_row)
+        self._commit(*changes)
         return actual
 
-    def completed(self, day: date, event_id: str, stage: str, request_hash: str) -> dict:
-        pk = "EDIT#" + day.isoformat()
-        key = digest(encoded([event_id, stage, request_hash]))
+    def completed(
+        self, day: date, event_id: str, stage: str, request_hash: str, *, simulated: bool = True
+    ) -> dict:
+        if type(simulated) is not bool:
+            raise Hold("ROUTE_DENIED")
+        pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
+        key = digest(encoded([event_id, stage, request_hash if simulated else None]))
         run = self.store.get(pk, "RUN#" + key)
         if run.get("status") != "SETTLED":
             raise Hold("OUTCOME_UNKNOWN")
-        return self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+        row = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+        if row.get("simulated") is not simulated or row.get("request_hash") != request_hash:
+            raise Hold("OUTCOME_UNKNOWN")
+        return row
 
-    def totals(self, day: date) -> tuple[int, int]:
-        """Return (settled, unresolved reservations) attributed to one delivery date."""
+    def totals(self, day: date, *, simulated: bool = True) -> tuple[int, int]:
+        """Never mix fixed-response estimates and paid usage."""
+        if type(simulated) is not bool:
+            raise Hold("ROUTE_DENIED")
         spent = pending = 0
-        for row in self.store.query("EDIT#" + day.isoformat(), "TRY#"):
+        pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
+        for row in self.store.query(pk, "TRY#"):
             if row["status"] == "SETTLED":
                 spent += row["actual_micro_usd"]
             else:

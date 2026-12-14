@@ -46,6 +46,7 @@ make demo
 ```sh
 make test   # 外部接続を禁止したテスト
 make check  # 静的検査、書式、テスト、デモ
+make model-probe  # 自作例1件で3社の担当工程と費用計算を再現。モデルへの接続なし
 ```
 
 [DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.DownloadingAndRunning.html) で保存処理を確認する場合は、専用のテスト用インスタンスを `http://127.0.0.1:8000` で起動してから `make test-local` を実行する。書式検査と収集デモも一緒に試すなら `make check-local` を使う。DBの試験には毎回ランダムな接尾辞を持つテーブルを作成し、自分で作成したテーブルだけを終了時に削除する。デモの試験は引き続きMotoを使う。実際の観測用DBとは分ける。
@@ -57,6 +58,7 @@ make check  # 静的検査、書式、テスト、デモ
 | 実行権の競合、記事ごとの保存、中断後の復旧 | [トランザクション](src/pjt03/adapters/dynamo.py)・[保存処理](src/pjt03/collection/persistence.py) | [T01・T05](tests/test_progress.py) |
 | 取得元の停止、再試行、次の定時取得を優先する条件 | [実行管理](src/pjt03/run_control/job.py)・[再試行](src/pjt03/run_control/policy.py) | [T05](tests/test_retry.py)・[追加の境界例](tests/test_edge_cases.py)・[版の変更と並行実行](tests/test_revision_recovery.py) |
 | 費用予約・精算・日次上限と超過額の記録 | [費用管理](src/pjt03/run_control/costs.py) | [費用予約と精算](tests/test_costs.py) |
+| 架空記事で3社の応答形式とエラー処理を検証 | [接続処理](src/pjt03/adapters/models.py)・[接続試験](src/pjt03/editorial/probe.py) | [送受信](tests/test_model_adapters.py)・[停止条件](tests/test_model_policy.py)・[精算](tests/test_model_probe.py) |
 | 用途・接続先を制限し、記事や例外の内容を出力しない | [共通設定](src/pjt03/common/config.py)・[実行入口](src/pjt03/entrypoints/collect.py) | [設定と例外](tests/test_boundaries.py) |
 | 接続テストから観測への引き継ぎ、講座AWSの取得元・時刻・保存範囲 | [講座AWSの構成と停止方法](infra/terraform/README.md)・[収集関数](src/pjt03/entrypoints/collect.py) | [初回の待機](tests/test_observe_start.py)・[講座AWS用の模擬試験](tests/test_course_collect.py) |
 | 最終成功枠、未起動、未取得、未解消の欠落を別々に数える | [稼働確認](src/pjt03/collection/monitor.py) | [14日間の模擬運転](tests/test_observation.py) |
@@ -70,8 +72,8 @@ make check  # 静的検査、書式、テスト、デモ
 
 | 確認方法 | 結果 |
 | --- | --- |
-| `make check`（Moto 5.2.7） | 541件成功。DynamoDB Local専用の同時書き込み試験1件をスキップ。 |
-| `make check-local`（DynamoDB Local 3.3.2） | 同時書き込みを含む542件すべて成功。講座AWS用のテストは両方の実行でMotoと架空のRSSを使用。両環境でRuffと収集デモも通過。 |
+| `make check`（Moto 5.2.7） | 678件成功。DynamoDB Local専用の同時書き込み試験1件をスキップ。 |
+| `make check-local`（DynamoDB Local 3.3.2） | 同時書き込みを含む679件すべて成功。講座AWS用のテストは両方の実行でMotoと架空のRSSを使用。両環境でRuffと収集デモも通過。 |
 | `make verify-sources`・`make verify-preview` | Chromeの幅320・390・830・1,024・1,392pxで、架空の情報源の管理、採点、復習、承認、修正依頼、取り下げを確認。外部への要求は0件。 |
 
 実機での試読と学習効果の測定は未実施。
@@ -104,6 +106,8 @@ make check  # 静的検査、書式、テスト、デモ
 
 選定内容、要約、独立した照合結果、設問は[固定応答](tests/fixtures/news/synthetic.json)。入力との照合、保留、順位、承認の版管理、採点、推薦はPythonで行う。デモの運営操作は模擬入力で、ブラウザには事前計算した結果と例題の正解も含まれる。実配信や試読実験には使わない。
 
-手元の編集処理は架空の出典、テスト用の許可、固定応答に限定する。費用はシミュレーションで、外部APIに接続しない。
+通常のデモと `make model-probe` は固定応答と模擬費用を使う。[手動の接続試験](docs/detailed-design/10-infrastructure.md#model-probe)は自作した架空記事1件だけを扱う。観測・比較用の要旨は使わない。
+
+2026年12月14日、講座AWSのNova Liteに1件だけ送信し、使用量の取得と精算を確認した。原稿は形式検査で保留となった。[試験結果](docs/detailed-design/11-testing.md)に実測と未検証の範囲を記録した。OpenAIとGoogleは模擬試験のみ。
 
 今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、認証付きWebとSlack送達を個別に検証する。
