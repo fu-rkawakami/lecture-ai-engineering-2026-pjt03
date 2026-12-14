@@ -38,19 +38,21 @@
 - `feed_kind` の既定は `rolling`。更新ごとに全URLが替わる日別の架空例は `daily` とし、記事の重なりに代えて配信号の日時を照合する。日付が変わったら前日のETagを使わない。`issue_weekdays` は月曜0〜日曜6の昇順、重複なしの整数配列で、既定は毎日。`daily` だけで変更できる。実取得元の発行規則を確かめるまで休配日は登録しない。
 - `allow_model_input` は台帳に記録した項目・用途だけに有効。保存や要約・配信の許可とは分ける。F01の観測中は値にかかわらずモデルを呼ばない。
 
+ローカル観測は[管理画面の登録情報](09-web-admin.md#registry)を `Source` に変換する。次の表は実装の呼び出し順。取得処理にURLを直接指定する入口は作らない。
+
 | 関数 | 出力と副作用 |
 | --- | --- |
-| `collect(source: Source, slot: datetime, ctx: Context) -> Result` | 用途を検査し、[実行権と試行枠](03-run-control.md)を取得。外部呼び出し・保存・終了を制御する。 |
-| `request_headers(state: State) -> dict[str, str]` | 条件付き取得のヘッダー。テーブルの更新は行わない。 |
-| `parse_feed(payload: bytes, source: Source) -> Feed` | 項目、原件数、公開日時の範囲、URLハッシュ集合、保留件数と、許可を確認した場合だけ比較資料の候補を返す。 |
-| `classify(feed: Feed, ctx: Context) -> Batch` | 対象外と重複を分け、保存するメタデータと欠落の疑いを返す。 |
-| `persist(batch: Batch, lease: Lease) -> Result` | [02の保存手順](02-database.md#commit)で確定し、完了した枠の件数を返す。 |
+| `run_registered(store, catalog, *, code_rev) -> dict` | ローカル観測の構成を検査し、現在時刻を直前の15分単位に切り下げる。有効化後の枠で、テストの待機期限を過ぎた取得元を `dispatch` に渡す。 |
+| `Collector.collect(source, scheduled_at, *, invocation_start=None) -> Result` | 用途と許可を照合し、[実行権と試行枠](03-run-control.md)を取得。固定済みの入力があれば通信せずに保存を再開する。 |
+| `request_headers(state: dict) -> dict[str, str]` | 条件付き取得のヘッダーを組み立てる。日別の号が替わった場合は呼び出し側で空に戻す。 |
+| `RegisteredFeed.get(source, headers) -> Reply または Failure` | 起動時の許可版と現在の設定を照合。[接続テストと同じ待機期限](09-web-admin.md#probe)を守って1回だけ要求する。 |
+| `parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: datetime) -> Batch` | XMLを解析し、公開日・対象期間・重複を判定。条件外の項目は件数に分ける。 |
+| `stage(job, attempt, batch, response, start) -> list[Row]` | URL集合と取得範囲を照合し、欠落の疑い、保存対象とそのハッシュを記録する。 |
+| `publish_progress(job, items, out_of_time) -> Result` | [02の保存手順](02-database.md#commit)で未完了分を保存する。ここでの確定は収集記録だけで、Web掲載は行わない。 |
 
-`Feed` の各項目は `link: str`、`title: str`、`published_at: datetime`、`categories: list[str]`、`material: Material | None`。RSSの `pubDate` を時差付き日時に変換し、カテゴリがない場合は空配列にする。`Material` は `kind` と `text` を持つ。HTMLを実行せず、台帳で許可した平文だけを取り出す。説明文に本文相当の内容が含まれ、範囲を限定できなければ `None`。別の項目で代用しない。
+`Batch.items` は `article_id`、`version_id`、`canonical_url`、`title`、`published_at`（UTCミリ秒）、`categories`（なければ空配列）と許可されたハッシュを持つ。取得範囲、URLのハッシュ集合、項目別の件数、日別の号の時刻はバッチ側に置く。説明文や本文の保存は[隔離先の設計](02-database.md#materials)までで、現段階の出力に文章は含めない。
 
-`Batch` は保存対象の項目、比較用のURLハッシュ集合、公開日時の範囲、保留理由、欠落の疑いを持つ。観測期間外の資料は破棄し、対象分は[02の隔離先](02-database.md#materials)だけに渡す。生のXML、説明文、本文をログや `Result` に含めない。
-
-`Result` は `slot_id`、`source_id`、`status`、`reason`、`counts`。件数の内訳は `received`（原項目）、`outside`（期間外）、`held`（保留）、`duplicate`（同一応答内の重複）、`created`、`updated`、`known`。有効な200応答の処理完了時に後ろ6項目の和が `received` と一致する。記事データを戻り値に含めない。
+`Result` は `slot_id`、`source_id`、`status`、`reason`、`counts`、`attempt_no`、`resume_count`。件数の内訳は `received`（受信）、`outside`（期間外）、`held`（保留）、`duplicate`（同一応答内の重複）、`created`、`updated`、`known`。正常な200応答の確定時に後ろ6項目の和が `received` と一致する。記事や生のXMLを返さない。
 
 <a name="window"></a>
 
@@ -62,9 +64,10 @@
 | --- | --- | --- |
 | `observe` | 2026年12月13日18時より後、12月27日18時以下 | [観測日](01-common.md#clock)に集計。初回に取得できなかった時間帯は未確認。 |
 | `candidate` | 2026年12月28日0時以上、2027年1月25日0時未満 | 翌日に取得した前日分を含める。[期間延長](../requirements.md#sampling)が確定した場合だけ上限を2月1日0時に変える。 |
-| `daily` | 初回は予定時刻から遡って最大7日。その後は取得済みの版と照合 | 取得期間が短くても空白を0件で埋めない。既知URLの更新と遅着を落とさない。 |
+| `dev` | 架空RSSで12月13日18時以前の入力を試す | 手動接続テストでの見出しの表示範囲もこの上限にそろえる。 |
+| `daily`（通常配信の用途、未実装） | 初回は予定時刻から遡って最大7日。その後は取得済みの版と照合 | 取得期間が短くても空白を0件で埋めない。既知URLの更新と遅着を落とさない。 |
 
-12月27日18時を過ぎて同日中に公開された記事は観測にも評価候補にも加えない。開発に移せるかは[02の用途判定](02-database.md#purpose)で確認する。取得日時を公開日時として代用しない。
+用途の `daily` と、RSSの更新形式を示す `feed_kind=daily` は別の項目。12月27日18時を過ぎて同日中に公開された記事は観測にも評価候補にも加えない。開発に移せるかは[02の用途判定](02-database.md#purpose)で確認する。取得日時を公開日時として代用しない。
 
 <a name="identity"></a>
 
