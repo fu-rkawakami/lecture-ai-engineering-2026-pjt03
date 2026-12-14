@@ -1,9 +1,10 @@
 """The only writer of source leases and retry counters."""
 
+import re
 from dataclasses import dataclass
 from uuid import uuid4
 
-from pjt03.adapters.dynamo import Row, Store
+from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.common.clock import Clock, millis
 from pjt03.common.result import Result
 from pjt03.run_control.policy import (
@@ -86,7 +87,10 @@ class Job:
             existing = cls(store, clock, state, run, "")
             if run.get("owner") and now < run["lease_until"]:
                 return existing.result("LEASE_BUSY")
-            if any(
+            # Nothing is in flight in READY/WAITING. Once expired the caller only
+            # closes the slot, preserving its recorded versions and retry limit.
+            expired_idle = run["status"] in {"READY", "WAITING"} and now >= run["end_at"]
+            if not expired_idle and any(
                 run[k] != initial[k]
                 for k in ("config_hash", "code_rev", "source_hash", "dependency_hash")
             ):
@@ -196,3 +200,64 @@ class Job:
         )
         self.save(self.state, attempt, release=True)
         return self.result()
+
+
+def close_expired(
+    store: Store, clock: Clock, source_id: str, slot: str, *, reason: str, evidence_id: str
+) -> bool:
+    """Operator-only reconciliation for an unrecoverable slot. Never a scheduled action."""
+    if reason not in ("RECOVERY_UNAVAILABLE", "REVISION_REVIEWED") or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,80}", evidence_id
+    ):
+        raise ValueError("INVALID_AUDIT")
+    pk = f"SRC#{source_id}"
+    state = store.get(pk, "STATE")
+    run = store.get(pk, f"RUN#{slot}")
+    if (
+        run.get("status") == "MISSED"
+        and run.get("evidence_id") == evidence_id
+        and run.get("close_reason") == reason
+    ):
+        return False
+    now = millis(clock.now())
+    if (
+        state.get("active_slot") != slot
+        or not run
+        or run.get("status") not in {"READY", "WAITING", "CALLING", "STAGED"}
+        or now < max(run["end_at"], run.get("lease_until", 0))
+        or state.get("retired_at")
+    ):
+        raise Conflict()
+    rows = []
+    if run["status"] in ("CALLING", "STAGED"):
+        if reason != "RECOVERY_UNAVAILABLE":
+            raise Conflict()
+        trial = store.get(f"JOB#{source_id}#{slot}", f"TRY#{run['attempt_no']}")
+        if trial.get("status") == "RESERVED":
+            trial.update(status="UNKNOWN", reason="OUTCOME_UNKNOWN", finished_at=now)
+            rows.append(trial)
+        elif trial.get("status") not in ("SETTLED", "UNKNOWN"):
+            raise Conflict()
+    run.update(
+        closed_from=run["status"],
+        status="MISSED",
+        reason="OPERATOR_CLOSED",
+        close_reason=reason,
+        evidence_id=evidence_id,
+        completed_at=now,
+    )
+    run.pop("owner", None)
+    run.pop("lease_until", None)
+    state.pop("active_slot")
+    state.setdefault("unobserved_since", run["slot_at"])
+    state["force_unconditional"] = True
+    gap = dict(
+        pk=pk,
+        sk="GAP#" + slot,
+        from_at=run["slot_at"],
+        to_at=run["end_at"],
+        reason="OPERATOR_CLOSED",
+        status="OPEN",
+    )
+    store.commit(run, state, gap, *rows)
+    return True
