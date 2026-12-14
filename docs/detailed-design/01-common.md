@@ -14,6 +14,7 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 | `PJT03_FETCH_ENABLED` | `false` が既定。文字列 `true` または `false` | 実際のRSSへ接続する場合に限って有効にする。取得元ごとの許可も必要。 |
 | `PJT03_LOCAL_OBSERVE` | `false` が既定。文字列 `true` または `false` | ローカルの `observe` 専用。試験と[代替観測](10-infrastructure.md#observation)を切り分ける。 |
 | `PJT03_DAILY_LIMIT_MICRO_USD` | 非負整数。既定は未設定 | [03の費用予約](03-run-control.md#cost)で参照。未設定時は有料処理を開始しない。 |
+| モデル別の入出力上限 | 正の整数、既定は未設定 | 入力には指示文も、出力には推論も含める。本番の値がない工程は送信不可。試験用の仮定を流用しない。 |
 | `config/sources.json` | [04の取得元一覧](04-collection.md#source)、既定は空配列 | ローカル設定がないときに下書きとして読む。許可と有効状態を持ち込まない。 |
 | `config/sources.local.json` | [09の設定](09-web-admin.md#registry)、初回保存時に作成 | 端末内の運営画面と代替観測で共用。Git、配布物、AWS実行パッケージから除外する。 |
 
@@ -55,6 +56,9 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 | 実行権・再開 | `LEASE_BUSY`、`LEASE_LOST`、`REVISION_MISMATCH`、`TIME_SLICE`、`TOO_EARLY`、`RETRY_LIMIT`、`OPERATOR_CLOSED` |
 | 外部処理・費用 | `FETCH_REFUSED`、`FETCH_CONFIG_ERROR`、`TEMPORARY_FAILURE`、`OUTCOME_UNKNOWN`、`BUDGET_BLOCKED`、`RETRY_AFTER_REVIEW` |
 | 内容・保存 | `INVALID_FEED`、`INVALID_DATE`、`GAP_SUSPECTED`、`MATERIAL_UNAVAILABLE`、`STORE_CONFLICT`、`UNEXPECTED` |
+| 編集と許可 | `PERMISSION_DENIED`、`PERMISSION_CHANGED`、`REGISTER_UNAVAILABLE`、`ROUTE_DENIED`、`EDIT_CLOSED`、`DUPLICATE_EVENT`、`DRAFT_LIMIT` |
+| 主張 | `UNCHECKED_TEXT`、`BAD_REFERENCE`、`EVIDENCE_REQUIRED`、`CONTRADICTION`、`PREMISE_REQUIRED`、`INVALID_INFERENCE`、`NUMBER_MISMATCH` |
+| 予約・精算 | `RESERVATION_CONFLICT`、`RESERVATION_DAY_CHANGED`、`ALREADY_SETTLED`、`USAGE_UNKNOWN`、`RETRY_BLOCKED`、`INVALID_OUTCOME` |
 
 取得失敗の原因は `external`、`internal`、`unknown` を別属性 `cause` で保持する。HTTP状態だけで外部要因と断定しない。複数原因の日次集計は[判定基準](../requirements.md#delivery-rates)に従う。
 

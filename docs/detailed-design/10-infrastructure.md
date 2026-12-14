@@ -1,6 +1,6 @@
 # 10 インフラ
 
-対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)・[N06](../requirements.md#n06)　｜　基本設計 [02 構成](../basic-design.md#architecture)・[09 運用](../basic-design.md#operations)　｜　実装 `infra/terraform/`・`src/pjt03/entrypoints/`　｜　試験 [T05](../requirements.md#t05)・[T10](../requirements.md#t10)
+対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)・[N06](../requirements.md#n06)・[N07](../requirements.md#n07)　｜　基本設計 [02 構成](../basic-design.md#architecture)・[09 運用](../basic-design.md#operations)　｜　実装 `infra/terraform/`・`src/pjt03/entrypoints/`　｜　試験 [T05](../requirements.md#t05)・[T10](../requirements.md#t10)
 
 <a name="deployment"></a>
 
@@ -36,6 +36,24 @@
 DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)に合わせる。ロググループは配置時に作成し、関数側は当該グループの `logs:CreateLogStream` と `logs:PutLogEvents` に限定する。保持期間の初期値は30日。実行結果はDBにも残す。
 
 **秘密情報**　F01の公開RSSに外部APIキーは使用しない。配置時は講座用の一時認証、実行時はロールを使う。後続機能のトークンは利用権限を確認した [AWS Secrets Manager](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html) に保管し、対象関数には参照名だけを渡す。収集関数には秘密情報の参照・モデル呼び出し・記事投稿の権限を設けない。
+
+<a name="api-access"></a>
+
+## 外部APIに接続する前の確認
+
+1. 講座の自分専用のアカウントと対象リージョンを確認する。演習中の共有ロールは最終課題に使わない。編集の実行ロールだけに[必要な鍵の取得](https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets_lambda.html)を許す。収集・閲覧・公開・試読・通常CIは推論用の鍵を取得できない構成にする。
+2. 読取権限のほか、編集関数のコード・設定、実行ロールの引き渡し、信頼関係と権限を変更できる主体を確認する。[シミュレーション](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)とダミー値での確認だけでは、他の利用者からの隔離を証明できない。未確認なら講座AWSに個人キーを配置しない。
+3. 事業者ごとに専用プロジェクトとキーを使い、[OpenAIの上限](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)と[Googleの支出制御](https://aistudio.google.com/docs/billing#project-spend-caps)の適用範囲、通知だけか、反映遅延を確認する。[日次上限](03-run-control.md#model-cost)を別途設定する。金額未設定のまま有料経路を起動しない。
+4. 許可済みの環境で架空1件を通し、使用量、応答、失敗時の停止、料金区分、下表の設定を確認する。朝の経路ではモデルへの接続を遮断した状態で公開を試す。講座AWSでのNova Liteの接続確認とは別に記録する。
+
+| 対象 | 必要な設定と確認資料 |
+| --- | --- |
+| 共通 | 毎回 `store=false` の新しい要求とし、前の会話・ツール・外部検索を使わない。応答の保存、キャッシュ、不正利用監視の保持条件を個別に確認する。契約や設定と台帳が合わなければ送信を止める。 |
+| OpenAI Responses | `prompt_cache_options.mode=explicit`、明示的な書込位置を指定しない。[キャッシュ仕様](https://developers.openai.com/api/docs/guides/prompt-caching)と[データ管理](https://developers.openai.com/api/docs/guides/your-data)で確認する。標準の不正利用監視ログは原則最長30日を見込む。 |
+| Gemini Interactions | 有効な請求設定の[有料サービス](https://aistudio.google.com/docs/terms#paid-services)に限定し、[Interaction保存](https://aistudio.google.com/docs/interactions-overview#data-storage-retention)を無効化する。特典適用後の自己負担額から料金区分を判定しない。 |
+| Gemini 4のキャッシュ | 毎回 `cache_control={"mode":"off"}`。新しい書込の停止は[2027年1月12日から有効](https://aistudio.google.com/docs/caching#opt-out-cache-writes)。開始前は[最長12時間の保存](https://aistudio.google.com/docs/zdr)を見込む。既存分の読取とは区別する。書込が有効なら対象入力への1.25倍の単価を適用開始日から見積もりに含め、保持条件と上限を確認するまで止める。 |
+
+以上は接続時の仕様。手元の試験では架空プロジェクトと固定応答を使い、上記のリクエストや課金を発生させない。
 
 <a name="observation"></a>
 

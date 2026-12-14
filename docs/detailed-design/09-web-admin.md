@@ -1,10 +1,16 @@
 # 09 Webと運営画面
 
-対象 [F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)　｜　実装 `src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T08](../requirements.md#t08)
+対象 [F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)　｜　実装 `src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T08](../requirements.md#t08)
 
 ## 受講生への表示
 
 受講生の画面には記事の出典を表示する。情報源の設定・確認日・テスト・有効化の経路を提供しない。手元の `preview/index.html` から開ける `preview/sources.html` は架空データでの操作例。外部通信・端末への設定保存を行わず、再読込で初期状態に戻る。受講生用Webの本番APIと認証は別途設計する。
+
+## A01 選定とA02 出典照合
+
+手元では「選定の記録」に点検対象を1件表示し、「この日の費用試算」で工程別の件数と仮のトークン数に基づく金額を示す。「確認を開始」から模擬確認を進める。要約、解説、着眼点と議論の問いを表示し、「主張ごとの照合を見る」で検査済みの箇所を展開する。事実には代表出典の根拠番号、考察には前提となった主張番号を付け、判定と短い理由をエスケープして表示する。画面の番号は配列の添字に1を足す。承認と修正依頼の操作は当該画面だけの模擬結果とする。
+
+本番の確認画面は[編集処理](05-editorial.md#claims)から未検査・保留理由を受け取る。除外点検の対象件数、未処理件数、原稿枠による未生成を分け、点検した結果と作業秒数を記録する。出典を再現できない場合や版の不一致では承認を受け付けない。
 
 <a name="registry"></a>
 

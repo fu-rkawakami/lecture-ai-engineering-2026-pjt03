@@ -24,6 +24,21 @@
 
 用途を移す場合は、確定した対象ID・版・移動元・移動先・判定日時・対象一覧のハッシュを残し、別の処理で許可した項目だけを複製する。比較用の選定が締め切られるまでは全観測分を隔離する。選定後も[同じ出来事の別報道](../requirements.md#f08)を開発用に移さない。
 
+<a name="grants"></a>
+
+## モデル送信と配信の許可
+
+`Permissions.check(event, now, expected, channel)` は出典順の許可版ハッシュの組を返す。初回のみ `expected=None` で全版を取得する。台帳の照会不能は `REGISTER_UNAVAILABLE`、許可不足は `PERMISSION_DENIED`、合致していた版からの変更は `PERMISSION_CHANGED` とする。取得元の `allow_model_input` だけでは送信できない。
+
+| 値 | 検査 |
+| --- | --- |
+| `source_hash`、`policy_id`、`revision`、`basis` | 取得元の設定指紋と許可記録のIDが一致し、正の改訂番号と根拠URLがある。許可を戻すときも番号を進める。 |
+| `expires_at`、`purpose`、`fields` | `now_ms < expires_at`。用途と欄が一致する。架空経路は `dev` と見出し・説明文に固定。取得日時と架空URL、説明文のハッシュも検査する。 |
+| `destinations` | 各送信先の事業者、プロジェクト、料金区分、保存、キャッシュ、不正利用監視のプロファイルを照合。片方でも不明なら選定前に終了する。 |
+| `web`、`slack` | 編集・承認時には両方を確認。閲覧はWeb、通知時には両方を再確認する。片方の変更でも承認時の許可版との不一致を検出する。 |
+
+架空経路の `Grant` はメモリで差し替え、全項目の正規化JSONのSHA-256を固定する。実運用の台帳は確認日と操作別の許可も管理し、同じ許可版を承認・掲載の条件付き更新で確認する。[A04の収集設定](09-web-admin.md#registry)から自動で許可を発行しない。
+
 <a name="materials"></a>
 
 ## 2月の比較に使う資料
@@ -66,6 +81,18 @@
 `RUN` には保存進捗 `staged_attempt`、`part_count`、`manifest_hash`、`next_item` と、`fetched_at`、`oldest_at`、`newest_at`、`overlap_count`、`counts`、資料を確保できなかった件数 `material_unavailable_count`、応答の `etag`・`last_modified` を持たせる。`counts` は[04の結果形式](04-collection.md#source)を使う。未知の値は属性を省き、0と区別する。日別の入力は取得元別の完了枠の `staged_attempt` から同じ試行番号の `PART` をたどって復元する。304の枠で過去の件数を再加算しない。
 
 有料処理を始める時点でのみ、用途をまたぐ予算表 `pjt03-{env}-cost` を使う。`pk=DAY#{YYYY-MM-DD}`、`sk=TOTAL` に `limit_micro_usd`、`reserved_micro_usd`、`spent_micro_usd`、`revision` を置く。日付は予約時の日本時間。F01の無料RSS取得には予算表への権限は不要。
+
+編集の手元試験は `dev` 専用テーブル内で同じキーを用い、全試行に `simulated=true` を付ける。日次の支出と配信別の集計を分ける。以下の各行には `revision` を持たせる。
+
+| pk | sk | 検査・記録対象 |
+| --- | --- | --- |
+| `DAY#{予約日}` | `TOTAL` | 予約時刻の日本時間で日付を決める。設定済みの上限が途中で異なる場合は予約不可。 |
+| `EDIT#{配信日}` | `RUN#{key}` | `status`、`attempt_no`、必要な場合に `retry_at`。`key` は出来事ID・工程・要求ハッシュの配列のSHA-256。 |
+| 同上 | `TRY#{key}#{試行番号}` | 状態、対象、工程、モデルと単価、要求ハッシュ、予約日時、予約日、予約額。精算時は結果、完了時刻、使用量、結果ハッシュ、精算額、超過額。原文や応答本文は含めない。 |
+| 同上 | `PENDING#{hash}` | 出来事IDと工程の組のSHA-256を使う。処理が未確定の間は `active` に要求を識別するキーを置く。設定や指示文を変えても同じ工程を再送しない。 |
+| 同上 | `DRAFTS` | 生成開始済みの出来事IDを最大4件。別版への修正は同一IDとして扱い、費用は各回で確保する。 |
+
+`Budget.totals(day)` は `TRY#` で始まる全行から精算済み額と未精算予約額を別に返す。0時をまたいだ再開でも同じ配信日の費用となる。実運用では用途をキーに加え、共通の予算表と用途別の表をまたぐトランザクションを別途試験する。
 
 F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強い整合性で読む](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)。一覧は [`LastEvaluatedKey`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html) がなくなるまで取得する。論点検索のGSIはD03の実装前にこのファイルで定義する。
 
