@@ -45,13 +45,19 @@
 
 | `pk` | `sk` | 属性と読み方 |
 | --- | --- | --- |
-| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`force_unconditional`、`blocked`。取得元ごとに1件。 |
+| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_expected_at`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`force_unconditional`、`blocked`。取得元ごとに1件。 |
 | `SRC#{s}` | `RUN#{k}` | `status`、`owner`、`lease_until`、`resume_count`、`attempt_no`、`retry_at`、`reason`、`cause`、`config_hash`、`code_rev`、`started_at`、`completed_at`。取得元別に枠の範囲で検索する。 |
 | `JOB#{s}#{k}` | `TRY#{n}` | `status`、`reason`、`reserved_at`、`finished_at`、`http_status`、`bytes`、`part_count`、`manifest_hash`、`cost_day`、`reserved_micro_usd`、`actual_micro_usd`。試行番号を再利用しない。 |
 | `JOB#{s}#{k}` | `PART#{n}#{i}` | `digest`、対象記事の `items`、重なりの判定用の `url_hashes`。試行別に保存し、別の試行のページを混ぜない。本文・XMLは含めない。 |
 | `ARTICLE#{a}` | `META` | `canonical_url`、`first_seen_at`。正規化した同じURLで1件。 |
 | `ARTICLE#{a}` | `VER#{v}` | `source_id`、`title`、`published_at`、`fetched_at`、`categories`、`first_slot`。取得版は変更しない。別の取得元からの出現はその枠の `PART` で追う。 |
 | `SRC#{s}` | `GAP#{k}` | `from_at`、`to_at`、`reason`、`status`（`OPEN` / `RESOLVED`）、`evidence_id`、`resolved_at`。未解消の期間を選別する。 |
+
+**観測から評価候補への切り替え**　ローカルの模擬移行では、12月28日0時以降に旧処理の停止を確認し、取得元単位で実行する。旧表に処理中の枠があれば、固定入力の保存または旧枠の失効を先に処理する。取得元の状態が読めなければ移行しない。旧表の版一致を条件に `retired_at` と `handover_id` を記録し、同じトランザクションで新表に初回の `STATE` を作る。旧表の取得処理は以後の予約を拒否する。
+
+- `handover_id` は旧表、新表、取得元キー、切替境界の配列をUTF-8のJSONにして求めたSHA-256。同じIDが両表にあれば完了済みとして更新しない。異なる移行記録や既存の移行先は競合として止める。
+- 引き継ぐのは `blocked`、停止理由、`next_allowed_at`。新表は `force_unconditional=true`。記事、URL集合、条件付き取得のヘッダー、観測中のモデル入力は複製しない。
+- `next_expected_at` は同じ用途内での次の予定枠。起動が丸ごと抜けたら未確認区間の先頭を残す。再開後の304だけでその区間を解消しない。
 
 `STATE.revision` は初期値0の整数。成功位置・保留・実行枠を変更するときは読み取った版との一致を条件に1増やす。初回の `blocked` と `force_unconditional` は偽。日時と識別子は保管済みの値がある場合だけ使う。
 

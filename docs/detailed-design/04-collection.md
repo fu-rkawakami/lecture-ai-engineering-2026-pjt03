@@ -18,6 +18,9 @@
   "allow_description": false,
   "allow_body": false,
   "allow_model_input": false,
+  "allow_description_hash": false,
+  "allow_body_hash": false,
+  "feed_kind": "rolling",
   "policy_id": null,
   "expires_at": null,
   "reviewed_on": null,
@@ -31,6 +34,8 @@
 
 - `policy_id` は取得元・用途・許可項目・利用方法・根拠URL・確認日を記録した非公開台帳の識別子（文字列）。実取得には台帳との一致も必要。`hours_jst` は空にできない。日をまたぐ隣接枠も含めて許可間隔を下回る時刻表は見直す。初回と再試行の計3回を確保できなくても設定エラーにしない。
 - `allow_description` はRSSの説明文、`allow_body` は `content:encoded` 内の許可部分の保存を表す。どちらも既定は偽。同時に真なら `CONFIG_INVALID`。保存を有効にするときは、許可範囲を限定でき、`expires_at`（UTCのUnixミリ秒、整数）が実時刻より後であることが必要。期限切れ・許可不明なら資料は破棄し、メタデータの可否を独立に判定する。
+- `allow_description_hash` と `allow_body_hash` は個別の照合許可。許可した非空の単一要素に限りXMLの改行をLFにそろえ、前後の空白を除きNFCにした文字列のUTF-8のSHA-256を `PART.items` に残す。属性は `description_sha256`、`body_sha256`、方式 `hash_format=rss-text-nfc-v1`。ハッシュを取得版IDに含めない。文章の保存・送信を許す設定とは独立させる。初回の実装はハッシュまでとし、説明文・本文の保存を有効にした設定は拒否する。
+- `feed_kind` の既定は `rolling`。更新ごとに全URLが替わる日別の架空例は `daily` とし、記事の重なりに代えて配信号の日時を照合する。米国東部の日付と平日を使う試験では、日付が変わったら前日のETagを使わない。休配日の例外は実取得元の採用時に確かめる。
 - `allow_model_input` は台帳に記録した項目・用途だけに有効。保存や要約・配信の許可とは分ける。F01の観測中は値にかかわらずモデルを呼ばない。
 
 | 関数 | 出力と副作用 |
@@ -84,7 +89,7 @@
 | 条件未送信または比較対象のない304、壊れたXML、空のHTTP本文 | `INVALID_FEED`。当該枠を `FAILED` とする。 | 前回の成功位置を維持し、次の定時取得で条件なしの確認を行う。 |
 | 401・403・451、明示的な拒否、許可の撤回 | `FETCH_REFUSED`。残りの試行を使わず停止する。 | `blocked=true`。運営が再確認するまで次の枠も送信しない。 |
 | 304以外の3xx、404・410、証明書検証の失敗 | `FETCH_CONFIG_ERROR`。転送先をたどらず、検証を緩めない。 | `FAILED`。取得元を停止し、接続先と条件を再確認する。 |
-| 408・429・500・502・503・504、接続タイムアウト | `TEMPORARY_FAILURE`。送信前に失敗しても予約番号を再利用しない。 | [03の許可時刻と上限](03-run-control.md#retry-time)を守る。 |
+| 408・429・500・502・503・504、送信前の名前解決失敗・接続拒否・到達不能・接続タイムアウト | `TEMPORARY_FAILURE`。送信前に失敗しても予約番号を再利用しない。 | [03の許可時刻と上限](03-run-control.md#retry-time)を守る。 |
 | 読取タイムアウト、通信断、取得中の実行権切れ | 無料のRSS GETだけ[復元と再取得](03-run-control.md#states)を判定。受信済みの拒否・待機条件を優先。 | 取得の成否不明は `UNKNOWN`。確認済みの成功位置を巻き戻さない。 |
 | その他の想定外の応答 | `FETCH_CONFIG_ERROR`。自動再試行を止め、応答コードを記録。 | `FAILED`。運営の確認まで取得元を停止する。 |
 
