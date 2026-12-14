@@ -118,7 +118,9 @@ class HttpsFeed:
                 keep = {"etag", "last-modified", "retry-after"}
                 fields = {k.lower(): v for k, v in response.getheaders() if k.lower() in keep}
                 payload = response.read(MAX_RSS_BYTES + 1) if response.status == 200 else b""
-                if monotonic() >= deadline or (response.status == 200 and response.length):
+                if monotonic() >= deadline or (
+                    response.status == 200 and len(payload) <= MAX_RSS_BYTES and response.length
+                ):
                     raise TimeoutError()
                 return Reply(response.status, payload, fields)
         except (OSError, HTTPException) as exc:

@@ -350,3 +350,48 @@ def test_prompt_echo_stops_quiz_only(story, raw):
     a["focus"] = raw["responses"]["question"]["choices"][0]
     out = review(story, raw)
     assert out.status == "READY" and out.question_issue == "ANSWER_HINT" and not out.question
+
+
+def test_twenty_authored_article_checks(story, raw):
+    """Fixed challenge cases for validation, not a quality measurement of a model."""
+    from collections import Counter
+
+    cases = json.loads(SAMPLE.with_name("checks.json").read_bytes())
+    assert len({row["fact"] for row in cases}) == len(cases) == 20
+    outcomes = Counter()
+    for i, row in enumerate(cases):
+        material = replace(
+            story,
+            url=f"https://check.example.invalid/{i}",
+            title=row["title"],
+            announcement=replace(story.announcement, official=None, product=row["title"]),
+            version=f"case-{i}",
+            facts=(row["fact"],),
+            description_hash=digest(row["fact"].encode()),
+        )
+        answer = row["reply"]
+        if isinstance(answer, dict):
+            answer = {
+                **answer,
+                "title": row["title"],
+                "focus": "測定の条件を調べよう。",
+                "discussion": "別の場面でも使えるだろうか。",
+            }
+        responses = {
+            "select": dict(
+                raw["responses"]["select"],
+                strength="中",
+                condition=None,
+                related=[],
+                reason="試験条件が変わったときの結果の読み方を検討できる。",
+            ),
+            "article": answer,
+            "check": {
+                key: {"verdict": "一致", "evidence": [0]} for key in ("summary", "explanation")
+            },
+        }
+        result = review(material, {"responses": responses})
+        assert result.reason == row["expected"], row["title"]
+        assert result.status == ("READY" if row["expected"] == "OK" else "HELD")
+        outcomes[result.reason] += 1
+    assert outcomes == {"OK": 12, "NUMBER_MISMATCH": 4, "MODEL_ABSTAINED": 2, "INVALID_OUTPUT": 2}

@@ -8,7 +8,7 @@ export AWS_CONFIG_FILE := /dev/null
 export AWS_SHARED_CREDENTIALS_FILE := /dev/null
 RUN := uv run --locked
 
-.PHONY: demo preview verify-preview test test-local lint check
+.PHONY: demo preview verify-preview test test-local lint check check-local
 
 demo:
 	$(RUN) python -m pjt03.entrypoints.demo
@@ -30,3 +30,5 @@ lint:
 	$(RUN) ruff format --check src tests scripts
 
 check: lint test demo
+
+check-local: lint test-local demo

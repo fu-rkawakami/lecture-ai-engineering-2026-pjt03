@@ -1,0 +1,170 @@
+[
+  {
+    "title": "社内検索",
+    "fact": "The team evaluated the search update on 1,000 cases.",
+    "reply": {
+      "summary": "検索の更新を1000件で評価した。",
+      "explanation": "第4回で扱う比較条件を記録しよう。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "文字認識",
+    "fact": "The recognition accuracy reached 84%.",
+    "reply": {
+      "summary": "文字認識の正答率は８４％だった。",
+      "explanation": "2つの方式に使った文字の種類を確認したい。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "窓口案内",
+    "fact": "The response time target is <200ms.",
+    "reply": {
+      "summary": "窓口案内の目標は応答時間200ms未満（<200ms）だ。",
+      "explanation": "第4回の例と同じく、目標と実測の区別が必要だ。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "翻訳",
+    "fact": "Processing time decreased from 3 seconds to 2 seconds.",
+    "reply": {
+      "summary": "翻訳処理が3秒から2秒に短縮された。",
+      "explanation": "文章の長さによる差も検討できる。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "音声認識",
+    "fact": "The desktop trial used 16 GB of memory.",
+    "reply": {
+      "summary": "音声認識の試験で16GBのメモリを使った。",
+      "explanation": "使えるメモリが16GBに限られる条件で調べたい。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "分類",
+    "fact": "The comparison used 12,345 cases.",
+    "reply": {
+      "summary": "比較には12,345件を使った。",
+      "explanation": "比較方法を２つ挙げて適用範囲を考える。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "教材検索",
+    "fact": "The retrieval test reached 81.5%.",
+    "reply": {
+      "summary": "教材の検索試験の結果は81.5%だった。",
+      "explanation": "別の科目でも同じ傾向が出るかを考えたい。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "議事録",
+    "fact": "The transcription took 7 minutes.",
+    "reply": {
+      "summary": "文字起こしに7分かかった。",
+      "explanation": "記録した会議の長さも確認したい。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "入力支援",
+    "fact": "The service reported 55 milliseconds of latency.",
+    "reply": {
+      "summary": "入力支援の待ち時間は55ミリ秒だった。",
+      "explanation": "第4回の考え方を使い、端末の違いを調べる。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "画像整理",
+    "fact": "The pilot covered 2,000 cases.",
+    "reply": {
+      "summary": "画像整理を２，０００件で試した。",
+      "explanation": "利用者層が変わっても精度を保てるか確かめたい。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "配送予測",
+    "fact": "予測に使った配達先は320件。",
+    "reply": {
+      "summary": "予測の対象は320件だった。",
+      "explanation": "第4回では、2つの方法の違いを問える。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "申請審査",
+    "fact": "新方式の処理時間は4秒。",
+    "reply": {
+      "summary": "新方式の処理時間は4秒だった。",
+      "explanation": "同じ処理に4秒かかる場合の使い勝手を確認する。"
+    },
+    "expected": "OK"
+  },
+  {
+    "title": "相談の仕分け",
+    "fact": "The routing test reviewed 20 cases.",
+    "reply": {
+      "summary": "自動振り分けを200件で試した。",
+      "explanation": "問い合わせの種類を調べたい。"
+    },
+    "expected": "NUMBER_MISMATCH"
+  },
+  {
+    "title": "在庫確認",
+    "fact": "The new system responded in 42 ms.",
+    "reply": {
+      "summary": "在庫確認の応答時間は42秒だった。",
+      "explanation": "端末の性能についても調べたい。"
+    },
+    "expected": "NUMBER_MISMATCH"
+  },
+  {
+    "title": "要約支援",
+    "fact": "The pilot evaluated 900 cases.",
+    "reply": {
+      "summary": "要約案の試験は900件だった。",
+      "explanation": "900件を処理して費用は20ドルだった。"
+    },
+    "expected": "NUMBER_MISMATCH"
+  },
+  {
+    "title": "日程調整",
+    "fact": "正答率は75%だった。",
+    "reply": {
+      "summary": "日程調整の正答率は75%だった。",
+      "explanation": "正答率が5ポイント上がった点に注目したい。"
+    },
+    "expected": "NUMBER_MISMATCH"
+  },
+  {
+    "title": "分類の更新",
+    "fact": "The labels were revised.",
+    "reply": "{}",
+    "expected": "MODEL_ABSTAINED"
+  },
+  {
+    "title": "需要予測",
+    "fact": "The forecast was updated.",
+    "reply": "{}",
+    "expected": "MODEL_ABSTAINED"
+  },
+  {
+    "title": "文章校正",
+    "fact": "The new checks run daily.",
+    "reply": "{\"title\":",
+    "expected": "INVALID_OUTPUT"
+  },
+  {
+    "title": "画像認識",
+    "fact": "The test set changed.",
+    "reply": "{\"title\":\"A\",\"title\":\"B\"}",
+    "expected": "INVALID_OUTPUT"
+  }
+]
