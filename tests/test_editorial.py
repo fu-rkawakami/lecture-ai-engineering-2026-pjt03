@@ -217,6 +217,7 @@ def test_copy_boundaries_and_units():
     assert copied(en, en.upper()) and not copied(en, " ".join(en.split()[1:]))
     assert quantities("55ミリ秒 ７６％") == quantities("55 ms and 76%")
     assert quantities("５５秒") != quantities("55 ms")
+    assert quantities("20件") == quantities("20 cases") != quantities("200件")
 
 
 def test_event_identity_review_and_reversal(story):

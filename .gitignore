@@ -36,3 +36,6 @@ config/*.local.json
 *.db
 *.db-*
 *.sqlite*
+
+# 架空データで生成した閲覧用HTML
+/preview/

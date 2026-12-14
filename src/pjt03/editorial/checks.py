@@ -8,9 +8,11 @@ from pjt03.editorial.selection import Hold, Selection, check_exclusions, exact, 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
 WORD = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
 NUMBER = re.compile(
-    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*(%|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|件|問|人|倍|ドル|円|ポイント)?"
+    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*(%|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|ドル|円|ポイント)?"
 )
 UNITS = {
+    "case": "件",
+    "cases": "件",
     "ms": "ミリ秒",
     "millisecond": "ミリ秒",
     "milliseconds": "ミリ秒",

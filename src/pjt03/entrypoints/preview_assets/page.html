@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src data:">
+  <title>講義とニュース｜PJT03 オフラインデモ</title>
+  <style>/* CSS */</style>
+</head>
+<body>
+  <header><div class="shell bar">
+    <button class="brand" data-do="home" aria-label="AIE ニュースの先頭へ">
+      <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+        <rect x="1" y="1" width="38" height="38" rx="11" fill="#16483e"/>
+        <path d="M9 12c6 0 8 1 11 4v14c-3-3-6-4-11-4z" fill="#ffffff"/>
+        <path d="M22 16c3-3 6-4 10-4v14c-5 0-7 1-10 4z" fill="#bfe6a2"/>
+        <circle cx="21" cy="10" r="2" fill="#bfe6a2"/>
+      </svg><span>AIE <b>ニュース</b></span>
+    </button>
+    <nav aria-label="画面を選ぶ">
+      <button data-do="home">今日の記事</button><button data-do="week">7日後の復習</button><button data-do="log">選定の記録</button>
+    </nav>
+    <div class="actions"><span class="demo">架空データ</span><button data-do="reset" class="reset" title="回答と表示をリセット">↺ リセット</button></div>
+  </div></header>
+  <main id="main" class="shell" tabindex="-1"></main>
+  <footer class="shell"><span>AI Engineering 2026　/　PJT03</span><span>架空の配信とモデル応答を使ったデモです。回答はこの画面を閉じると消えます。</span></footer>
+  <dialog id="dialog" aria-labelledby="source-title"></dialog>
+  <script id="sample" type="application/json">__DATA__</script>
+  <script>/* SCRIPT */</script>
+</body>
+</html>
