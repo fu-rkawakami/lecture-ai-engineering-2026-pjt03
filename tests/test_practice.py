@@ -287,3 +287,25 @@ def test_presentation_preserves_choice_conditions_and_grading(nights):
             )
             assert shown.quiz.reasons[i] == quiz.reasons[b]
     assert len(seen) > 5
+
+
+def test_source_pause_before_release_skips_even_related_source(nights):
+    report = next(r for r in nights[0].reports if r.status == "READY" and len(r.event.stories) > 1)
+    review = approval(report)
+    stopped = set()
+
+    def current(source):
+        return source.source_id not in stopped
+
+    blocked = next(
+        story.source.source_id for story in report.event.stories if story != report.event.lead
+    )
+    stopped.add(blocked)
+    assert not Book(source_current=current).publish(DAY, [review])
+    stopped.clear()
+    book = Book(source_current=current)
+    (item,) = book.publish(DAY, [review])
+    stopped.add(blocked)
+    assert book.read(item.key, AT) == item
+    review.closed = True
+    assert not book.publish(AT, [review])

@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from pjt03.adapters.feed_http import HttpsFeed, Reply, Transport
+from pjt03.administration.metrics import measure
 from pjt03.administration.policy import (
     DEFAULTS,
     Invalid,
@@ -18,7 +19,7 @@ from pjt03.administration.policy import (
     normalize,
 )
 from pjt03.collection.feed import InvalidFeed, parse_feed
-from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.clock import JST, Clock, millis, observation_schedule
 from pjt03.common.config import ConfigError, Source, encoded, load_sources
 from pjt03.run_control.policy import WAIT_REVIEW_MS, Failure, http_failure, retry_after_ms
 
@@ -155,7 +156,41 @@ class Registry:
             )
             for r in db["entries"]
         ]
-        return dict(revision=db["revision"], entries=rows, now=millis(now))
+        metrics = db.get("metrics", {})
+        keys = {"candidates", "judged", "related", "adopted", "held"}
+        if not isinstance(metrics, dict):
+            raise Invalid("CONFIG")
+        for sid, counts in metrics.items():
+            lookup(db, sid)
+            if (
+                not isinstance(counts, dict)
+                or counts.keys() != keys
+                or any(type(n) is not int or n < 0 for n in counts.values())
+                or not 0 <= counts["related"] <= counts["judged"] <= counts["candidates"]
+                or max(counts["adopted"], counts["held"]) > counts["candidates"]
+            ):
+                raise Invalid("CONFIG")
+        return dict(
+            revision=db["revision"],
+            entries=rows,
+            now=millis(now),
+            metrics=metrics,
+            metrics_at=db.get("metrics_at"),
+        )
+
+    def record_metrics(self, reports, book, now):
+        """Operator snapshot of a finalized cohort. Never accept counts via browser input."""
+        reports = tuple(reports)
+        snapshot = measure(reports, book, now)
+        with self._write() as db:
+            if db.get("metrics_at", 0) > millis(now):
+                raise Invalid("CONFLICT")
+            for report in reports:
+                for s in report.event.stories:
+                    row = lookup(db, s.source.source_id)
+                    if s.source.feed_url != row["fields"]["feed_url"]:
+                        raise Invalid("MISSING")
+            db.update(metrics=snapshot, metrics_at=millis(now))
 
     def active(self) -> tuple[Source, ...]:
         now = self.clock.now()
@@ -167,17 +202,15 @@ class Registry:
 
     def registered(self, when) -> tuple[Source, ...]:
         """Snapshot for F01. Do not start work for a slot before activation or a probe hold."""
-        from pjt03.common.clock import schedule
-
         now = self.clock.now()
         sources = []
         for row in self.read()["entries"]:
             if status(row, now) != "ACTIVE":
                 continue
             src = as_source(row["id"], row["fields"])
-            if millis(schedule(when, src.hours_jst)[0]) < row["enabled_at"]:
+            if millis(observation_schedule(when, src.hours_jst)[0]) < row["enabled_at"]:
                 continue
-            if millis(now) < max(row.get("wait", 0), row.get("busy_until", 0)):
+            if millis(now) < max(row.get("probe_wait", 0), row.get("busy_until", 0)):
                 continue
             sources.append(src)
         return tuple(sources)
@@ -267,6 +300,8 @@ class Registry:
             if row.get("wait", 0) > millis(now):
                 raise Invalid("WAIT")
             stamp = millis(now)
+            if probe:
+                row["probe_wait"] = stamp + src.min_interval_s * 1000
             row.update(
                 wait=stamp + src.min_interval_s * 1000, busy_until=stamp + 60_000, request_at=stamp
             )
@@ -306,6 +341,8 @@ class Registry:
         with self._write() as db:
             row = lookup(db, sid)
             row["wait"] = max(row.get("wait", 0), wait)
+            if probe:
+                row["probe_wait"] = max(row.get("probe_wait", 0), wait)
             if row.get("request_at") != stamp:
                 stale = True
             else:
@@ -313,6 +350,7 @@ class Registry:
                 stale = (
                     src != as_source(sid, row["fields"])
                     or row.get("retired")
+                    or (not probe and not row["enabled"])
                     or not src.permitted(after, self.clock.now().astimezone(JST).date())
                 )
                 if failure and failure.block:

@@ -56,7 +56,7 @@ def public_url(url: str) -> str:
             )
         ):
             raise Invalid("URL")
-        return canonical_url(url, ())
+        return canonical_url(parts._replace(path=parts.path or "/").geturl(), ())
     except ValueError:
         raise Invalid("URL") from None
 

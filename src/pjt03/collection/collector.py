@@ -14,8 +14,10 @@ from pjt03.common.clock import (
     CANDIDATE_START,
     JST,
     OBSERVE_AFTER,
+    OBSERVE_START,
     Clock,
     millis,
+    observation_schedule,
     schedule,
     slot_id,
     utc,
@@ -69,9 +71,11 @@ class Collector:
         start = self.clock.monotonic() if invocation_start is None else invocation_start
         now = self.clock.now()
         at = utc(scheduled_at)
-        slot, following = schedule(at, source.hours_jst)
-        key = slot_id(slot)
         settings = self.store.settings
+        observe = settings.purpose == "observe"
+        timetable = observation_schedule if observe else schedule
+        slot, following = timetable(at, source.hours_jst)
+        key = slot_id(slot)
         if not source.permitted(millis(now), now.astimezone(JST).date()):
             return Result(source.source_id, key, "SKIPPED", "SOURCE_DISABLED")
         if (
@@ -79,7 +83,6 @@ class Collector:
             and self.transport.approved.get(source.policy_id) != source.fingerprint
         ):
             return Result(source.source_id, key, "SKIPPED", "SOURCE_DISABLED")
-        observe = settings.purpose == "observe"
         begin = OBSERVE_AFTER if observe else CANDIDATE_START
         end = CANDIDATE_START if observe else CANDIDATE_END + timedelta(days=1)
         if settings.purpose == "dev":
@@ -87,7 +90,12 @@ class Collector:
                 return Result(source.source_id, key, "SKIPPED", "PURPOSE_DENIED")
             begin = self.activated_at - timedelta(days=7)
             end = OBSERVE_AFTER + timedelta(milliseconds=1)
-        if slot < self.activated_at or slot < begin or slot >= end or (observe and slot <= begin):
+        if (
+            slot < self.activated_at
+            or slot < begin
+            or slot >= end
+            or (observe and (slot < OBSERVE_START or at >= end))
+        ):
             return Result(source.source_id, key, "SKIPPED", "NO_DUE_SLOT")
         if at > now:
             return Result(source.source_id, key, "SKIPPED", "TOO_EARLY")

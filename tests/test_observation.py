@@ -149,3 +149,21 @@ def test_14_days_of_scheduled_checks(make_run, xml):
     for count, source in zip(expected, sources, strict=True):
         report = check_observation(r.store, source, START, r.clock.now())
         assert report["done"] == report["due"] == count and report["status"] == "OK"
+
+
+def test_custom_evening_hours_do_not_create_slots_outside_observation(make_run):
+    first = START
+    r = make_run(at=first, purpose="observe", hours=(10, 18, 21))
+    r.collector.activated_at = START - timedelta(hours=6)
+    slots = observation_slots(r.source)
+    assert len(slots) == 41
+    assert slots[0] == first + timedelta(hours=10)
+    assert slots[-1] == START + timedelta(days=13, hours=18)
+    assert r.tick().reason == "NO_DUE_SLOT"
+    assert not r.transport.requests
+    outcome = r.tick((13 * 24 + 21) * 3600)
+    assert outcome.slot_id == "20261227T0900Z"
+    assert outcome.reason == "GAP_SUSPECTED"  # the earlier 13 days were deliberately skipped
+    assert r.tick(15 * 60).reason == "ALREADY_DONE"
+    assert r.tick(3 * 3600).reason == "NO_DUE_SLOT"
+    assert len(r.transport.requests) == 1

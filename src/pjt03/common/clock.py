@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 JST = ZoneInfo("Asia/Tokyo")
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 OBSERVE_AFTER = datetime(2026, 12, 13, 18, tzinfo=JST)
+OBSERVE_START = datetime(2026, 12, 14, tzinfo=JST)
 OBSERVE_THROUGH = datetime(2026, 12, 27, 18, tzinfo=JST)
 CANDIDATE_START = datetime(2026, 12, 28, tzinfo=JST)
 CANDIDATE_END = datetime(2027, 1, 25, tzinfo=JST)
@@ -43,6 +44,17 @@ def schedule(at: datetime, hours_jst: tuple[int, ...]) -> tuple[datetime, dateti
         for hour in sorted(hours_jst)
     ]
     return max(t for t in starts if t <= at), min(t for t in starts if t > at)
+
+
+def observation_schedule(at: datetime, hours_jst: tuple[int, ...]) -> tuple[datetime, datetime]:
+    """After the final 18:00 cutoff, only finish an earlier job until midnight."""
+    at = utc(at)
+    if at < CANDIDATE_START:
+        at = min(at, utc(OBSERVE_THROUGH))
+    slot, following = schedule(at, hours_jst)
+    if slot <= OBSERVE_THROUGH < following < CANDIDATE_START:
+        following = utc(CANDIDATE_START)
+    return slot, following
 
 
 class Clock:

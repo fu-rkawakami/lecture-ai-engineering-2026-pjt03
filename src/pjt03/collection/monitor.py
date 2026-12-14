@@ -3,16 +3,17 @@
 from datetime import UTC, datetime, time, timedelta
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import CANDIDATE_START, JST, OBSERVE_AFTER, millis, slot_id, utc
+from pjt03.common.clock import JST, OBSERVE_START, OBSERVE_THROUGH, millis, slot_id, utc
 from pjt03.common.config import ConfigError, Source
 
 
 def observation_slots(source: Source) -> tuple[datetime, ...]:
-    first = OBSERVE_AFTER.date() + timedelta(days=1)
+    first = OBSERVE_START.date()
     return tuple(
         datetime.combine(first + timedelta(days=i), time(hour), JST).astimezone(UTC)
-        for i in range((CANDIDATE_START.date() - first).days)
+        for i in range((OBSERVE_THROUGH.date() - first).days + 1)
         for hour in sorted(source.hours_jst)
+        if first + timedelta(days=i) < OBSERVE_THROUGH.date() or hour <= OBSERVE_THROUGH.hour
     )
 
 

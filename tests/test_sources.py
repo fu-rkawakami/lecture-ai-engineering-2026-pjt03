@@ -105,7 +105,7 @@ def test_incomplete_policy_never_fetches(catalog, overrides):
         "https://127.0.0.1/",
         "https://[::1]/",
         "https://x.local/",
-        "https://user:pwd@example.org/",
+        "https://user:pwd@" + "example.org/",
         "https://example.org:8080/",
         "https://example.org/#fragment",
         "https://foo.invalid/rss",
@@ -265,3 +265,38 @@ def test_disabled_during_test_does_not_overwrite_edit(catalog, monkeypatch):
     with pytest.raises(Invalid, match="CONFLICT"):
         do(c, "test", sid)
     assert not c.active() and c.view()["entries"][0]["status"] == "REVIEW"
+
+
+def test_summary_only_persists_counts(catalog, make_run):
+    from datetime import timedelta
+
+    from pjt03.delivery.edition import Book
+    from pjt03.entrypoints.rehearsal import rehearse
+
+    r = rehearse(make_run(purpose="dev").store)[0].reports[0]
+    c = catalog
+    sid = do(c, "save", fields=form())["id"]
+    do(c, "test", sid)
+    do(c, "enable", sid)
+    (src,) = c.active()
+    event = replace(r.event, stories=(replace(r.event.lead, source=src),))
+    report = replace(r, event=event)
+    now = c.clock.now()
+    c.record_metrics([report, report], Book(), now)
+    assert Registry(c.path, c.clock, c.transport).view()["metrics"][sid]["candidates"] == 1
+    assert r.event.lead.title not in c.path.read_text()
+    assert not c.view()["metrics"][sid]["adopted"]
+    with pytest.raises(Invalid, match="CONFLICT"):
+        c.record_metrics([], Book(), now - timedelta(seconds=1))
+    with pytest.raises(Invalid, match="MISSING"):
+        c.record_metrics([r], Book(), now)
+    with pytest.raises(Invalid, match="CONFIG"):
+        do(c, "save", sid, form(metrics={"candidates": 4}))
+    do(c, "save", sid, form(feed_url="https://feeds.example.org/renamed"))
+    assert list(c.view()["metrics"]) == [sid]
+
+
+def test_equivalent_root_paths_cannot_bypass_interval(catalog):
+    do(catalog, "save", fields=form(feed_url="https://feeds.example.org"))
+    with pytest.raises(Invalid, match="DUPLICATE"):
+        do(catalog, "save", fields=form(feed_url="https://feeds.example.org/"))

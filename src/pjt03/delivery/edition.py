@@ -1,11 +1,11 @@
 """Build a small in-memory morning edition. Rendering always checks the current version."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import ConfigError, digest, encoded
+from pjt03.common.config import ConfigError, Source, digest, encoded
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import Hold, fold, priority
 
@@ -68,6 +68,8 @@ class Book:
     aliases: dict[str, str] = field(default_factory=dict)
     freshness_hours: int = 72
     deferred: dict[date, dict[str, str]] = field(default_factory=dict)
+    # The rehearsal has immutable fixture sources. Bind Registry.current for a mutable catalog.
+    source_current: Callable[[Source], bool] | None = None
 
     def canonical(self, eid: str, extra: dict[str, str] | None = None) -> str:
         links = self.aliases if not extra else self.aliases | extra
@@ -91,11 +93,19 @@ class Book:
         if millis(now) < millis(release):
             raise Hold("TOO_EARLY")
         if day in self.editions:
-            return self.editions[day]
+            existing = self.editions[day]
+            visible = tuple(self.find(now, since=day, through=day))
+            return existing if visible == existing else visible
         reviews = tuple(
             r
             for r in reviews
-            if not r.closed and r.article_ok is not None and r.article_ok <= cutoff
+            if not r.closed
+            and r.article_ok is not None
+            and r.article_ok <= cutoff
+            and (
+                self.source_current is None
+                or all(self.source_current(s.source) for s in r.report.event.stories)
+            )
         )
         changes = {}
         for r in reviews:

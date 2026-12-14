@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 from pjt03.adapters.dynamo import Store, observation_client
@@ -10,7 +11,7 @@ from pjt03.administration.policy import Invalid
 from pjt03.administration.registry import Registry
 from pjt03.collection.collector import Collector
 from pjt03.common.clock import OBSERVE_AFTER
-from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, Settings, digest
+from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, Settings, digest, encoded
 from pjt03.entrypoints.collect import dispatch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -42,7 +43,7 @@ def run_registered(store: Store, catalog: Registry, *, code_rev: str):
         RegisteredFeed(catalog, sources),
         activated_at=OBSERVE_AFTER,
         code_rev=code_rev,
-        config_hash=digest(b"local-observe-v1"),
+        config_hash=digest(encoded(asdict(store.settings))),
         dependency_hash=digest((ROOT / "uv.lock").read_bytes()),
     )
     return dispatch({"scheduled_at": when.isoformat()}, service, sources)
