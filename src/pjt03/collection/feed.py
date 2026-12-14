@@ -26,9 +26,19 @@ MAX_RSS_BYTES = 4 * 1024 * 1024
 CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 ARXIV_ANNOUNCE_TYPE = "{http://arxiv.org/schemas/atom}announce_type"
 ARXIV_ANNOUNCE_TYPES = frozenset({"new", "replace", "cross", "replace-cross"})
-ARXIV_ID_PART = r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Za-z-]+)?/\d{7})"
-ARXIV_GUID = re.compile(rf"^oai:arXiv\.org:(?P<paper_id>{ARXIV_ID_PART})v(?P<version>[1-9]\d*)$")
-ARXIV_ABS_PATH = re.compile(rf"^/abs/(?P<paper_id>{ARXIV_ID_PART})(?:v(?P<version>[1-9]\d*))?$")
+ARXIV_LINK_HOSTS = {
+    "rss.arxiv.org": "arxiv.org",
+    "rss.arxiv.example.invalid": "arxiv.example.invalid",
+}
+ARXIV_ID_PART = r"(?:[0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[A-Za-z-]+)?/[0-9]{7})"
+ARXIV_GUID = re.compile(
+    rf"^oai:arXiv\.org:(?P<paper_id>{ARXIV_ID_PART})v(?P<version>[1-9][0-9]*)$",
+    re.ASCII,
+)
+ARXIV_ABS_PATH = re.compile(
+    rf"^/abs/(?P<paper_id>{ARXIV_ID_PART})(?:v(?P<version>[1-9][0-9]*))?$",
+    re.ASCII,
+)
 MAX_ITEM_BYTES = 48 * 1024
 
 
@@ -116,53 +126,44 @@ def version_id(
     return digest(encoded(payload))
 
 
-def _is_arxiv_host(url: str) -> bool:
+def _arxiv_link_host(source: Source) -> str | None:
     try:
-        host = (urlsplit(url.strip()).hostname or "").lower()
+        host = (urlsplit(source.feed_url.strip()).hostname or "").lower()
     except ValueError:
-        return False
-    return host in ("arxiv.org", "arxiv.example.invalid") or host.endswith(
-        (".arxiv.org", ".arxiv.example.invalid")
-    )
+        return None
+    return ARXIV_LINK_HOSTS.get(host)
 
 
-def _is_arxiv_channel(channel, source: Source, entries: list) -> bool:
-    if _is_arxiv_host(source.feed_url) or _is_arxiv_host(channel.findtext("link", "")):
-        return True
-    for entry in entries:
-        if entry.find(ARXIV_ANNOUNCE_TYPE) is not None:
-            return True
-        for guid in entry.findall("guid"):
-            if normalize(guid.text or "").lower().startswith("oai:arxiv.org:"):
-                return True
-    return False
+def _singleton_text(element, tag: str) -> str:
+    elements = element.findall(tag)
+    if len(elements) != 1:
+        raise ValueError(tag)
+    return elements[0].text or ""
 
 
-def _parse_arxiv_item(entry, url: str, published: int) -> tuple[str, dict[str, Any]]:
-    guids = entry.findall("guid")
-    if len(guids) != 1:
-        raise ValueError("guid")
-    guid_match = ARXIV_GUID.fullmatch(normalize(guids[0].text or ""))
+def _parse_arxiv_item(
+    entry, url: str, published: int, link_host: str
+) -> tuple[str, dict[str, Any]]:
+    guid_match = ARXIV_GUID.fullmatch(normalize(_singleton_text(entry, "guid")))
     if guid_match is None:
         raise ValueError("guid")
     paper_id = guid_match.group("paper_id")
     version = guid_match.group("version")
 
-    announces = entry.findall(ARXIV_ANNOUNCE_TYPE)
-    if len(announces) != 1:
-        raise ValueError("announce_type")
-    announce_type = normalize(announces[0].text or "").lower()
+    announce_type = normalize(_singleton_text(entry, ARXIV_ANNOUNCE_TYPE)).lower()
     if announce_type not in ARXIV_ANNOUNCE_TYPES:
         raise ValueError("announce_type")
 
     split = urlsplit(url)
+    if split.scheme != "https" or split.netloc != link_host:
+        raise ValueError("link")
     path_match = ARXIV_ABS_PATH.fullmatch(split.path)
     if path_match is None or path_match.group("paper_id") != paper_id:
         raise ValueError("link")
     link_version = path_match.group("version")
     if link_version is not None and link_version != version:
         raise ValueError("link")
-    canonical = urlunsplit((split.scheme, split.netloc, f"/abs/{paper_id}", split.query, ""))
+    canonical = urlunsplit(("https", link_host, f"/abs/{paper_id}", split.query, ""))
 
     extra: dict[str, Any] = {
         "source_version": f"v{version}",
@@ -206,42 +207,53 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
         raise InvalidFeed()
     channel = channels[0]
     batch = Batch(issue_weekdays=source.issue_weekdays)
+    arxiv_link_host = _arxiv_link_host(source)
     if source.feed_kind == "daily":
         try:
-            batch.channel_at = instant(channel.findtext("pubDate", ""))
+            raw_pub = (
+                _singleton_text(channel, "pubDate")
+                if arxiv_link_host is not None
+                else channel.findtext("pubDate", "")
+            )
+            batch.channel_at = instant(raw_pub)
         except ValueError:
             raise InvalidFeed() from None
         if batch.channel_at > millis(fetched_at):
             raise InvalidFeed()
-    built = channel.findall("lastBuildDate")
-    if len(built) > 1:
-        raise InvalidFeed()
-    if built:
-        try:
-            batch.channel_built_at = instant(built[0].text or "")
-        except ValueError:
-            raise InvalidFeed() from None
-        if batch.channel_built_at > millis(fetched_at):
+    if arxiv_link_host is not None:
+        built = channel.findall("lastBuildDate")
+        if len(built) > 1:
             raise InvalidFeed()
+        if built:
+            try:
+                batch.channel_built_at = instant(built[0].text or "")
+            except ValueError:
+                raise InvalidFeed() from None
+            if batch.channel_built_at > millis(fetched_at):
+                raise InvalidFeed()
     entries = channel.findall("item")
-    arxiv = _is_arxiv_channel(channel, source, entries)
     seen = set()
     for entry in entries:
         batch.counts["received"] += 1
         try:
-            published = instant(entry.findtext("pubDate", ""))
-            if published > millis(fetched_at):
-                raise ValueError("future")
-            url = canonical_url(entry.findtext("link", ""), source.strip_query_keys)
-            arxiv_fields: dict[str, Any] = {}
-            if arxiv:
-                title = normalize(entry.findtext("title", ""))
+            if arxiv_link_host is not None:
+                published = instant(_singleton_text(entry, "pubDate"))
+                if published > millis(fetched_at):
+                    raise ValueError("future")
+                url = canonical_url(_singleton_text(entry, "link"), source.strip_query_keys)
+                title = normalize(_singleton_text(entry, "title"))
                 categories = sorted(
                     {normalize(c.text or "") for c in entry.findall("category")} - {""}
                 )
                 if not title or not categories:
                     raise ValueError("missing_required")
-                url, arxiv_fields = _parse_arxiv_item(entry, url, published)
+                url, arxiv_fields = _parse_arxiv_item(entry, url, published, arxiv_link_host)
+            else:
+                published = instant(entry.findtext("pubDate", ""))
+                if published > millis(fetched_at):
+                    raise ValueError("future")
+                url = canonical_url(entry.findtext("link", ""), source.strip_query_keys)
+                arxiv_fields = {}
             aid = digest(url.encode())
         except ValueError:
             batch.counts["held"] += 1
@@ -254,7 +266,7 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
         if not in_window(purpose, published):
             batch.counts["outside"] += 1
             continue
-        if not arxiv:
+        if arxiv_link_host is None:
             title = normalize(entry.findtext("title", ""))
             categories = sorted({normalize(c.text or "") for c in entry.findall("category")} - {""})
         vid = version_id(aid, title, published, categories, arxiv_fields.get("source_version"))

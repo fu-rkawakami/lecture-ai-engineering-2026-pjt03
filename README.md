@@ -64,7 +64,15 @@ make check  # 静的検査、書式、テスト、デモ
 | 版別の承認、掲載順、別事例の推薦 | [掲載](src/pjt03/delivery/edition.py)・[復習](src/pjt03/learning/practice.py) | [T03・T06・T08](tests/test_practice.py) |
 | 模擬掲載、採点と推薦の組み合わせ、取り下げ | [デモ生成](src/pjt03/entrypoints/preview.py) | [出力と用途の検査](tests/test_preview.py) |
 
-**2026年12月14日の検証記録**　現在の試験374ケース（Python 3.14.6、Moto 5.2.7）では373件成功し、DynamoDB Local専用の同時書き込み1件はスキップ。Ruffの静的検査・書式検査および収集デモ（`make check`）を通過した。なお、DynamoDB Local（3.3.2）の全件確認とChromeオフラインデモ（幅320・390・830・1,024・1,392px、検索・回答前の手がかりの非表示・採点・推薦・模擬承認・修正依頼・取り下げ・リセット・外部要求0件）は276ケース時点での実績であり、今回の追加分を含むDynamoDB Local再試験および実機での試読・学習効果測定は未実施。
+**2026年12月14日の検証記録**　Python 3.14.11で架空データを使い、次の結果を確認した。
+
+| 確認方法 | 結果 |
+| --- | --- |
+| `make check`（Moto 5.2.7） | 401件成功。DynamoDB Local専用の同時書き込み試験1件をスキップ。 |
+| `make check-local`（DynamoDB Local 3.3.2） | 同時書き込みを含む402件すべて成功。両環境でRuffと収集デモも通過。 |
+| `make verify-sources`・`make verify-preview` | Chromeの幅320・390・830・1,024・1,392pxで、架空の情報源の管理、採点、復習、承認、修正依頼、取り下げを確認。外部への要求は0件。 |
+
+実機での試読と学習効果の測定は未実施。
 
 ### 4. 定期実行の検証範囲
 
@@ -82,7 +90,8 @@ make check  # 静的検査、書式、テスト、デモ
 
 [初期設定](config/sources.json)は空。個別の実取得元の採用も未確定。講座環境への配置予定は[インフラ設計](docs/detailed-design/10-infrastructure.md)を参照。
 
-- 最初の実用候補としてarXiv RSS 2.0形式（初期候補 `cs.CL`、拡張候補 `cs.AI`・`cs.LG`）の解析と日別判定（`<arxiv:announce_type>` による `new` / `replace` / `cross` / `replace-cross` 区分、`<guid>` の版識別 `vN`、`<lastBuildDate>`、複数 `<category>`、平日発行・土日空フィードと欠落の区別）を実装し、[架空arXiv形式の試験](tests/test_arxiv.py)で確認した。実取得は未実施で、要旨（`<description>`）やPDFは保存しない。[arXiv API Terms of Use](https://info.arxiv.org/help/api/tou.html)（メタデータのCC0 1.0利用と3秒間隔・単一接続の遵守、利用時の帰属表示）を確認した上でA04から登録・有効化する。
+- 研究速報の候補はarXivの `cs.CL`。実取得前に[利用条件](https://info.arxiv.org/help/api/tou.html)とA04の設定を確認する。要旨とPDFは保存しない。
+- [架空のarXiv形式の試験](tests/test_arxiv.py)では、論文IDと出典、改訂、別分野での再掲、休配と欠落の判定を確認する。登録したRSSのホスト名で[解析規則](docs/detailed-design/04-collection.md#arxiv)を選ぶため、一般RSSにarXivの識別子が混ざっても他の記事を扱える。
 - 記録対象はメタデータ。RSS全文、説明文、本文、認証情報は保存しない。比較用のSHA-256は説明文・本文ごとに許可した項目だけを記録する。ハッシュから元の文章は復元できない。
 - 通信を始める前に、利用条件、取得間隔、実行環境、対象期間を確認する。保存・生成・外部送信・配信の判断は[取得元の管理方針](docs/requirements.md#n01)に従い、別々に行う。
 - 既存の一覧を順次更新するRSSと、日別の更新で項目が入れ替わるRSSを区別する。日別の試験では米国東部の配信日を使う。休配日の例外、発行元固有の書式は実取得前に検証する。

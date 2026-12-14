@@ -10,11 +10,11 @@ import pytest
 from pjt03.adapters.feed_http import FixtureTransport, Reply
 from pjt03.administration.policy import as_source, public_url
 from pjt03.administration.registry import Registry
-from pjt03.collection.feed import InvalidFeed, parse_feed
+from pjt03.collection.feed import InvalidFeed, parse_feed, version_id
 from pjt03.collection.monitor import check_observation
 from pjt03.collection.persistence import completed_items
 from pjt03.common.clock import JST, FixtureClock, millis
-from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, Settings, digest
+from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, Settings, digest, encoded
 from pjt03.entrypoints.collect import dispatch
 
 ARXIV_FEED_URL = "https://rss.arxiv.example.invalid/rss/cs.CL"
@@ -260,8 +260,14 @@ def test_arxiv_revisions_cross_lists_and_legacy_ids(make_run):
 def test_arxiv_multiple_categories_and_a04_registration(tmp_path):
     at = datetime(2026, 12, 14, 18, tzinfo=JST)
     payload = arxiv_rss(
-        arxiv_item("2612.00005", 1, categories=(" cs.LG ", "cs.CL", "cs.AI", "cs.CL")),
+        arxiv_item(
+            "2612.00005",
+            1,
+            categories=(" cs.LG ", "cs.CL", "cs.AI", "cs.CL"),
+            link="https://arxiv.org/abs/2612.00005",
+        ),
         pub_date="Mon, 14 Dec 2026 00:00:00 -0500",
+        channel_link="https://arxiv.org/",
     )
     src = as_source(
         "arxiv_cs_cl",
@@ -599,7 +605,11 @@ def test_arxiv_permission_expiry_and_block_stop_fetch(make_run, tmp_path):
     assert not r.transport.requests
 
     # Registry expiration stops active() and fetch() without network access.
-    payload = arxiv_rss(arxiv_item("2612.00050", 1), pub_date="Mon, 14 Dec 2026 00:00:00 -0500")
+    payload = arxiv_rss(
+        arxiv_item("2612.00050", 1, link="https://arxiv.org/abs/2612.00050"),
+        pub_date="Mon, 14 Dec 2026 00:00:00 -0500",
+        channel_link="https://arxiv.org/",
+    )
     clock = FixtureClock(at)
     catalog = Registry(
         tmp_path / "sources.local.json", clock, FixtureTransport(Reply(200, payload))
@@ -726,8 +736,23 @@ def test_arxiv_titles_and_abstracts_not_leaked_in_logs_or_ui(
         assert author_secret not in text
 
     # A04 probe hides observation-window titles and persists neither title nor abstract.
+    probe_payload = arxiv_rss(
+        arxiv_item(
+            "2612.00070",
+            1,
+            title=title_secret,
+            abstract=abstract_secret,
+            creator=author_secret,
+            pub_date="Mon, 14 Dec 2026 00:00:00 -0500",
+            link="https://arxiv.org/abs/2612.00070",
+        ),
+        pub_date="Mon, 14 Dec 2026 00:00:00 -0500",
+        channel_link="https://arxiv.org/",
+    )
     catalog = Registry(
-        tmp_path / "sources.local.json", FixtureClock(at), FixtureTransport(Reply(200, payload))
+        tmp_path / "sources.local.json",
+        FixtureClock(at),
+        FixtureTransport(Reply(200, probe_payload)),
     )
     sid = catalog.command(
         dict(
@@ -767,3 +792,201 @@ def test_arxiv_titles_and_abstracts_not_leaked_in_logs_or_ui(
     for text in (repr(err_out), err_cap.out, err_cap.err, caplog.text):
         assert title_secret not in text
         assert abstract_secret not in text
+
+
+_AT = datetime(2026, 12, 14, 18, tzinfo=JST)
+_PUB_DATE = "Mon, 14 Dec 2026 00:00:00 -0500"
+_REAL_FEED = "https://rss.arxiv.org/rss/cs.CL"
+_ORDINARY_ITEM = (
+    "<item><title>Ordinary News Story</title>"
+    "<link>https://news.example.invalid/posts/ordinary</link>"
+    f"<pubDate>{_PUB_DATE}</pubDate><category>tech</category></item>"
+)
+
+
+def _generic_rss(*items: str, link: str, built: str, xmlns: str = "") -> bytes:
+    ns = f" {xmlns}" if xmlns else ""
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"{ns}><channel>'
+        f"<title>Generic Tech News</title><link>{link}</link>"
+        f"<lastBuildDate>{built}</lastBuildDate>{''.join(items)}</channel></rss>"
+    ).encode()
+
+
+def _assert_held(
+    source,
+    bad_item: str,
+    *,
+    feed_url: str = ARXIV_FEED_URL,
+    valid_id: str = "2612.00093",
+    valid_base: str = ARXIV_LINK_BASE,
+    categories: tuple[str, ...] = ("cs.CL",),
+) -> dict:
+    expected_url = f"{valid_base}/abs/{valid_id}"
+    payload = arxiv_rss(bad_item, arxiv_item(valid_id, 1, link=expected_url, categories=categories))
+    batch = parse_feed(payload, arxiv_source(source, feed_url=feed_url), "observe", _AT)
+    assert batch.counts["received"] == 2 and batch.counts["held"] == 1 and batch.uncertain
+    assert len(batch.items) == 1 and batch.items[0]["canonical_url"] == expected_url
+    return batch.items[0]
+
+
+def test_generic_feed_ignores_arxiv_markers(source):
+    published_ms = millis(datetime.fromisoformat("2026-12-14T00:00:00-05:00"))
+    payload = _generic_rss(
+        "<item><title>Weekly arXiv Roundup</title>"
+        "<link>https://news.example.invalid/posts/arxiv-roundup</link>"
+        '<guid isPermaLink="false">oai:arXiv.org:2612.00080v1</guid>'
+        f"<arxiv:announce_type>new</arxiv:announce_type><pubDate>{_PUB_DATE}</pubDate></item>",
+        _ORDINARY_ITEM,
+        link="https://arxiv.org/",
+        built="Mon, 14 Dec 2026 05:00:11 +0000",
+        xmlns='xmlns:arxiv="http://arxiv.org/schemas/atom"',
+    )
+    batch = parse_feed(payload, source, "observe", _AT)
+    assert batch.counts["received"] == 2 and batch.counts["held"] == 0 and not batch.uncertain
+    by_url = {item["canonical_url"]: item for item in batch.items}
+    assert len(by_url) == 2
+    for slug, title, cats in (
+        ("arxiv-roundup", "Weekly arXiv Roundup", []),
+        ("ordinary", "Ordinary News Story", ["tech"]),
+    ):
+        url = f"https://news.example.invalid/posts/{slug}"
+        item, aid = by_url[url], digest(url.encode())
+        assert not {"source_version", "announce_type", "date_kind"} & item.keys()
+        assert item["version_id"] == digest(encoded([aid, title, published_ms, cats]))
+        assert item["version_id"] == version_id(aid, title, published_ms, cats)
+        assert item["version_id"] != version_id(aid, title, published_ms, cats, "v1")
+
+    # Non-rss arxiv hostnames must not enable the arXiv profile.
+    non_rss = parse_feed(
+        payload, replace(source, feed_url="https://arxiv.org/rss/cs.CL"), "observe", _AT
+    )
+    assert len(non_rss.items) == 2 and not non_rss.uncertain
+    assert all("source_version" not in item for item in non_rss.items)
+
+
+def test_generic_feed_ignores_invalid_optional_last_build_date(source):
+    payload = _generic_rss(
+        _ORDINARY_ITEM, link="https://news.example.invalid/", built="not-a-valid-date"
+    )
+    batch = parse_feed(payload, source, "observe", _AT)
+    assert batch.counts["received"] == 1 and batch.counts["held"] == 0 and not batch.uncertain
+    assert batch.channel_built_at is None
+    assert [i["canonical_url"] for i in batch.items] == [
+        "https://news.example.invalid/posts/ordinary"
+    ]
+
+
+def test_arxiv_real_configured_url_accepts_canonical_synthetic_articles(source):
+    payload = arxiv_rss(
+        arxiv_item("2612.00081", 1, link="https://arxiv.org/abs/2612.00081v1"),
+        arxiv_item("2612.00082", 1, link="https://arxiv.org:443/abs/2612.00082"),
+        channel_link="https://arxiv.org/",
+    )
+    batch = parse_feed(payload, arxiv_source(source, feed_url=_REAL_FEED), "observe", _AT)
+    assert batch.counts["received"] == 2 and batch.counts["held"] == 0 and not batch.uncertain
+    assert {item["canonical_url"] for item in batch.items} == {
+        "https://arxiv.org/abs/2612.00081",
+        "https://arxiv.org/abs/2612.00082",
+    }
+    assert all(
+        i["source_version"] == "v1"
+        and i["announce_type"] == "new"
+        and i["date_kind"] == "published"
+        for i in batch.items
+    )
+
+
+@pytest.mark.parametrize(
+    ("feed_url", "bad_base"),
+    [
+        (_REAL_FEED, "https://evil.example"),
+        (_REAL_FEED, "https://arxiv.example.invalid"),
+        (_REAL_FEED, "https://www.arxiv.org"),
+        (_REAL_FEED, "http://arxiv.org"),
+        (_REAL_FEED, "https://arxiv.org:8443"),
+        (_REAL_FEED, "https://arxiv.org:80"),
+        (ARXIV_FEED_URL, "https://arxiv.org"),
+        (ARXIV_FEED_URL, "https://other.example.invalid"),
+        (ARXIV_FEED_URL, "http://arxiv.example.invalid"),
+        (ARXIV_FEED_URL, "https://arxiv.example.invalid:8443"),
+    ],
+    ids=[
+        "real-evil",
+        "real-synth",
+        "real-www",
+        "real-http",
+        "real-8443",
+        "real-80",
+        "synth-real",
+        "synth-other",
+        "synth-http",
+        "synth-8443",
+    ],
+)
+def test_arxiv_wrong_host_scheme_or_port_is_held_preserving_sibling(source, feed_url, bad_base):
+    valid_base = "https://arxiv.org" if feed_url == _REAL_FEED else ARXIV_LINK_BASE
+    bad = arxiv_item("2612.00090", 1, link=f"{bad_base}/abs/2612.00090")
+    _assert_held(source, bad, feed_url=feed_url, valid_id="2612.00091", valid_base=valid_base)
+
+
+@pytest.mark.parametrize(
+    ("paper_id", "guid_ver", "link_ver"),
+    [
+        ("\u0662\u0666\u0661\u0662.\u0660\u0660\u0660\u0660\u0661", None, None),
+        ("\uff12\uff16\uff11\uff12.\uff10\uff10\uff10\uff10\uff11", None, None),
+        ("cs/\u0660\u0665\u0660\u0661\u0660\u0660\u0661", None, None),
+        ("2612.00092", "v1\u0662", "v1\u0662"),
+        ("2612.00092", "v1", "v1\u0662"),
+    ],
+    ids=["arabic-id", "fullwidth-id", "legacy-arabic-id", "arabic-ver-both", "arabic-ver-link"],
+)
+def test_arxiv_non_ascii_id_and_version_digits_are_held(source, paper_id, guid_ver, link_ver):
+    guid = f"oai:arXiv.org:{paper_id}{guid_ver}" if guid_ver else None
+    link = f"{ARXIV_LINK_BASE}/abs/{paper_id}{link_ver}" if link_ver else None
+    _assert_held(source, arxiv_item(paper_id, 1, guid=guid, link=link))
+
+
+@pytest.mark.parametrize(
+    ("tag", "extra"),
+    [
+        ("title", "<title>Second Title</title>"),
+        ("link", f"<link>{ARXIV_LINK_BASE}/abs/2612.00094</link>"),
+        ("link", "<link>https://evil.example/abs/2612.00094</link>"),
+        ("pubDate", f"<pubDate>{_PUB_DATE}</pubDate>"),
+        ("guid", '<guid isPermaLink="false">oai:arXiv.org:2612.00094v1</guid>'),
+        ("arxiv:announce_type", "<arxiv:announce_type>replace</arxiv:announce_type>"),
+    ],
+    ids=["title", "link-same", "link-other", "pubDate", "guid", "announce_type"],
+)
+def test_arxiv_duplicate_singleton_fields_preserve_valid_sibling(source, tag, extra):
+    bad = arxiv_item("2612.00094", 1).replace(f"</{tag}>", f"</{tag}>{extra}", 1)
+    assert bad.count(f"</{tag}>") == 2
+    item = _assert_held(source, bad, valid_id="2612.00095", categories=("cs.LG", "cs.CL"))
+    assert item["categories"] == ["cs.CL", "cs.LG"]
+
+
+@pytest.mark.parametrize("tag", ["title", "link", "pubDate"])
+def test_arxiv_missing_singleton_fields_preserve_valid_sibling(source, tag):
+    bad = re.sub(rf"<{tag}\b[^>]*>.*?</{tag}>", "", arxiv_item("2612.00094", 1), count=1)
+    assert f"<{tag}" not in bad
+    item = _assert_held(source, bad, valid_id="2612.00095", categories=("cs.LG", "cs.CL"))
+    assert item["categories"] == ["cs.CL", "cs.LG"]
+
+
+def test_arxiv_duplicate_channel_pub_date_rejected(make_run):
+    dup = b"</pubDate><pubDate>" + _PUB_DATE.encode() + b"</pubDate><lastBuildDate>"
+    bad_synth = arxiv_rss(arxiv_item("2612.00096", 1)).replace(b"</pubDate><lastBuildDate>", dup, 1)
+    r = make_run(Reply(200, bad_synth), purpose="observe", at=_AT)
+    r.source = arxiv_source(r.source)
+    with pytest.raises(InvalidFeed):
+        parse_feed(bad_synth, r.source, "observe", _AT)
+    out = r.tick()
+    assert out.status == "FAILED" and out.reason == "INVALID_FEED"
+
+    bad_real = arxiv_rss(
+        arxiv_item("2612.00096", 1, link="https://arxiv.org/abs/2612.00096"),
+        channel_link="https://arxiv.org/",
+    ).replace(b"</pubDate><lastBuildDate>", dup, 1)
+    with pytest.raises(InvalidFeed):
+        parse_feed(bad_real, arxiv_source(r.source, feed_url=_REAL_FEED), "observe", _AT)
