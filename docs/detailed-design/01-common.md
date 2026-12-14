@@ -4,7 +4,7 @@
 
 ## 実行環境と設定
 
-Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.com/lambda/latest/dg/lambda-python.html)。実際のパッチ版、依存ファイルのハッシュ、コードのコミットを実行記録に残す。設定は起動時に一度検査し、実行中は差し替えない。
+Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.com/lambda/latest/dg/lambda-python.html)。実際のパッチ版、依存ファイルのハッシュ、コードのコミットを実行記録に残す。取得枠の設定版は途中で差し替えない。停止・許可失効・設定変更を検出した場合は、旧版で新たに外部要求しない。
 
 | 入力 | 型と既定値 | 検査 |
 | --- | --- | --- |
@@ -14,11 +14,14 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 | `PJT03_FETCH_ENABLED` | `false` が既定。文字列 `true` または `false` | 実際のRSSへ接続する場合に限って有効にする。取得元ごとの許可も必要。 |
 | `PJT03_LOCAL_OBSERVE` | `false` が既定。文字列 `true` または `false` | ローカルの `observe` 専用。試験と[代替観測](10-infrastructure.md#observation)を切り分ける。 |
 | `PJT03_DAILY_LIMIT_MICRO_USD` | 非負整数。既定は未設定 | [03の費用予約](03-run-control.md#cost)で参照。未設定時は有料処理を開始しない。 |
-| `config/sources.json` | [04の取得元一覧](04-collection.md#source)、既定は空配列 | 実行パッケージに含める。設定の版はファイルのバイト列のSHA-256。 |
+| `config/sources.json` | [04の取得元一覧](04-collection.md#source)、既定は空配列 | ローカル設定がないときに下書きとして読む。許可と有効状態を持ち込まない。 |
+| `config/sources.local.json` | [09の設定](09-web-admin.md#registry)、初回保存時に作成 | 端末内の運営画面と代替観測で共用。Git、配布物、AWS実行パッケージから除外する。 |
 
 設定値の形式が不正なら `CONFIG_INVALID`、用途と実行経路が違えば `PURPOSE_DENIED` で停止する。外部イベントや記事の記述から設定を上書きしない。ローカル試験は固定入力を注入し、実ネットワークの接続先に切り替えない。
 
-ローカルで実際のRSSに接続できるのは `env=local`、`purpose=observe`、`PJT03_LOCAL_OBSERVE=true`、`PJT03_FETCH_ENABLED=true` がそろい、[取得元の許可](04-collection.md#source)と稼働期間を確認した場合だけ。ローカルで片方のスイッチだけが有効、または他用途で有効なら起動を拒否する。講座AWSで `PJT03_LOCAL_OBSERVE=true` は設定エラー。
+ローカルでF01が実際のRSSを観測できるのは `env=local`、`purpose=observe`、`PJT03_LOCAL_OBSERVE=true`、`PJT03_FETCH_ENABLED=true` がそろい、[取得元の許可](04-collection.md#source)と稼働期間を確認した場合だけ。ローカルで片方のスイッチだけが有効、または他用途で有効なら起動を拒否する。講座AWSで `PJT03_LOCAL_OBSERVE=true` は設定エラー。
+
+運営の[単発接続テスト](09-web-admin.md#probe)は画面の明示操作で許可を確認して実行する。観測処理の起動やDBへの登録を行わない。静的デモはこの経路を持たない。
 
 <a name="clock"></a>
 
@@ -34,6 +37,8 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 | `run_id` | `str` | 起動ごとにUUIDを発行する。[再実行時も変わらないキー](02-database.md#keys)とは別に保持する。 |
 
 保存する時刻はUTCのUnix時刻を整数ミリ秒で表す。表示は `Asia/Tokyo`。時差情報がない外部日時は保留する。比較実験の判定用時刻は独立した引数 `as_of` に限り、実行権・認証・費用の日付や実測時計には渡さない。
+
+実行に必要な情報を設計上は `Context` と呼ぶ。手元では `Settings`、`Collector`、`Job` に分けて保持する。ローカル観測では設定の版を共通設定のJSONのSHA-256、取得元の版を `Source.fingerprint` として分離する。表示名・集計値・ほかの取得元の変更で実行中の枠を無効化しない。コードの版は現段階ではPythonファイル群のSHA-256。配備時はコミットも記録する。
 
 `Context` は `env`、`purpose`、`run_id`、`clock`、設定の版 `config_hash`、コードの版 `code_rev` を持つ。`target_day` は収集では予定枠の日本時間の日付、公開では配信日。再開時は元の予定枠を引き継ぐ。コード、設定、取得元、依存関係の版が異なれば `REVISION_MISMATCH` でその枠の再開を止める。未送信・再試行待ちで期限を過ぎた枠は、[03の手順](03-run-control.md#states)に従い閉じる。
 
