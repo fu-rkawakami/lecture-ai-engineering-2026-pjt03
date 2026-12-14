@@ -1,5 +1,6 @@
 """T01 / T05 / T11: Fictional arXiv RSS 2.0 fixtures only. No live network, abstracts, or PDFs."""
 
+import re
 from dataclasses import replace
 from datetime import datetime, timedelta
 from xml.sax.saxutils import escape
@@ -639,7 +640,7 @@ def test_arxiv_permission_expiry_and_block_stop_fetch(make_run, tmp_path):
     assert len(r.transport.requests) == 1
 
 
-def test_arxiv_observe_and_dev_isolation(make_run):
+def test_arxiv_observe_and_dev_isolation(make_run, request):
     # Observation accepts Dec 14..27 and excludes <= Dec 13 18:00 JST.
     obs_at = datetime(2026, 12, 14, 18, tzinfo=JST)
     obs_payload = arxiv_rss(
@@ -650,7 +651,12 @@ def test_arxiv_observe_and_dev_isolation(make_run):
     obs = make_run(Reply(200, obs_payload), purpose="observe", at=obs_at)
     obs.source = arxiv_source(obs.source)
     obs_out = obs.tick()
-    assert obs.store.table == "pjt03-local-observe"
+    assert obs.store.settings.purpose == "observe"
+    assert obs.store.settings.table == "pjt03-local-observe"
+    if request.config.getoption("--dynamodb-local"):
+        assert re.fullmatch(r"pjt03-local-observe-test-[0-9a-f]{32}", obs.store.table)
+    else:
+        assert obs.store.table == "pjt03-local-observe"
     assert obs_out.counts["outside"] == 1 and obs_out.counts["created"] == 1
     with pytest.raises(ConfigError, match="PURPOSE_DENIED"):
         completed_items(obs.store, "fixture", obs_out.slot_id)
