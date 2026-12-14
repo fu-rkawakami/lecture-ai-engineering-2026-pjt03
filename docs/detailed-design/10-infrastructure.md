@@ -55,6 +55,21 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | Gemini Interactions | 有効な請求設定の[有料サービス](https://aistudio.google.com/docs/terms#paid-services)に限定し、[Interaction保存](https://aistudio.google.com/docs/interactions-overview#data-storage-retention)を無効化する。特典適用後の自己負担額から料金区分を判定しない。 |
 | Gemini 4のキャッシュ | 毎回 `cache_control={"mode":"off"}`。新しい書込の停止は[2027年1月12日から有効](https://aistudio.google.com/docs/caching#opt-out-cache-writes)。開始前は[最長12時間の保存](https://aistudio.google.com/docs/zdr)を見込む。既存分の読取とは区別する。書込が有効なら対象入力への1.25倍の単価を適用開始日から見積もりに含め、保持条件と上限を確認するまで止める。 |
 
+<a name="editorial-check"></a>
+
+### 講座AWSからの認証確認
+
+[独立したTerraform構成](../../infra/editorial-check/README.md)と[専用関数](../../src/pjt03/entrypoints/editorial_check.py)を使い、同期呼び出し1回につき1社だけに接続する。受け付けるキーは `provider` だけ。送信先とモデルは固定し、呼び出し側から指定できない。
+
+| provider | Secrets Managerの名前 | GET先と照合条件 |
+| --- | --- | --- |
+| `openai` | `pjt03-course-editorial/openai-api-key` | [OpenAI](https://developers.openai.com/api/reference/resources/models/methods/retrieve) の `/v1/models/gpt-6-luna` で `id` が `gpt-6-luna` |
+| `google` | `pjt03-course-editorial/gemini-api-key` | [Google](https://ai.google.dev/api/models) の `/v1beta/models/gemini-4-neon` で `name` が `models/gemini-4-neon` |
+
+- 既定の権限は専用ログストリームへの書き込みだけ。試験時に限り対象2件の完全なARN、[起動元の関数ARN](https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html)、`AWSCURRENT`、期限を指定して読み取りを許可する。キーを環境変数、Terraform、応答、ログへ出さない。
+- 不正環境は `CONFIG_INVALID`、入力違反は `INVALID_EVENT`。権限拒否は `SECRET_DENIED`、取得不能は `SECRET_UNAVAILABLE`、形式違反は `SECRET_INVALID` とし外部に送らない。
+- HTTP 200かつモデル名一致だけを `OK` とする。200でも本文が65,536バイト超、解析不可、不一致なら `MODEL_UNVERIFIED`。他のステータスは `HTTP_ERROR`、通信例外は `REQUEST_FAILED`。結果コードと取得できたHTTPステータスだけを返す。再送、転送、別事業者への切り替え、推論台帳の停止解除をしない。
+
 <a name="model-probe"></a>
 
 ### 架空記事1件の接続確認

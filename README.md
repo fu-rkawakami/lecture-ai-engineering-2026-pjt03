@@ -108,6 +108,6 @@ make model-probe  # 自作例1件で3社の担当工程と費用計算を再現�
 
 通常のデモと `make model-probe` は固定応答と模擬費用を使う。[手動の接続試験](docs/detailed-design/10-infrastructure.md#model-probe)は自作した架空記事1件だけを扱う。観測・比較用の要旨は使わない。
 
-2026年12月14日、講座AWSのNova Liteに1件だけ送信し、使用量の取得と精算を確認した。原稿は形式検査で保留となった。[試験結果](docs/detailed-design/11-testing.md)に実測と未検証の範囲を記録した。OpenAIとGoogleは模擬試験のみ。
+2026年12月14日、講座AWSの[接続確認用Lambda](infra/editorial-check/README.md)から、GPT-6 LunaとGemini 4 Neonのモデル情報を取得した。両社ともHTTP 200でモデル名が一致した。AWSからの外部API推論は未実施。別途行った架空記事の試験では、手元から呼んだGeminiの原稿は形式検査に合格し、講座AWSのNova Liteの原稿は保留となった。[検証結果と未確認の範囲](docs/detailed-design/11-testing.md#auth-results)を参照。
 
 今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、認証付きWebとSlack送達を個別に検証する。
