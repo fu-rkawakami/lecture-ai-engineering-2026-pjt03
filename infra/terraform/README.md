@@ -24,6 +24,37 @@ AWS 上の設定は配置時点で固定される。A04 で休止や編集をし
 - 初回は `enable_schedule=false` と `fetch_enabled=false` で計画を保存する。専用資源の追加だけであることを確認して、その計画を適用する。Lambda のコードハッシュ、ログ保持期間、2 ロールの権限、時刻、両方の再試行設定を読み戻し、停止中の呼び出しで取得が起きないことを確かめる。
 - 設定を照合できたら、実取得と定期起動を有効化する計画を確認して適用し、もう一度読み戻す。各日 18 時が取得枠。15 分ごとの起動で未完了分だけを処理する。
 
+## 要旨だけを別表に保存する場合
+
+1. 既定は `provision_materials_table=false`、`materials_policy=""`。保管の許可を確認後、先に `provision_materials_table=true` のみを計画・適用する。専用表 `pjt03-course-observe-materials` のキー、従量課金、`ttl` の有効化を読み戻す。収集関数と取得元の設定を維持する。
+2. 許可ID `arxiv-cs-cl-abstract-20261214` を `materials_policy` に指定し、`collection/materials.py` を含む収集用ZIPを配置する。日次レポートと消去処理はZIPに含めない。A04の4項目を変更しない。既存の取得枠の完了記録を維持し、同じ応答から[要旨だけを保管](../../docs/detailed-design/04-collection.md#arxiv)する。
+3. 収集ロールの追加権限は専用表の `PutItem` のみ。古い値の返却を許さず、[時刻条件](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-currenttime)で12月28日0時（日本時間）以降の書き込みも止める。専用表の閲覧・削除・モデル呼び出しは許可しない。無効化する場合は表を維持したまま `materials_policy` を空に戻す。表は誤削除を避けるため `prevent_destroy` で保護する。
+
+<a name="report"></a>
+
+## 日次レポートと保管終了の確認
+
+リポジトリのルートから実行する。環境変数 `AWS_PROFILE` に講座用プロファイル、`EXPECTED_ACCOUNT_ID` に照合先、`OBSERVE_MANIFEST` に配置時と同じ設定の絶対パス、`REPORT_FILE` にリポジトリ外の専用出力先を指定する。初回に `make check` で環境を用意する。実値はGitに置かない。
+
+```sh
+export UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv"
+export PYTHONPATH="$PWD/src"
+uv run --locked python -m pjt03.entrypoints.report \
+  --manifest "$OBSERVE_MANIFEST" --account-id "$EXPECTED_ACCOUNT_ID" \
+  --region us-east-1 --output "$REPORT_FILE"
+```
+
+[集計](../../docs/detailed-design/04-collection.md#daily-report)はAWSのアカウントを照合した後、観測表だけを読み取る。`--output` を省くと標準出力に表示する。指定時は所有者だけが読めるJSONファイルに置き換える。個別の候補を開かず、未解決の欠落と未確認の日を先に調べる。
+
+**保管終了**　観測を止めた後、収集とは別の権限で次の件数確認を実行する。専用表のキー・許可ID・期限だけを読み取る。比較終了時は `completed`、撤回時は `revoked`、期限到達時は `expired` を指定する。
+
+```sh
+uv run --locked python -m pjt03.entrypoints.cleanup_materials \
+  --account-id "$EXPECTED_ACCOUNT_ID" --reason expired
+```
+
+既定は件数確認だけ。実際に消去するときは、収集の停止・理由・対象件数を確認後、同じ引数に `--collector-stopped` と `--confirm-delete`（値は保管許可ID）を加える。該当する許可と期限が一致した項目だけを条件付きで消し、再集計する。未処理・不明な行・照合失敗があれば未完了。集計結果を非公開で保管する。[期限到達による削除](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)には遅れがある。
+
 ## 稼働判定と終了
 
 運営確認は [check_observation](../../src/pjt03/collection/monitor.py) と `SRC#<source_id>` の `STATE`・`RUN#`・`GAP#` を使う。記事を開かず、最新成功枠、受信数、採番済みの試行数、未解決の欠落を確認する。同じ枠で `ALREADY_DONE` が返るたびに受信数を加算しない。休配、取得失敗、まだ起動していない枠を区別する。

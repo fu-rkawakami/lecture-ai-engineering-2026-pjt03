@@ -13,6 +13,7 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 | `PJT03_DDB_ENDPOINT` | URL。ローカルは必須、講座AWSは指定不可 | ローカルでは `http://127.0.0.1:8000` のみ許可。試験用の認証値を使う。 |
 | `PJT03_FETCH_ENABLED` | `false` が既定。文字列 `true` または `false` | 実際のRSSへ接続する場合に限って有効にする。取得元ごとの許可も必要。 |
 | `PJT03_LOCAL_OBSERVE` | `false` が既定。文字列 `true` または `false` | ローカルの `observe` 専用。試験と[代替観測](10-infrastructure.md#observation)を切り分ける。 |
+| `PJT03_MATERIALS_POLICY` | 未設定または空文字で保管しない | 収集用Lambdaに限定。`arxiv-cs-cl-abstract-20261214` だけを受理し、[検証済みの観測設定](04-collection.md#arxiv)に結び付ける。他の値は `CONFIG_INVALID`。 |
 | `PJT03_DAILY_LIMIT_MICRO_USD` | 非負整数。既定は未設定 | [03の費用予約](03-run-control.md#cost)で参照。未設定時は有料処理を開始しない。 |
 | モデル別の入出力上限 | 正の整数、既定は未設定 | 入力には指示文も、出力には推論も含める。本番の値がない工程は送信不可。試験用の仮定を流用しない。 |
 | `config/sources.json` | [04の取得元一覧](04-collection.md#source)、既定は空配列 | ローカル設定がないときに下書きとして読む。許可と有効状態を持ち込まない。 |

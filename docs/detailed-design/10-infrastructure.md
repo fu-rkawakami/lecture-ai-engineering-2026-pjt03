@@ -8,7 +8,7 @@
 
 **F01はTerraformでAWSの各サービスを直接構成し、収集用LambdaをZIPで配置する。** 第7回の演習と同じ手順で変更計画を確認できる。CloudFormationスタックの作成権限には依存しない。コンソールは設定の照合に使い、手作業の変更を残さない。
 
-講座AWSの権限、リソースの利用期限、通信の可否は未確認。12月14〜20日に接続先と使える方式を確認し、[12月27日の判断](../requirements.md#checkpoints)に実測結果を残す。初回の `plan` だけでは作成・実行の成功と判定しない。
+**12月14日の確認結果**　講座AWSに [Terraform](../../infra/terraform/README.md) の `managed` 方式で観測専用の表・収集関数・ロール・ログ・定期起動を配置。A04の待機期限後に `cs.CL` の18時枠が18時45分に完了した。HTTP 200、受信・新規とも149件、未解消の欠落0件。初回は要旨を保存していない。日別の継続性・比較用の集合は[12月27日の判断](../requirements.md#checkpoints)で別途確認する。
 
 | 確認した権限と環境 | 採用する方式 |
 | --- | --- |
@@ -32,6 +32,8 @@
 | Scheduler実行ロール | 信頼先 `scheduler.amazonaws.com`。[対象アカウントと専用スケジュールグループ](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html)を条件とし、対象関数への `lambda:InvokeFunction` だけを許可する。 |
 | Lambda実行ロール | 信頼先 [`lambda.amazonaws.com`](https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html)。対象テーブルへの `GetItem`、`Query`、`PutItem`、`UpdateItem`、`ConditionCheckItem` と対象ログへの書き込みだけ。 |
 | 配置する主体 | 両ロールを対象サービスに渡す [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) と採用する構成の管理権限を確認する。実行ロールに配置権限を付与しない。 |
+
+[要旨を保管する手順](../../infra/terraform/README.md)では、表の作成と保管許可の有効化を別の計画にする。期限後に残っている項目も読み出せないようにする。日次集計と消去処理は収集用Lambdaから分離し、運営端末でアカウントを照合してから実行する。
 
 DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)に合わせる。ロググループは配置時に作成し、関数側は当該グループの `logs:CreateLogStream` と `logs:PutLogEvents` に限定する。保持期間の初期値は30日。実行結果はDBにも残す。
 
@@ -61,11 +63,11 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 `make sources` は[運営端末の設定画面](09-web-admin.md#registry)だけを起動する。個別の接続テスト以外でRSSを要求しない。定期実行の登録、AWSへの反映、DBの作成は行わない。
 
-`make observe-once` は運営が明示的に起動したときだけ、その時点の1回分を処理する。`PJT03_ENV=local`、`PJT03_PURPOSE=observe`、`PJT03_DDB_ENDPOINT=http://127.0.0.1:8000`、`PJT03_LOCAL_OBSERVE=true`、`PJT03_FETCH_ENABLED=true` をすべて要求する。専用の既存テーブル `pjt03-local-observe`（文字列キー `pk`・`sk`）を使う。実行中の取得先ごとに許可版を照合する。講座AWSでの設定の配布・定期起動は未実装。
+`make observe-once` は運営が明示的に起動したときだけ、その時点の1回分を処理する。`PJT03_ENV=local`、`PJT03_PURPOSE=observe`、`PJT03_DDB_ENDPOINT=http://127.0.0.1:8000`、`PJT03_LOCAL_OBSERVE=true`、`PJT03_FETCH_ENABLED=true` をすべて要求する。専用の既存テーブル `pjt03-local-observe`（文字列キー `pk`・`sk`）を使う。実行中の取得先ごとに許可版を照合する。講座AWSで同じ取得元が動いている間は代替観測を開始しない。
 
 1. **起動前**　講座AWSを優先する。利用が間に合わない場合だけ、取得元ごとにAWS側の起動がないことを確認し、[ローカル観測用の設定](01-common.md)を明示する。拒否された取得元を別経路で試さない。試験・実観測のDBファイルは別々の `-dbPath` に置き、どちらもGitとクラウド同期の対象外にする。
 2. **ローカル実行**　同じ予定日時を使い、同じ入口で[取得枠](#schedule)を判定する。許可済みRSSと端末内のDynamoDB Localだけに接続する。AWSへの自動切替、モデル・投稿・通知の呼び出しは禁止。端末休止中の枠を成功にしない。
-3. **12月14〜27日、毎朝7時15分（日本時間）**　担当者が取得元別の `last_success_slot`・`last_success_at`、未取得枠数、未確認区間、停止状態を調べる。A04で有効にした時刻表から直近予定を求める。初期案では日本語ブログは当日6時、他は前日18時。有効化前・初回予定前は区別する。枠の遅れや記録なしは当日中に原因と復旧状況を記入する。個別記事は表示しない。
+3. **12月14〜27日、毎朝7時15分（日本時間）**　担当者が取得元別の `last_success_slot`・`last_success_at`、未取得枠数、未確認区間、停止状態を調べる。A04で有効にした時刻表から直近予定を求める。`cs.CL` は前日18時枠の[日次集計](04-collection.md#daily-report)を確認する。有効化前・初回予定前は区別する。枠の遅れや記録なしは当日中に原因と復旧状況を記入する。個別記事は表示しない。
 4. **切替・終了**　引き継ぎ時と27日18時までの最後の設定枠の処理終了後にも同じ確認を行う。ローカルのまま終了した場合も、定期起動を停止し実取得を無効にする。未解決分は成功扱いにしない。
 
 <a name="schedule"></a>

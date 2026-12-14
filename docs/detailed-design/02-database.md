@@ -18,7 +18,7 @@
 | `final` 最終評価 | 記事・正解・設定の固定後に初回出力を保存。採点時だけ正解を結合。 | 未固定の実行、初回結果の上書き、正解のモデル入力 |
 | `daily` 通常配信 | 通常配信用の候補、承認した掲載版 | 比較用の出来事、評価終了前の最終評価用の出来事の流用 |
 
-**実装との対応**　現在のF01は `Settings`、`Collector.collect`、`parse_feed` などで `dev`・`observe`・`candidate` の境界を検査する。ローカルで実取得できる観測入口は `observe` のみ。比較資料の保存と他用途は未実装。[A04の単発テスト](09-web-admin.md#probe)はDBを開かず、設定と待機期限のみを端末側で管理する。設定変更で確定済みの取得版や評価の固定集合を変更しない。
+**実装との対応**　現在のF01は `Settings`、`Collector.collect`、`parse_feed` などで `dev`・`observe`・`candidate` の境界を検査する。ローカルで実取得できる観測入口は `observe` のみ。比較資料の保存は個別に許可した `cs.CL` の要旨に限定する。比較実験での閲覧は別の処理とする。[A04の単発テスト](09-web-admin.md#probe)はDBを開かず、設定と待機期限のみを端末側で管理する。設定変更で確定済みの取得版や評価の固定集合を変更しない。
 
 後続機能を含む共通判定の設計では、`authorize(context, operation, item) -> None` は接続前に用途・実行経路・テーブルを、各書き込み前に記事の公開日時・入力の由来・利用可能な操作を照合する。未設定、用途違い、必要な確定記録の欠落は `PURPOSE_DENIED`。取得専用ロールは他用途のテーブルを読めない。ローカル試験では同じ用途名でも `local` の空テーブルを使い、実際の観測・評価の記録を読み込まない。
 
@@ -43,16 +43,18 @@
 
 ## 2月の比較に使う資料
 
-**先行収集の既定はメタデータだけ。** 以下は保存の許可を確認し、隔離先と削除処理を実装した段階の仕様。 [04の許可条件](04-collection.md#source)を満たしたときだけ、同じRSSに含まれる説明文または本文の許可部分を次の形式で分離する。比較資料の保存が認められなければ表を作らない。
+**先行収集の既定はメタデータだけ。** [04の取得条件](04-collection.md#arxiv)と要旨の保管許可の両方がそろったときだけ、同じRSS応答から要旨を取り出す。一般の説明文・本文は対象外。
 
 | 場所 | キーと内容 |
 | --- | --- |
-| `pjt03-{env}-observe-materials` | `pk=ITEM#{source_id}#{article_id}`、`sk=INPUT#{version_id}#{material_id}`。`kind`（`description` / `body`）、許可範囲の平文 `text`、`policy_id`、`captured_at`、`expires_at`。 |
-| 観測表の `PART.items` | 記事ごとの任意の `material_id` と `kind`、取得日時、許可の記録ID。説明文・本文は含めない。参照がなければメタデータだけ。 |
+| `pjt03-{env}-observe-materials` | `pk=ITEM#{source_id}#{article_id}`、`sk=INPUT#{version_id}#{material_id}`。`kind`（`description`）、許可範囲の平文 `text`、`policy_id`、`captured_at`、`expires_at`（UTCミリ秒）、`ttl`（同じ期限のUTC秒、数値）。 |
+| 観測表の `PART.items` | 任意の `material` に `material_id`、`kind`、`captured_at`、`policy_id` を記録。要旨は含めない。参照がなければメタデータだけ。 |
 
 - `material_id` は `[kind, text, policy_id, expires_at]` を[04と同じJSON形式](04-collection.md#identity)で符号化したSHA-256。見出しが同じでも説明文の変更は別の入力になる。許可された範囲を1項目256 KiB以内で保存する。超過・欠落・保存不能は `MATERIAL_UNAVAILABLE` として数え、黙って切り詰めない。
-- 収集側は資料を条件付きで新規登録するだけ。既存キーは上書きしない。`PART` から参照する前に書き込みを確定し、完了した枠の参照だけを使う。閲覧側は計測開始、対象群、操作別の許可、実時刻が期限より前であること、内容のハッシュを毎回確認する。未確定の資料も含め、利用終了・許可撤回・期限のうち最も早い時点で削除し記録する。
+- 収集側は資料を条件付きで新規登録するだけ。既存キーは上書きしない。`PART` から参照する前に書き込みを確定し、完了した枠の参照だけを使う。閲覧側は計測開始、対象群、操作別の許可、実時刻が期限より前であること、内容のハッシュを毎回確認する。未確定の資料も含め、利用終了・許可撤回・期限のうち最も早い時点で利用を止め、消去と残件確認を行う。
 - 6群を決める際に、対象記事ごとに基準時点で利用できた版、資料参照の有無と許可範囲を固定する。後日の別版やリンク先の現在の本文で補わない。人とツールには[同じ規則](../requirements.md#work-comparison)を適用する。手作業ではモデルを呼ばない。
+
+**期限と消去**　取得可能期間は12月27日まで、保管の上限は2027年2月12日0時（日本時間）。[DynamoDBの保存時暗号化](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/EncryptionAtRest.html)を使用する。[TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)は削除まで数日かかる場合がある。期限に達した行は残っていても利用不可とする。消去担当は収集を停止したうえで、本文を表示せず、対象件数・消去件数・残件・確認時刻を非公開の記録に残す。残件や確認失敗があれば完了としない。
 
 <a name="keys"></a>
 
