@@ -81,7 +81,7 @@
 
 `STATE.revision` は初期値0の整数。成功位置・保留・実行枠を変更するときは読み取った版との一致を条件に1増やす。初回の `blocked` と `force_unconditional` は偽。日時と識別子は保管済みの値がある場合だけ使う。
 
-`RUN` には保存進捗 `staged_attempt`、`part_count`、`manifest_hash`、`next_item` と、`fetched_at`、`oldest_at`、`newest_at`、`overlap_count`、`counts`、資料を確保できなかった件数 `material_unavailable_count`、応答の `etag`・`last_modified` を持たせる。`counts` は[04の結果形式](04-collection.md#source)を使う。未知の値は属性を省き、0と区別する。日別の入力は取得元別の完了枠の `staged_attempt` から同じ試行番号の `PART` をたどって復元する。304の枠で過去の件数を再加算しない。
+`RUN` には保存進捗 `staged_attempt`、`part_count`、`manifest_hash`、`next_item` と、`fetched_at`、`oldest_at`、`newest_at`、`overlap_count`、`counts`、資料の保存件数 `material_saved` と未保存件数 `material_unavailable`、応答の `etag`・`last_modified` を持たせる。`counts` は[04の結果形式](04-collection.md#source)を使う。未知の値は属性を省き、0と区別する。日別の入力は取得元別の完了枠の `staged_attempt` から同じ試行番号の `PART` をたどって復元する。304の枠で過去の件数を再加算しない。
 
 有料処理を始める時点でのみ、用途をまたぐ予算表 `pjt03-{env}-cost` を使う。`pk=DAY#{YYYY-MM-DD}`、`sk=TOTAL` に `limit_micro_usd`、`reserved_micro_usd`、`spent_micro_usd`、`revision` を置く。日付は予約時の日本時間。F01の無料RSS取得には予算表への権限は不要。
 

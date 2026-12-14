@@ -1054,3 +1054,19 @@ def test_verify_material_access_pure_helper_checks_all_gates(source):
         },
         code="INTEGRITY_MISMATCH",
     )
+
+
+def test_no_orphan_when_metadata_fits_but_reference_does_not(source, monkeypatch):
+    from pjt03.collection import materials
+
+    payload = _arxiv_rss(_arxiv_item("2612.00001", 1, abstract="Fixture data."))
+    with mock_aws():
+        src = _arxiv_source(source)
+        store, _, spy, _, _, _, collector = _build_local_observe(
+            fixture_client(), src, Reply(200, payload), permit=_permit(src)
+        )
+        monkeypatch.setattr(materials, "MAX_ITEM_BYTES", 1)
+        row = dispatch({"scheduled_at": DEC14_18.isoformat()}, collector, (src,))["results"][0]
+        assert row["status"] == "DONE" and row["counts"]["created"] == 1 and not spy.put_calls
+        run = store.get(f"SRC#{src.source_id}", f"RUN#{row['slot_id']}")
+        assert run["material_unavailable"] == 1

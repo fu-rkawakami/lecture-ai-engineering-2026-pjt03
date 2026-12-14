@@ -100,7 +100,7 @@
       <h2>${E(q.situation)}</h2>
       <form id="exercise">
        <div class="questions">${field("choice","判断を選ぶ",q.choices,0)}${field("reason","理由を選ぶ",q.reasons,1)}</div>
-       ${!answered?`<div class="cta"><button type="submit" class="solid">答え合わせをする　→</button><span role="alert" id="validation">どちらも選んでから採点します。</span></div>`:""}
+       ${!answered?`<div class="cta"><button type="button" id="grade" class="solid">答え合わせをする　→</button><span role="alert" id="validation">どちらも選んでから採点します。</span></div>`:""}
       </form>
       ${!answered?"":`<section id="result" tabindex="-1"><div class="badges">${grade(response.choice,"判断")}${grade(response.reason,"理由")}</div>
         <h3>正解は判断 ${mark(q.answer[0])} ・ 理由 ${mark(q.answer[1])}</h3><p>${E(q.rationale)}</p>
@@ -245,7 +245,8 @@
       pair[t.name==="choice"?0:1]=t.value;state.draft[state.current]=pair.join("");
     }
   });
-  document.addEventListener("submit",ev=>{
+  document.addEventListener("click",ev=>{
+    if(!ev.target.closest("#grade"))return;
     ev.preventDefault();
     const c=cards.get(state.current),choice=state.draft[c.key];
     if(!choice||!c.matrix[choice]){document.getElementById("validation").textContent="判断と理由の両方を選んでください。";return;}

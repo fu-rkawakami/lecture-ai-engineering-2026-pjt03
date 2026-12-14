@@ -132,10 +132,12 @@ function editor(r=null,preset=null){
     ${check("allow_model_input","モデル入力（許可の記録のみ）")}
     <details><summary>照合用ハッシュの保存</summary>${check("allow_description_hash","説明文のハッシュ")}${check("allow_body_hash","本文のハッシュ")}</details>
     <p class="muted">説明文・本文自体の保存は無効です。取得条件の変更後は接続テストが必要です。</p>`,
-    action("close","キャンセル")+'<button type="submit" class="solid">保存して確認</button>',true);
-  $("#editor").onsubmit=e=>{
-    e.preventDefault();
-    const form=new FormData(e.target);
+    action("close","キャンセル")+'<button type="button" id="saveSource" class="solid">保存して確認</button>',true);
+  const editorForm=$("#editor");
+  editorForm.onsubmit=e=>e.preventDefault();
+  $("#saveSource").onclick=()=>{
+    if(!editorForm.reportValidity())return;
+    const form=new FormData(editorForm);
     const d={...f};
     for(const name of ["name","feed_url","terms","reviewed_on","expires_on","feed_kind"])d[name]=form.get(name).trim();
     for(const name of Object.keys(defaults).filter(k=>k.startsWith("allow_")))d[name]=form.has(name);

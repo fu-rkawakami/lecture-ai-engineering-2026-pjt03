@@ -51,7 +51,9 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | `revoked` | 許可撤回時に当該許可の全件。比較の進捗は問わない。 |
 | `expired` | 実時刻が各行の `expires_at` 以上のものだけ。未到達の行が残れば未完了。 |
 
-`completed` で削除対象がある場合だけ、削除開始前に運営用の同一セッションで [GetSchedule](https://docs.aws.amazon.com/scheduler/latest/APIReference/API_GetSchedule.html) を実行する。所定のリージョン、アカウント、グループとスケジュールのARNを照合する。`DISABLED` または定期起動の `cron` で `EndDate` が観測終了境界（2026年12月28日0時、日本時間）以前の場合だけ許可する。確認できなければ `COLLECTOR_UNVERIFIED`、停止条件を満たさなければ `SCHEDULE_NOT_STOPPED` で止める。定期起動の確認だけでは手動実行や処理中の書き込みは判別できない。
+撤回時はスケジュールを無効にし、収集用Lambdaの取得を無効にするか要旨保存の設定を取り除く。更新の成功後、最終変更から13分以上空け、実行中の書き込みが終わったことを確認する。撤回の削除では件数が0でも、GetScheduleとGetFunctionConfigurationで停止・対象・設定・経過時間を照合する。確認できない間は利用・再起動を禁止し、運営へ連絡して書き込み権限を停止、残件を再確認する。確認後に消去処理を再実行する。環境変数や取得応答は出力しない。
+
+`completed` で削除対象がある場合は、削除開始前に運営用の同一セッションで [GetSchedule](https://docs.aws.amazon.com/scheduler/latest/APIReference/API_GetSchedule.html) を実行する。所定のリージョン、アカウント、グループとスケジュールのARNを照合する。`DISABLED` または定期起動の `cron` で `EndDate` が観測終了境界（2026年12月28日0時、日本時間）以前の場合だけ許可する。確認できなければ `COLLECTOR_UNVERIFIED`、停止条件を満たさなければ `SCHEDULE_NOT_STOPPED` で止める。定期起動の確認だけでは手動実行や処理中の書き込みは判別できない。
 
 専用表の各行を許可ID・期限・TTLの一致を条件に削除し、改めて件数を取る。終了記録のパス、アカウントID、資料本文は出力しない。
 

@@ -279,7 +279,7 @@ def _build_ddb_client(session: Any) -> Any:
     return client
 
 
-def _verify_schedule(session: Any, account_id: str, client: Any = None) -> None:
+def _verify_schedule(session: Any, account_id: str, client: Any = None, *, disabled=False) -> None:
     """An operator flag alone cannot establish that the observation schedule has ended."""
     owned = client is None
     try:
@@ -300,12 +300,51 @@ def _verify_schedule(session: Any, account_id: str, client: Any = None) -> None:
             return
         if schedule["State"] != "ENABLED":
             raise _OpError("COLLECTOR_UNVERIFIED")
+        if disabled:
+            raise _OpError("SCHEDULE_NOT_STOPPED")
         # EndDate is not effective for one-time schedules. The observation is a fixed cron.
         if schedule["ScheduleExpression"].startswith("cron(") and utc(schedule["EndDate"]) <= utc(
             CAPTURE_END
         ):
             return
         raise _OpError("SCHEDULE_NOT_STOPPED")
+    except _OpError:
+        raise
+    except Exception:
+        raise _OpError("COLLECTOR_UNVERIFIED") from None
+    finally:
+        if owned:
+            _safe_close(client)
+
+
+def _verify_drain(session, account, now, client=None):
+    """Fail closed on a live or recently changed collector. Never log its environment."""
+    owned = client is None
+    endpoint = f"https://lambda.{COURSE_REGION}.amazonaws.com"
+    try:
+        if owned:
+            client = session.client(
+                "lambda", region_name=COURSE_REGION, endpoint_url=endpoint, config=_aws_config()
+            )
+            if client.meta.endpoint_url != endpoint:
+                raise _OpError("ENDPOINT_DENIED")
+        cfg = client.get_function_configuration(FunctionName=SCHEDULE_NAME)
+        arn = f"arn:aws:lambda:{COURSE_REGION}:{account}:function:{SCHEDULE_NAME}"
+        env = cfg["Environment"]
+        variables = env["Variables"]
+        if (
+            cfg["FunctionArn"] != arn
+            or cfg["LastUpdateStatus"] != "Successful"
+            or "Error" in env
+            or variables.get("PJT03_PURPOSE") != "observe"
+            or variables.get("PJT03_ENV") != "course"
+            or (
+                variables.get("PJT03_FETCH_ENABLED") != "false"
+                and variables.get("PJT03_MATERIALS_POLICY")
+            )
+            or (now - utc(datetime.fromisoformat(cfg["LastModified"]))).total_seconds() < 780
+        ):
+            raise _OpError("COLLECTOR_UNVERIFIED")
     except _OpError:
         raise
     except Exception:
@@ -660,6 +699,7 @@ def run(
     sts_client: Any = None,
     ddb_client: Any = None,
     scheduler_client: Any = None,
+    lambda_client: Any = None,
     stdout: TextIO | None = None,
 ) -> int:
     """Execute the operator cleanup/count workflow and return an exit status code."""
@@ -698,6 +738,9 @@ def run(
         session, active_ddb = _resolve_clients(
             env_map, account_id, sts_client, ddb_client, owned_clients
         )
+        if delete_mode and reason == "revoked":
+            _verify_schedule(session, account_id, scheduler_client, disabled=True)
+            _verify_drain(session, account_id, now, lambda_client)
         initial = _scan_table(active_ddb, reason, completed_at, now_ms)
 
         if not delete_mode:

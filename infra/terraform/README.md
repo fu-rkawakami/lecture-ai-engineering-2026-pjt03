@@ -88,3 +88,7 @@ uv run --locked python -m pjt03.entrypoints.cleanup_materials \
 運営確認は [check_observation](../../src/pjt03/collection/monitor.py) と `SRC#<source_id>` の `STATE`・`RUN#`・`GAP#` を使う。記事を開かず、最新成功枠、受信数、採番済みの試行数、未解決の欠落を確認する。同じ枠で `ALREADY_DONE` が返るたびに受信数を加算しない。休配、取得失敗、まだ起動していない枠を区別する。
 
 最終の新規取得枠は 27 日 18 時、最終の確認起動は同日 23 時 45 分（日本時間）。28 日 0 時以降は期限と関数側の両方で新規取得を止める。終了後もテーブルとログは残る。途中で止める場合は両スイッチを `false` に戻す計画を確認して適用し、書き込みの停止を確認する。観測結果の引き継ぎと資源の削除は分けて行う。
+
+### 保存許可が撤回された場合
+
+[消去の手順](../../docs/detailed-design/10-infrastructure.md#material-cleanup)に従い、定期起動を無効にして要旨保存または取得を停止する。Lambdaの設定変更後、実行中の処理が終わるまで13分以上確保する。消去担当に専用スケジュールの scheduler:GetSchedule と収集関数の lambda:GetFunctionConfiguration の確認権限が必要。削除前に停止を照合し、再集計で残件がないことを確認する。

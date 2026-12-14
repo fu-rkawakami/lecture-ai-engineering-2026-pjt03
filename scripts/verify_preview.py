@@ -68,13 +68,13 @@ def verify(browser, w, h):
     click('article [data-do="quiz"]')
     hidden(first)
     check("quiz")
-    click('button[type="submit"]')
+    click("#grade")
     assert "両方" in page.locator("#validation").text_content()
 
     def respond(a, b):
         for f, num in enumerate((a, b)):
             page.locator("fieldset").nth(f).locator("label").nth(num).click()
-        click('button[type="submit"]')
+        click("#grade")
         assert see("#result")
 
     a, b = first["quiz"]["answer"]

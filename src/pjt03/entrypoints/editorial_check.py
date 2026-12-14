@@ -36,7 +36,8 @@ GEMINI = Target(
     "name",
     "models/gemini-4-neon",
 )
-TARGETS = {"openai": OPENAI, "google": GEMINI}
+CHECK = Target(OPENAI.secret, OPENAI.host, "/v1/models/gpt-6.2-sol", "id", "gpt-6.2-sol")
+TARGETS = {"openai": OPENAI, "openai-check": CHECK, "google": GEMINI}
 MAX_BYTES = 65536
 REGION = "us-east-1"
 FUNCTION = "pjt03-course-editorial-check"
@@ -57,7 +58,7 @@ def _key(target: Target) -> str | None:
         item.get("Name") != target.secret
         or type(raw) is not str
         or not re.fullmatch(r"[A-Za-z0-9_.-]{24,512}", raw)
-        or raw.startswith("sk-") != (target is OPENAI)
+        or raw.startswith("sk-") != (target in (OPENAI, CHECK))
     ):
         return None
     return raw
@@ -65,7 +66,7 @@ def _key(target: Target) -> str | None:
 
 def _get(target: Target, key: str) -> dict:
     headers = {"Accept": "application/json"}
-    if target is OPENAI:
+    if target in (OPENAI, CHECK):
         headers["Authorization"] = f"Bearer {key}"
     else:
         headers["x-goog-api-key"] = key

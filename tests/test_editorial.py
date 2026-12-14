@@ -255,6 +255,11 @@ def test_event_identity_review_and_reversal(story):
     assert len(one.events) == 1 and one.events[0].lead == story
     assert one == group([story, second])
     assert one.events[0].event_id == group([second]).events[0].event_id
+    for part in ("release", "change"):
+        divergent = replace(
+            second, announcement=replace(second.announcement, **{part: "different"})
+        )
+        assert len(group([story, divergent]).events) == 2
     other = replace(second, announcement=replace(second.announcement, official=None))
     ambiguous = group([story, other])
     assert len(ambiguous.events) == 2 and len(ambiguous.review_pairs) == 1

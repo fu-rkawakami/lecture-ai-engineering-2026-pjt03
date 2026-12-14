@@ -180,9 +180,17 @@ def _run_cli(
     sts: FakeSTSClient | None = None,
     ddb: FakeDDBClient | None = None,
     scheduler: Any = None,
+    function: Any = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any], str]:
     buf = io.StringIO()
+    if "revoked" in args:
+        if scheduler is None:
+            scheduler = Mock()
+            scheduler.get_schedule.return_value = SCHEDULE | {"State": "DISABLED"}
+        if function is None:
+            function = Mock()
+            function.get_function_configuration.return_value = stopped_function()
     code = cleanup_materials.run(
         args,
         env={} if env is None else env,
@@ -190,6 +198,7 @@ def _run_cli(
         sts_client=sts,
         ddb_client=ddb,
         scheduler_client=scheduler,
+        lambda_client=function,
         stdout=buf,
     )
     raw = buf.getvalue()
@@ -932,3 +941,52 @@ def test_conditional_failure_and_unprocessed_recount_never_succeed(caplog):
     assert data_rem["counts"]["remaining"] == 1
     assert data_rem["counts"]["remaining_eligible"] == 1
     assert caplog.records == []
+
+
+def stopped_function():
+    return dict(
+        FunctionArn=f"arn:aws:lambda:us-east-1:{ACCOUNT_ID}:function:pjt03-course-observe-collect",
+        LastUpdateStatus="Successful",
+        LastModified="2026-12-01T00:00:00+00:00",
+        Environment={
+            "Variables": dict(
+                PJT03_PURPOSE="observe", PJT03_ENV="course", PJT03_FETCH_ENABLED="true"
+            )
+        },
+    )
+
+
+@pytest.mark.parametrize("case", ["schedule", "policy", "draining", "unverified"])
+def test_no_cleanup_before_stopped(case):
+    scheduler = Mock()
+    scheduler.get_schedule.return_value = SCHEDULE | {
+        "State": "ENABLED" if case == "schedule" else "DISABLED"
+    }
+    function = Mock()
+    cfg = stopped_function()
+    if case == "policy":
+        cfg["Environment"]["Variables"]["PJT03_MATERIALS_POLICY"] = POLICY_ID
+    if case == "draining":
+        cfg["LastModified"] = "2026-12-20T17:48:00+09:00"
+    if case == "unverified":
+        cfg["Environment"] = {"Error": {}}
+    function.get_function_configuration.return_value = cfg
+    ddb = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1")])
+    code, data, _ = _run_cli(
+        [
+            "--account-id",
+            ACCOUNT_ID,
+            "--reason",
+            "revoked",
+            "--confirm-delete",
+            POLICY_ID,
+            "--collector-stopped",
+        ],
+        at=datetime(2026, 12, 20, 18, tzinfo=JST),
+        sts=FakeSTSClient(),
+        ddb=ddb,
+        scheduler=scheduler,
+        function=function,
+    )
+    assert code and data["outcome"] in ("COLLECTOR_UNVERIFIED", "SCHEDULE_NOT_STOPPED")
+    assert len(ddb.items) == 1

@@ -159,6 +159,11 @@ def test_reject_broken_rss_and_stale_approval(catalog):
     with pytest.raises(Invalid, match="BLOCKED"):
         do(c, "test", sid)
     assert not c.active()
+    with pytest.raises(Invalid, match="REVIEW"):
+        do(c, "save", sid, form())
+    c.clock.advance(86400)
+    do(c, "save", sid, form(reviewed_on=c.clock.now().astimezone(JST).date().isoformat()))
+    assert not c.active() and c.view()["entries"][0]["status"] == "UNTESTED"
 
 
 def test_policy_edit_invalidates_tested_fingerprint(catalog):

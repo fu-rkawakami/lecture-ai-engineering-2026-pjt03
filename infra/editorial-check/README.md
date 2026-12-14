@@ -44,7 +44,7 @@ terraform -chdir=infra/editorial-check apply "$WORK/initial.tfplan"
 
 1. 関数のコードハッシュ・ロール・環境設定と、URLやイベントソースがないことを確認する。権限付与前に下の同期呼び出しを1社で試し、`SECRET_DENIED` を確認する。
 2. `TF_VAR_read_until` に現在から30分以内のUTC期限を設定する。例としてmacOSでは `export TF_VAR_read_until="$(date -u -v+30M '+%Y-%m-%dT%H:%M:%SZ')"` を使う。上の計画・適用を `limited.tfplan` で行う。差分は専用のインラインポリシー1件に限定する。対象の完全なARNが2件あることと、関数・期限・版の条件を確認する。
-3. 権限の反映後、次の同期呼び出しを1社ずつ実行する。Googleは `provider` に `google` を指定する。応答の `result` と `http` を確認する。通信の結果が不明なときは自動で再送しない。
+3. 権限の反映後、次の同期呼び出しをモデルごとに実行する。選定は `openai`、照合は `openai-check` を指定する。Googleは `provider` に `google` を指定する。応答の `result` と `http` を確認する。通信の結果が不明なときは自動で再送しない。
 
 ```sh
 aws lambda invoke --function-name pjt03-course-editorial-check \

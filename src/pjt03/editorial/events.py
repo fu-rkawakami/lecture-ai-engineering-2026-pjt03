@@ -123,7 +123,12 @@ def group(stories: Iterable[Story], decisions: Mapping[str, Decision] | None = N
         raise ValueError("UNKNOWN_STORY")
     for url, story in by_url.items():
         ref = official(story)
-        natural = digest(encoded(("official", ref) if ref else ("source", url)))
+        identity = (
+            ("official", ref, story.announcement.release, story.announcement.change)
+            if ref
+            else ("source", url)
+        )
+        natural = digest(encoded(identity))
         eid = digest(encoded(("manual", decisions[url].group))) if url in decisions else natural
         targets[natural].add(eid)
         grouped[eid].append(story)

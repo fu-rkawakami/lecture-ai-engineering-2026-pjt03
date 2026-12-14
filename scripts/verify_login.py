@@ -39,7 +39,12 @@ def verify(browser, width, height):
     allow = True
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.on(
-        "console", lambda msg: errors.append(msg.text) if "Content Security" in msg.text else None
+        "console",
+        lambda msg: (
+            errors.append(msg.text)
+            if "Content Security" in msg.text or "sandbox" in msg.text.lower()
+            else None
+        ),
     )
 
     def route_request(route, req):
@@ -116,7 +121,18 @@ def verify(browser, width, height):
     assert page.evaluate("sessionStorage.length + localStorage.length") == 0
     assert "synthetic" not in json.dumps(page.context.cookies())
     page.screenshot(path=screens / f"owner{width}.png")
+    frame.locator('article [data-do="quiz"]').first.click()
+    for n in (0, 1):
+        frame.locator("fieldset").nth(n).locator("label").first.click()
+    frame.locator("#grade").press("Enter")
+    expect(frame.locator("#result")).to_be_visible()
+    frame.locator('[data-do="home"]').first.click()
     frame.locator("a.sourceNav").click()
+    frame.locator(".heading [data-op=new]").click()
+    frame.locator("[data-op=preset]").click()
+    frame.locator("#saveSource").press("Space")
+    expect(frame.locator("dialog .badge")).to_have_text("未テスト")
+    frame.locator(".drawerhead [data-op=close]").click()
     frame.get_by_text("記事に戻る").click()
     expect(frame.locator(".entry")).to_have_count(3)
     assert reads == ["index", "sources", "index"]

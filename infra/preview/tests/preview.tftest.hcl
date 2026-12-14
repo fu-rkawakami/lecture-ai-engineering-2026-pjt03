@@ -13,7 +13,10 @@ run "owner_only" {
       aws_cognito_user_pool.preview.admin_create_user_config[0].allow_admin_create_user_only &&
       !aws_cognito_user_pool_client.browser.generate_secret &&
       one(aws_cognito_user_pool_client.browser.allowed_oauth_flows) == "code" &&
-      aws_cognito_user_pool_client.browser.access_token_validity == 15
+      aws_cognito_user_pool_client.browser.access_token_validity == 15 &&
+      aws_cognito_user_pool_client.browser.token_validity_units[0].access_token == "minutes" &&
+      aws_cognito_user_pool_client.browser.id_token_validity == 15 &&
+      aws_cognito_user_pool_client.browser.token_validity_units[0].id_token == "minutes"
     )
     error_message = "Browser login must use code flow, no client secret, no self registration."
   }

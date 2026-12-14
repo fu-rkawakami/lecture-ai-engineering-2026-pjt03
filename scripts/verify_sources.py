@@ -89,7 +89,7 @@ def test_file(browser, w):
     page.locator(".heading [data-op=new]").click()
     page.locator("[data-op=preset]").click()
     check(page, w, "sources-form")
-    page.locator("#editor button[type=submit]").click()
+    page.locator("#editor #saveSource").click()
     page.locator("dialog [data-op=test]").click()
     expect(page.locator("#sample")).to_contain_text("テスト成功")
     check(page, w, "sources-preview")
@@ -97,7 +97,7 @@ def test_file(browser, w):
     expect(page.locator("dialog .badge")).to_have_text("有効")
     page.locator("dialog [data-op=edit]").click()
     page.locator('[name="hours_jst"]').fill("6,18")
-    page.locator("#editor button[type=submit]").click()
+    page.locator("#editor #saveSource").click()
     expect(page.locator("dialog .badge")).to_have_text("未テスト")
     page.locator(".drawerhead [data-op=close]").click()
     assert page.locator(".entry").count() == 5
@@ -116,7 +116,7 @@ def test_admin(browser, w):
         page.locator(".heading [data-op=new]").click()
         page.locator('[name="name"]').fill("架空の情報源")
         page.locator('[name="feed_url"]').fill("https://feed.example.org/rss")
-        page.locator("#editor button[type=submit]").click()
+        page.locator("#editor #saveSource").click()
         expect(page.locator("dialog .badge")).to_have_text("許可待ち")
         assert not registry.transport.requests
         page.locator("dialog [data-op=edit]").click()
@@ -124,7 +124,7 @@ def test_admin(browser, w):
         page.locator('[name="reviewed_on"]').fill("2026-12-01")
         page.locator('[name="allow_fetch"]').check()
         page.locator('[name="allow_metadata"]').check()
-        page.locator("#editor button[type=submit]").click()
+        page.locator("#editor #saveSource").click()
         page.locator("dialog [data-op=test]").click()
         expect(page.locator("#sample")).to_contain_text("<b>example</b>")
         assert "HIDDEN_TITLE" not in page.content() and len(registry.transport.requests) == 1

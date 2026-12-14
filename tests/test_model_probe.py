@@ -167,7 +167,9 @@ def test_pinned_files_verified_before_reservation(env, tmp_path, monkeypatch, ta
     with pytest.raises(ConfigError):
         probe("openai", budget, clock, live=True, api_key=SECRET)
     assert budget.totals(DAY, simulated=False) == (0, 0)
-    assert list(budget.store.query("EDIT#" + DAY.isoformat(), "RUN#")) == []
+    for prefix in ("EDIT#", "PROBE#"):
+        for row in ("TRY#", "RUN#"):
+            assert not list(budget.store.query(prefix + DAY.isoformat(), row))
 
     (tmp_path / target).unlink()
     with pytest.raises(ConfigError):

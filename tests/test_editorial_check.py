@@ -37,6 +37,7 @@ def aws(monkeypatch):
 @pytest.mark.parametrize(
     ("provider", "stage", "host", "version", "field", "prefix", "auth", "key", "secret"),
     [
+        ("openai-check", "check", "api.openai.com", "v1", "id", "", "Authorization", KEY, "openai"),
         ("openai", "select", "api.openai.com", "v1", "id", "", "Authorization", KEY, "openai"),
         (
             "google",
@@ -70,7 +71,7 @@ def test_metadata_only(
     args = aws.web.call_args.kwargs
     assert args["port"] == 443 and args["context"].verify_mode == ssl.CERT_REQUIRED
     assert args["context"].check_hostname and 0 < args["timeout"] < 30
-    value = "Bearer " + key if provider == "openai" else key
+    value = "Bearer " + key if provider.startswith("openai") else key
     aws.conn.request.assert_called_once_with(
         "GET", f"/{version}/models/{model}", headers={"Accept": "application/json", auth: value}
     )

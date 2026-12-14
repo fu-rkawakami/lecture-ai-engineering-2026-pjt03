@@ -256,7 +256,13 @@ class Registry:
                 if not original or src != as_source(sid, original):
                     row.update(enabled=False, tested=None, reason=None, checked=None)
                 if row.get("blocked"):
-                    if not req["fields"].get("reviewed_on") or not src.policy_id:
+                    reviewed = fields.get("reviewed_on") or ""
+                    if (
+                        not src.policy_id
+                        or reviewed <= original["reviewed_on"]
+                        or reviewed < row.get("blocked_on", now.astimezone(JST).date().isoformat())
+                        or reviewed > now.astimezone(JST).date().isoformat()
+                    ):
                         raise Invalid("REVIEW")
                     row.update(blocked=False, enabled=False, tested=None, reason=None, checked=None)
                 row["fields"] = fields
@@ -354,7 +360,13 @@ class Registry:
                     or not src.permitted(after, self.clock.now().astimezone(JST).date())
                 )
                 if failure and failure.block:
-                    row.update(blocked=True, enabled=False, tested=None, reason=reason)
+                    row.update(
+                        blocked=True,
+                        blocked_on=self.clock.now().astimezone(JST).date().isoformat(),
+                        enabled=False,
+                        tested=None,
+                        reason=reason,
+                    )
                 if not stale:
                     if probe:
                         row.update(
