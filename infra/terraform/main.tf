@@ -15,6 +15,35 @@ resource "aws_dynamodb_table" "observe" {
   }
 }
 
+resource "aws_dynamodb_table" "observe_materials" {
+  count        = var.provision_materials_table ? 1 : 0
+  name         = "pjt03-course-observe-materials"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  # DynamoDB TTL interprets the named attribute as Unix epoch seconds (Number).
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
+  # Built-in DynamoDB default encryption at rest (AWS-owned key, no custom KMS key).
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 resource "aws_cloudwatch_log_group" "collect" {
   name              = "/aws/lambda/pjt03-course-observe-collect"
   retention_in_days = 30
@@ -32,16 +61,21 @@ resource "aws_lambda_function" "collect" {
   timeout          = 720
 
   environment {
-    variables = {
-      PJT03_ENV              = "course"
-      PJT03_PURPOSE          = "observe"
-      PJT03_FETCH_ENABLED    = tostring(var.fetch_enabled)
-      PJT03_LOCAL_OBSERVE    = "false"
-      PJT03_CODE_REV         = var.code_rev
-      PJT03_DEPENDENCY_HASH  = var.dependency_hash
-      PJT03_OBSERVE_MANIFEST = var.observe_manifest
-      PJT03_MANIFEST_SHA256  = sha256(var.observe_manifest)
-    }
+    variables = merge(
+      {
+        PJT03_ENV              = "course"
+        PJT03_PURPOSE          = "observe"
+        PJT03_FETCH_ENABLED    = tostring(var.fetch_enabled)
+        PJT03_LOCAL_OBSERVE    = "false"
+        PJT03_CODE_REV         = var.code_rev
+        PJT03_DEPENDENCY_HASH  = var.dependency_hash
+        PJT03_OBSERVE_MANIFEST = var.observe_manifest
+        PJT03_MANIFEST_SHA256  = sha256(var.observe_manifest)
+      },
+      var.materials_policy != "" ? {
+        PJT03_MATERIALS_POLICY = var.materials_policy
+      } : {}
+    )
   }
 
   depends_on = [

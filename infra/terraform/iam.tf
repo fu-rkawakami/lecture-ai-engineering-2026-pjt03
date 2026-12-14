@@ -29,29 +29,47 @@ resource "aws_iam_role_policy" "lambda" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "ObserveTableAccess"
-        Effect = "Allow"
-        Action = [
-          "dynamodb:GetItem",
-          "dynamodb:Query",
-          "dynamodb:PutItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:ConditionCheckItem",
-        ]
-        Resource = aws_dynamodb_table.observe.arn
-      },
-      {
-        Sid    = "CollectLogStreamWrite"
-        Effect = "Allow"
-        Action = [
-          "logs:CreateLogStream",
-          "logs:PutLogEvents",
-        ]
-        Resource = "${aws_cloudwatch_log_group.collect.arn}:log-stream:*"
-      }
-    ]
+    Statement = concat(
+      [
+        {
+          Sid    = "ObserveTableAccess"
+          Effect = "Allow"
+          Action = [
+            "dynamodb:GetItem",
+            "dynamodb:Query",
+            "dynamodb:PutItem",
+            "dynamodb:UpdateItem",
+            "dynamodb:ConditionCheckItem",
+          ]
+          Resource = aws_dynamodb_table.observe.arn
+        },
+        {
+          Sid    = "CollectLogStreamWrite"
+          Effect = "Allow"
+          Action = [
+            "logs:CreateLogStream",
+            "logs:PutLogEvents",
+          ]
+          Resource = "${aws_cloudwatch_log_group.collect.arn}:log-stream:*"
+        }
+      ],
+      [
+        for table in aws_dynamodb_table.observe_materials : {
+          Sid      = "ObserveMaterialsPutOnly"
+          Effect   = "Allow"
+          Action   = ["dynamodb:PutItem"]
+          Resource = table.arn
+          Condition = {
+            DateLessThan = {
+              "aws:CurrentTime" = "2026-12-27T15:00:00Z"
+            }
+            StringEqualsIfExists = {
+              "dynamodb:ReturnValues" = "NONE"
+            }
+          }
+        } if var.materials_policy != ""
+      ]
+    )
   })
 }
 

@@ -2,9 +2,11 @@
 
 import re
 import unicodedata
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from xml.etree.ElementTree import ParseError
@@ -40,6 +42,8 @@ ARXIV_ABS_PATH = re.compile(
     re.ASCII,
 )
 MAX_ITEM_BYTES = 48 * 1024
+_HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_MATERIAL_REF_KEYS = frozenset({"material_id", "kind", "captured_at", "policy_id"})
 
 
 class InvalidFeed(ValueError):
@@ -179,6 +183,61 @@ def _parse_arxiv_item(
     return canonical, extra
 
 
+@dataclass(frozen=True, repr=False)
+class RawDescription:
+    """Transient view of an accepted item's XML <description>. Never log or persist."""
+
+    text: str | None
+    count: int
+    has_children: bool
+    attrs: tuple[tuple[str, str], ...] = ()
+
+    def __repr__(self) -> str:
+        return f"RawDescription(count={self.count}, has_children={self.has_children})"
+
+
+def _raw_description(entry) -> RawDescription:
+    elements = entry.findall("description")
+    if len(elements) != 1:
+        return RawDescription(text=None, count=len(elements), has_children=False)
+    elem = elements[0]
+    has_children = bool(len(elem))
+    return RawDescription(
+        text=None if has_children else (elem.text or ""),
+        count=1,
+        has_children=has_children,
+        attrs=tuple(sorted(elem.attrib.items())),
+    )
+
+
+def validate_material_ref(ref: object) -> dict[str, Any]:
+    if not isinstance(ref, Mapping) or set(ref) != _MATERIAL_REF_KEYS:
+        raise ValueError("material_ref")
+    mid = ref["material_id"]
+    kind = ref["kind"]
+    captured_at = ref["captured_at"]
+    policy_id = ref["policy_id"]
+    if (
+        type(mid) is not str
+        or not _HEX64.fullmatch(mid)
+        or kind != "description"
+        or type(captured_at) is not int
+        or captured_at <= 0
+        or type(policy_id) is not str
+        or not policy_id
+        or policy_id != policy_id.strip()
+        or len(policy_id) > 128
+        or any(ord(c) < 32 or ord(c) == 127 for c in policy_id)
+    ):
+        raise ValueError("material_ref")
+    return {
+        "material_id": mid,
+        "kind": kind,
+        "captured_at": captured_at,
+        "policy_id": policy_id,
+    }
+
+
 @dataclass
 class Batch:
     items: list[dict] = field(default_factory=list)
@@ -193,7 +252,17 @@ class Batch:
     published: dict[str, int] = field(default_factory=dict)
 
 
-def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: datetime) -> Batch:
+def parse_feed(
+    payload: bytes,
+    source: Source,
+    purpose: Purpose,
+    fetched_at: datetime,
+    *,
+    on_description: Callable[[Mapping[str, Any], RawDescription, int | None], dict[str, Any] | None]
+    | None = None,
+) -> Batch:
+    if on_description is not None and purpose != "observe":
+        raise ConfigError("PURPOSE_DENIED")
     if not payload or len(payload) > MAX_RSS_BYTES:
         raise InvalidFeed()
     try:
@@ -288,6 +357,18 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
             batch.uncertain = True
             continue
         seen.add((aid, vid))
+        if on_description is not None:
+            raw_desc = (
+                _raw_description(entry)
+                if arxiv_link_host is not None
+                else RawDescription(text=None, count=0, has_children=False)
+            )
+            ref = on_description(MappingProxyType(item), raw_desc, batch.channel_at)
+            if ref is not None:
+                validated_ref = validate_material_ref(ref)
+                if len(encoded({**item, "material": validated_ref})) > MAX_ITEM_BYTES:
+                    raise ValueError("material_ref")
+                item["material"] = validated_ref
         batch.items.append(item)
     batch.items.sort(key=lambda x: (x["article_id"], x["version_id"]))
     return batch

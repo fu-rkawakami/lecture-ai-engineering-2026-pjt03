@@ -104,3 +104,27 @@ variable "enable_schedule" {
     error_message = "enable_schedule can only be true when fetch_enabled is true."
   }
 }
+
+variable "provision_materials_table" {
+  description = "Whether to provision the isolated DynamoDB table for approved observation materials. Managed separately from materials_policy so disabling consent does not destroy stored materials."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "materials_policy" {
+  description = "Optional opt-in consent policy ID passed to PJT03_MATERIALS_POLICY. Empty string keeps metadata-only collection; only \"arxiv-cs-cl-abstract-20261214\" is accepted when enabled."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.materials_policy == "" || var.materials_policy == "arxiv-cs-cl-abstract-20261214"
+    error_message = "materials_policy must be empty or \"arxiv-cs-cl-abstract-20261214\"."
+  }
+
+  validation {
+    condition     = var.materials_policy == "" || var.provision_materials_table
+    error_message = "materials_policy can only be enabled when provision_materials_table is true."
+  }
+}

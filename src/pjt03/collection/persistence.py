@@ -97,7 +97,34 @@ def _promote(job: Job, attempt: Row) -> None:
     job.save(attempt)
 
 
-def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> list[Row]:
+def stage(
+    job: Job,
+    attempt: Row,
+    batch: Batch,
+    response: Reply,
+    start: int,
+    *,
+    material_saved: int | None = None,
+    material_unavailable: int | None = None,
+) -> list[Row]:
+    material_fields: dict[str, int] = {}
+    if material_saved is not None or material_unavailable is not None:
+        if (
+            type(material_saved) is not int
+            or type(material_unavailable) is not int
+            or material_saved < 0
+            or material_unavailable < 0
+            or material_saved + material_unavailable != len(batch.items)
+        ):
+            raise Conflict()
+        if sum("material" in item for item in batch.items) != material_saved:
+            raise Conflict()
+        material_fields = {
+            "material_saved": material_saved,
+            "material_unavailable": material_unavailable,
+        }
+    elif any("material" in item for item in batch.items):
+        raise Conflict()
     if batch.channel_at is not None:
         previous = {
             "channel_at": job.state.get("last_channel_at"),
@@ -129,6 +156,7 @@ def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> 
         gap_from=previous.get("fetched_at", start),
         etag=response.header("etag"),
         last_modified=response.header("last-modified"),
+        **material_fields,
     )
     job.save(job.state, attempt)
     for i, part in enumerate(parts):
@@ -178,6 +206,8 @@ def recover(job: Job) -> list[Row] | Result:
         "channel_built_at",
         "issue_state",
         "counts",
+        "material_saved",
+        "material_unavailable",
         "overlap_count",
         "gap",
         "gap_from",
@@ -245,6 +275,15 @@ def publish_progress(job: Job, items: list[Row], out_of_time: Callable[[], bool]
     counts = job.run["counts"]
     if counts["received"] != sum(value for key, value in counts.items() if key != "received"):
         raise Conflict()
+    if "material_saved" in job.run or "material_unavailable" in job.run:
+        saved_refs = sum("material" in item for item in items)
+        if (
+            type(job.run.get("material_saved")) is not int
+            or type(job.run.get("material_unavailable")) is not int
+            or job.run["material_saved"] != saved_refs
+            or job.run["material_unavailable"] != len(items) - saved_refs
+        ):
+            raise Conflict()
     rows = []
     if job.run["gap"]:
         rows.append(

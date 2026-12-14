@@ -18,6 +18,7 @@ from pjt03.adapters.dynamo import Store
 from pjt03.adapters.feed_http import HttpsFeed
 from pjt03.administration.policy import PublicConnection
 from pjt03.collection.collector import Collector
+from pjt03.collection.materials import COURSE_POLICY, MATERIAL_EXPIRES_AT
 from pjt03.common.clock import (
     CANDIDATE_START,
     EPOCH,
@@ -42,10 +43,15 @@ COURSE_REGION = "us-east-1"
 COURSE_FUNCTION = "pjt03-course-observe-collect"
 COURSE_DYNAMODB_ENDPOINT = f"https://dynamodb.{COURSE_REGION}.amazonaws.com"
 ALLOWED_FEED_URL = "https://rss.arxiv.org/rss/cs.CL"
+ARXIV_TERMS_URL = "https://info.arxiv.org/help/api/tou.html"
 ALLOWED_HOURS_JST = (18,)
 ALLOWED_ISSUE_WEEKDAYS = (0, 1, 2, 3, 4)
 ALLOWED_MIN_INTERVAL_S = 3600
 MAX_MANIFEST_BYTES = 8192
+MATERIALS_POLICY_ENV = "PJT03_MATERIALS_POLICY"
+APPROVED_MATERIALS_POLICY = COURSE_POLICY
+MATERIALS_CAPTURE_STOP = CANDIDATE_START
+MATERIALS_MAX_EXPIRES_AT = MATERIAL_EXPIRES_AT
 
 CODE_REV_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.ASCII)
 SHA256_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -166,6 +172,16 @@ def dispatch(event: object, service: Collector, sources: tuple[Source, ...]) -> 
 
 
 @dataclass(frozen=True)
+class MaterialsConsent:
+    policy_id: str
+    source_id: str
+    source_fingerprint: str
+    terms_url: str
+    capture_stop: datetime
+    max_expires_at: datetime
+
+
+@dataclass(frozen=True)
 class _CourseConfig:
     settings: Settings
     source: Source
@@ -176,6 +192,7 @@ class _CourseConfig:
     dependency_hash: str
     config_hash: str
     remaining_s: Callable[[], float]
+    materials: MaterialsConsent | None = None
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -272,10 +289,7 @@ def _parse_manifest(raw_manifest: str, expected_sha256: str) -> tuple[Source, st
     ):
         raise ConfigError()
     expected_policy_id = (
-        "review-"
-        + digest(
-            encoded([src.source_id, "https://info.arxiv.org/help/api/tou.html", src.reviewed_on])
-        )[:24]
+        "review-" + digest(encoded([src.source_id, ARXIV_TERMS_URL, src.reviewed_on]))[:24]
     )
     if policy_id is None or policy_id != expected_policy_id:
         raise ConfigError()
@@ -302,6 +316,93 @@ def _make_remaining_s(context: object) -> Callable[[], float]:
 
     remaining_s()
     return remaining_s
+
+
+def _resolve_materials_consent(
+    env: Mapping[str, str], settings: Settings, source: Source, verified_fingerprint: str
+) -> MaterialsConsent | None:
+    raw_policy = env.get(MATERIALS_POLICY_ENV)
+    if raw_policy is None or raw_policy == "":
+        return None
+    if not isinstance(raw_policy, str) or raw_policy != APPROVED_MATERIALS_POLICY:
+        raise ConfigError()
+    expected_source_id = "rss_" + digest(ALLOWED_FEED_URL.encode())[:20]
+    if (
+        settings.env != "course"
+        or settings.purpose != "observe"
+        or settings.endpoint is not None
+        or settings.local_observe
+        or source.source_id != expected_source_id
+        or source.feed_url != ALLOWED_FEED_URL
+        or not isinstance(verified_fingerprint, str)
+        or not SHA256_RE.fullmatch(verified_fingerprint)
+        or not hmac.compare_digest(verified_fingerprint, source.fingerprint)
+        or not source.enabled
+        or not source.allow_fetch
+        or not source.allow_metadata
+        or source.allow_description
+        or source.allow_body
+        or source.allow_model_input
+        or source.allow_description_hash
+        or source.allow_body_hash
+        or source.reviewed_on is None
+        or source.expires_at != millis(MATERIALS_CAPTURE_STOP)
+    ):
+        raise ConfigError()
+    expected_review_policy = (
+        "review-" + digest(encoded([source.source_id, ARXIV_TERMS_URL, source.reviewed_on]))[:24]
+    )
+    if source.policy_id != expected_review_policy:
+        raise ConfigError()
+    if MATERIALS_CAPTURE_STOP >= MATERIALS_MAX_EXPIRES_AT:
+        raise ConfigError()
+    return MaterialsConsent(
+        policy_id=APPROVED_MATERIALS_POLICY,
+        source_id=source.source_id,
+        source_fingerprint=source.fingerprint,
+        terms_url=ARXIV_TERMS_URL,
+        capture_stop=MATERIALS_CAPTURE_STOP,
+        max_expires_at=MATERIALS_MAX_EXPIRES_AT,
+    )
+
+
+def _materials_active(config: _CourseConfig, now: datetime, at: datetime, slot: datetime) -> bool:
+    consent = config.materials
+    if consent is None:
+        return False
+    return (
+        config.settings.fetch_enabled
+        and config.settings.env == "course"
+        and config.settings.purpose == "observe"
+        and consent.policy_id == APPROVED_MATERIALS_POLICY
+        and consent.source_id == config.source.source_id
+        and SHA256_RE.fullmatch(consent.source_fingerprint) is not None
+        and hmac.compare_digest(consent.source_fingerprint, config.source.fingerprint)
+        and consent.terms_url == ARXIV_TERMS_URL
+        and now < consent.capture_stop
+        and at < consent.capture_stop
+        and slot < consent.capture_stop
+        and now < consent.max_expires_at
+    )
+
+
+def _build_material_writer(client, config: _CourseConfig):
+    consent = config.materials
+    if consent is None:
+        raise ConfigError()
+    from pjt03.collection.materials import DynamoMaterialWriter, MaterialPermit
+
+    return DynamoMaterialWriter(
+        client=client,
+        settings=config.settings,
+        permit=MaterialPermit(
+            source_id=consent.source_id,
+            source_fingerprint=consent.source_fingerprint,
+            policy_id=consent.policy_id,
+            capture_end=millis(consent.capture_stop),
+            expires_at=millis(consent.max_expires_at),
+        ),
+    )
 
 
 def _load_course_config(env: Mapping[str, str], context: object) -> _CourseConfig:
@@ -331,17 +432,24 @@ def _load_course_config(env: Mapping[str, str], context: object) -> _CourseConfi
         raise ConfigError()
 
     source, policy_id, activated_at, probe_wait = _parse_manifest(raw_manifest, manifest_sha256)
+    materials = _resolve_materials_consent(env, settings, source, source.fingerprint)
     remaining_s = _make_remaining_s(context)
-    config_hash = digest(
-        encoded(
-            {
-                "settings": asdict(settings),
-                "region": COURSE_REGION,
-                "function_name": COURSE_FUNCTION,
-                "manifest_sha256": manifest_sha256,
-            }
-        )
-    )
+    config_payload: dict[str, object] = {
+        "settings": asdict(settings),
+        "region": COURSE_REGION,
+        "function_name": COURSE_FUNCTION,
+        "manifest_sha256": manifest_sha256,
+    }
+    if materials is not None:
+        config_payload["materials"] = {
+            "policy_id": materials.policy_id,
+            "source_id": materials.source_id,
+            "source_fingerprint": materials.source_fingerprint,
+            "terms_url": materials.terms_url,
+            "capture_stop": millis(materials.capture_stop),
+            "max_expires_at": millis(materials.max_expires_at),
+        }
+    config_hash = digest(encoded(config_payload))
     return _CourseConfig(
         settings=settings,
         source=source,
@@ -352,6 +460,7 @@ def _load_course_config(env: Mapping[str, str], context: object) -> _CourseConfi
         dependency_hash=dependency_hash,
         config_hash=config_hash,
         remaining_s=remaining_s,
+        materials=materials,
     )
 
 
@@ -467,6 +576,11 @@ def handler(event: object, context: object) -> dict:
         )
         with contextlib.closing(course_client(config.settings)) as client:
             store = Store(client, config.settings)
+            extra = (
+                {"material_writer": _build_material_writer(client, config)}
+                if _materials_active(config, now, at, slot)
+                else {}
+            )
             service = Collector(
                 store,
                 clock,
@@ -476,6 +590,7 @@ def handler(event: object, context: object) -> dict:
                 config_hash=config.config_hash,
                 dependency_hash=config.dependency_hash,
                 remaining_s=config.remaining_s,
+                **extra,
             )
             outcome = dispatch(event, service, (config.source,))
         return finish(outcome)
