@@ -35,7 +35,7 @@
 - `policy_id` は取得元・用途・許可項目・利用方法・根拠URL・確認日を記録した非公開台帳の識別子（文字列）。実取得には台帳との一致も必要。`hours_jst` は空にできない。日をまたぐ隣接枠も含めて許可間隔を下回る時刻表は見直す。初回と再試行の計3回を確保できなくても設定エラーにしない。
 - `allow_description` はRSSの説明文、`allow_body` は `content:encoded` 内の許可部分の保存を表す。どちらも既定は偽。同時に真なら `CONFIG_INVALID`。保存を有効にするときは、許可範囲を限定でき、`expires_at`（UTCのUnixミリ秒、整数）が実時刻より後であることが必要。期限切れ・許可不明なら資料は破棄し、メタデータの可否を独立に判定する。
 - `allow_description_hash` と `allow_body_hash` は個別の照合許可。許可した非空の単一要素に限りXMLの改行をLFにそろえ、前後の空白を除きNFCにした文字列のUTF-8のSHA-256を `PART.items` に残す。属性は `description_sha256`、`body_sha256`、方式 `hash_format=rss-text-nfc-v1`。ハッシュを取得版IDに含めない。文章の保存・送信を許す設定とは独立させる。初回の実装はハッシュまでとし、説明文・本文の保存を有効にした設定は拒否する。
-- `feed_kind` の既定は `rolling`。更新ごとに全URLが替わる日別の架空例は `daily` とし、記事の重なりに代えて配信号の日時を照合する。日付が変わったら前日のETagを使わない。`issue_weekdays` は月曜0〜日曜6の昇順、重複なしの整数配列で、既定は毎日。`daily` だけで変更できる。実取得元の発行規則を確かめるまで休配日は登録しない。
+- `feed_kind` の既定は `rolling`。更新ごとに全URLが替わる日別のRSSは `daily` とし、記事の重なりに代えて配信号の日時を照合する。日付が変わったら前日のETagを使わない。`issue_weekdays` は月曜0〜日曜6の昇順、重複なしの整数配列で、既定は毎日。`daily` だけで変更できる。実取得元の発行規則を確かめるまで休配日は登録しない。
 - `allow_model_input` は台帳に記録した項目・用途だけに有効。保存や要約・配信の許可とは分ける。F01の観測中は値にかかわらずモデルを呼ばない。
 
 ローカル観測は[管理画面の登録情報](09-web-admin.md#registry)を `Source` に変換する。次の表は実装の呼び出し順。取得処理にURLを直接指定する入口は作らない。
@@ -75,8 +75,21 @@
 
 1. フィードは許可したHTTPSの接続先だけを使い、リダイレクト先や記事の本文リンクへ自動で移動しない。RSS内の指示・HTMLを実行しない。外部実体やDTDを含むXMLは拒否する。接続先の許可はフィード単位で照合し、すべての接続でHTTPSの証明書を検証する。
 2. 記事リンクはスキームとホストを小文字にして既定ポートとフラグメントを外す。パスの大小文字と末尾のスラッシュを維持し、取得元別に登録した追跡パラメータだけを除く。他のクエリの順序・値は保持する。正規化不能な項目は保留する。
-3. `article_id = sha256(UTF-8(canonical_url))`。`version_id` はJSON配列 `[article_id, title, published_at, categories]` のUTF-8のSHA-256。どちらも小文字の16進表記。見出し・カテゴリは前後の空白を除きUnicode NFCに統一し、カテゴリは重複を除いて昇順に並べる。公開日時はUTCミリ秒。JSONは `ensure_ascii=False`、`separators=(",", ":")` とする。
-4. 取得日時とRSSのGUIDは版に含めない。同じID・版は1件。別URLの同一発表の判断はF08に渡す。`version_id` はメタデータの一致だけを示す。比較資料の同一性は別の `material_id` で照合する。
+3. `article_id = sha256(UTF-8(canonical_url))`。`version_id` の入力はJSON配列 `[article_id, title, published_at, categories]`。`source_version` があるときだけ、その文字列を第5要素に加える。配列をUTF-8で符号化してSHA-256を計算する。どちらも小文字の16進表記。見出し・カテゴリは前後の空白を除きUnicode NFCに統一し、カテゴリは重複を除いて昇順に並べる。公開日時はUTCミリ秒。JSONは `ensure_ascii=False`、`separators=(",", ":")` とする。
+4. 取得日時とRSSのGUID全体は版に含めない。同じID・版は1件。別URLの同一発表の判断はF08に渡す。`version_id` はメタデータの一致だけを示す。比較資料の同一性は別の `material_id` で照合する。
+
+<a name="arxiv"></a>
+
+### arXivの研究速報
+
+[RSS仕様](https://info.arxiv.org/help/rss_specifications.html)に沿って、号の発表日時、フィードが生成された日時、各論文の告知日時を分ける。
+
+- 登録済みの `feed_url` のホストが `rss.arxiv.org` のときだけ次の検査を適用する。試験用には `rss.arxiv.example.invalid` を使う。一般RSSのチャネル内リンクや個々のGUIDで解析方法を切り替えない。
+- 観測候補は `cs.CL`、`feed_kind=daily`、`issue_weekdays=[0,1,2,3,4]`、`hours_jst=[18]`、`min_interval_s=3600`。初回は要旨・本文の保存とハッシュ、モデル入力をすべて無効にする。[利用条件](https://info.arxiv.org/help/api/tou.html)に従い、接続テストと収集を含む全端末で同時接続は1本、要求間隔は3秒以上とする。複数の分野や環境を並行稼働させる前に、この制限を取得元IDをまたいで守れることを確認する。
+- 日別の号では `channel/pubDate` を1つ必須とし、号の発行日時 `channel_at` として発行予定との照合に使う。任意の `lastBuildDate` は1つまでとし、生成日時 `channel_built_at` に記録する。どちらも重複、解釈不能、未来日時は `INVALID_FEED`。
+- 項目の `title`、`link`、`pubDate`、`guid`、`arxiv:announce_type` は各1個、空でない `category` は1個以上必要。GUIDは `oai:arXiv.org:<論文ID>vN`。正の版番号を `vN` の形で `source_version` に保存する。
+- 要旨リンクの接続先は既定ポートの `https://arxiv.org` に限定する。パスは `/abs/<論文ID>` とし、末尾の版番号はGUIDと一致する場合だけ取り除く。試験用ホストのリンク先は `arxiv.example.invalid` に限定する。出典・ID・版の不一致や必須項目の不備は当該項目を保留し、欠落の疑いを残す。他の正常な項目は保存する。
+- 項目の `pubDate` を `published_at` として期間を判定する。`announce_type` が `new` のときは `date_kind=published`、`cross` では `cross`、`replace` と `replace-cross` では `updated` とし、改訂時は `updated_at` にも同じ時刻を記録する。告知区分は版IDに含めない。同一版を別分野で受け取った場合、最初の `VER` を維持し、各分野での告知区分は `PART` から参照する。
 
 <a name="response"></a>
 
@@ -100,7 +113,16 @@
 
 **未取得枠と欠落の疑い**　取得できなかった枠は失敗理由とともに残す。通常の未取得だけでは `GAP` を確定しない。[運営が明示的に閉じる枠](03-run-control.md#states)は確認のため `GAP` を開く。次の正常な非空200と `STATE.snapshot_slot` を比較し、`current.oldest_at > previous.newest_at` またはURLの重なりが0件なら `GAP_SUSPECTED`。今回の最新日時が前回より進み、共通URLが前回の最新日時より古い記事だけなら、固定記事による見逃しを疑う。日付不明・初回に届かない範囲も記録する。
 
-日別の架空例は米国東部の当日以前で最も近い発行予定日と号の日付を照合する。前の号と今回の間に未確認の発行予定日があっても疑いを残す。平日発行と設定した場合に限り、土日とも金曜号が最新なら正常、月曜も金曜号なら確認対象。
+日別RSSは米国東部時間で、取得日以前の直近の発行予定日と号の日付を照合する。発行予定日を飛ばした場合、古い号が届いた場合、休配日付の号に記事がある場合、解析で保留した項目がある場合は `issue_state=GAP_SUSPECTED` を優先する。
+
+| 平日発行と設定した日別RSSの例 | `issue_state` |
+| --- | --- |
+| 金曜号を確認済みで、土日に金曜号を維持するか当日付の空の号を受け取る | `OFF_DAY` |
+| 木曜号の次が土曜付の空の号で金曜号を確認できない。あるいは月曜にも金曜号が届く | `GAP_SUSPECTED` |
+| 平日に当日分の号を受け取り、項目が0件。曜日設定で判別できない臨時休配もここに含める | `EMPTY` |
+| 平日に当日分の号を受け取り、正常な項目が1件以上ある | `PUBLISHED` |
+
+取得できなかった枠には、空の号を受け取ったことを示す値を付けない。
 
 前後の範囲とURLが重なれば、未取得枠があるだけでその日を除外しない。全件取得の証明には使わない。正常な304はその枠の成功だが、未確認の区間や既存の `GAP` は閉じない。未取得の直後から条件なしで取得し、304なら `INVALID_FEED` として次回も条件を外す。初回・末尾・未取得後に比較できる正常応答がない区間は未確認のままにする。日別の扱いは[作業時間比較](../requirements.md#work-comparison)に従う。
 
