@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja" data-login="${login}" data-api="${api}" data-client="${client}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-${article_hash}' 'sha256-${sources_hash}'; style-src 'self' 'unsafe-inline'; frame-src 'self'; connect-src ${login} ${api}; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>AIE ニュース｜本人用プレビュー</title>
+  <link rel="stylesheet" href="/login.css">
+  <script src="/login.js" defer></script>
+</head>
+<body>
+  <main id="gate">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#16483e"/>
+        <path d="M9 12c6 0 8 1 11 4v14c-3-3-6-4-11-4z" fill="#fff"/>
+        <path d="M22 16c3-3 6-4 10-4v14c-5 0-7 1-10 4z" fill="#bfe6a2"/>
+        <circle cx="21" cy="10" r="2" fill="#eb9160"/>
+      </svg>AIE ニュース
+    </div>
+    <section>
+      <div class="tag">PJT03　/　本人用プレビュー</div>
+      <h1>講義とニュースを<br>つなぐ、判断の練習。</h1>
+      <p>架空の記事を読み、判断問題や7日後の復習を試せます。回答は保存されません。</p>
+      <button id="login" disabled>ログインして開く <span aria-hidden="true">→</span></button>
+      <p role="status" id="status">招待を受けた本人だけが利用できます。</p>
+      <noscript>JavaScriptを有効にしてください。</noscript>
+    </section>
+  </main>
+  <div id="viewer" hidden>
+    <div class="bar"><span>本人用プレビュー</span><button id="logout">ログアウト</button></div>
+    <iframe title="AIE ニュースのデモ" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+  </div>
+</body>
+</html>

@@ -1,10 +1,26 @@
 # 09 Webと運営画面
 
-対象 [F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)　｜　実装 `src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T08](../requirements.md#t08)
+対象 [F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)　｜　実装 `src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
 
 ## 受講生への表示
 
-受講生の画面には記事の出典を表示する。情報源の設定・確認日・テスト・有効化の経路を提供しない。手元の `preview/index.html` から開ける `preview/sources.html` は架空データでの操作例。外部通信・端末への設定保存を行わず、再読込で初期状態に戻る。受講生用Webの本番APIと認証は別途設計する。
+受講生の画面には記事の出典を表示する。情報源の設定・確認日・テスト・有効化の経路を提供しない。手元の `preview/index.html` から開ける `preview/sources.html` は架空データでの操作例。外部通信・端末への設定保存を行わず、再読込で初期状態に戻る。通常閲覧と試読のAPIは[認証と権限の分離](../basic-design.md#web-auth)に従って別に実装する。
+
+<a name="owner-preview"></a>
+
+## 本人用デモの入口
+
+対象は開発者本人1名。公開できるのはログイン案内・スタイル・認証用のJavaScriptだけとする。認証前のHTML、ログイン用S3、URL、ローカルストレージにはデモ本体を置かない。[デモ構成](10-infrastructure.md#owner-stack)の試験は[T10](11-testing.md#owner-test)に従う。
+
+| 操作 | 入力と処理 | 出力・拒否 |
+| --- | --- | --- |
+| ログイン | タブ単位に乱数32バイトずつの `state` と `verifier` を生成する。時刻とともに `sessionStorage` に一時保存し、S256のPKCEでCognitoの認可画面に進む。 | 戻り先は登録済みのルートURLに固定。戻り値を読み次第クエリを履歴から除き、一時値を一度だけ取り出す。不一致、重複、10分以上経過、エラーなら交換しない。 |
+| [トークン交換](https://docs.aws.amazon.com/cognito/latest/developerguide/token-endpoint.html) | ブラウザからCognitoに認可コードと検証用の値を送る。 | アクセストークンだけをメモリに保持する。IDトークンをAPIに送らず、リフレッシュトークンを保存しない。 |
+| `GET /preview/{page}` | `Authorization: Bearer` とアクセストークン。HTTP API v2のJWT認証で署名を検証。LambdaはAPI ID、経路、発行者、クライアント、用途、スコープ、期限、本人の `sub` を照合する。 | `index` は記事・判断・模擬承認、`sources` は情報源の操作例。200は `text/plain` で返し、全応答を `private, no-store` とする。未認証はゲートウェイで拒否。関数では権限不一致403、未定義ページ404、読取失敗500とし、エラー本文は空にする。 |
+| 表示と移動 | 専用枠の `srcdoc` にだけ応答を渡す。`sandbox="allow-scripts"` で親の認証情報と隔離する。 | 枠からの移動要求は送信元のウィンドウ、オリジン、2つの画面名を照合する。リンク先も同じ認証済みAPIから取得する。画面遷移で模擬操作はリセットされる。 |
+| 終了 | 15分以内のトークン期限、ページ離脱、取得拒否、ログアウト時に表示とトークンを破棄する。 | ログアウトでは[Cognitoの終了先](https://docs.aws.amazon.com/cognito/latest/developerguide/logout-endpoint.html)へ移動。緊急停止時は利用者とAPIの許可を両方止める。 |
+
+本人のデモでは架空の正解も端末へ送る。試読・通常閲覧用には別の認証先とサーバー採点を使い、正解の配付時期を実験条件で制御する。試読の進捗は無作為な試験番号で管理し、通常閲覧の集計に認証IDや試験番号を含めない。評価者にも本人の権限を割り当てない。
 
 ## A01 選定とA02 出典照合
 

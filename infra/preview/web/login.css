@@ -1,0 +1,21 @@
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; color:#183630; background:#f4f6f2; font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",sans-serif }
+main { margin:auto; width:min(465px,100% - 36px); padding:clamp(36px,12vh,130px) 0 28px }
+.brand,.bar,button { display:flex; align-items:center }
+.brand { gap:11px; font-weight:750; font-size:20px }
+section { margin-top:24px; padding:clamp(22px,6vw,40px); border:1px solid #d9e1da; border-radius:20px; background:white }
+.tag { font-size:12px; letter-spacing:.07em; color:#336457; font-weight:bold }
+h1 { margin:18px 0 12px; font-size:clamp(21px,6vw,32px); letter-spacing:.012em; line-height:1.55 }
+p { font-size:15px; line-height:1.9; color:#47625b; margin:0 }
+button { border:0; border-radius:10px; color:white; font:inherit; cursor:pointer; background:#16483e; min-height:44px }
+button:focus-visible { outline:3px solid #dc804e; outline-offset:3px }
+button:disabled { opacity:.6; cursor:wait }
+#login { justify-content:space-between; width:100%; padding:13px 20px; font-size:16px; font-weight:bold; margin-top:27px }
+#login:hover { background:#0d392f }
+#login span { font-size:22px }
+#status { margin-top:13px; font-size:13px }
+#viewer { display:flex; flex-direction:column; height:100vh; height:100dvh }
+.bar { background:#123e35; padding:0 16px; color:#fff; justify-content:space-between; font-size:13px }
+#logout { background:transparent; text-decoration:underline; text-underline-offset:3px }
+iframe { border:0; width:100%; flex:1; min-height:0; background:#f4f6f2 }

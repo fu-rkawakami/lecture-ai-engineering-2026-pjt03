@@ -8,7 +8,7 @@ export AWS_CONFIG_FILE := /dev/null
 export AWS_SHARED_CREDENTIALS_FILE := /dev/null
 RUN := uv run --locked
 
-.PHONY: demo model-probe preview verify-preview test test-local lint check check-local sources observe-once verify-sources
+.PHONY: demo model-probe preview verify-preview preview-zip verify-login test test-local lint check check-local sources observe-once verify-sources
 
 demo:
 	$(RUN) python -m pjt03.entrypoints.demo
@@ -24,6 +24,12 @@ observe-once:
 
 preview:
 	$(RUN) python -m pjt03.entrypoints.preview
+
+preview-zip:
+	$(RUN) python scripts/build_owner_preview.py
+
+verify-login: preview-zip
+	$(RUN) --with playwright==1.66.0 python scripts/verify_login.py
 
 verify-preview: preview
 	$(RUN) --with playwright==1.66.0 python scripts/verify_preview.py

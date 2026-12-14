@@ -214,6 +214,11 @@ async function command(op,id,fields={}){
   finally{working=false;buttons.forEach(b=>b.disabled=false);}
 }
 document.addEventListener("click",e=>{
+  if (demo && parent !== window && e.target.closest('a[href="index.html"]')) {
+    e.preventDefault();
+    parent.postMessage("index", "*");
+    return;
+  }
   const b=e.target.closest("[data-op]");
   if(!b||working)return;
   const {op,id}=b.dataset;

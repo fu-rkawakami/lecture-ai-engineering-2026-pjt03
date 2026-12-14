@@ -25,6 +25,12 @@ Chromeがある環境では、任意の `make verify-preview` で[画面テス�
 
 [編集の判定](docs/detailed-design/05-editorial.md) · [費用管理](docs/detailed-design/03-run-control.md#model-cost) · [公開前の確認](docs/detailed-design/06-delivery.md) · [復習の判定](docs/detailed-design/07-learning.md) · [結合試験](docs/detailed-design/11-testing.md)
 
+### ブラウザから本人だけで試す
+
+[本人用プレビューの構成と手順](infra/preview/README.md)を用意した。CloudFrontでログイン案内を配信し、Cognitoで認証した開発者本人にだけ、専用APIから架空の2画面を返す。本人以外の操作や通常配信・試読の測定には使わない。
+
+`make verify-login` でCognitoとAPIの応答を模擬し、Chromeでログインからログアウトまで確認できる。AWSへの配置や招待メールの送信は行わない。実際の管理画面と観測データはデモから利用できない。
+
 ### 2. 収集だけを架空の4件で試す
 
 ```sh
@@ -110,4 +116,4 @@ make model-probe  # 自作例1件で3社の担当工程と費用計算を再現�
 
 2026年12月14日、講座AWSの[接続確認用Lambda](infra/editorial-check/README.md)から、GPT-6 LunaとGemini 4 Neonのモデル情報を取得した。両社ともHTTP 200でモデル名が一致した。AWSからの外部API推論は未実施。別途行った架空記事の試験では、手元から呼んだGeminiの原稿は形式検査に合格し、講座AWSのNova Liteの原稿は保留となった。[検証結果と未確認の範囲](docs/detailed-design/11-testing.md#auth-results)を参照。
 
-今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、認証付きWebとSlack送達を個別に検証する。
+今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、通常閲覧・試読用WebとSlack送達を個別に検証する。

@@ -1,6 +1,6 @@
 # 10 インフラ
 
-対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)・[N06](../requirements.md#n06)・[N07](../requirements.md#n07)　｜　基本設計 [02 構成](../basic-design.md#architecture)・[09 運用](../basic-design.md#operations)　｜　実装 `infra/terraform/`・`src/pjt03/entrypoints/`　｜　試験 [T05](../requirements.md#t05)・[T10](../requirements.md#t10)
+対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)・[N06](../requirements.md#n06)・[N07](../requirements.md#n07)　｜　基本設計 [02 構成](../basic-design.md#architecture)・[09 運用](../basic-design.md#operations)　｜　実装 `infra/terraform/`・`infra/preview/`・`src/pjt03/entrypoints/`　｜　試験 [T05](../requirements.md#t05)・[T10](../requirements.md#t10)
 
 <a name="deployment"></a>
 
@@ -38,6 +38,22 @@
 DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)に合わせる。ロググループは配置時に作成し、関数側は当該グループの `logs:CreateLogStream` と `logs:PutLogEvents` に限定する。保持期間の初期値は30日。実行結果はDBにも残す。
 
 **秘密情報**　F01の公開RSSに外部APIキーは使用しない。配置時は講座用の一時認証、実行時はロールを使う。後続機能のトークンは利用権限を確認した [AWS Secrets Manager](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html) に保管し、対象関数には参照名だけを渡す。収集関数には秘密情報の参照・モデル呼び出し・記事投稿の権限を設けない。
+
+<a name="owner-stack"></a>
+
+## 本人用プレビューの配置
+
+[専用ルート](../../infra/preview/README.md)で管理し、観測・編集とは状態、IAM、関数を共有しない。実環境のアドレス、ユーザー識別子、認証情報、計画・状態をGitや同期領域へ入れない。
+
+| 対象 | 設定と確認 |
+| --- | --- |
+| ログイン案内 | S3の公開を全面ブロック。[CloudFront OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)で当該配信からの3ファイルの読み取りだけを許可する。キャッシュと閲覧ログは無効。記事と設問は置かない。 |
+| Cognito | 本人用プールは自己登録禁止。講座SSOとは独立した利用者を1名だけ招待する。認可コード方式、公開クライアント、戻り先は当該CloudFrontのHTTPSルートのみ。仮パスワードはCognitoが発行する。 |
+| API | HTTP APIの許可元は当該CloudFrontのみ。読み取り経路にJWT認証を必須とし、[HTTP API v2の認証済み情報](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-integrations-lambda.html)を参照する。CORSや配信URLを知っていることだけではアクセスを許可しない。 |
+| Lambda | Python 3.14、128 MB、5秒。ZIPは専用ハンドラーと生成した架空の2画面だけ。ログ出力権限は専用グループに限定し7日で削除する。DB、秘密情報、モデル、Slackへの権限や定時起動は付けない。 |
+| 緊急停止 | `owner_enabled=false` でCognito利用者を無効化し、Lambdaの許可IDも無効値にする。変更反映後に発行済みトークンでも新規取得を拒否する。既に端末に渡した内容を遠隔消去できるとはみなさない。 |
+
+試読・通常閲覧や機械間認証の資源は含めない。実際の招待、署名付きトークンでの成功、別端末での確認は[模擬試験](11-testing.md#owner-test)と区別する。
 
 <a name="api-access"></a>
 

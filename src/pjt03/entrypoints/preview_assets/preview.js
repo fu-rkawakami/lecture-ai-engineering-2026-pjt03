@@ -201,6 +201,11 @@
     main.focus({preventScroll:true});window.scrollTo(0,0);
   }
   document.addEventListener("click",ev=>{
+    if (parent !== window && ev.target.closest('a[href="sources.html"]')) {
+      ev.preventDefault();
+      parent.postMessage("sources", "*");
+      return;
+    }
     const b=ev.target.closest("button[data-do]");
     if(!b)return;
     const {do:act,key}=b.dataset;
