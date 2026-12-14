@@ -93,7 +93,7 @@ class DailyLedger:
     fetch_enabled = True
 
     def __post_init__(self):
-        if self.purpose not in ("daily", "candidate"):
+        if self.purpose not in ("daily", "candidate", "rehearsal"):
             raise ConfigError("PURPOSE_DENIED")
 
     @property

@@ -1074,3 +1074,44 @@ def test_mechanical_classifier_deterministic_and_not_f02():
         classify_item_mechanical("Neural Recordings", ["cs.CL", "q-bio.NC"], "cross")
         == "likely_out"
     )
+
+
+def test_private_comparison_export_only_after_observation(tmp_path, capsys):
+    from pjt03.common.clock import CANDIDATE_START
+
+    src, path = _write_manifest(tmp_path / "manifest.json")
+    records = tmp_path / "records.json"
+    records.write_text(
+        json.dumps(
+            dict(development=[dict(canonical_url="https://arxiv.org/abs/2611.12345")], seen=[])
+        )
+    )
+    dst = tmp_path / "result.json"
+    with mock_aws():
+        _create_course_table()
+        store = _course_store()
+        for n in range(8):
+            at = OBSERVE_START + timedelta(days=n, hours=18)
+            _commit_done_slot(
+                store, src.source_id, at, [_make_item(f"2612.{n + 10:05d}", "Fictional title", at)]
+            )
+        opts = dict(
+            manifest_path=str(path),
+            account_id=_mock_account_id(),
+            env={"AWS_PROFILE": TEST_PROFILE},
+            comparison_records=str(records),
+        )
+        with pytest.raises(ConfigError):
+            report.generate_course_report(
+                **opts, clock=FixtureClock(OBSERVE_START), output_path=str(dst)
+            )
+        with pytest.raises(ConfigError):
+            report.generate_course_report(**opts, clock=FixtureClock(CANDIDATE_START))
+        report.generate_course_report(
+            **opts, clock=FixtureClock(CANDIDATE_START), output_path=str(dst)
+        )
+        assert len(json.loads(dst.read_text())["comparison"]) == 6
+        from pjt03.daily.scope import exclusions
+
+        assert len(exclusions(json.loads(dst.read_text()), "candidate")["excluded_event_ids"]) == 7
+        assert "Fictional title" not in dst.read_text() and not capsys.readouterr().out

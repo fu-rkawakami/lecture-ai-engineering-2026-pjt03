@@ -173,7 +173,7 @@ def classify_item_mechanical(
 
 
 def _read_confirmed_slot_items(
-    store: Store, source_id: str, slot_key: str, run: Row
+    store: Store, source_id: str, slot_key: str, run: Row, *, private_rows=None
 ) -> list[dict[str, Any]]:
     """Read and verify completed PART items for one confirmed DONE RUN only."""
     if run.get("status") != "DONE":
@@ -240,6 +240,18 @@ def _read_confirmed_slot_items(
                 material_kind = validate_material_ref(item["material"])["kind"]
             except ValueError:
                 raise Conflict() from None
+        if private_rows is not None:
+            private_rows.append(
+                dict(
+                    canonical_url=canonical_url,
+                    title=title,
+                    categories=categories,
+                    published_at=published_at,
+                    version_id=vid,
+                    announce_type=item.get("announce_type"),
+                    fetched_at=run["fetched_at"],
+                )
+            )
         projected.append(
             {
                 "article_id": aid,

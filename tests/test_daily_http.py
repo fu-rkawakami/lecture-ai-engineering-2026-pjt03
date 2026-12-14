@@ -22,6 +22,7 @@ _ANSWER = {"id": "abc", "version": "3", "choice": "1", "reason": "2"}
 @pytest.fixture
 def app(monkeypatch):
     desk = Mock()
+    desk.reviews.return_value = []
     desk.listing.return_value = ([sample(version=3)], "配信しました")
     desk.admin.return_value = [sample(version=3, state="READY")]
     desk.answer.return_value = (sample(version=3), {"choice": 1, "reason": 2})

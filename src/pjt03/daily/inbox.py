@@ -21,7 +21,7 @@ META = ("event_id", "title", "url", "version", "published_at", "description_hash
 
 def _check(store, purpose, grant):
     if (
-        purpose not in ("daily", "candidate")
+        purpose not in ("daily", "candidate", "rehearsal")
         or store.settings.purpose != purpose
         or not isinstance(grant, str)
         or not re.fullmatch("[0-9a-f]{64}", grant)
@@ -31,7 +31,7 @@ def _check(store, purpose, grant):
 
 def carry_forward(store: Store, previous_state: dict) -> None:
     """Import only source-wide stop/interval controls, never material or run keys."""
-    if store.settings.purpose not in ("candidate", "daily"):
+    if store.settings.purpose not in ("candidate", "daily", "rehearsal"):
         raise HarvestError("PURPOSE_DENIED", block=True)
     state = store.get(PK, "STATE") or dict(pk=PK, sk="STATE")
     until = max(previous_state.get("next_allowed_at", 0), previous_state.get("retry_at", 0))
@@ -56,7 +56,7 @@ def _rows(events, purpose, at):
                 description_hash=story.description_hash,
                 fetched_at=at,
             )
-            if purpose == "daily":
+            if purpose != "candidate":
                 row["facts"] = list(story.facts)
             yield row
 
@@ -76,13 +76,21 @@ def _snapshot(store, run, grant):
     return rows
 
 
+def accepted_grants(store, grant):
+    binding = store.get("SETUP", "READY")
+    if binding and (binding.get("revoked") or binding.get("grant") != grant):
+        raise HarvestError("PERMISSION_CHANGED", block=True)
+    return {grant, *binding.get("accepted_grants", [])}
+
+
 def candidate_metadata(store: Store, grant: str) -> list[dict]:
     """Read only approved fields of committed candidate issues, once per version."""
     _check(store, "candidate", grant)
+    allowed = accepted_grants(store, grant)
     seen = {}
     for run in store.query(PK, "RUN#"):
-        if run["status"] == "DONE" and run["grant"] == grant:
-            for row in _snapshot(store, run, grant):
+        if run["status"] == "DONE" and run["grant"] in allowed:
+            for row in _snapshot(store, run, run["grant"]):
                 seen.setdefault(row["version"], {k: row[k] for k in META})
     return list(seen.values())
 
@@ -90,7 +98,7 @@ def candidate_metadata(store: Store, grant: str) -> list[dict]:
 def _resume(store, run, grant, now, start, end):
     if run["purpose"] == "candidate":
         return Harvest([], run["held"])
-    source = _source(now, start, end, "daily")
+    source = _source(now, start, end, run["purpose"])
     grouped = {}
     for row in _snapshot(store, run, grant):
         facts = tuple(row["facts"])
@@ -138,7 +146,14 @@ def _finish_error(store, state, run, attempt, exc, guard):
     raise HarvestError(exc.reason, retry_at=run["retry_at"], block=stop) from None
 
 
-def _collect(store, now, purpose, grant, extended):
+def _collect(store, now, purpose, grant, extended, revalidate):
+    def check():
+        if revalidate is not None:
+            try:
+                revalidate()
+            except Exception:
+                raise HarvestError("PERMISSION_CHANGED", block=True) from None
+
     began = monotonic()
     try:
         local = utc(now).astimezone(JST)
@@ -150,9 +165,12 @@ def _collect(store, now, purpose, grant, extended):
         slot -= DAY
     midnight = slot.replace(hour=0) + DAY
     expiry = midnight + timedelta(hours=7, minutes=15)
-    daily = purpose == "daily"
+    daily = purpose != "candidate"
     if daily:
-        start, end = max(DAILY_START, slot - 7 * DAY), midnight
+        floor = DAILY_START if purpose == "daily" else EXTENDED_END + timedelta(days=1)
+        start, end = max(floor, slot - 7 * DAY), midnight
+        if purpose == "rehearsal" and slot >= DAILY_START:
+            raise HarvestError("WINDOW_CLOSED")
     else:
         start, end = CANDIDATE_START, EXTENDED_END if extended else CANDIDATE_END
     # One closing snapshot covers the six hours after the final 18:00 run.
@@ -165,7 +183,7 @@ def _collect(store, now, purpose, grant, extended):
     if (not closing and not start <= slot < end) or (overnight and (not daily or local >= expiry)):
         raise HarvestError("WINDOW_CLOSED")
 
-    day = slot.date().isoformat()
+    day = ("CLOSE#" if closing else "") + slot.date().isoformat()
     at = millis(local)
 
     def current():
@@ -233,7 +251,9 @@ def _collect(store, now, purpose, grant, extended):
     try:
         if guard()[1] + MIN_INTERVAL_MS >= run["deadline"]:
             raise HarvestError("WINDOW_CLOSED")
+        check()
         events = fetch(local, start=start, end=end, purpose=purpose)
+        check()
         if current() >= run["deadline"]:
             raise HarvestError("WINDOW_CLOSED")
     except HarvestError as exc:
@@ -247,7 +267,13 @@ def _collect(store, now, purpose, grant, extended):
         page = dict(pk=PK, sk=f"ITEM#{day}#{n:08d}", grant=grant, items=rows[n : n + 32])
         if daily:
             page["expires_at"] = millis(expiry) // 1000
-        store.commit(run, page, guard=guard())
+        try:
+            check()
+        except HarvestError as exc:
+            _finish_error(store, state, run, attempt, exc, guard())
+        store.commit(
+            run, page, guard=guard(), active_grant=grant if revalidate is not None else None
+        )
     run.update(
         status="DONE",
         held=getattr(events, "held", 0),
@@ -256,20 +282,29 @@ def _collect(store, now, purpose, grant, extended):
         reason="",
         retry_at=0,
     )
+    if purpose == "rehearsal":
+        # Retain only the version-free exclusion keys until this purpose is revoked.
+        run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
     attempt.update(status="SETTLED", reason="DONE")
     state["active"] = ""
-    store.commit(run, state, attempt, guard=guard())
+    store.commit(
+        run,
+        state,
+        attempt,
+        guard=guard(),
+        active_grant=grant if purpose == "rehearsal" and revalidate is not None else None,
+    )
     return events if daily else Harvest([], run["held"])
 
 
 def collect(
-    store: Store, now: datetime, *, purpose: str, grant: str, extended=False
+    store: Store, now: datetime, *, purpose: str, grant: str, extended=False, revalidate=None
 ) -> list[Event]:
     """Single scheduled wake-up. Caller validates grant scope, expiry and revocation."""
     _check(store, purpose, grant)
     if type(extended) is not bool or (extended and purpose != "candidate"):
         raise HarvestError("PURPOSE_DENIED", block=True)
     try:
-        return _collect(store, now, purpose, grant, extended)
+        return _collect(store, now, purpose, grant, extended, revalidate)
     except Conflict:
         raise HarvestError("STORE_CONFLICT") from None

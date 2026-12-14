@@ -41,7 +41,7 @@ test:
 	$(RUN) python -m pytest -q
 
 test-local:
-	$(RUN) python -m pytest --dynamodb-local -q
+	sh scripts/test_local.sh $(RUN) python -m pytest --dynamodb-local -q
 
 lint:
 	$(RUN) ruff check src tests scripts
@@ -51,7 +51,10 @@ check: lint test demo
 
 check-local: lint test-local demo
 
-.PHONY: daily-demo daily-web
+.PHONY: daily-demo daily-web daily-test
+
+daily-test:
+	$(RUN) python -m pytest -q tests/test_daily*.py tests/test_preflight*.py tests/test_candidate_period.py tests/test_revocation_race.py tests/test_desk_interruption.py
 
 daily-demo:
 	$(RUN) python -m pjt03.daily demo

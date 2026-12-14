@@ -196,6 +196,14 @@ def week(row):
 
 
 def sample_order(data):
+    evidence = data.get("coverage")
+    if evidence is not None:
+        require(evidence["sha256"] == digest(encoded(evidence["slots"])))
+        require(
+            flag(evidence["complete"])
+            == all(s["state"] in ("OK", "ZERO", "RECOVERED") for s in evidence["slots"])
+        )
+        require(len(evidence["slots"]) == (36 if flag(data["extended"]) else 29))
     compare = unseal(data["compare"], "compare")
     reserved = set(compare["excluded_ids"])
     dev = set().union(*(identity_hashes(r) for r in data["development"]))
@@ -239,6 +247,7 @@ def sample_order(data):
     return seal(
         dict(
             kind="order",
+            **({"coverage": evidence} if evidence is not None else {}),
             extended=extended,
             reserved=digest(encoded(sorted(reserved))),
             collected=breakdown([dict(r, week=week(r)) for r in rows]),

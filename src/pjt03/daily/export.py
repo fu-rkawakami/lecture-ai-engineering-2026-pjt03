@@ -9,6 +9,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.daily.harvest import EXTENDED_END, HarvestError
 from pjt03.daily.inbox import candidate_metadata
 from pjt03.daily.policy import Permit
+from pjt03.daily.scope import coverage
 
 
 def _project(meta, at, end):
@@ -59,9 +60,113 @@ def candidate_input(store: Store, permit: Permit, now: datetime) -> dict:
     selected.sort(key=lambda r: (r["canonical_url"], r["published_at"], r["version_id"]))
     permit.check(now)
     return dict(
+        coverage=coverage(store, permit, now),
         sources=["arxiv_cs_cl"],
         extended=permit.extended,
         excluded_count=len(rows) - len(selected),
         development=[],
         candidates=selected,
+    )
+
+
+def operations_input(store, permit, now):
+    """Reproduce Web-only delivery from the dated ISSUE and individual paid attempts."""
+    from datetime import timedelta
+
+    from pjt03.common.clock import EPOCH, JST
+    from pjt03.daily.inbox import accepted_grants
+    from pjt03.evaluation import OPERATION
+
+    if store.settings.purpose != "daily" or permit.purpose != "daily":
+        raise HarvestError("PURPOSE_DENIED", block=True)
+    permit.check(now)
+    accepted_grants(store, permit.grant)
+    days, charges, seen = {}, [], set()
+    ledger = True
+    totals = {}
+    for day in OPERATION:
+        issue = store.get("ISSUE", day)
+        monitor = store.get("MONITOR", day)
+        attempts = list(store.query("PROBE#" + day, "TRY#"))
+        if not issue and not attempts and not monitor and not store.get("NIGHT", day):
+            continue
+        if not issue or "candidates" not in issue:
+            ledger = False
+        ids = issue.get("ids", [])
+        duplicate = bool(seen.intersection(ids)) or len(ids) != len(set(ids))
+        seen.update(ids)
+        ok = monitor.get("state") == "OK" and monitor.get("published") == len(ids)
+        days[day] = dict(
+            completed_at=(EPOCH + timedelta(milliseconds=issue["at"])).astimezone(JST).isoformat()
+            if issue
+            else None,
+            candidates=issue.get("candidates", len(ids)),
+            published=len(ids),
+            notified=False,
+            duplicate=duplicate,
+            errors=None,
+            failures=[] if ok and not issue.get("partial", True) else ["unknown"],
+            cutoff=issue.get("cutoff"),
+            candidate_count_known="candidates" in issue,
+            publication_seals=issue.get("seals", []),
+            monitor=monitor.get("state", "MISSING"),
+        )
+        for a in attempts:
+            if a["simulated"]:
+                raise HarvestError("PURPOSE_DENIED")
+            actual = a.get("actual_micro_usd") if a["status"] == "SETTLED" else None
+            spent = totals.get(a["cost_day"], 0)
+            totals[a["cost_day"]] = spent + (actual or 0)
+            if actual is None:
+                ledger = False
+            charges.append(
+                dict(
+                    id=digest(encoded([a["pk"], a["sk"]])),
+                    delivery_day=day,
+                    reserved_micro_usd=a["reserved_micro_usd"],
+                    actual_micro_usd=actual,
+                    provider=a["route"]["provider"],
+                    stage=a["stage"],
+                    cost_day=a["cost_day"],
+                )
+            )
+    for d in ("2027-02-07", *OPERATION):
+        total = store.get("PROBE_DAY#" + d, "TOTAL")
+        if (
+            total.get("spent_micro_usd", 0) != totals.get(d, 0)
+            or total.get("reserved_micro_usd")
+            or d in totals
+            and not total
+        ):
+            ledger = False
+    accepted_grants(store, permit.grant)
+    permit.check(now)
+    return dict(
+        mode="measurement",
+        operations=dict(
+            days=days,
+            charges=charges,
+            web_only=True,
+            ledger_complete=ledger and len(days) == len(OPERATION),
+            infrastructure_micro_usd=None,
+        ),
+    )
+
+
+def rehearsal_input(store, permit, now):
+    from pjt03.daily.inbox import PK, accepted_grants
+
+    if store.settings.purpose != "rehearsal" or permit.purpose != "rehearsal":
+        raise HarvestError("PURPOSE_DENIED", block=True)
+    permit.check(now)
+    accepted_grants(store, permit.grant)
+    papers = {
+        paper
+        for run in store.query(PK, "RUN#")
+        if run["status"] == "DONE"
+        for paper in run["paper_ids"]
+    }
+    accepted_grants(store, permit.grant)
+    return dict(
+        rehearsal=[dict(canonical_url="https://arxiv.org/abs/" + paper) for paper in sorted(papers)]
     )

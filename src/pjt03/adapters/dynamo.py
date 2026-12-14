@@ -128,12 +128,32 @@ class Store:
                 return
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
-    def commit(self, *rows: Row, guard: tuple[str, int] | None = None) -> None:
+    def commit(
+        self, *rows: Row, guard: tuple[str, int] | None = None, active_grant: str | None = None
+    ) -> None:
         """Use the previous revision of every changed row as a compare-and-swap.
         For an owned operation the first item is RUN. It also checks owner and expiry
         inside that same Put, including when a worker releases its lease.
         """
         actions = []
+        if active_grant is not None:
+            actions.append(
+                {
+                    "ConditionCheck": {
+                        "TableName": self.table,
+                        "Key": pack({"pk": "SETUP", "sk": "READY"}),
+                        "ConditionExpression": "#g = :g AND #p = :p AND attribute_not_exists(#r)",
+                        "ExpressionAttributeNames": {
+                            "#g": "grant",
+                            "#p": "purpose",
+                            "#r": "revoked",
+                        },
+                        "ExpressionAttributeValues": pack(
+                            {":g": active_grant, ":p": self.settings.purpose}
+                        ),
+                    }
+                }
+            )
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
             put = {"TableName": self.table, "Item": pack(dict(row, revision=rev + 1))}

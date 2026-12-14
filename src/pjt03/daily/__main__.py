@@ -11,13 +11,16 @@ from pjt03.adapters.dynamo import Store, create_fixture_table, test_client
 from pjt03.common.clock import Clock
 from pjt03.common.config import LOCAL_ENDPOINT, DailyLedger
 from pjt03.daily.desk import Desk
-from pjt03.daily.export import candidate_input
+from pjt03.daily.export import candidate_input, operations_input, rehearsal_input
 from pjt03.daily.http import server
-from pjt03.daily.inbox import carry_forward
+from pjt03.daily.inbox import PK, accepted_grants, carry_forward
 from pjt03.daily.jobs import tick
 from pjt03.daily.policy import read_permit
+from pjt03.daily.recovery import resolve
 from pjt03.daily.retention import expire
+from pjt03.daily.scope import coverage, exclusions, renew, setup
 from pjt03.editorial.selection import ROOT, Hold
+from pjt03.evaluation.__main__ import reject, unique
 
 
 def _serve(desk):
@@ -46,6 +49,8 @@ def _safe(result):
         "skipped",
         "partial",
         "retry_at",
+        "forecast_micro_usd",
+        "max_micro_usd",
     )
     return {k: result[k] for k in fields if k in result}
 
@@ -87,25 +92,45 @@ def schedule(store, clock, permit):
         time.sleep(10)
 
 
+def _read(path):
+    return json.loads(_private(path).read_bytes(), object_pairs_hook=unique, parse_constant=reject)
+
+
+def _write(path, record):
+    with os.fdopen(os.open(_private(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(json.dumps(record, ensure_ascii=False, indent=2).encode())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo").add_argument("--serve", action="store_true")
-    for cmd in ("init", "tick", "schedule", "serve", "export", "revoke", "status"):
+    for cmd in (
+        "exclusions",
+        "renew",
+        "resolve",
+        "init",
+        "tick",
+        "schedule",
+        "serve",
+        "export",
+        "revoke",
+        "status",
+    ):
         sub = commands.add_parser(cmd)
-        scopes = (
-            ("daily",)
-            if cmd == "serve"
-            else ("candidate",)
-            if cmd == "export"
-            else ("candidate", "daily")
-        )
+        scopes = ("daily", "rehearsal") if cmd == "serve" else ("candidate", "rehearsal", "daily")
         sub.add_argument("purpose", choices=scopes)
-        if cmd != "revoke":
+        if cmd in ("exclusions", "init", "renew"):
+            sub.add_argument("--records", required=True)
+        if cmd == "renew":
+            sub.add_argument("--previous", required=True)
+        if cmd == "resolve":
+            sub.add_argument("--receipt", required=True)
+        if cmd not in ("revoke", "resolve", "exclusions"):
             sub.add_argument("--policy", required=True)
         if cmd == "init":
             sub.add_argument("--prior", required=True, help="外部の停止状態・次回可能時刻JSON")
-        if cmd == "export":
+        if cmd in ("export", "exclusions"):
             sub.add_argument("--out", required=True)
         if cmd == "revoke":
             sub.add_argument("--confirm-delete", action="store_true", required=True)
@@ -114,20 +139,29 @@ def main():
         from pjt03.daily.demo import demo
 
         return demo(_serve if args.serve else None)
+    if args.command == "exclusions":
+        record = exclusions(_read(args.records), args.purpose)
+        _write(args.out, record)
+        return dict(count=len(record["excluded_event_ids"]), sha256=record["sha256"])
     clock = Clock()
     now = clock.now()
     store = Store(test_client(LOCAL_ENDPOINT), DailyLedger(args.purpose))
+    if args.command == "resolve":
+        return resolve(store, now, _read(args.receipt))
     if args.command == "revoke":
         binding = store.get("SETUP", "READY")
         if not binding:
             raise Hold("NOT_INITIALIZED")
-        binding["revoked"] = True
-        store.commit(binding)
+        if not binding.get("revoked"):
+            binding["revoked"] = True
+            store.commit(binding)
         return dict(removed_or_redacted=expire(store, now, revoke=True))
     permit = read_permit(args.policy, args.purpose)
+    if args.command == "renew":
+        return renew(store, args.previous, permit, _read(args.records), now)
     if args.command == "init":
-        permit.check(now)
-        prior = json.loads(_private(args.prior).read_bytes())
+        binding = setup(permit, _read(args.records), now)
+        prior = _read(args.prior)
         if (
             type(prior) is not dict
             or set(prior) != {"blocked", "active", "next_allowed_at", "retry_at"}
@@ -139,8 +173,13 @@ def main():
             raise Hold("INVALID_PRIOR")
         create_fixture_table(store.client, store.table)
         carry_forward(store, prior)
-        store.commit(dict(pk="SETUP", sk="READY", purpose=args.purpose, grant=permit.grant))
-        return dict(state="INITIALIZED", blocked=prior["blocked"] or prior["active"])
+        store.commit(binding)
+        return dict(
+            state="INITIALIZED",
+            grant=permit.grant,
+            count=binding["count"],
+            blocked=prior["blocked"] or prior["active"],
+        )
     binding = store.get("SETUP", "READY")
     if (
         binding.get("purpose") != args.purpose
@@ -157,13 +196,52 @@ def main():
         _serve(Desk(store, clock, permit))
         return {}
     if args.command == "export":
-        record = candidate_input(store, permit, now)
-        with os.fdopen(
-            os.open(_private(args.out), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-        ) as f:
-            f.write(json.dumps(record, ensure_ascii=False, indent=2).encode())
-        return dict(candidates=len(record["candidates"]), required=["compare", "development"])
+        export = {
+            "daily": operations_input,
+            "rehearsal": rehearsal_input,
+            "candidate": candidate_input,
+        }
+        record = export[args.purpose](store, permit, now)
+        permit.check(clock.now())
+        accepted_grants(store, permit.grant)
+        _write(args.out, record)
+        if args.purpose == "rehearsal":
+            return dict(count=len(record["rehearsal"]))
+        if args.purpose == "daily":
+            return dict(
+                days=len(record["operations"]["days"]), charges=len(record["operations"]["charges"])
+            )
+        return dict(
+            candidates=len(record["candidates"]),
+            complete=record["coverage"]["complete"],
+            required=["compare", "development"],
+        )
+    source = store.get(PK, "STATE")
     return dict(
+        grant=permit.grant,
+        until=permit.until,
+        coverage=coverage(store, permit, now) if args.purpose == "candidate" else None,
+        source={
+            k: source.get(k)
+            for k in ("blocked", "blocked_reason", "revision", "next_allowed_at", "lease_until")
+        },
+        stops=[
+            {k: r.get(k) for k in ("sk", "revision", "reason", "retry_at", "stopped")}
+            for r in store.query("PROBE_STOP", "")
+        ],
+        pending=[
+            dict(
+                day=n["sk"],
+                attempt=a["sk"],
+                stage=a["stage"],
+                revision=a["revision"],
+                status=a["status"],
+            )
+            for n in store.query("NIGHT", "")
+            for a in store.query("PROBE#" + n["sk"], "TRY#")
+            if a["status"] in ("RESERVED", "UNKNOWN")
+        ],
+        nights=[dict(day=n["sk"], **_safe(n)) for n in store.query("NIGHT", "")],
         runs=[dict(day=r["day"], status=r["status"]) for r in store.query("INBOX#cs.CL", "RUN#")],
         monitoring=[
             dict(day=r["sk"], state=r["state"], published=r["published"])
@@ -180,9 +258,9 @@ def _totals(store):
     from datetime import timedelta
 
     from pjt03.common.clock import JST
-    from pjt03.daily.harvest import DAILY_START
+    from pjt03.daily.harvest import EXTENDED_END
 
-    day = DAILY_START.date()
+    day = EXTENDED_END.date()
     while day <= Clock().now().astimezone(JST).date():
         total = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
         if total:

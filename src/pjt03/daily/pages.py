@@ -175,7 +175,7 @@ def _feedback(q: dict, result: dict | None) -> str:
 def _commentary(item: dict) -> str:
     return f"""<section class="commentary"><h2>講義とのつながり</h2>
     <span class="tag">{_e(item["relation"])}</span>
-    <p>{_e(item["why"])}</p><p>{_e(item["explanation"])}</p>
+    <p>{_e(item["explanation"])}</p>
     <h3>着眼点</h3><p>{_e(item["focus"])}</p>
     <div class="idea"><h3>話し合うなら</h3><p>{_e(item["discussion"])}</p></div></section>"""
 
@@ -215,6 +215,8 @@ def _decision(item: dict, token: str) -> str:
             actions["approve_both"] = "記事と設問を承認"
     elif item["state"] in ("PUBLISHED", "APPROVED"):
         actions = {"hide": "取り下げ"}
+        if item["state"] == "APPROVED" and item.get("question") and not item.get("with_question"):
+            actions["approve_question"] = "設問を追加承認"
     else:
         return ""
     controls = "".join(
@@ -239,14 +241,23 @@ def _review(item: dict, token: str) -> str:
     <section><h2>出典と照合</h2><p>{_e(item["original_title"])}</p>{_source(item)}
     <h3>出典の根拠</h3><ol>{facts}</ol>
     <h3>主張の判定</h3><ol>{claims}</ol></section>
-    <section><h2>原稿</h2>{_meta(item)}
+    <section><h2>原稿</h2>{_meta(item)}<p>選定理由（運営専用）　{_e(item["why"])}</p>
     <p>関連度　{_e(item["strength"])}　論点　{_e(item.get("topic") or "未設定")}</p>
     <p>{_e(item["summary"])}</p>{_commentary(item)}{quiz}</section></div>
     {_decision(item, token)}</details>"""
 
 
-def admin(items: list[dict], token: str) -> str:
+def admin(items: list[dict], token: str, reviews=()) -> str:
     records = "".join(_review(item, token) for item in items) or "<p>確認する記事はありません。</p>"
+    if reviews:
+        records += (
+            "<details class='panel'><summary>除外・保留の記録</summary><ul>"
+            + "".join(
+                f"<li>{_e(r['day'])}　{_e(r['title'])}　{_e(r['state'])}　{_e(r['reason'])}</li>"
+                for r in reviews
+            )
+            + "</ul></details>"
+        )
     return _page(
         "出典照合と承認",
         f"""<div class="heading"><h1>出典照合と承認</h1>

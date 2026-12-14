@@ -66,7 +66,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
     """Count deleted and redacted rows. A race leaves the newer revision untouched."""
     if (
         type(store.settings) is not DailyLedger
-        or store.settings.purpose not in ("daily", "candidate")
+        or store.settings.purpose not in ("daily", "candidate", "rehearsal")
         or store.settings.env != "local"
         or store.table != store.settings.table
         or type(revoke) is not bool
@@ -84,7 +84,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
                 count += _purge(store, row)
             elif type(expiry) is int and expiry <= at:
                 count += _purge(store, row, expiry=expiry)
-    if not revoke and store.settings.purpose == "daily":
+    if not revoke and store.settings.purpose != "candidate":
         # The viewer only needs the signed, reviewed output. Clear the evidence at
         # the end of review, even if an unapproved article never got a listing.
         for row in store.query("NEWS", ""):
@@ -98,6 +98,12 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
                 store.commit(row)
                 count += 1
     if revoke:
+        if store.settings.purpose == "rehearsal":
+            for row in store.query(PK, "RUN#"):
+                if "paper_ids" in row:
+                    row.pop("paper_ids")
+                    store.commit(row)
+                    count += 1
         for row in _decisions(store):
             count += _purge(store, row, redact=True)
     return count

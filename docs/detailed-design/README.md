@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v0.1.13**　2026年12月15日　｜　[要件定義書 v0.3.17](../requirements.md)　｜　[基本設計書 v0.1.15](../basic-design.md)
+**v0.1.14**　2026年12月15日　｜　[要件定義書 v0.3.18](../requirements.md)　｜　[基本設計書 v0.1.16](../basic-design.md)
 
 [A04で情報源を管理](09-web-admin.md#registry)し、許可したRSSから [F01](../requirements.md#f01) で新着を記録する。架空の4項目を渡すと、初回に2件を保存し、同じ入力を再処理したときの追加は0件になる。評価候補からは生成も投稿も起動しない。[入力と期待値](04-collection.md#example)から読める。
 
@@ -68,6 +68,7 @@
 
 | 版 | 変更 |
 | --- | --- |
+| v0.1.14 | [許可・予行・照合](10-infrastructure.md#daily-local)、[台帳からの評価](08-trial-evaluation.md#ledger-input)、[日次試験](11-testing.md#daily-test)を更新。 |
 | v0.1.13 | [評価入力](08-trial-evaluation.md)、[通常Web・定期実行](10-infrastructure.md#daily-local)、[試験結果](11-testing.md#daily-test)を追加。 |
 | v0.1.12 | [開発用の実論文](05-editorial.md#paper-input)、[実行記録と支出上限](03-run-control.md#paper-budget)、[独立したAWS構成](10-infrastructure.md#paper-stack)、[集計結果](11-testing.md#paper-results)を追加。 |
 | v0.1.11 | [要旨の閲覧許可](02-database.md#materials)、[終了記録と定期起動の照合](10-infrastructure.md#material-cleanup)、[T11の試験](11-testing.md)を更新。 |

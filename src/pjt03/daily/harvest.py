@@ -58,6 +58,12 @@ def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Sour
         and first <= at
         and (
             (purpose == "daily" and first >= DAILY_START)
+            or (
+                purpose == "rehearsal"
+                and EXTENDED_END + timedelta(days=1) <= first
+                and last <= DAILY_START
+                and at < DAILY_START.replace(hour=7)
+            )
             or (purpose == "candidate" and first >= CANDIDATE_START and last <= EXTENDED_END)
         )
     ):

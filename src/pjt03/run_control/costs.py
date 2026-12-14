@@ -115,7 +115,11 @@ class Budget:
 
     def __post_init__(self):
         conf = self.store.settings
-        if type(conf) is DailyLedger and conf.purpose == "daily" and self.store.table == conf.table:
+        if (
+            type(conf) is DailyLedger
+            and conf.purpose in ("daily", "rehearsal")
+            and self.store.table == conf.table
+        ):
             return
         if type(conf) is PilotLedger and self.store.table == PilotLedger.table:
             return
@@ -167,6 +171,8 @@ class Budget:
             stop_row = self.store.get("PROBE_STOP", selected.provider) or dict(
                 pk="PROBE_STOP", sk=selected.provider, stopped=False
             )
+            if stop_row.get("retry_at", 0) > now_ms:
+                raise Hold("RETRY_BLOCKED")
             if stop_row.get("stopped"):
                 reason = stop_row.get("reason")
                 raise Hold(
@@ -251,6 +257,7 @@ class Budget:
         stop_route: bool = False,
         reason: str = "",
         failed_check: str = "",
+        resolution: dict | None = None,
     ) -> int | None:
         """UNKNOWN keeps the reservation. Only a confirmed no-charge failure may retry."""
         if (
@@ -332,6 +339,21 @@ class Budget:
             run.update(status="SETTLED" if outcome == "DONE" and not stop_route else "STOPPED")
         pending.pop("active")
         changes = [run, row, total, pending]
+        if resolution is not None:
+            if (
+                type(self.store.settings) is not DailyLedger
+                or simulated
+                or resolution.get("pk") != "RESOLUTION"
+                or outcome not in ("CANCELLED", "CHARGED_FAILURE")
+            ):
+                raise Hold("INVALID_OUTCOME")
+            changes.append(resolution)
+        if not simulated and outcome == "TEMPORARY_FAILURE":
+            pause = self.store.get("PROBE_STOP", route.provider) or dict(
+                pk="PROBE_STOP", sk=route.provider, stopped=False
+            )
+            pause["retry_at"] = max(pause.get("retry_at", 0), retry_at)
+            changes.append(pause)
         if stop_route and not simulated:
             stop_row = self.store.get("PROBE_STOP", route.provider) or dict(
                 pk="PROBE_STOP", sk=route.provider

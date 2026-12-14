@@ -114,7 +114,9 @@ def run(events, grant: str, now: datetime, invoke):
     return edit_events(events, grant, now, invoke, refill=False)
 
 
-def edit_events(events, grant: str, now: datetime, invoke, *, refill: bool):
+def edit_events(
+    events, grant: str, now: datetime, invoke, *, refill: bool, on_draft=None, already=0, banned=()
+):
     """Finish selection before drafting. The pilot never calls a fourth article."""
     ranked, rows = [], []
     for event in events:
@@ -131,14 +133,14 @@ def edit_events(events, grant: str, now: datetime, invoke, *, refill: bool):
             row.update(status="DEFERRED", reason="DRAFT_LIMIT")
         except Hold as exc:
             row["reason"] = exc.reason
-    drafted = 0
+    drafted = already
     for rank, (_, sel, row) in enumerate(sorted(ranked, key=lambda item: item[0]), 1):
         row["rank"] = rank
-        if rank > DRAFTS + int(refill) or drafted >= DRAFTS:
+        if rank + already > DRAFTS + int(refill) or drafted >= DRAFTS:
             continue
         event = sel.event
         try:
-            draft = article(invoke(event, "article", selection=selection_data(sel)), sel, ())
+            draft = article(invoke(event, "article", selection=selection_data(sel)), sel, banned)
             result = invoke(
                 event,
                 "check",
@@ -156,6 +158,8 @@ def edit_events(events, grant: str, now: datetime, invoke, *, refill: bool):
         )
         if sel.topic is None:
             row["question_issue"] = "NO_TOPIC"
+            if on_draft:
+                on_draft(row)
             continue
         try:
             quiz = question(
@@ -163,10 +167,14 @@ def edit_events(events, grant: str, now: datetime, invoke, *, refill: bool):
                     event, "question", topic=sel.topic, criteria=criteria(sel), draft=asdict(draft)
                 ),
                 sel,
-                (),
+                banned,
             )
             check_hints(draft, quiz, sel)
             row["question"] = asdict(quiz)
         except Hold as exc:
             row["question_issue"] = exc.reason
+        finally:
+            # A pause in an optional question must not discard a verified article.
+            if on_draft:
+                on_draft(row)
     return rows

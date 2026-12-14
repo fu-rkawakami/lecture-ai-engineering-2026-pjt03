@@ -58,10 +58,27 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 
 ## cs.CL の収集記録を order に渡す
 
-[候補の取り出し](../../src/pjt03/daily/export.py)の `candidate_input(store, permit, now)` は、candidate 用の許可を読み出し前後で確認し、同じ許可版の確定分だけから非公開の入力ひな形を作る。除外対象は版なし出来事IDで全版を除き、除外した版の件数を `excluded_count` に残す。見出し・要旨・照合ハッシュ・許可の内容は出力しない。同じ論文の改訂は共通の版なしURLでまとめ、版は `version_id` で固定する。言語は取得記録から確定できないので `und` とする。
+[候補の取り出し](../../src/pjt03/daily/export.py)の `candidate_input(store, permit, now)` は、candidate 用の許可を読み出し前後で確認し、現行の許可または明示的に引き継いだ候補用許可の確定分だけから非公開の入力ひな形を作る。除外対象は版なし出来事IDで全版を除き、除外した版の件数を `excluded_count` に残す。見出し・要旨・照合ハッシュ・許可の内容は出力しない。同じ論文の改訂は共通の版なしURLでまとめ、版は `version_id` で固定する。言語は取得記録から確定できないので `und` とする。
 
 1. ひな形の `development` に開発で使った出来事とURLを反映し、`compare` に実際の比較群の出力全体（`sha256` を含む）を追加する。ハッシュは電子署名ではない。比較対象が0群の場合も、実際の観測結果から compare を実行して不足を記録する。架空の群で代用しない。
 2. 取り出した候補は許可済みのメタデータの範囲で `usable=true`、収集経路内では `model_used=false` とする。実行前に利用権と別経路での処理履歴、別報道の出来事ID、取りこぼしを照合する。取得0件は未確定・許可版の違いでも生じる。件数だけで収集完了を判定しない。モデルへの送信許可はこの操作では付与されない。
-3. 期間延長では `extended` の変更で許可の版が変わる。旧版の記録の利用が引き続き認められ、除外条件にも変更がないことを確認して、初回の非公開入力の `candidates` と延長分を統合する。同一版が再出現した場合は初回記録を維持する。初回入力をそのまま含まない場合は split の照合に失敗する。撤回・期限切れ・条件変更時は旧記録の再利用を止め、不足理由を記録する。
+3. 期間延長では `extended` の変更で許可の版が変わる。旧版の記録の利用が引き続き認められ、除外条件にも変更がないことを確認して、同じ台帳の `renew` を経て、初回分と延長分を合わせて再出力する。同一版が再出現した場合は初回記録を維持する。初回入力をそのまま含まない場合は split の照合に失敗する。撤回・期限切れ・条件変更時は旧記録の再利用を止め、不足理由を記録する。
 
 接続試験は `python -m pytest -q tests/test_daily_export.py tests/test_evaluation.py`。架空のRSSからMoto上の候補用保存先を経て、除外と版の統合を行う。
+
+<a name="ledger-input"></a>
+
+### 台帳からの評価入力
+
+**作業時間比較**　12月28日0時以降、運営が既存の[観測レポート](../../infra/terraform/README.md#report)のコマンドに `--comparison-records "$PRIVATE/used.json" --output "$PRIVATE/records-candidate.json"` を追加する。出力先はリポジトリ外の新規ファイル。通常レポートは引き続き件数だけを返す。入力JSONには `development` と `seen` を指定する。各配列は開発に使った論文と、計測前に内容を見た論文の原記録で、各行が `canonical_url` を持つ。閲覧がなければ seen は空配列とする。
+
+[比較群作成](../../src/pjt03/evaluation/observed.py)では取得完了とページの整合性を検証し、完全な日だけを選定対象とする。見出しとカテゴリを機械判定に使い、出力は `compare`（群・欠測・ハッシュ）、`development`、`comparison`（照合用URLと出来事ID）に絞る。要旨を読み出さず、6群に足りなければ不足を残す。観測期間中と標準出力への書き出しは拒否する。
+
+**候補収集**　`coverage.slots` に対象日と最終補完を時刻順で記録する。ZERO は正常0件、MISSING は起動記録なし、FUTURE は未到来、INCOMPLETE は解析保留あり。失敗、復旧、試行数も記録する。延長時の旧補完と同日夕方の枠は別のキーを使う。抽出前に `coverage.complete` と取得元の掲載範囲を確認する。全枠成功でもRSSから消えた論文の存在は検出できない。抽出順序の記録に実施状況とハッシュを引き継ぐ。
+
+**通常配信**　`export daily` は日別のISSUE・MONITOR・NIGHTと有料要求のTRY、予約日ごとのTOTALを照合する。掲載前の失敗も費用に含め、配信日と予約日を別に保持する。6時45分の検査済み候補数、掲載時刻、承認版のハッシュ、掲載数と重複、監視の成否を記録する。候補数不明なら承認込み配信率を未測定とする。14日分の記録、精算、費用照合がそろうまで費用目標を判定しない。端末内のみの結果は `web_only=true` で、通知の送達確認には使わない。人手による誤り判定とインフラ費は未入力のまま区別する。
+
+```sh
+uv run --locked python -m pjt03.daily export daily --policy "$PRIVATE/daily.json" --out "$PRIVATE/operations.json"
+uv run --locked python -m pjt03.evaluation report "$PRIVATE/operations.json" "$PRIVATE/metrics.json"
+```

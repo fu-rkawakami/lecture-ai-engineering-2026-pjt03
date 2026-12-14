@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timedelta
 
+import pytest
 from moto import mock_aws
 from test_daily_harvest import PAPER, issue, item
 
@@ -23,20 +24,33 @@ EVENING = datetime(2027, 2, 7, 18, tzinfo=JST)
 MORNING = datetime(2027, 2, 8, 7, tzinfo=JST)
 
 
-def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch):
+@pytest.mark.parametrize("purpose", ["daily", "rehearsal"])
+def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose):
+    from pjt03.daily.scope import exclusions, setup
+
+    records = {
+        k: [{"canonical_url": f"https://arxiv.org/abs/2612.{i:05d}"}]
+        for i, k in enumerate(["development", "comparison", "evaluation"], 1)
+    }
+    if purpose == "daily":
+        records["rehearsal"] = []
+    shift = timedelta(days=5 if purpose == "rehearsal" else 0)
+    evening, morning = EVENING - shift, MORNING - shift
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
     permission = tmp_path / "fictional.json"
     permission.write_text(
         json.dumps(
             dict(
                 policy_id="fictional-cycle",
-                purpose="daily",
+                purpose=purpose,
                 source="arxiv_cs_cl",
                 basis=TERMS,
-                expires_at=(MORNING + timedelta(days=1)).isoformat(),
+                expires_at=(
+                    EVENING if purpose == "rehearsal" else MORNING + timedelta(days=16)
+                ).isoformat(),
                 fetch=True,
                 metadata=True,
-                excluded_event_ids=[],
+                excluded_event_ids=exclusions(records, purpose)["excluded_event_ids"],
                 retain_abstract=True,
                 openai_paid=True,
                 google_paid=True,
@@ -45,14 +59,14 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch):
             )
         )
     )
-    permit = read_permit(permission, "daily")
+    permit = read_permit(permission, purpose)
     calls = []
     abstract = " ".join(sample["facts"])
 
     def feed(self, source, headers):
         assert source.feed_url == "https://rss.arxiv.org/rss/cs.CL"
         calls.append("feed")
-        return issue(item(EVENING, title=sample["title"], abstract=abstract), at=EVENING)
+        return issue(item(evening, title=sample["title"], abstract=abstract), at=evening)
 
     def send(route, instruction, data, max_outputs, *, api_key):
         payload = json.loads(data)
@@ -84,14 +98,15 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch):
     monkeypatch.setattr(DailyLedger, "fetch_enabled", False)
 
     with mock_aws():
-        store = Store(fixture_client(), DailyLedger("daily"))
+        store = Store(fixture_client(), DailyLedger(purpose))
         create_fixture_table(store.client, store.table)
-        clock = FixtureClock(EVENING)
+        store.commit(setup(permit, records, evening))
+        clock = FixtureClock(evening)
         desk = Desk(store, clock, permit)
         tick(store, clock, permit)
         expected = ["feed", "select", "article", "check", "question"]
         assert calls == expected
-        total = store.get("PROBE_DAY#2027-02-07", "TOTAL")
+        total = store.get("PROBE_DAY#" + evening.date().isoformat(), "TOTAL")
         assert total["reserved_micro_usd"] == 0
         assert total["spent_micro_usd"] == sum(
             ROUTES[stage].micros(300, 155) for stage in expected[1:]
@@ -102,11 +117,14 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch):
         clock.advance(15 * 60)
         tick(store, clock, permit)
         assert calls == expected
-        desk.decide(candidate["id"], candidate["version"], "approve_both", "出典と設問を確認")
+        desk.decide(candidate["id"], candidate["version"], "approve", "出典を確認")
+        desk.decide(candidate["id"], desk.admin()[0]["version"], "approve_question", "設問を確認")
         assert desk.listing()[0] == []
-        clock.at = MORNING
+        clock.at = morning
         tick(store, clock, permit)
-        selected, status = desk.listing(q="正答率", lecture_no="4", since="2027-02-08")
+        selected, status = desk.listing(
+            q="正答率", lecture_no="4", since=morning.date().isoformat()
+        )
         (article,) = selected
         assert article["id"] == candidate["id"] and article["state"] == "PUBLISHED"
         assert article["title"] == sample["responses"]["article"]["title"]
@@ -117,12 +135,50 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch):
         tick(store, clock, permit)
         assert desk.listing() == ([article], status)
         assert calls == expected
-        assert store.get("PROBE_DAY#2027-02-07", "TOTAL") == total
-        assert not store.get("PROBE_DAY#2027-02-08", "TOTAL")
+        assert store.get("PROBE_DAY#" + evening.date().isoformat(), "TOTAL") == total
+        assert not store.get("PROBE_DAY#" + morning.date().isoformat(), "TOTAL")
 
         clock.advance(10 * 60)
         assert tick(store, clock, permit)["state"] == "OK"
         assert not list(store.query("CACHE", ""))
         assert not desk.admin()[0]["facts"]
         assert desk.detail(article["id"])["title"] == article["title"]
+        assert "why" not in desk.detail(article["id"])
+        desk.answer(article["id"], article["version"], 0, 0)
+        from pjt03.daily.export import operations_input
+        from pjt03.daily.recovery import resolve
+        from pjt03.editorial.selection import Hold
+        from pjt03.evaluation.metrics import operations
+
+        if purpose == "daily":
+            data = operations_input(store, permit, clock.now())["operations"]
+            day = morning.date().isoformat()
+            assert data["days"][day]["candidates"] == 1
+            assert len(data["charges"]) == 4 and all(
+                r["delivery_day"] == day for r in data["charges"]
+            )
+            metrics = operations(data)
+            assert metrics["delivered"]["n"] == 1
+            assert metrics["costs"]["actual_micro_usd"] == total["spent_micro_usd"]
+            assert metrics["costs"]["target"] is None
+        else:
+            with pytest.raises(Hold):
+                operations_input(store, permit, clock.now())
+            from pjt03.daily.export import rehearsal_input
+
+            assert rehearsal_input(store, permit, clock.now()) == dict(
+                rehearsal=[{"canonical_url": "https://arxiv.org/abs/" + PAPER}]
+            )
+        permission.write_text("{}")
+        resolve(
+            store,
+            clock.now(),
+            dict(
+                action="hide",
+                id=article["id"],
+                revision=desk.store.get("NEWS", article["id"])["revision"],
+                evidence="e" * 64,
+            ),
+        )
+        assert store.get("NEWS", article["id"])["state"] == "HIDDEN"
         assert calls == expected

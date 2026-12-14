@@ -13,7 +13,7 @@ from pjt03.editorial.selection import Hold
 
 _MAX_FORM = 16 * 1024
 _FILTERS = ("q", "lecture", "since", "through")
-_ACTIONS = {"approve", "approve_both", "reject", "hide"}
+_ACTIONS = {"approve", "approve_both", "approve_question", "reject", "hide"}
 
 
 def _fields(raw: str, names: tuple[str, ...], *, optional=False) -> dict[str, str]:
@@ -121,7 +121,7 @@ def server(desk, password: str, port: int = 8765):
                     items, status = desk.listing(*filters)
                     return self.reply(200, pages.index(items, status, *filters))
                 if url.path == "/admin":
-                    return self.reply(200, pages.admin(desk.admin(), token))
+                    return self.reply(200, pages.admin(desk.admin(), token, desk.reviews()))
                 if re.fullmatch(r"/news/[^/]+", url.path):
                     item = desk.detail(unquote(url.path[6:], errors="strict"))
                     if item and item.get("state") == "PUBLISHED":

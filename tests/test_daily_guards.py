@@ -88,6 +88,7 @@ def job(tmp_path, monkeypatch):
     ],
 )
 def test_no_unconfirmed_replay_and_no_normal_zero(job, status, code, expected):
+    initialized(job[0])
     args, attempts, responses, _ = job
     store, clock, _ = args
     responses.append(models.WireReply(status, {}, code))
@@ -106,7 +107,13 @@ def test_no_unconfirmed_replay_and_no_normal_zero(job, status, code, expected):
     assert bool(total["reserved_micro_usd"]) == (expected == "OUTCOME_UNKNOWN")
 
 
+def initialized(args):
+    store, _, permit = args
+    store.commit(dict(pk="SETUP", sk="READY", purpose="daily", grant=permit.grant))
+
+
 def test_wait_then_resume_without_reharvest(job):
+    initialized(job[0])
     args, attempts, responses, _ = job
     responses.extend(
         [models.WireReply(429, {}, "rate_limit_exceeded", "60"), models.WireReply(402, {})]
@@ -120,6 +127,7 @@ def test_wait_then_resume_without_reharvest(job):
 def test_block_before_fetch_and_model(job):
     args, attempts, _, attrs = job
     store, clock, permit = args
+    initialized(args)
     attrs["openai_paid"] = False
     permit.path.write_text(json.dumps(attrs))
     with pytest.raises(Hold):
@@ -127,9 +135,14 @@ def test_block_before_fetch_and_model(job):
     assert not attempts
     attrs.update(openai_paid=True, limit_micro_usd=1)
     permit.path.write_text(json.dumps(attrs))
-    assert tick(store, clock, read_permit(permit.path, "daily"))["state"] == "PARTIAL"
+    updated = read_permit(permit.path, "daily")
+    binding = store.get("SETUP", "READY")
+    binding.update(grant=updated.grant)
+    store.commit(binding)
+    stopped = tick(store, clock, updated)
+    assert stopped["state"] == "WAITING" and stopped["reason"] == "BUDGET_BLOCKED"
     assert attempts == ["feed"]
-    assert next(store.query("REVIEW", ""))["reason"] == "BUDGET_BLOCKED"
+    assert not list(store.query("REVIEW", ""))
 
 
 def test_scheduler_uses_japan_time_and_separates_morning():

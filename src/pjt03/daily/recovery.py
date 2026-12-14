@@ -1,0 +1,116 @@
+"""Operator-confirmed actions on an existing local ledger. No fetch, send or replay."""
+
+import re
+from datetime import date
+
+from pjt03.common.clock import millis
+from pjt03.common.config import DailyLedger, digest, encoded
+from pjt03.daily.inbox import PK
+from pjt03.editorial.paper_pilot import LIMITS
+from pjt03.editorial.selection import Hold
+from pjt03.run_control.costs import Attempt, Budget, Usage
+from pjt03.run_control.policy import LEASE_MS
+
+
+def resolve(store, now, receipt):
+    binding = store.get("SETUP", "READY")
+    if (
+        type(store.settings) is not DailyLedger
+        or store.table != store.settings.table
+        or binding.get("purpose") != store.settings.purpose
+        or not isinstance(receipt, dict)
+        or not re.fullmatch("[a-f0-9]{64}", str(receipt.get("evidence", "")))
+        or type(receipt.get("revision")) is not int
+    ):
+        raise Hold("INVALID_RECEIPT")
+    at = millis(now)
+    action = receipt.get("action")
+    reference = digest(encoded(receipt))
+    audit = dict(pk="RESOLUTION", sk=reference, at=at, action=action, evidence=receipt["evidence"])
+    common = {"action", "revision", "evidence"}
+    if action == "hide":
+        # A missing or expired permit must never prevent an emergency takedown.
+        if set(receipt) != common | {"id"}:
+            raise Hold("INVALID_RECEIPT")
+        row = store.get("NEWS", receipt["id"])
+        if (
+            row.get("state") not in ("PUBLISHED", "APPROVED")
+            or row["revision"] != receipt["revision"]
+        ):
+            raise Hold("REVISION_MISMATCH")
+        row.update(state="HIDDEN", hidden_at=at)
+        store.commit(
+            row,
+            dict(
+                pk="DECISION#" + row["sk"],
+                sk="V#" + str(row["revision"]),
+                at=at,
+                action="hide",
+                grant=row["grant"],
+                seal=row["seal"],
+                evidence=receipt["evidence"],
+            ),
+            audit,
+        )
+    elif action == "resume":
+        target = receipt.get("target")
+        if (
+            set(receipt) != common | {"target"}
+            or target not in ("source", "google", "openai")
+            or binding.get("revoked")
+            or at >= binding["until"]
+        ):
+            raise Hold("INVALID_RECEIPT")
+        if target == "source":
+            row = store.get(PK, "STATE")
+            if not row.get("blocked") or row.get("active") or row.get("lease_until", 0) > at:
+                raise Hold("UNSAFE_WINDOW")
+            row.update(blocked=False, blocked_reason="")
+        else:
+            row = store.get("PROBE_STOP", target)
+            if not row.get("stopped") or any(
+                r.get("active") for r in store.query("PROBE_PENDING", "")
+            ):
+                raise Hold("UNSAFE_WINDOW")
+            row.update(stopped=False)
+        if row["revision"] != receipt["revision"]:
+            raise Hold("REVISION_MISMATCH")
+        audit.update(target=target, revision_before=row["revision"])
+        store.commit(row, audit, active_grant=binding["grant"])
+    elif action in ("no_charge", "charged"):
+        keys = common | {"day", "attempt"}
+        if action == "charged":
+            keys.add("usage")
+        match = re.fullmatch(r"TRY#([a-f0-9]{64})#([123])", str(receipt.get("attempt", "")))
+        if (
+            set(receipt) != keys
+            or not match
+            or date.fromisoformat(receipt["day"]).isoformat() != receipt["day"]
+        ):
+            raise Hold("INVALID_RECEIPT")
+        ticket = Attempt("PROBE#" + receipt["day"], match[1], int(match[2]))
+        row = store.get(ticket.pk, ticket.sk)
+        if (
+            row.get("status") not in ("UNKNOWN", "RESERVED")
+            or row["simulated"]
+            or row["revision"] != receipt["revision"]
+            or at < row["reserved_at"] + LEASE_MS
+            or store.get("NIGHT", receipt["day"]).get("until", 0) > at
+        ):
+            raise Hold("UNSAFE_WINDOW")
+        usage = Usage(**receipt["usage"]) if action == "charged" else None
+        if usage and not (usage.inputs or usage.outputs):
+            raise Hold("INVALID_RECEIPT")
+        total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        budget = Budget(store, total["limit_micro_usd"], *LIMITS[row["stage"]])
+        budget.settle(
+            ticket,
+            now,
+            "CHARGED_FAILURE" if usage else "CANCELLED",
+            usage=usage,
+            reason="MANUAL_RECONCILIATION",
+            resolution=dict(**audit, attempt=ticket.sk, day=receipt["day"]),
+        )
+    else:
+        raise Hold("INVALID_RECEIPT")
+    return dict(state="RESOLVED", reference=reference)

@@ -275,6 +275,7 @@ def generate_course_report(
     account_id: str,
     region: str = collect.COURSE_REGION,
     output_path: str | None = None,
+    comparison_records: str | None = None,
     env: Mapping[str, str] | None = None,
     clock: Clock | None = None,
     repo_root: Path | None = None,
@@ -291,6 +292,21 @@ def generate_course_report(
         if output_target[0].resolve() == Path(manifest_path).resolve():
             raise ConfigError("PURPOSE_DENIED")
 
+    records = None
+    if comparison_records is not None:
+        from pjt03.common.clock import CANDIDATE_START
+
+        path = Path(comparison_records).resolve(strict=True)
+        if (
+            output_target is None
+            or path.is_relative_to(root)
+            or path == output_target[0]
+            or active_clock.now() < CANDIDATE_START
+        ):
+            raise ConfigError("PURPOSE_DENIED")
+        records = json.loads(path.read_bytes())
+        if not isinstance(records, dict):
+            raise ConfigError("PURPOSE_DENIED")
     source, activated_at, probe_wait = _load_manifest(manifest_path)
     settings = Settings("course", "observe", None, False)
     cfg = _boto_config()
@@ -320,6 +336,10 @@ def generate_course_report(
             probe_wait=probe_wait,
         )
 
+        if records is not None:
+            from pjt03.evaluation.observed import comparison_bundle
+
+            report = comparison_bundle(store, source, report, records, active_clock.now())
     payload = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if output_target is not None:
         _write_atomic_0600(output_target[0], output_target[1], payload)
@@ -331,6 +351,9 @@ def generate_course_report(
 
 def _build_parser() -> _BlindedArgumentParser:
     parser = _BlindedArgumentParser(prog="pjt03.entrypoints.report")
+    parser.add_argument(
+        "--comparison-records", help="Private development and seen lists after observation closes"
+    )
     parser.add_argument("--manifest", required=True, help="Absolute path to A04 snapshot JSON")
     parser.add_argument("--account-id", required=True, help="Expected 12-digit AWS account ID")
     parser.add_argument(
@@ -359,6 +382,7 @@ def main(
             account_id=args.account_id,
             region=args.region,
             output_path=args.output,
+            comparison_records=args.comparison_records,
             env=env,
             clock=clock,
         )

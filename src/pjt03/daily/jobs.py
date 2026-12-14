@@ -2,10 +2,11 @@
 
 from collections import Counter
 from datetime import time, timedelta
+from fractions import Fraction
 from uuid import uuid4
 
 from pjt03.adapters.dynamo import Conflict
-from pjt03.common.clock import CANDIDATE_END, JST, millis
+from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import MAX_AGE, Desk, minute
@@ -13,9 +14,40 @@ from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.editorial.checks import copied
-from pjt03.editorial.paper_pilot import edit_events
+from pjt03.editorial.paper_pilot import LIMITS, edit_events
 from pjt03.editorial.selection import Hold
+from pjt03.run_control.costs import ROUTES
 from pjt03.run_control.policy import LEASE_MS
+
+TECHNICAL = {
+    "OUTCOME_UNKNOWN",
+    "AUTH_BLOCKED",
+    "BILLING_BLOCKED",
+    "BUDGET_BLOCKED",
+    "RETRY_BLOCKED",
+    "TEMPORARY_FAILURE",
+    "ROUTE_BLOCKED",
+    "RESERVATION_CONFLICT",
+    "COST_OVERRUN",
+    "USAGE_UNKNOWN",
+    "ALREADY_SETTLED",
+    "MISSING_KEY",
+}
+
+
+def _permit_active(store, permit, clock):
+    permit.check(clock.now())
+    binding = store.get("SETUP", "READY")
+    if (
+        binding.get("grant") != permit.grant
+        or binding.get("purpose") != permit.purpose
+        or binding.get("revoked")
+    ):
+        raise Hold("PERMISSION_CHANGED")
+
+
+def retryable(previous, day):
+    return not previous or (previous["day"] < day and previous.get("reason") in TECHNICAL)
 
 
 def _night(desk, day):
@@ -29,12 +61,18 @@ def _night(desk, day):
     if run.get("state") in ("DONE", "PARTIAL", "FAILED"):
         return run
     if millis(now) < max(run.get("until", 0), run.get("retry_at", 0)):
-        return dict(state="WAITING")
+        return dict(state="WAITING", reason=run.get("reason", ""), retry_at=run.get("retry_at", 0))
     run.update(state="RUNNING", owner=uuid4().hex, until=millis(now) + LEASE_MS)
     store.commit(run)
     try:
         permit.check(desk.now())
-        events = collect(store, desk.now(), purpose="daily", grant=permit.grant)
+        events = collect(
+            store,
+            desk.now(),
+            purpose=permit.purpose,
+            grant=permit.grant,
+            revalidate=lambda: _permit_active(store, permit, desk.clock),
+        )
         release = minute(day, 7)
         eligible = {
             e.event_id: e
@@ -42,41 +80,77 @@ def _night(desk, day):
             if e.event_id not in permit.excluded
             and 0 <= millis(release) - e.lead.published_at <= MAX_AGE
             and not store.get("NEWS", e.event_id)
-            and not store.get("REVIEW", e.event_id)
+            and retryable(store.get("REVIEW", e.event_id), key)
         }
-        run.update(received=len(events), skipped=len(events) - len(eligible), invalid=events.held)
-        rows = edit_events(eligible.values(), permit.grant, release, Calls(desk, day), refill=True)
-        counts = Counter()
+        count = len(eligible)
+        # Selection average is a planning signal. Reservations remain authoritative.
+        reservations = {stage: ROUTES[stage].micros(*limits) for stage, limits in LIMITS.items()}
+        per_article = sum(reservations.values()) - reservations["select"]
+        # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
+        select_cost = Fraction(2783, 9) * count
+        article_cost = Fraction(64641 + 46094, 3) + Fraction(52575, 2)
+        if not run.get("started"):
+            run.update(
+                received=len(events),
+                skipped=len(events) - count,
+                invalid=events.held,
+                forecast_micro_usd=round(select_cost + article_cost * min(count, 3)),
+                max_micro_usd=reservations["select"] * count + per_article * min(count, 4),
+            )
+        if (
+            count
+            and not run.get("started")
+            and permit.limit < select_cost + max(reservations.values())
+        ):
+            raise Pause("BUDGET_BLOCKED", millis(minute(now.date() + timedelta(days=1), 0)))
+        run["started"] = True
+        saved = sum(r["due"] == key for r in desk.rows())
+
+        def checkpoint(row):
+            if millis(desk.now()) >= run["until"]:
+                raise Pause("TIME_SLICE")
+            event = eligible[row["event_id"]]
+            if copied("\n".join(event.lead.facts), row["selection"]["reason"]):
+                row.update(status="HELD", reason="COPY_REVIEW")
+                return
+            desk.enqueue(day, event, row)
+
+        rows = edit_events(
+            eligible.values(),
+            permit.grant,
+            release,
+            Calls(desk, day),
+            refill=True,
+            on_draft=checkpoint,
+            already=saved,
+            banned=permit.banned,
+        )
+        counts = Counter(DRAFT=saved)
+        failures = 0
         for row in rows:
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
-            permit.check(desk.now())
+            desk.check(desk.now())
             event = eligible[row["event_id"]]
-
-            if row["status"] == "DRAFT" and copied(
-                "\n".join(event.lead.facts), row["selection"]["reason"]
-            ):
-                row.update(status="HELD", reason="COPY_REVIEW")
             counts[row["status"]] += 1
-            if row["status"] == "DRAFT":
-                desk.enqueue(day, event, row)
-            else:
-                store.commit(
-                    dict(
-                        pk="REVIEW",
-                        sk=event.event_id,
-                        day=key,
-                        grant=permit.grant,
-                        title=event.lead.title,
-                        version=event.lead.version,
-                        selection=row.get("selection"),
-                        state=row["status"],
-                        reason=row["reason"],
-                    )
+            if row.get("reason") in TECHNICAL or row.get("question_issue") in TECHNICAL:
+                failures += 1
+            if row["status"] != "DRAFT":
+                review = store.get("REVIEW", event.event_id) or dict(pk="REVIEW", sk=event.event_id)
+                review.update(
+                    day=key,
+                    grant=permit.grant,
+                    title=event.lead.title,
+                    version=event.lead.version,
+                    selection=row.get("selection"),
+                    state=row["status"],
+                    reason=row["reason"],
                 )
+                store.commit(review, active_grant=permit.grant)
         run.update(
-            state="PARTIAL" if events.held or counts["HELD"] else "DONE",
+            state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
+            technical=failures,
             reason="",
         )
     except HarvestError as exc:
@@ -86,7 +160,7 @@ def _night(desk, day):
             reason=exc.reason,
         )
     except Pause as exc:
-        run.update(state="WAITING", reason=exc.reason)
+        run.update(state="WAITING", reason=exc.reason, retry_at=exc.retry_at)
     run.update(until=0, finished=millis(desk.now()))
     store.commit(run)
     return run
@@ -119,24 +193,54 @@ def _monitor(desk):
 
 
 def tick(store, clock, permit):
+    try:
+        return _tick(store, clock, permit)
+    except Conflict:
+        return dict(state="CONFLICT")
+
+
+def _tick(store, clock, permit):
     now = clock.now().astimezone(JST)
     if type(store.settings) is not DailyLedger or store.settings.purpose != permit.purpose:
         raise Hold("PURPOSE_DENIED")
     binding = store.get("SETUP", "READY")
-    if binding and (binding.get("revoked") or binding.get("grant") != permit.grant):
+    if (
+        not binding
+        or binding.get("purpose") != permit.purpose
+        or binding.get("revoked")
+        or binding.get("grant") != permit.grant
+    ):
         raise Hold("PERMISSION_CHANGED")
-    expire(store, now)
     if millis(now) >= permit.until:
+        binding["revoked"] = True
+        store.commit(binding)
         expire(store, now, revoke=True)
         return dict(state="EXPIRED")
     permit.check(now)
+    try:
+        expire(store, now)
+    except Conflict:
+        # One retry with current revisions before giving up this publishing slot.
+        expire(store, clock.now())
     if permit.purpose == "candidate":
         end = EXTENDED_END if permit.extended else CANDIDATE_END
-        if now.hour < 18 and not end <= now < end + timedelta(hours=1):
+        if now < CANDIDATE_START or now >= end + timedelta(hours=1) or now.hour < 18 and now < end:
             return dict(state="IDLE")
-        collect(store, now, purpose="candidate", grant=permit.grant, extended=permit.extended)
+        collect(
+            store,
+            now,
+            purpose="candidate",
+            grant=permit.grant,
+            extended=permit.extended,
+            revalidate=lambda: _permit_active(store, permit, clock),
+        )
         return dict(state="COLLECTED")
-    if now < DAILY_START.replace(hour=18):
+    start = DAILY_START if permit.purpose == "daily" else EXTENDED_END + timedelta(days=1)
+    if permit.purpose == "daily" and now >= DAILY_START.replace(hour=18) + timedelta(days=14):
+        return dict(state="IDLE")
+    if permit.purpose == "rehearsal" and now >= DAILY_START.replace(hour=18):
+        return dict(state="IDLE")
+    if now < start.replace(hour=18):
         return dict(state="IDLE")
     desk = Desk(store, clock, permit)
     try:

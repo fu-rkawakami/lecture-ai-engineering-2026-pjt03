@@ -21,6 +21,7 @@ class Permit:
     limit: int = 0
     extended: bool = False
     path: Path | None = None
+    banned: tuple[str, ...] = ()
 
     def check(self, now, expected=None):
         if millis(now) >= self.until or expected is not None and expected != self.grant:
@@ -39,7 +40,16 @@ def read_permit(path, purpose):
             raise ValueError
         row = json.loads(path.read_bytes())
         common = "policy_id purpose source basis expires_at fetch metadata excluded_event_ids"
-        if purpose == "daily":
+        banned = row.get("banned", [])
+        if "banned" in row:
+            if (
+                purpose == "candidate"
+                or not isinstance(banned, list)
+                or not all(isinstance(x, str) and 0 < len(x.strip()) <= 80 for x in banned)
+            ):
+                raise ValueError
+            common += " banned"
+        if purpose in ("daily", "rehearsal"):
             exact(
                 row, common + " retain_abstract openai_paid google_paid local_web limit_micro_usd"
             )
@@ -81,6 +91,7 @@ def read_permit(path, purpose):
             limit,
             row.get("extended", False),
             path,
+            tuple(banned),
         )
     except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError:
         raise Hold("PERMISSION_DENIED") from None

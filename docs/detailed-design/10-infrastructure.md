@@ -202,7 +202,7 @@ export PYTHONPATH="$PWD/src" UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv"
 mkdir -p "$HOME/.local/share/pjt03/db"
 docker run -d --name pjt03-news-local -p 127.0.0.1:8000:8000 \
   -v "$HOME/.local/share/pjt03/db:/home/dynamodblocal/data" \
-  amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -dbPath ./data -disableTelemetry
+  amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86 -jar DynamoDBLocal.jar -sharedDb -dbPath ./data -disableTelemetry
 ```
 
 `prior.json` は前の運転の `blocked`・`active`（停止・未解決の要求があるか、各真偽値）、`next_allowed_at`・`retry_at`（次回可能時刻・待機期限、Unixミリ秒、制約なしは0）の4項目。未確認の値を0や偽で埋めない。
@@ -211,27 +211,45 @@ docker run -d --name pjt03-news-local -p 127.0.0.1:8000:8000 \
 
 | 用途 | 項目と型 |
 | --- | --- |
-| 共通 | `policy_id` は審査記録ID、`purpose` は daily または candidate、`source` は arxiv_cs_cl、`basis` は [arXivの利用条件](https://info.arxiv.org/help/api/tou.html) のURL、`expires_at` は時差付きISO日時。取得とメタデータ保存を許可した場合のみ `fetch` と `metadata` は true。 |
+| 共通 | `policy_id` は審査記録ID、`purpose` は daily、rehearsal、candidate のいずれか、`source` は arxiv_cs_cl、`basis` は [arXivの利用条件](https://info.arxiv.org/help/api/tou.html) のURL、`expires_at` は時差付きISO日時。取得とメタデータ保存を許可した場合のみ `fetch` と `metadata` は true。 |
 | 共通 | `excluded_event_ids` は開発・観測・比較・評価のうち別用途で使った出来事のSHA-256配列。版なしの論文URLと文字列 source を [実装](../../src/pjt03/daily/harvest.py) の順で符号化し、改訂を含めて除く。除外台帳の完全性は運営が確認する。 |
 | candidateだけ | `extended` は真偽値。通常は false。1月24日までで標本不足の場合だけ再審査する。モデル入力・要旨保存の設定は受け付けない。 |
-| dailyだけ | `retain_abstract`（確認時までの要旨保管）、`openai_paid`・`google_paid`（各社への有料送信）、`local_web`（要約・解説の掲載）を個別に審査し、すべて true の場合のみ動く。`limit_micro_usd` は日ごとの正の整数。100万で1米ドル。 |
+| daily・rehearsal | `retain_abstract`（確認時までの要旨保管）、`openai_paid`・`google_paid`（各社への有料送信）、`local_web`（要約・解説の掲載）を個別に審査し、すべて true の場合のみ動く。`limit_micro_usd` は日ごとの正の整数。100万で1米ドル。任意の `banned` は除外語の配列で、各1〜80文字。 |
+
+### 開始前の照合
+
+`PRIVATE` はリポジトリ外の専用ディレクトリとする。下記の `records-candidate.json` は[観測終了後に作る比較群](08-trial-evaluation.md#ledger-input)の出力。手動で作る場合は `development` と `comparison` に原記録の `canonical_url` を持つオブジェクトの配列を入れる。比較群が空なら `compare` のハッシュと0群の記録も必要になる。予行はさらに `evaluation` に評価候補の全行、通常配信は加えて `rehearsal` に予行で取得したURLの一覧を指定する。予行未実施時は空配列。運営が原記録との過不足を確認する。
+
+```sh
+uv run --locked python -m pjt03.daily exclusions candidate --records "$PRIVATE/records-candidate.json" --out "$PRIVATE/exclusions.json"
+```
+
+この操作はオフライン。出力の `excluded_event_ids` を許可ファイルに指定する。`init` と `renew` は版なしURLから再計算し、一致しなければ拒否する。比較群の `excluded_ids` は別の計算で得た値なので転記しない。
+
+| 用途 | 専用表と許可の期限（日本時間） |
+| --- | --- |
+| candidate | 1月25日0時から1時間の補完と、その後24時間の書き出し猶予を確保する。通常は1月26日1時以降、延長時は2月2日1時以降。 |
+| rehearsal | 2月2日〜6日18時の予行。2月7日8時以降、同日18時までに失効。終了時に `export rehearsal` で除外用URLだけを書き出し、撤回と消去を確認する。 |
+| daily | 2月7日〜20日18時の14回と各翌朝の公開。記録の書き出しを考慮し2月23日0時以降まで有効な許可が必要。 |
+
+上記は開始条件。運営の許可を自動延長しない。継続許可が得られない場合は未実施として記録する。
 
 ### 実行
 
 `PRIVATE` は上記ファイルのあるリポジトリ外の絶対パスとする。用途ごとに別のファイルを使う。次の例は評価候補の収集。実際のRSSへ接続する。終了時は Ctrl+C。通常は12月28日〜1月24日の18時に1日1回、最後の18時以後を補うため翌0時にも期間内の公開分だけを照会する。RSSに残っていない項目は復元できない。
 
 ```sh
-uv run --locked python -m pjt03.daily init candidate --policy "$PRIVATE/candidate.json" --prior "$PRIVATE/prior.json"
+uv run --locked python -m pjt03.daily init candidate --records "$PRIVATE/records-candidate.json" --policy "$PRIVATE/candidate.json" --prior "$PRIVATE/prior.json"
 uv run --locked python -m pjt03.daily schedule candidate --policy "$PRIVATE/candidate.json"
 uv run --locked python -m pjt03.daily export candidate --policy "$PRIVATE/candidate.json" --out "$PRIVATE/candidates.json"
 ```
 
-出力は[抽出用のひな形](08-trial-evaluation.md)。比較と開発の実績を補い、延長時は新しい専用DBに新許可で初期化して旧候補との整合を照合する。
+出力は[抽出用のひな形](08-trial-evaluation.md)。比較と開発の実績を補い、延長時は下記の `renew` で同じ台帳を引き継ぐ。
 
 通常配信の最初の対象は2027年2月7日18時。定期処理だけに秘密管理機能から環境変数 `PJT03_OPENAI_KEY` と `PJT03_GEMINI_KEY` を渡す。コマンドやファイルにはキーを書かない。運営画面は別のターミナルから鍵なしで起動し、`http://127.0.0.1:8765/admin` で審査する。ユーザー名は admin、起動時のパスワードはASCII英数字16文字以上。受講生用の入口は同一端末の `/`。外部に転送しない。
 
 ```sh
-uv run --locked python -m pjt03.daily init daily --policy "$PRIVATE/daily.json" --prior "$PRIVATE/prior-daily.json"
+uv run --locked python -m pjt03.daily init daily --records "$PRIVATE/records-daily.json" --policy "$PRIVATE/daily.json" --prior "$PRIVATE/prior-daily.json"
 uv run --locked python -m pjt03.daily schedule daily --policy "$PRIVATE/daily.json"
 # 別のターミナルでも PYTHONPATH と UV_PROJECT_ENVIRONMENT、PRIVATE を設定
 uv run --locked python -m pjt03.daily serve daily --policy "$PRIVATE/daily.json"
@@ -242,3 +260,30 @@ uv run --locked python -m pjt03.daily status daily --policy "$PRIVATE/daily.json
 - `tick` は現在時刻の処理を1回だけ実行する。再起動後も保存した枠と版を使う。モデルの応答不明は予約を残して保留し、請求上限・認証エラーは該当経路を停止する。取得失敗、処理保留、鮮度超過、承認待ち、掲載済みを別に判定する。
 - `pjt03-local-news-{purpose}` の `SETUP/READY` で許可版を固定。`INBOX#cs.CL` の RUN・ITEM は取得枠と確定済み資料、NIGHT は配信日別進捗、CACHE は要求別の再開用応答、REVIEW は保留・除外等、NEWS は出来事ID別の審査・公開状態、DECISION は版別操作、ISSUE は配信日別の掲載順、MONITOR は照合結果を保持する。費用は PROBE_DAY で呼出日別に管理する。
 - 要旨は許可期限と翌7時15分の早い方まで。審査終了後は要旨を除き、照合ハッシュと確認済みの版を使う。DynamoDB Local の消去は次の起動時に走る。許可を撤回するときは定期処理とWebを停止し、対象用途を指定して `uv run --locked python -m pjt03.daily revoke daily --confirm-delete` を実行する。候補は daily を candidate に変更。対象表の資料と記事・応答を削除し、監査行の自由記述を除く。再実行時の処理数0を確認し、書き出し済みの資料も別途消去する。停止・費用の記録は残す。
+
+### 台帳を維持したままの許可更新と復旧
+
+1. 定期処理とWebを止める。`status` の許可版 `grant`、取得状態、未精算、事業者の停止と待機期限、日別の費用を記録する。旧許可が有効な8時以上17時未満に行う。
+2. 新しい許可で過去の候補を継続利用できることを確認し、別名のファイルを作る。候補の母集団を延長するときは除外集合を固定し、1月25日の夕方までに更新する。取得処理中、未精算あり、使用開始済みの当日上限の変更、過去版への差し戻しは拒否する。
+3. `PREVIOUS` に旧 `grant` を設定し、次のコマンドを使う。候補収集では引継ぎが認められた版を記録する。通常配信・予行は新しい版の原稿だけを表示する。旧許可が撤回された場合は新しい許可で再利用せず、停止と消去を優先する。
+
+```sh
+uv run --locked python -m pjt03.daily renew candidate --previous "$PREVIOUS" --policy "$PRIVATE/extended.json" --records "$PRIVATE/records-candidate.json"
+uv run --locked python -m pjt03.daily status candidate --policy "$PRIVATE/extended.json"
+```
+
+照合は定期処理を停止し、外部の証跡と台帳を確認した運営が行う。例は通常配信。取得元の停止解除は対象用途に置き換える。
+
+```sh
+uv run --locked python -m pjt03.daily resolve daily --receipt "$PRIVATE/receipt.json"
+```
+
+非公開JSONには操作を示す `action`、対象行の整数 `revision`、確認記録のSHA-256を小文字64桁で表す `evidence` と次表の項目を入れる。ハッシュは記録への参照で、証跡の内容は人が検証する。処理は照合記録を残し、再送も公開も行わない。
+
+| action | 追加項目と条件 |
+| --- | --- |
+| resume | `target` は source、openai、google。前の取得が成否不明で引き継いだ停止を含め、原因、許可、再試行の可否を再確認する。取得中や該当する未精算があれば解除しない。解除後も待機期限は保持する。 |
+| no_charge / charged | `status` の pending から `day`（配信日）と `attempt`（TRYのキー）を指定。予約から13分経過し実行権が切れた後、請求なしが確認できたときだけ no_charge を選ぶ。請求ありは charged とし `usage` に inputs、visible、thinking、cache_read、cache_write の各整数を指定する。単価を確定できない場合やキャッシュ課金がある場合は未精算を維持する。 |
+| hide | `id` は取り下げ対象のNEWSのキー。運営画面または台帳上の最新の版を指定する。許可ファイルを開けないときにも承認済み・掲載済みの記事と設問を一緒に止められる。 |
+
+予算不足は翌日0時以降、一時的な429は事業者の待機指定と15分刻みの起動時刻の両方を満たしてから再判定する。成否不明の要求が残れば翌日も同じ出来事の同じ工程を再送しない。6時45分以降の生成を禁止し、処理を再開できなかった日は未完了を記録する。夜間の試算と最大予約額の累計は `status` の nights にマイクロ米ドルで出す。

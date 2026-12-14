@@ -202,6 +202,7 @@ def artificial(rows):
 def operations(data):
     days = data["days"]
     require(days.keys() <= set(OPERATION))
+    missing_counts = []
     web_only = flag(data["web_only"])
     successes = eligible = deliveries = published = duplicates = errors = reviewed = 0
     causes = Counter()
@@ -218,6 +219,8 @@ def operations(data):
         require(count <= 3 and count <= integer(item["candidates"]))
         posted = flag(item["notified"])
         notification_ok = posted == (bool(count) and not web_only)
+        if not flag(item.get("candidate_count_known", True)):
+            missing_counts.append(date)
         due = item["candidates"] > 0
         eligible += due
         delivered = bool(count) and timely and notification_ok
@@ -263,7 +266,8 @@ def operations(data):
         missing_days=sorted(set(OPERATION) - days.keys()),
         success=ratio(successes, 14),
         success_target=(successes >= 13 and not duplicates) if complete else None,
-        delivered=ratio(deliveries, eligible),
+        delivered=ratio(deliveries, eligible) if not missing_counts else ratio(0, 0),
+        unknown_candidate_days=sorted(missing_counts),
         failures=dict(causes),
         internal_days=internal,
         release_days=ratio(charged_days, 14),

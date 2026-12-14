@@ -11,7 +11,7 @@ from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, digest, encoded
 from pjt03.daily.desk import minute
-from pjt03.daily.harvest import DAILY_START
+from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.paper_pilot import LIMITS, inputs
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
@@ -22,7 +22,8 @@ from pjt03.run_control.model_policy import classify_failure
 class Pause(Exception):
     """Stop the entire pass before ranking partially evaluated candidates."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, retry_at=0):
+        self.retry_at = retry_at
         self.reason = reason
         super().__init__(reason)
 
@@ -32,24 +33,34 @@ def check_input(event, permit, now):
     base = story.version.rsplit("v", 1)[0]
     url = "https://arxiv.org/abs/" + base
     if not (
-        permit.purpose == "daily"
+        permit.purpose in ("daily", "rehearsal")
         and event.event_id not in permit.excluded
         and story.source.source_id == "arxiv_cs_cl"
         and story.source.feed_url == ALLOWED_LIVE_FEED_URL
-        and story.source.policy_id == "arxiv-cs-cl-daily-v1"
+        and story.source.policy_id == f"arxiv-cs-cl-{permit.purpose}-v1"
         and re.fullmatch(r"[0-9]{4}\.[0-9]{5}v[1-9][0-9]*", story.version)
         and story.url == "https://arxiv.org/abs/" + story.version
         and event.event_id == digest(encoded(("source", url)))
         and story.facts
         and digest(normalize("\n".join(story.facts)).encode()) == story.description_hash
-        and millis(DAILY_START) <= story.published_at <= millis(now)
+        and millis(DAILY_START if permit.purpose == "daily" else EXTENDED_END + timedelta(days=1))
+        <= story.published_at
+        <= millis(now)
+        and (
+            permit.purpose != "rehearsal"
+            or story.published_at < millis(DAILY_START)
+            and now < DAILY_START.replace(hour=7)
+        )
     ):
         raise Hold("PURPOSE_DENIED")
 
 
 class Calls:
     def __init__(self, desk, day):
-        if type(desk.store.settings) is not DailyLedger or desk.store.settings.purpose != "daily":
+        if type(desk.store.settings) is not DailyLedger or desk.store.settings.purpose not in (
+            "daily",
+            "rehearsal",
+        ):
             raise Hold("PURPOSE_DENIED")
         self.desk = desk
         self.day = day
@@ -61,7 +72,7 @@ class Calls:
             raise Pause("WINDOW_CLOSED")
         if self.desk.clock.monotonic() - self.start >= 600:
             raise Pause("TIME_SLICE")
-        self.desk.permit.check(now)
+        self.desk.check(now)
         check_input(event, self.desk.permit, now)
         return now
 
@@ -69,7 +80,8 @@ class Calls:
         desk = self.desk
         store = desk.store
         permit = desk.permit
-        self.guard(event)
+        desk.check(desk.now())
+        check_input(event, permit, desk.now())
         prompt, data = inputs(event, stage, daily=True, **fields)
         route, limits = ROUTES[stage], LIMITS[stage]
         fingerprint = digest(
@@ -99,7 +111,18 @@ class Calls:
             raise Pause("MISSING_KEY")
         budget = Budget(store, permit.limit, *limits)
         now = self.guard(event)
-        ticket = budget.reserve(self.day, now, event.event_id, stage, fingerprint, simulated=False)
+        try:
+            ticket = budget.reserve(
+                self.day, now, event.event_id, stage, fingerprint, simulated=False
+            )
+        except Hold as exc:
+            if exc.reason == "BUDGET_BLOCKED":
+                raise Pause(exc.reason, millis(minute(now.date() + timedelta(days=1), 0))) from None
+            if exc.reason in ("RETRY_BLOCKED", "RESERVATION_CONFLICT"):
+                raise Pause(
+                    exc.reason, store.get("PROBE_STOP", route.provider).get("retry_at", 0)
+                ) from None
+            raise
         try:
             at = self.guard(event)
             if at.date() != now.date():
@@ -127,7 +150,7 @@ class Calls:
                 retry_at=decision.retry_at,
             )
             if decision.outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
-                raise Pause(decision.reason)
+                raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)
         out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
         try:
@@ -138,7 +161,7 @@ class Calls:
             raise
         if cost > route.micros(*limits):
             raise Hold("COST_OVERRUN")
-        permit.check(at)
+        desk.check(at)
         result = parse_response(text, stage)
         if millis(at) < millis(minute(self.day, 7, 15)):
             store.commit(
@@ -148,6 +171,7 @@ class Calls:
                     hash=out,
                     text=text,
                     expires_at=min(permit.until, millis(minute(self.day, 7, 15))) // 1000,
-                )
+                ),
+                active_grant=permit.grant,
             )
         return result
