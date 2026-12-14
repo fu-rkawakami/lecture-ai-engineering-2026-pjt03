@@ -62,6 +62,19 @@ def env(make_run):
     return Budget(run.store, 1_000_000, INPUT_BYTE_ENVELOPE, 4096), run.clock
 
 
+def test_paid_overrun_never_announces_success(env, monkeypatch):
+    budget, clock = env
+    reply = models.WireReply(200, {})
+    monkeypatch.setattr(models, "send_once", lambda *a, **kw: reply)
+    raw = json.dumps(_fixture_row()["responses"]["select"])
+    usage = Usage(budget.max_inputs, budget.max_outputs + 2, 0, 0, 0)
+    monkeypatch.setattr(models, "decode_reply", lambda *a: (raw, usage))
+    result = probe("openai", budget, clock, live=True, api_key=SECRET)
+    assert (result.status, result.reason) == ("STOPPED", "COST_OVERRUN")
+    assert result.spent_micro_usd == ROUTES["select"].micros(usage.inputs, usage.outputs)
+    assert budget.totals(DAY, simulated=False) == (result.spent_micro_usd, 0)
+
+
 def test_offline_default_all_providers_and_duplicate_block(env, monkeypatch):
     budget, clock = env
     monkeypatch.setattr(models, "send_once", lambda *a, **k: pytest.fail("offline called send"))

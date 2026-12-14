@@ -102,6 +102,14 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 - 不正環境は `CONFIG_INVALID`、入力違反は `INVALID_EVENT`。権限拒否は `SECRET_DENIED`、取得不能は `SECRET_UNAVAILABLE`、形式違反は `SECRET_INVALID` とし外部に送らない。
 - HTTP 200かつモデル名一致だけを `OK` とする。200でも本文が65,536バイト超、解析不可、不一致なら `MODEL_UNVERIFIED`。他のステータスは `HTTP_ERROR`、通信例外は `REQUEST_FAILED`。結果コードと取得できたHTTPステータスだけを返す。再送、転送、別事業者への切り替え、推論台帳の停止解除をしない。
 
+<a name="paper-stack"></a>
+
+### 実論文の試運転用リソース
+
+[独立したTerraform構成](../../infra/paper-pilot/README.md)で、専用の手動Lambdaとロール、インラインポリシー、DynamoDB、7日間のログ、非同期再試行を0にする設定を管理する。予定起動と関数URLは設けない。Lambdaは256 MB、720秒。鍵の参照は既定で無効。実測時だけ編集用2件の現行版に限定し、呼び出し元の関数と期限を指定する。手動実行のたびに[費用台帳の条件](03-run-control.md#paper-budget)を確認する。
+
+論文は同期要求で渡し、出力は手元の非公開領域に保存する。テンプレートやZIPには入れない。終了後は期限の設定を外し、IAMの読み戻しと残りの差分を確認する。費用台帳は未精算分と重複起動の照合に残す。
+
 <a name="model-probe"></a>
 
 ### 架空記事1件の接続確認

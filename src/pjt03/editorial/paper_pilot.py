@@ -1,0 +1,164 @@
+"""Private development run on pinned, pre-observation arXiv metadata only."""
+
+import re
+from dataclasses import asdict
+from datetime import datetime
+
+from pjt03.adapters.models import response_format
+from pjt03.collection.feed import normalize
+from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
+from pjt03.common.config import Source, digest, encoded
+from pjt03.editorial.checks import article, check_hints, question
+from pjt03.editorial.claims import criteria, reference, selection_data, sentences, verify_claims
+from pjt03.editorial.events import Announcement, Event, Story
+from pjt03.editorial.selection import ROOT, TOPICS, Hold, exact, priority, select
+from pjt03.run_control.costs import ROUTES
+
+PURPOSE = "paper-pilot"
+POLICY = "arxiv-cc0-dev-v1"
+TERMS = "https://info.arxiv.org/help/api/tou.html"
+CAP = 600_000
+PAPERS = 10
+DRAFTS = 3
+LIMITS = {
+    "select": (10240, 1536),
+    "article": (8192, 2048),
+    "check": (12288, 4096),
+    "question": (10240, 2560),
+}
+SOURCE = Source(
+    "arxiv_dev",
+    "https://export.arxiv.org/api/query",
+    allow_description_hash=True,
+    allow_model_input=True,
+    policy_id=POLICY,
+    reviewed_on="2026-12-14",
+    min_interval_s=3,
+)
+PAPER_ID = re.compile(r"[0-9]{4}\.[0-9]{5}v[1-9][0-9]{0,2}")
+
+
+def ceiling():
+    return sum(
+        ROUTES[step].micros(*limits) * (PAPERS if step == "select" else DRAFTS)
+        for step, limits in LIMITS.items()
+    )
+
+
+def load_batch(rows: object, expected: str) -> tuple[Event, ...]:
+    if (
+        type(rows) is not list
+        or len(rows) != PAPERS
+        or not expected
+        or digest(encoded(rows)) != expected
+    ):
+        raise Hold("MANIFEST_MISMATCH")
+    events = {}
+    for row in rows:
+        exact(row, "id title abstract published updated category")
+        if not all(type(v) is str and v.strip() and v == " ".join(v.split()) for v in row.values()):
+            raise Hold("INVALID_PAPER")
+        if (
+            row["category"] != "cs.CL"
+            or not PAPER_ID.fullmatch(row["id"])
+            or len(row["title"].encode()) > 512
+            or len(row["abstract"].encode()) > 3200
+        ):
+            raise Hold("INVALID_PAPER")
+        try:
+            start, updated = (utc(datetime.fromisoformat(row[k])) for k in ("published", "updated"))
+        except ValueError, OverflowError:
+            raise Hold("INVALID_PAPER") from None
+        if not start <= updated <= OBSERVE_AFTER:
+            raise Hold("PURPOSE_DENIED")
+        base = row["id"].split("v")[0]
+        url = "https://arxiv.org/abs/" + base
+        # All versions of the paper must be excluded from comparisons and evaluation.
+        eid = digest(encoded(("source", url)))
+        if eid in events:
+            raise Hold("DUPLICATE_EVENT")
+        facts = tuple(re.split(r"(?<=[.!?]) (?=[A-Z])", normalize(row["abstract"])))
+        story = Story(
+            url,
+            row["title"],
+            millis(start),
+            row["id"],
+            facts,
+            Announcement("arXiv", base, start.astimezone(JST).date(), row["id"], ""),
+            SOURCE,
+            digest(normalize("\n".join(facts)).encode()),
+        )
+        events[eid] = Event(eid, (story,))
+    return tuple(events.values())
+
+
+def inputs(event, stage, **fields):
+    story = event.lead
+    prompt = (ROOT / "prompts" / f"{stage}.txt").read_text(encoding="utf-8")
+    prompt += (ROOT / "prompts" / "paper.txt").read_text(encoding="utf-8")
+    data = encoded(
+        dict(
+            source_data={"version": story.version, "title": story.title, "facts": story.facts},
+            **fields,
+        )
+    )
+    fmt = len(encoded(response_format(ROUTES[stage]))) if ROUTES[stage].provider == "openai" else 0
+    if len(prompt.encode()) + len(data) + fmt + 512 > LIMITS[stage][0]:
+        raise Hold("INPUT_TOO_LARGE")
+    return prompt, data
+
+
+def run(events, grant: str, now: datetime, invoke):
+    """Use existing validators. These outputs have no approval or publishing interface."""
+    ranked, rows = [], []
+    for event in events:
+        row = dict(id=event.lead.version, event_id=event.event_id, status="HELD")
+        rows.append(row)
+        try:
+            sel = select(event, invoke(event, "select", lectures=list(range(1, 14)), topics=TOPICS))
+            row["selection"] = selection_data(sel)
+            if not sel.included:
+                row.update(status="EXCLUDED", reason="NOT_RELEVANT")
+                continue
+            order = priority(sel, now)
+            ranked.append((order, sel, row))
+            row.update(status="DEFERRED", reason="DRAFT_LIMIT")
+        except Hold as exc:
+            row["reason"] = exc.reason
+    for rank, (_, sel, row) in enumerate(sorted(ranked, key=lambda item: item[0]), 1):
+        row["rank"] = rank
+        if rank > DRAFTS:
+            continue
+        event = sel.event
+        try:
+            draft = article(invoke(event, "article", selection=selection_data(sel)), sel, ())
+            result = invoke(
+                event,
+                "check",
+                reference=reference(sel, draft, (grant,)),
+                sentences=sentences(draft),
+                criteria=criteria(sel),
+            )
+            proof = verify_claims(draft, sel, (grant,), result)
+        except Hold as exc:
+            row.update(status="HELD", reason=exc.reason)
+            continue
+        row.update(
+            status="DRAFT", reason="REVIEW_REQUIRED", article=asdict(draft), proof=asdict(proof)
+        )
+        if sel.topic is None:
+            row["question_issue"] = "NO_TOPIC"
+            continue
+        try:
+            quiz = question(
+                invoke(
+                    event, "question", topic=sel.topic, criteria=criteria(sel), draft=asdict(draft)
+                ),
+                sel,
+                (),
+            )
+            check_hints(draft, quiz, sel)
+            row["question"] = asdict(quiz)
+        except Hold as exc:
+            row["question_issue"] = exc.reason
+    return rows

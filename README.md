@@ -6,6 +6,8 @@
 
 [要件定義書](docs/requirements.md) · [基本設計書](docs/basic-design.md) · [詳細設計書](docs/detailed-design/README.md) · [F01の入出力例](docs/detailed-design/04-collection.md#example)
 
+**実論文での試運転**　講座AWSから開発用の過去の論文10件を処理し、9件で選定結果を得た。上位3件のうち2件が日本語の原稿・判断問題まで進み、1件は数値照合で保留となった。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results)・[本人用の確認手順](infra/paper-pilot/README.md)。非公開の入力、出力、認証情報は同梱していない。
+
 ### 1. 架空のニュースで7日後の復習を試す
 
 Python 3.14、[uv](https://docs.astral.sh/uv/) と make を用意し、リポジトリ直下で実行する。初回はロックされた依存パッケージを取得する。仮想環境の既定の保存先は `~/.cache/pjt03/venv`。デモと通常のテストには、AWSの認証情報もDockerも必要ない。
@@ -65,6 +67,7 @@ make model-probe  # 自作例1件で3社の担当工程と費用計算を再現�
 | 取得元の停止、再試行、次の定時取得を優先する条件 | [実行管理](src/pjt03/run_control/job.py)・[再試行](src/pjt03/run_control/policy.py) | [T05](tests/test_retry.py)・[追加の境界例](tests/test_edge_cases.py)・[版の変更と並行実行](tests/test_revision_recovery.py) |
 | 費用予約・精算・日次上限と超過額の記録 | [費用管理](src/pjt03/run_control/costs.py) | [費用予約と精算](tests/test_costs.py) |
 | 架空記事で3社の応答形式とエラー処理を検証 | [接続処理](src/pjt03/adapters/models.py)・[接続試験](src/pjt03/editorial/probe.py) | [送受信](tests/test_model_adapters.py)・[停止条件](tests/test_model_policy.py)・[精算](tests/test_model_probe.py) |
+| 過去の論文を選定し、上位3件まで原稿と根拠を照合する | [選定と検査](src/pjt03/editorial/paper_pilot.py)・[専用関数](src/pjt03/entrypoints/paper_pilot.py) | [架空の10件による再現試験](tests/test_paper_pilot.py) |
 | 用途・接続先を制限し、記事や例外の内容を出力しない | [共通設定](src/pjt03/common/config.py)・[実行入口](src/pjt03/entrypoints/collect.py) | [設定と例外](tests/test_boundaries.py) |
 | 接続テストから観測への引き継ぎ、講座AWSの取得元・時刻・保存範囲 | [講座AWSの構成と停止方法](infra/terraform/README.md)・[収集関数](src/pjt03/entrypoints/collect.py) | [初回の待機](tests/test_observe_start.py)・[講座AWS用の模擬試験](tests/test_course_collect.py) |
 | 最終成功枠、未起動、未取得、未解消の欠落を別々に数える | [稼働確認](src/pjt03/collection/monitor.py) | [14日間の模擬運転](tests/test_observation.py) |
@@ -114,6 +117,6 @@ make model-probe  # 自作例1件で3社の担当工程と費用計算を再現�
 
 通常のデモと `make model-probe` は固定応答と模擬費用を使う。[手動の接続試験](docs/detailed-design/10-infrastructure.md#model-probe)は自作した架空記事1件だけを扱う。観測・比較用の要旨は使わない。
 
-2026年12月14日、講座AWSの[接続確認用Lambda](infra/editorial-check/README.md)から、GPT-6 LunaとGemini 4 Neonのモデル情報を取得した。両社ともHTTP 200でモデル名が一致した。AWSからの外部API推論は未実施。別途行った架空記事の試験では、手元から呼んだGeminiの原稿は形式検査に合格し、講座AWSのNova Liteの原稿は保留となった。[検証結果と未確認の範囲](docs/detailed-design/11-testing.md#auth-results)を参照。
+2026年12月14日、講座AWSの[接続確認用Lambda](infra/editorial-check/README.md)から、GPT-6 LunaとGemini 4 Neonのモデル情報を取得した。両社ともHTTP 200でモデル名が一致した。実論文の推論は[別の関数](infra/paper-pilot/README.md)で行った。別途行った架空記事の試験では、手元から呼んだGeminiの原稿は形式検査に合格し、講座AWSのNova Liteの原稿は保留となった。[検証結果と未確認の範囲](docs/detailed-design/11-testing.md#auth-results)を参照。
 
-今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、通常閲覧・試読用WebとSlack送達を個別に検証する。
+今後は先行観測の継続性と欠落、実際の要旨の保存率・比較終了後の消去、実モデルによる関連判定・生成・検査の精度、承認履歴と回答集計の永続化、通常閲覧・試読用WebとSlack送達を個別に検証する。

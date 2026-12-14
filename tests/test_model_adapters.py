@@ -332,14 +332,27 @@ def test_openai_responses_request_and_decode(route, effort):
     sent = json.loads(call["body"])
     assert sent == {
         "model": route.model,
-        "instructions": "System JSON.",
-        "input": [{"role": "user", "content": SYNTHETIC_DATA.decode()}],
+        "input": [
+            {"role": "developer", "content": "System JSON."},
+            {"role": "user", "content": SYNTHETIC_DATA.decode()},
+        ],
         "reasoning": {"effort": effort},
-        "text": {"format": {"type": "json_object"}},
+        "text": {"format": models.response_format(route)},
         "max_output_tokens": 256,
         "store": False,
         "prompt_cache_options": {"mode": "explicit"},
     }
+    fmt = sent["text"]["format"]
+    assert fmt["type"] == "json_schema" and fmt["strict"] is True
+    schema = fmt["schema"]
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_bytes())[0]["responses"]
+    stage = "select" if route == OPENAI_SELECT else "check"
+    assert set(schema["required"]) == set(sample[stage]) == set(schema["properties"])
+    assert schema["additionalProperties"] is False
+    if stage == "check":
+        claim = schema["properties"]["claims"]["items"]
+        assert set(claim["required"]) == set(sample[stage]["claims"][0])
+        assert claim["additionalProperties"] is False
     assert "tools" not in sent and "previous_response_id" not in sent
     text, usage = decode_reply(route, reply)
     assert text == '{"a":1}' and parse_response(text, "select") == {"a": 1}

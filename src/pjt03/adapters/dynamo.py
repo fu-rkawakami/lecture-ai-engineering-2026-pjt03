@@ -9,7 +9,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, Settings
+from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, PilotLedger, Settings
 
 type Row = dict[str, Any]
 SER = TypeSerializer()
@@ -86,7 +86,7 @@ def create_fixture_table(client, name: str) -> None:
 
 
 class Store:
-    def __init__(self, client, settings: Settings, *, test_id: UUID | None = None):
+    def __init__(self, client, settings: Settings | PilotLedger, *, test_id: UUID | None = None):
         if (
             settings.env == "local"
             and settings.fetch_enabled

@@ -85,6 +85,16 @@ class Settings:
 
 
 @dataclass(frozen=True)
+class PilotLedger:
+    """Fixed ledger only. This cannot be selected via the feed environment."""
+
+    env = "course"
+    purpose = "paper-pilot"
+    fetch_enabled = False
+    table = "pjt03-course-paper-pilot"
+
+
+@dataclass(frozen=True)
 class Source:
     source_id: str
     feed_url: str

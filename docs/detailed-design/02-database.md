@@ -106,7 +106,9 @@
 | `PROBE_DAY#{予約日}` | `TOTAL` | 全社の実費・予約・上限。上限はその日の初回予約時に固定する。 |
 | `PROBE#{試験日}` | `RUN#{key}`、`TRY#{key}#{試行番号}`、`DRAFTS` | 日本時間の日付。実送信のキーは事業者を含む出来事ID・工程・nullの配列から計算。要求ハッシュは別に保存し、設定変更による再試行回数のリセットを防ぐ。 |
 | `PROBE_PENDING` | `PENDING#{出来事IDと工程のハッシュ}` | 送信前に確保し、精算時に解放する。日付に依存せず、未精算の間は同一記事・事業者・工程の再送を止める。 |
-| `PROBE_STOP` | 事業者 | 認証・請求の拒否は精算と同時に停止。別の要求や翌日にも適用する。通常のコマンドに自動解除は設けない。 |
+| `PROBE_STOP` | 事業者 | 認証・請求の拒否、予約額の超過は精算と同時に停止。別の要求や翌日にも適用する。通常のコマンドに自動解除は設けない。 |
+
+**開発用論文の試験**　`PilotLedger` は専用の表 `pjt03-course-paper-pilot` に上記の有料試験用キーを置く。収集の設定から選べない。追加の `PILOT / ONCE` に対象一覧・コード・論点・許可のハッシュ、目的、送信先、期限、実行中フラグ、完了時の累計を置く。例外的な[未送信分の続行](03-run-control.md#paper-budget)では、先の完了記録を `PILOT / FIRST` に一度だけ保存し、同じトランザクションで `ONCE` の版を更新する。要旨・生成結果・認証情報は表に含めない。
 
 F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強い整合性で読む](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)。一覧は [`LastEvaluatedKey`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.Pagination.html) がなくなるまで取得する。論点検索のGSIはD03の実装前にこのファイルで定義する。
 

@@ -13,11 +13,12 @@ SOURCE = (
 PACKAGES = ("boto3", "botocore", "dateutil", "jmespath", "s3transfer", "urllib3", "six.py")
 
 
-def build(deps: Path, output: Path) -> None:
+def build(deps: Path, output: Path, *, sources=None, packages=PACKAGES) -> None:
     if not deps.is_dir() or output.suffix != ".zip" or output.is_symlink():
         raise ValueError("Provide a dependency tree and a ZIP file path")
-    files = {name: ROOT / "src" / name for name in SOURCE}
-    for name in PACKAGES:
+    paths = sources or {name: "src/" + name for name in SOURCE}
+    files = {name: ROOT / path for name, path in paths.items()}
+    for name in packages:
         package = deps / name
         if package.is_symlink() or not package.exists():
             raise ValueError("Missing or linked dependency")

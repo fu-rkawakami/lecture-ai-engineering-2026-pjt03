@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import ConfigError, digest, encoded
+from pjt03.common.config import ConfigError, PilotLedger, digest, encoded
 from pjt03.editorial.selection import Hold
 
 
@@ -115,6 +115,8 @@ class Budget:
 
     def __post_init__(self):
         conf = self.store.settings
+        if type(conf) is PilotLedger and self.store.table == PilotLedger.table:
+            return
         if conf.env != "local" or conf.purpose != "dev" or conf.fetch_enabled:
             raise ConfigError("PURPOSE_DENIED")
 
@@ -166,7 +168,9 @@ class Budget:
             if stop_row.get("stopped"):
                 reason = stop_row.get("reason")
                 raise Hold(
-                    reason if reason in ("AUTH_BLOCKED", "BILLING_BLOCKED") else "ROUTE_BLOCKED"
+                    reason
+                    if reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
+                    else "ROUTE_BLOCKED"
                 )
         if (
             run["status"] not in ("READY", "WAITING")
@@ -305,6 +309,10 @@ class Budget:
         total = self.store.get(total_pk, "TOTAL")
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
+        # Settle the full amount and close the paid provider in the same transaction.
+        # A fresh event, new prompt or date rollover must not bypass this stop.
+        if not simulated and actual > row["reserved_micro_usd"]:
+            stop_route, reason = True, "COST_OVERRUN"
         row.update(
             status="SETTLED",
             outcome=outcome,
@@ -319,7 +327,7 @@ class Budget:
         if outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
             run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
         else:
-            run.update(status="SETTLED" if outcome == "DONE" else "STOPPED")
+            run.update(status="SETTLED" if outcome == "DONE" and not stop_route else "STOPPED")
         pending.pop("active")
         changes = [run, row, total, pending]
         if stop_route and not simulated:

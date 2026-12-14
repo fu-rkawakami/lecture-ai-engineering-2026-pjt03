@@ -137,6 +137,52 @@ def _error_code(provider: str, body: dict[str, Any]) -> str:
     return _code(err.get("code")) or _code(err.get("status"))
 
 
+def response_format(route: Route) -> dict:
+    """Constrain both OpenAI stages at the wire. Semantic checks remain mandatory."""
+
+    def obj(**props):
+        return dict(
+            type="object", additionalProperties=False, properties=props, required=list(props)
+        )
+
+    string = {"type": "string"}
+    integer = {"type": "integer"}
+    numbers = {"type": "array", "items": integer}
+    optional_num = {"type": ["integer", "null"]}
+    optional_text = {"type": ["string", "null"]}
+    if route == ROUTES["select"]:
+        name = "selection"
+        schema = obj(
+            primary=optional_num,
+            related=numbers,
+            topic=optional_text,
+            relation=optional_text,
+            strength=string,
+            reason=string,
+            evidence=optional_num,
+            condition=optional_num,
+            deadline=optional_text,
+            deadline_evidence=optional_num,
+            nearest_topic=optional_text,
+            proximity=optional_text,
+        )
+    elif route == ROUTES["check"]:
+        name = "verification"
+        claim = obj(
+            sentence=integer,
+            end=optional_num,
+            kind=string,
+            evidence=numbers,
+            premise_ids=numbers,
+            verdict=string,
+            reason=string,
+        )
+        schema = obj(reference=string, claims={"type": "array", "items": claim})
+    else:
+        raise ConfigError("ROUTE_DENIED")
+    return dict(type="json_schema", name=name, strict=True, schema=schema)
+
+
 def _http_request(route: Route, instruction: str, user_text: str, max_outputs: int, api_key: str):
     headers = {
         "Content-Type": "application/json; charset=utf-8",
@@ -148,10 +194,12 @@ def _http_request(route: Route, instruction: str, user_text: str, max_outputs: i
         headers["Authorization"] = f"Bearer {api_key}"
         obj: dict[str, Any] = {
             "model": route.model,
-            "instructions": instruction,
-            "input": [{"role": "user", "content": user_text}],
+            "input": [
+                {"role": "developer", "content": instruction},
+                {"role": "user", "content": user_text},
+            ],
             "reasoning": {"effort": route.effort},
-            "text": {"format": {"type": "json_object"}},
+            "text": {"format": response_format(route)},
             "max_output_tokens": max_outputs,
             "store": False,
             "prompt_cache_options": {"mode": "explicit"},

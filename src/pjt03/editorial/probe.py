@@ -189,6 +189,8 @@ def probe(
             if exc.reason == "USAGE_UNKNOWN":
                 return unknown(at, "USAGE_UNKNOWN")
             raise
+        if not simulated and spent > route.micros(budget.max_inputs, budget.max_outputs):
+            status, reason = "STOPPED", "COST_OVERRUN"
         return Report(status, stage, route, reason, usage, spent or 0, 0, simulated, failed_check)
 
     def finish(at: datetime, raw_text: object, usage: object) -> Report:

@@ -155,6 +155,27 @@ def test_actual_overrun_is_not_truncated(budget):
         budget.reserve(DAY, NOW, "other", "select", "v1")
 
 
+@pytest.mark.parametrize("outcome", ["DONE", "CHARGED_FAILURE"])
+def test_paid_overrun_stops_provider_even_with_room_to_spare(budget, outcome):
+    b = replace(budget, limit_micro_usd=100_000)
+    ticket = b.reserve(DAY, NOW, "one", "select", "v1", simulated=False)
+    assert b.settle(ticket, NOW, outcome, usage=Usage(1000, 201, 0, 0, 0)) == 201
+    assert b.totals(DAY, simulated=False) == (201, 0)
+    assert b.store.get(ticket.pk, ticket.sk)["overrun_micro_usd"] == 1
+    assert b.store.get(ticket.pk, "RUN#" + ticket.key)["status"] == "STOPPED"
+    with pytest.raises(Hold, match="COST_OVERRUN"):
+        b.reserve(
+            DAY + timedelta(days=1),
+            NOW + timedelta(days=1),
+            "other",
+            "check",
+            "v2",
+            simulated=False,
+        )
+    b.reserve(DAY, NOW, "other", "article", "v2", simulated=False)
+    b.reserve(DAY, NOW, "one", "select", "v1")
+
+
 def test_unresolved_even_with_different_prompt_and_late_fee(budget):
     ticket = budget.reserve(DAY, NOW, "one", "select", "v1")
     budget.settle(ticket, NOW, "UNKNOWN")

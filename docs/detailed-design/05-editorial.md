@@ -13,6 +13,17 @@
 3. 架空記事の根拠は元の入力から別に渡す。正規化した説明文と許可された照合用ハッシュが一致することを確認する。照合できない資料、利用期限を過ぎた資料、外部入力が許可されていない資料を生成に渡さない。説明文・本文を収集表やログに書かない。
 4. [出典別の送信許可](02-database.md#grants)を開始時と各要求前に読み直す。除外語は入力と生成結果の両方で確認する。運営による確認時と掲載時には当該版を再照合する。
 
+<a name="paper-input"></a>
+
+### 開発用の実論文
+
+[専用の入口](../../src/pjt03/entrypoints/paper_pilot.py)で `papers` の10要素を検査する。収集の用途設定・架空入力用の許可条件は変更しない。開発担当者が[arXiv API](https://info.arxiv.org/help/api/user-manual.html)の応答から `cs.CL` への所属を確認し、タイトルと要旨の空白を整理する。出典の[利用条件](https://info.arxiv.org/help/api/tou.html)を記録する。
+
+- 必須項目は `id`（版付き）、`title`、`abstract`、`published`、`updated`、`category` だけ。日時は時差付きで初版から更新日までが観測開始前。版を除いたURLを出来事IDに結び、同じ論文の別版を拒否する。一覧全体を `digest(encoded(papers))` で固定する。以降の比較・評価抽出では当該URLと出来事IDを除く。
+- [編集処理](../../src/pjt03/editorial/paper_pilot.py)は要旨を根拠配列に分け、工程別指示に[要旨用の補足](../../prompts/paper.txt)を加える。OpenAIの選定と照合は [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) の厳密なJSON Schemaを指定する。構造を確認した後も通常と共通の論点、根拠番号、主張、数値、設問の検査を行う。
+- 先に選定し、順位上位3件まで原稿を作る。検査を通過した原稿は `DRAFT`。未承認の状態で終え、通常の配信処理へ渡さない。設問だけ保留する場合は `question_issue` を残す。
+- [端末内の表示](../../src/pjt03/entrypoints/paper_review.py)は保存した一覧、記事の版と主張の照合を再検査する。根拠番号と正解位置は画面上で1始まり。静的HTMLの正解は閲覧者が確認できるので、試読に使わない。
+
 <a name="probe"></a>
 
 ### 架空記事による接続試験
