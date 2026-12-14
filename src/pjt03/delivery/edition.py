@@ -1,0 +1,133 @@
+"""Build a small in-memory morning edition. Rendering always checks the current version."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
+
+from pjt03.common.clock import JST, millis
+from pjt03.common.config import ConfigError, digest, encoded
+from pjt03.editorial.review import Review
+from pjt03.editorial.selection import Hold, fold, priority
+
+
+@dataclass
+class Listing:
+    key: str
+    review: Review
+    article_id: str
+    published_at: datetime
+    question_id: str | None = None
+    question_at: datetime | None = None
+
+    @property
+    def event_id(self) -> str:
+        return self.review.report.event.event_id
+
+    def visible(self, now: datetime) -> bool:
+        r = self.review
+        if (
+            r.closed
+            or r.article_ok is None
+            or r.article_id != self.article_id
+            or millis(now) < millis(self.published_at)
+        ):
+            return False
+        try:
+            for s in r.report.event.stories:
+                s.verify(now)
+        except ConfigError:
+            return False
+        return True
+
+    def can_answer(self, now: datetime) -> bool:
+        return bool(
+            self.visible(now)
+            and self.question_id
+            and self.review.question_id == self.question_id
+            and self.question_at
+            and millis(now) >= millis(self.question_at)
+            and self.review.question_ok is not None
+        )
+
+    def attach(self, cutoff: int, now: datetime):
+        r = self.review
+        if (
+            self.visible(now)
+            and r.question_ok is not None
+            and r.question_ok <= cutoff
+            and r.question_id != self.question_id
+        ):
+            self.question_id = r.question_id
+            self.question_at = now
+
+
+@dataclass
+class Book:
+    editions: dict[date, tuple[Listing, ...]] = field(default_factory=dict)
+
+    def publish(self, now: datetime, reviews: Iterable[Review]) -> tuple[Listing, ...]:
+        day = now.astimezone(JST).date()
+        release = datetime.combine(day, time(7), JST)
+        cutoff = millis(datetime.combine(day, time(6, 45), JST))
+        if millis(now) < millis(release):
+            raise Hold("TOO_EARLY")
+        if day in self.editions:
+            return self.editions[day]
+        published = set()
+        for item in self.find(now):
+            item.attach(cutoff, now)
+            published.add(item.event_id)
+        candidates = []
+        for r in reviews:
+            if r.closed or r.article_ok is None or r.article_ok > cutoff:
+                continue
+            try:
+                for story in r.report.event.stories:
+                    story.verify(now)
+                key = priority(r.report.selection, release)
+                # Do not publish an already-expired alert on a delayed wake-up.
+                priority(r.report.selection, now)
+            except Hold, ConfigError:
+                continue
+            candidates.append((key, r.article_id, r))
+        chosen = []
+        for _, version, r in sorted(candidates, key=lambda x: x[:2]):
+            eid = r.report.event.event_id
+            if eid in published:
+                continue
+            key = digest(encoded([day.isoformat(), eid, version]))
+            item = Listing(key, r, version, now)
+            item.attach(cutoff, now)
+            chosen.append(item)
+            published.add(eid)
+            if len(chosen) == 3:
+                break
+        self.editions[day] = tuple(chosen)
+        return self.editions[day]
+
+    def find(
+        self,
+        now: datetime,
+        *,
+        query="",
+        lecture=None,
+        since: date | None = None,
+        through: date | None = None,
+    ) -> list[Listing]:
+        visible = []
+        for day, edition in sorted(self.editions.items(), reverse=True):
+            if (since and day < since) or (through and day > through):
+                continue
+            for item in edition:
+                if not item.visible(now):
+                    continue
+                report = item.review.report
+                chosen = report.selection
+                if lecture is not None and lecture not in (chosen.primary, *chosen.related):
+                    continue
+                if fold(query.strip()) in fold(report.article.title + " " + report.article.summary):
+                    visible.append(item)
+        return visible
+
+    def read(self, key: str, now: datetime) -> Listing | None:
+        return next((i for i in self.find(now) if i.key == key), None)

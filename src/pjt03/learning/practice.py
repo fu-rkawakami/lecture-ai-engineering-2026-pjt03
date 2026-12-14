@@ -1,0 +1,145 @@
+"""D02/D03: two answers, explicit version, live visibility and a seven-day delay."""
+
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from pjt03.common.clock import millis, utc
+from pjt03.delivery.edition import Book, Listing
+from pjt03.editorial.selection import Hold, index
+
+
+@dataclass(frozen=True)
+class Grade:
+    choice: bool
+    reason: bool
+    answer: tuple[int, int]
+    explanation: str
+    conditions: tuple[str, ...]
+
+    @property
+    def correct(self) -> bool:
+        return self.choice and self.reason
+
+
+def grade(item: Listing, version: str, when: datetime, choice: int, reason: int) -> Grade:
+    if not item.can_answer(when) or item.question_id != version:
+        raise Hold("STALE_QUESTION")
+    q = item.review.report.question
+    a, b = q.answer
+    return Grade(index(choice, 3) == a, index(reason, 3) == b, q.answer, q.rationale, q.conditions)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    listing: str
+    version: str
+    event: str
+    topic: str
+    at: datetime
+    result: Grade
+
+
+@dataclass(frozen=True)
+class Plan:
+    status: str
+    due: datetime | None = None
+    target: str | None = None
+
+
+@dataclass
+class Profile:
+    """One instance per fictional user. Never instantiate it for anonymous readers."""
+
+    history: dict[str, Attempt] = field(default_factory=dict)
+
+    def answer(
+        self, operation: str, item: Listing, version: str, when: datetime, choice: int, reason: int
+    ) -> Grade:
+        if not operation or not item.can_answer(when) or item.question_id != version:
+            raise Hold("STALE_QUESTION")
+        prior = self.history.get(operation)
+        if prior:
+            if prior.listing != item.key or prior.version != version:
+                raise Hold("STALE_OPERATION")
+            return prior.result
+        result = grade(item, version, when, choice, reason)
+        self.history[operation] = Attempt(
+            item.key, version, item.event_id, item.review.report.selection.topic, utc(when), result
+        )
+        return result
+
+    def plan(
+        self, topic: str, now: datetime, book: Book, aliases: dict[str, str] | None = None
+    ) -> Plan:
+        live = {item.key: item for item in book.find(now) if item.can_answer(now)}
+
+        def canonical(eid):
+            seen = set()
+            while aliases and eid in aliases:
+                if eid in seen:
+                    raise Hold("INVALID_EVENT_MAP")
+                seen.add(eid)
+                eid = aliases[eid]
+            return eid
+
+        answered = set()
+        last = None
+        for a in self.history.values():
+            if a.at > utc(now):
+                continue
+            answered.add(canonical(a.event))
+            if (
+                a.topic != topic
+                or a.listing not in live
+                or live[a.listing].question_id != a.version
+            ):
+                continue
+            if last is None or a.at >= last.at:
+                last = a
+        if last is None:
+            return Plan("NONE")
+        if last.result.correct:
+            return Plan("CLEARED")
+        due = last.at + timedelta(days=7)
+        if utc(now) < due:
+            return Plan("WAITING", due)
+        candidates = [
+            item
+            for item in live.values()
+            if item.review.report.selection.topic == topic
+            and canonical(item.event_id) not in answered
+        ]
+        if not candidates:
+            return Plan("NO_MATCH", due)
+        best = min(candidates, key=lambda item: (-millis(item.published_at), item.key))
+        return Plan("READY", due, best.key)
+
+
+@dataclass
+class AnonymousCounter:
+    """In-memory local rehearsal. Receipts hold only opaque operation IDs and expiry."""
+
+    counts: Counter = field(default_factory=Counter)
+    receipts: dict[str, int] = field(default_factory=dict)
+
+    def record(
+        self,
+        operation: str,
+        expires: datetime,
+        item: Listing,
+        version: str,
+        when: datetime,
+        choice: int,
+        reason: int,
+    ) -> Grade | None:
+        current = millis(when)
+        self.receipts = {k: v for k, v in self.receipts.items() if v > current}
+        if not operation or current >= millis(expires):
+            raise Hold("STALE_OPERATION")
+        if operation in self.receipts:
+            return None
+        result = grade(item, version, when, choice, reason)
+        self.receipts[operation] = millis(expires)
+        self.counts[item.review.report.selection.topic] += 1
+        return result

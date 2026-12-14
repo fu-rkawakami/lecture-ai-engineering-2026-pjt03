@@ -1,0 +1,216 @@
+"""T03, T04, T06, T08. Local rehearsal of the two publication dates."""
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+
+import pytest
+
+from pjt03.common.clock import JST
+from pjt03.delivery.edition import Book
+from pjt03.editorial.review import Review
+from pjt03.editorial.selection import Hold
+from pjt03.entrypoints.rehearsal import rehearse
+from pjt03.learning.practice import AnonymousCounter, Profile
+
+DAY = datetime(2026, 12, 2, 7, tzinfo=JST)
+CUTOFF = DAY - timedelta(minutes=15)
+AT = DAY + timedelta(minutes=90)
+WEEK = timedelta(days=7)
+DUE = AT + WEEK
+
+
+@pytest.fixture
+def nights(make_run):
+    r = make_run(purpose="dev", at=DAY - timedelta(hours=13))
+    return rehearse(r.store)
+
+
+def case(night):
+    return next(report for report in night.reports if report.question)
+
+
+def approval(report, when=CUTOFF, quiz=True):
+    r = Review(report)
+    r.approve_article(r.article_id, when, "模擬確認")
+    if quiz and report.question:
+        r.approve_question(r.question_id, when, "設問を確認")
+    return r
+
+
+def another(report, key, topic="K04"):
+    s = report.event.lead
+    lead = replace(s, url="https://demo.example.invalid/" + key, version=key)
+    event = replace(report.event, event_id=key, stories=(lead,))
+    return replace(
+        report,
+        event=event,
+        selection=replace(report.selection, event=event, topic=topic),
+        question=replace(report.question, topic=topic),
+    )
+
+
+def timeline(nights, include=True):
+    book = Book()
+    (first,) = book.publish(DAY, [approval(case(nights[0]))])
+    target = case(nights[1])
+    if include:
+        (second,) = book.publish(DAY + WEEK, [approval(target, CUTOFF + WEEK)])
+    else:
+        second = None
+    return book, first, second
+
+
+@pytest.mark.parametrize("variant", ["unanswered", "correct", "incorrect", "unavailable"])
+@pytest.mark.parametrize("pair", [(0, 2), (1, 1), (2, 2)])
+def test_twelve_recommendation_cases(nights, variant, pair):
+    book, first, next_item = timeline(nights, variant != "unavailable")
+    profile = Profile()
+    if variant != "unanswered":
+        choice, reason = (0, 1) if variant == "correct" else pair
+        profile.answer("one", first, first.question_id, AT, choice, reason)
+    result = profile.plan("K04", DUE, book)
+    if variant in ("unanswered", "correct"):
+        assert result.status == ("NONE" if variant == "unanswered" else "CLEARED")
+        assert not result.due and not result.target
+        return
+    assert result.due == DUE
+    for t in [AT + timedelta(days=6), DUE - timedelta(milliseconds=1)]:
+        assert profile.plan("K04", t, book).status == "WAITING"
+    if variant == "unavailable":
+        assert result.status == "NO_MATCH" and result.target is None
+    else:
+        assert result.status == "READY" and result.target == next_item.key
+        assert book.read(result.target, DUE).event_id != first.event_id
+    assert profile.plan("K05", DUE, book).status == "NONE"
+    assert Profile().plan("K04", DUE, book).status == "NONE"
+
+
+def test_filter_wrong_topic_same_event_and_pending(nights):
+    book = Book()
+    (first,) = book.publish(DAY, [approval(case(nights[0]))])
+    profile = Profile()
+    profile.answer("x", first, first.question_id, AT, 0, 2)
+    other = case(nights[1])
+    candidates = [
+        approval(another(other, "same-topic"), CUTOFF + WEEK),
+        approval(another(other, "same-lecture", "K05"), CUTOFF + WEEK),
+        approval(another(other, "pending"), CUTOFF + WEEK, False),
+    ]
+    book.publish(DAY + WEEK, candidates)
+    assert profile.plan("K04", DUE, book, {"same-topic": first.event_id}).status == "NO_MATCH"
+    pick = profile.plan("K04", DUE, book)
+    assert book.read(pick.target, DUE).event_id == "same-topic"
+    with pytest.raises(Hold):
+        profile.plan("K04", DUE, book, {"same-topic": "x", "x": "same-topic"})
+
+
+def test_late_candidate_and_resubmission(nights):
+    book, item, _ = timeline(nights, False)
+    p = Profile()
+    a = p.answer("first", item, item.question_id, AT, 1, 1)
+    assert p.answer("first", item, item.question_id, AT + timedelta(hours=2), 0, 1) == a
+    assert len(p.history) == 1 and p.plan("K04", DUE, book).status == "NO_MATCH"
+    later = DAY + timedelta(days=8)
+    (target,) = book.publish(later, [approval(case(nights[1]), CUTOFF + WEEK)])
+    assert p.plan("K04", later, book).target == target.key
+    p.answer("next", target, target.question_id, later, 0, 0)
+    assert p.plan("K04", later, book).due == later + WEEK
+    assert len(p.history) == 2 and p.history["first"].at == AT
+    target.review.close(target.article_id, later, "模擬撤回")
+    assert p.plan("K04", later, book).due == DUE
+
+
+def test_clear_and_withdraw(nights):
+    book, old, new = timeline(nights)
+    p = Profile()
+    p.answer("first", old, old.question_id, AT, 2, 2)
+    assert p.answer("next", new, new.question_id, DUE, 2, 2).correct
+    assert p.plan("K04", DUE, book).status == "CLEARED"
+    old.review.close(old.article_id, DUE, "誤りを確認")
+    assert book.read(old.key, DUE) is None and book.find(DUE) == [new]
+    new.review.close(new.article_id, DUE, "発表を訂正")
+    assert p.plan("K04", DUE, book).status == "NONE"
+    with pytest.raises(Hold):
+        p.answer("next", new, new.question_id, DUE, 2, 2)
+
+
+def test_anonymous_count_only(nights):
+    book, item, _ = timeline(nights)
+    counter = AnonymousCounter()
+    exp = AT + timedelta(minutes=2)
+    assert not counter.record("op", exp, item, item.question_id, AT, 0, 2).correct
+    assert counter.record("op", exp, item, item.question_id, AT, 0, 2) is None
+    assert counter.counts == {"K04": 1} and set(counter.receipts) == {"op"}
+    assert item.question_id not in repr(counter)
+    with pytest.raises(Hold):
+        counter.record("op", exp, item, item.question_id, exp, 0, 1)
+    with pytest.raises(Hold):
+        counter.record("op2", exp, item, item.question_id, AT, 0, None)
+    assert counter.counts == {"K04": 1}
+
+
+@pytest.mark.parametrize(("delta", "count"), [(-1, 1), (0, 1), (1, 0)])
+def test_approval_boundary(nights, delta, count):
+    reviewer = approval(case(nights[0]), CUTOFF + timedelta(seconds=delta))
+    book = Book()
+    with pytest.raises(Hold):
+        book.publish(DAY - timedelta(seconds=1), [reviewer])
+    out = book.publish(DAY, [reviewer])
+    assert len(out) == count
+    assert book.publish(DAY + timedelta(minutes=5), []) is out
+
+
+def test_three_slots_order_search_and_unapproved_question(nights):
+    night = nights[0]
+    approved = [approval(r) for r in night.reports if r.status == "READY"]
+    approved.append(approval(another(case(night), "fourth")))
+    book = Book()
+    out = book.publish(DAY, approved + approved)
+    assert len(out) == 3 and len({r.event_id for r in out}) == 3
+    assert [r.review.report.selection.strength for r in out] == ["強", "強", "中"]
+    assert out[-1].review.report.selection.deadline is not None
+    assert not out[-1].can_answer(DAY)
+    assert book.find(DAY, query="ｋａｉｒｏ", lecture=5) == list(out[:2])
+    assert not book.find(DAY, query="架空の該当なし")
+    assert not book.find(DAY, since=DUE.date())
+    for report in night.reports:
+        if report.status != "READY":
+            with pytest.raises(Hold):
+                Review(report).approve_article("no", CUTOFF, "無効")
+
+
+def test_edit_resets_only_affected_approvals(nights):
+    report = case(nights[0])
+    r = approval(report)
+    old = r.article_id
+    question = r.question_id
+    book = Book()
+    (item,) = book.publish(DAY, [r])
+    edited = replace(report, question=replace(report.question, situation="問いを明確に修正した。"))
+    r.revise(old, edited, AT, "再確認")
+    assert r.article_ok and r.question_ok is None and item.visible(AT) and not item.can_answer(AT)
+    with pytest.raises(Hold):
+        r.approve_question(question, AT, "旧版の確認")
+    r.approve_question(r.question_id, AT, "修正版を確認")
+    assert not item.can_answer(AT)
+    tomorrow = DAY + timedelta(days=1)
+    assert not book.publish(tomorrow, [r])
+    assert item.can_answer(tomorrow)
+    revised = replace(report, article=replace(report.article, summary="事実を修正した。"))
+    r.revise(old, revised, tomorrow, "記事を訂正")
+    assert r.article_ok is None and r.question_ok is None
+    assert not item.can_answer(tomorrow) and book.read(item.key, tomorrow) is None
+    with pytest.raises(Hold):
+        r.approve_article(old, tomorrow, "編集前の版")
+    r.revise(r.article_id, report, tomorrow, "再検査")
+    assert r.article_id != old
+
+
+def test_rejection_requires_reason_and_new_version(nights):
+    r = Review(case(nights[0]))
+    with pytest.raises(Hold):
+        r.close(r.article_id, CUTOFF, "")
+    r.close(r.article_id, CUTOFF, "要修正", reject=True)
+    with pytest.raises(Hold):
+        r.approve_article(r.article_id, CUTOFF, "再申請")
+    assert not Book().publish(DAY, [r])
