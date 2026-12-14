@@ -45,9 +45,9 @@
 
 | `pk` | `sk` | 属性と読み方 |
 | --- | --- | --- |
-| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_expected_at`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`force_unconditional`、`blocked`。取得元ごとに1件。 |
-| `SRC#{s}` | `RUN#{k}` | `status`、`owner`、`lease_until`、`resume_count`、`attempt_no`、`retry_at`、`reason`、`cause`、`config_hash`、`code_rev`、`started_at`、`completed_at`。取得元別に枠の範囲で検索する。 |
-| `JOB#{s}#{k}` | `TRY#{n}` | `status`、`reason`、`reserved_at`、`finished_at`、`http_status`、`bytes`、`part_count`、`manifest_hash`、`cost_day`、`reserved_micro_usd`、`actual_micro_usd`。試行番号を再利用しない。 |
+| `SRC#{s}` | `STATE` | `revision`、`active_slot`、`next_expected_at`、`next_allowed_at`、`last_success_slot`、`last_success_at`、`snapshot_slot`、`etag`、`last_modified`、`force_unconditional`、`unobserved_since`、`last_channel_at`、`blocked`、`blocked_reason`。取得元ごとに1件。 |
+| `SRC#{s}` | `RUN#{k}` | `status`、`owner`、`lease_until`、`resume_count`、`attempt_no`、`retry_at`、`reason`、`cause`、`config_hash`、`code_rev`、`source_hash`、`dependency_hash`、`started_at`、`end_at`、`completed_at`。停止予定がある場合は `block_after_finish`、手動で閉じた場合は `closed_from`、`close_reason`、`evidence_id` を追加。取得元別に枠の範囲で検索する。 |
+| `JOB#{s}#{k}` | `TRY#{n}` | `status`、`reason`、`reserved_at`、`finished_at`、`http_status`、`bytes`、必要なときだけ `warning`、`part_count`、`manifest_hash`、`cost_day`、`reserved_micro_usd`、`actual_micro_usd`。試行番号を再利用しない。 |
 | `JOB#{s}#{k}` | `PART#{n}#{i}` | `digest`、対象記事の `items`、重なりの判定用の `url_hashes`。試行別に保存し、別の試行のページを混ぜない。本文・XMLは含めない。 |
 | `ARTICLE#{a}` | `META` | `canonical_url`、`first_seen_at`。正規化した同じURLで1件。 |
 | `ARTICLE#{a}` | `VER#{v}` | `source_id`、`title`、`published_at`、`fetched_at`、`categories`、`first_slot`。取得版は変更しない。別の取得元からの出現はその枠の `PART` で追う。 |

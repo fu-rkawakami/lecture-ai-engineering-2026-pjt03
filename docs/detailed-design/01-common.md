@@ -35,7 +35,7 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 
 保存する時刻はUTCのUnix時刻を整数ミリ秒で表す。表示は `Asia/Tokyo`。時差情報がない外部日時は保留する。比較実験の判定用時刻は独立した引数 `as_of` に限り、実行権・認証・費用の日付や実測時計には渡さない。
 
-`Context` は `env`、`purpose`、`run_id`、`clock`、設定の版 `config_hash`、コードの版 `code_rev` を持つ。`target_day` は収集では予定枠の日本時間の日付、公開では配信日。再開時は元の予定枠を引き継ぎ、設定やコードの版が異なる場合は `REVISION_MISMATCH` で自動再開を止める。運営が互換性と再開位置を確認してから続ける。
+`Context` は `env`、`purpose`、`run_id`、`clock`、設定の版 `config_hash`、コードの版 `code_rev` を持つ。`target_day` は収集では予定枠の日本時間の日付、公開では配信日。再開時は元の予定枠を引き継ぐ。コード、設定、取得元、依存関係の版が異なれば `REVISION_MISMATCH` でその枠の再開を止める。未送信・再試行待ちで期限を過ぎた枠は、[03の手順](03-run-control.md#states)に従い閉じる。
 
 <a name="reasons"></a>
 
@@ -47,13 +47,15 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 | --- | --- |
 | 正常・対象なし | `OK`、`NOT_MODIFIED`、`NO_DUE_SLOT`、`ALREADY_DONE` |
 | 入力・用途 | `CONFIG_INVALID`、`INVALID_EVENT`、`PURPOSE_DENIED`、`SOURCE_DISABLED`、`WINDOW_CLOSED` |
-| 実行権・再開 | `LEASE_BUSY`、`LEASE_LOST`、`REVISION_MISMATCH`、`TIME_SLICE`、`TOO_EARLY`、`RETRY_LIMIT` |
-| 外部処理・費用 | `FETCH_REFUSED`、`FETCH_CONFIG_ERROR`、`TEMPORARY_FAILURE`、`OUTCOME_UNKNOWN`、`BUDGET_BLOCKED` |
+| 実行権・再開 | `LEASE_BUSY`、`LEASE_LOST`、`REVISION_MISMATCH`、`TIME_SLICE`、`TOO_EARLY`、`RETRY_LIMIT`、`OPERATOR_CLOSED` |
+| 外部処理・費用 | `FETCH_REFUSED`、`FETCH_CONFIG_ERROR`、`TEMPORARY_FAILURE`、`OUTCOME_UNKNOWN`、`BUDGET_BLOCKED`、`RETRY_AFTER_REVIEW` |
 | 内容・保存 | `INVALID_FEED`、`INVALID_DATE`、`GAP_SUSPECTED`、`MATERIAL_UNAVAILABLE`、`STORE_CONFLICT`、`UNEXPECTED` |
 
 取得失敗の原因は `external`、`internal`、`unknown` を別属性 `cause` で保持する。HTTP状態だけで外部要因と断定しない。複数原因の日次集計は[判定基準](../requirements.md#delivery-rates)に従う。
 
 Lambdaの業務ログは `timestamp`、`run_id`、`purpose`、`target_day`、`stage`、`source_id`、`status`、`reason`、`counts`、`attempt_no`、`resume_count`、`elapsed_ms` から必要な項目だけを構築する。`counts` には件数の整数だけを許す。任意のオブジェクトや未検証のイベント値を出さない。
+
+`UNEXPECTED` の診断では `reason` に加え `error_type`、`module`、`function`、`line` を許す。例外の型名は許可したモジュールに限定し、その他は `Exception` とする。発生箇所は最後に通った自作コードの名前と行番号だけを使い、パス・変数・引数は除く。
 
 ハンドラー全体で `Exception` を捕捉し、既知の失敗は個別コードへ、想定外は `UNEXPECTED` へ変換する。例外本文・スタックを出さない。保存できるときは失敗を記録し、成否不明時は[03の処理別の規則](03-run-control.md#states)に従う。記録に失敗した場合も監視が欠けた完了記録を検知できるようにする。
 
