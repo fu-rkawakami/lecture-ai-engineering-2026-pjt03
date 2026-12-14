@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def main():
     try:
         settings = Settings.from_env(os.environ)
         catalog = Registry(SETTINGS_PATH)
-        with observation_client(settings) as client:
+        with closing(observation_client(settings)) as client:
             store = Store(client, settings)
             result = run_registered(
                 store,
