@@ -8,13 +8,16 @@ export AWS_CONFIG_FILE := /dev/null
 export AWS_SHARED_CREDENTIALS_FILE := /dev/null
 RUN := uv run --locked
 
-.PHONY: demo preview test test-local lint check
+.PHONY: demo preview verify-preview test test-local lint check
 
 demo:
 	$(RUN) python -m pjt03.entrypoints.demo
 
 preview:
 	$(RUN) python -m pjt03.entrypoints.preview
+
+verify-preview: preview
+	$(RUN) --with playwright==1.66.0 python scripts/verify_preview.py
 
 test:
 	$(RUN) python -m pytest -q
@@ -23,7 +26,7 @@ test-local:
 	$(RUN) python -m pytest --dynamodb-local -q
 
 lint:
-	$(RUN) ruff check src tests
-	$(RUN) ruff format --check src tests
+	$(RUN) ruff check src tests scripts
+	$(RUN) ruff format --check src tests scripts
 
 check: lint test demo

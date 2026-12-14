@@ -20,6 +20,8 @@ make preview
 2. **7日後の復習**　時計を直前と7日後で切り替える。同じ「比較条件をそろえる」という判断を、検索の正答率から分類モデルの応答時間に題材を変えて練習する。初回が両方正解なら任意の追加練習として表示する。
 3. **選定の記録**　7項目から2媒体の同一発表をまとめ、対象外2件と数値不一致の1件を除いて3件を模擬掲載。取り下げを試し、記事・設問・復習の表示が止まることを確認する。
 
+Chromeがある環境では、任意の `make verify-preview` で[画面テスト](scripts/verify_preview.py)を実行できる。初回はテスト専用のPlaywrightを取得する。テストは空のプロファイルを使い、オフラインで5通りの画面幅を確認する。PC幅とスマートフォン幅の結果は `preview/screenshots/` に出力する。生成したHTMLと画像はGit管理外。
+
 [編集の判定](docs/detailed-design/05-editorial.md) · [復習の判定](docs/detailed-design/07-learning.md) · [結合試験](docs/detailed-design/11-testing.md)
 
 ### 2. 収集だけを架空の4件で試す
