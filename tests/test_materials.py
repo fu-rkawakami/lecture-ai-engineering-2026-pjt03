@@ -1,6 +1,6 @@
 """Offline Moto tests for optional TTL-isolated arXiv cs.CL abstracts (F01)."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from uuid import uuid4
@@ -1012,7 +1012,11 @@ def test_verify_material_access_pure_helper_checks_all_gates(source):
     )
     assert_denied({k: v for k, v in record.items() if k != "ttl"}, code="MATERIAL_EXPIRED")
     # Consent gates.
-    assert_denied(record, ctx=replace(valid_ctx, consent_active=False), code="CONSENT_DENIED")
+    omitted = asdict(valid_ctx)
+    del omitted["consent_active"]
+    assert_denied(record, ctx=MaterialAccessContext(**omitted), code="CONSENT_DENIED")
+    for flag in (False, None, 1, "true"):
+        assert_denied(record, ctx=replace(valid_ctx, consent_active=flag), code="CONSENT_DENIED")
     assert_denied(record, ctx=replace(valid_ctx, operation="model_send"), code="CONSENT_DENIED")
     assert_denied(record, ctx=replace(valid_ctx, policy_id="other-policy"), code="CONSENT_DENIED")
     assert_denied(record, ctx=replace(valid_ctx, consent_expires_at=feb_ok), code="CONSENT_DENIED")

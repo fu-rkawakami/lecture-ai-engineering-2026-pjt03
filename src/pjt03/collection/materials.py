@@ -53,7 +53,8 @@ OBSERVE_THROUGH_MS = millis(OBSERVE_THROUGH)
 MATERIAL_EXPIRES_AT = datetime(2027, 2, 12, 0, 0, tzinfo=JST)
 MATERIAL_EXPIRES_AT_MS = millis(MATERIAL_EXPIRES_AT)
 MAX_MATERIAL_BYTES = 256 * 1024
-COMPARE_START_MS = millis(datetime(2027, 2, 9, tzinfo=JST))
+COMPARE_START = datetime(2027, 2, 9, tzinfo=JST)
+COMPARE_START_MS = millis(COMPARE_START)
 COURSE_POLICY = "arxiv-cs-cl-abstract-20261214"
 
 _SHA256_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -458,7 +459,8 @@ class MaterialAccessContext:
     operation: str
     consented_operations: frozenset[str]
     policy_id: str
-    consent_active: bool = True
+    # The caller must confirm current permission on every access, including after revocation.
+    consent_active: bool = False
     consent_expires_at: int | None = None
 
 

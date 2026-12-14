@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v0.1.10**　2026年12月14日　｜　[要件定義書 v0.3.14](../requirements.md)　｜　[基本設計書 v0.1.12](../basic-design.md)
+**v0.1.11**　2026年12月14日　｜　[要件定義書 v0.3.15](../requirements.md)　｜　[基本設計書 v0.1.13](../basic-design.md)
 
 [A04で情報源を管理](09-web-admin.md#registry)し、許可したRSSから [F01](../requirements.md#f01) で新着を記録する。架空の4項目を渡すと、初回に2件を保存し、同じ入力を再処理したときの追加は0件になる。評価候補からは生成も投稿も起動しない。[入力と期待値](04-collection.md#example)から読める。
 
@@ -68,6 +68,7 @@
 
 | 版 | 変更 |
 | --- | --- |
+| v0.1.11 | [要旨の閲覧許可](02-database.md#materials)、[終了記録と定期起動の照合](10-infrastructure.md#material-cleanup)、[T11の試験](11-testing.md)を更新。 |
 | v0.1.10 | [本人用プレビュー](09-web-admin.md#owner-preview)、[Cognitoと配信構成](10-infrastructure.md#owner-stack)、[T10の模擬検証](11-testing.md#owner-test)を追加。 |
 | v0.1.9 | [手動の認証確認](10-infrastructure.md#editorial-check)、試験前後のアクセス拒否、[実測結果](11-testing.md#auth-results)を追加。 |
 | v0.1.8 | [架空記事1件の接続試験](05-editorial.md#probe)と、[実費の分離と送信停止](02-database.md#probe-cost)、[実行方法](10-infrastructure.md#model-probe)を追加。 |

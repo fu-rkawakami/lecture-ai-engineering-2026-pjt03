@@ -52,9 +52,10 @@
 
 - `material_id` は `[kind, text, policy_id, expires_at]` を[04と同じJSON形式](04-collection.md#identity)で符号化したSHA-256。見出しが同じでも説明文の変更は別の入力になる。許可された範囲を1項目256 KiB以内で保存する。超過・欠落・保存不能は `MATERIAL_UNAVAILABLE` として数え、黙って切り詰めない。
 - 収集側は資料を条件付きで新規登録するだけ。既存キーは上書きしない。`PART` から参照する前に書き込みを確定し、完了した枠の参照だけを使う。閲覧側は計測開始、対象群、操作別の許可、実時刻が期限より前であること、内容のハッシュを毎回確認する。未確定の資料も含め、利用終了・許可撤回・期限のうち最も早い時点で利用を止め、消去と残件確認を行う。
+- [閲覧判定](../../src/pjt03/collection/materials.py)の `MaterialAccessContext.consent_active` は既定で `False`。現在の許可が真偽値の `True` であることを要求し、省略・不明・数値・文字列では `CONSENT_DENIED` とする。許可の期限と同時刻も拒否する。判定関数自身は台帳を読まない。比較画面からの呼び出し時には、計測中であり終了・撤回がないことを最新の記録で確認してから許可を渡す。
 - 6群を決める際に、対象記事ごとに基準時点で利用できた版、資料参照の有無と許可範囲を固定する。後日の別版やリンク先の現在の本文で補わない。人とツールには[同じ規則](../requirements.md#work-comparison)を適用する。手作業ではモデルを呼ばない。
 
-**期限と消去**　取得可能期間は12月27日まで、保管の上限は2027年2月12日0時（日本時間）。[DynamoDBの保存時暗号化](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/EncryptionAtRest.html)を使用する。[TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)は削除まで数日かかる場合がある。期限に達した行は残っていても利用不可とする。消去担当は収集を停止したうえで、本文を表示せず、対象件数・消去件数・残件・確認時刻を非公開の記録に残す。残件や確認失敗があれば完了としない。
+**期限と消去**　取得可能期間は12月27日まで、保管の上限は2027年2月12日0時（日本時間）。[DynamoDBの保存時暗号化](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/EncryptionAtRest.html)を使用する。[TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)は削除まで数日かかる場合がある。期限に達した行は残っていても利用不可とする。消去担当は収集を停止したうえで、本文を表示せず、対象件数・消去件数・残件・確認時刻を非公開の記録に残す。残件や確認失敗があれば完了としない。 比較終了の消去には[比較・照合の記録と定期起動の確認](10-infrastructure.md#material-cleanup)を必要とする。
 
 <a name="keys"></a>
 

@@ -46,6 +46,10 @@ uv run --locked python -m pjt03.entrypoints.report \
 
 [集計](../../docs/detailed-design/04-collection.md#daily-report)はAWSのアカウントを照合した後、観測表だけを読み取る。`--output` を省くと標準出力に表示する。指定時は所有者だけが読めるJSONファイルに置き換える。個別の候補を開かず、未解決の欠落と未確認の日を先に調べる。
 
+<a name="completion"></a>
+
+### 要旨の利用停止と消去
+
 **保管終了**　観測を止めた後、収集とは別の権限で次の件数確認を実行する。専用表のキー・許可ID・期限だけを読み取る。比較終了時は `completed`、撤回時は `revoked`、期限到達時は `expired` を指定する。
 
 ```sh
@@ -53,7 +57,31 @@ uv run --locked python -m pjt03.entrypoints.cleanup_materials \
   --account-id "$EXPECTED_ACCOUNT_ID" --reason expired
 ```
 
-既定は件数確認だけ。実際に消去するときは、収集の停止・理由・対象件数を確認後、同じ引数に `--collector-stopped` と `--confirm-delete`（値は保管許可ID）を加える。該当する許可と期限が一致した項目だけを条件付きで消し、再集計する。未処理・不明な行・照合失敗があれば未完了。集計結果を非公開で保管する。[期限到達による削除](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)には遅れがある。
+**比較・照合の終了記録**　`completed` の場合だけ、比較と必要な照合をすべて終えてから、運営担当者が実際の記録に基づき次の5項目をUTF-8のJSONにまとめる。保存先は非公開かつリポジトリ外とし、環境変数 `COMPLETION_RECORD` に絶対パスを指定する。4 KiB以内の通常ファイルに限る。シンボリックリンク、重複キー、追加項目、本文や連絡先を含むファイルを使わない。
+
+| 項目 | 記入する値 |
+| --- | --- |
+| `account_id` | 操作する講座AWSのアカウントID。12桁の文字列。 |
+| `policy_id` | 保管許可ID `arxiv-cs-cl-abstract-20261214` |
+| `started_at` | 2027年2月9日0時（日本時間）以降の実際の比較開始時刻 |
+| `completed_at` | 照合まで完了した実時刻。開始より後かつ現在以前で、2月12日0時（日本時間）より前。 |
+| `reconciled` | 照合完了を表すJSONの真偽値 `true` |
+
+時刻は秒までの `YYYY-MM-DDTHH:MM:SS+09:00` またはUTCの `YYYY-MM-DDTHH:MM:SSZ`。記事の鮮度を判定するために固定した時刻を使わない。以下は件数確認だけを行う。
+
+```sh
+uv run --locked python -m pjt03.entrypoints.cleanup_materials \
+  --account-id "$EXPECTED_ACCOUNT_ID" --reason completed \
+  --completion-record "$COMPLETION_RECORD"
+```
+
+記録がない場合も件数は確認できるが、削除対象は0件とする。削除時には改めてファイルを検証し、開始境界以前、記録の欠落・誤り、照合未完了なら実行しない。記録は運営による完了の申告であり、CLIは実際の比較結果を再計算しない。
+
+**削除の確認**　既定は件数確認だけ。実際に消去するときは、収集の停止・理由・対象件数を確認後、同じ引数に `--collector-stopped` と `--confirm-delete`（値は保管許可ID）を加える。該当する許可と期限が一致した項目だけを条件付きで消し、再集計する。未処理・不明な行・照合失敗があれば未完了。集計結果を非公開で保管する。[期限到達による削除](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)には遅れがある。
+
+比較終了による削除では、運営側で `scheduler:GetSchedule` を使い、グループ `pjt03-course-observe` の `pjt03-course-observe-collect` が無効または観測期限までに終了した定期起動であることを確認する。確認不可の場合、権限・対象・状態を確認して再実行する。手動起動と処理中の書き込みの停止は運営が確認する。収集関数に削除権限は付けない。
+
+撤回・期限到達では `--completion-record` を渡さない。比較終了の記録とスケジュールの追加照合は不要。該当する理由を正確に指定し、利用停止を先送りしない。
 
 ## 稼働判定と終了
 

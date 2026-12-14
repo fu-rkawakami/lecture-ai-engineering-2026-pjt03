@@ -5,11 +5,14 @@ import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 
 import boto3
+import pytest
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from pjt03.collection.materials import MATERIAL_EXPIRES_AT
 from pjt03.common.clock import JST, FixtureClock, millis
 from pjt03.entrypoints import cleanup_materials
 
@@ -176,6 +179,7 @@ def _run_cli(
     at: datetime,
     sts: FakeSTSClient | None = None,
     ddb: FakeDDBClient | None = None,
+    scheduler: Any = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any], str]:
     buf = io.StringIO()
@@ -185,6 +189,7 @@ def _run_cli(
         clock=FixtureClock(at),
         sts_client=sts,
         ddb_client=ddb,
+        scheduler_client=scheduler,
         stdout=buf,
     )
     raw = buf.getvalue()
@@ -618,63 +623,198 @@ def test_reason_expired_checks_ms_expiry_and_leaves_unexpired_unprocessed():
     assert data_ok["counts"]["remaining"] == 0
 
 
-def test_reason_completed_enforces_2027_02_09_jst_boundary():
-    before_jst = datetime(2027, 2, 8, 23, 59, 59, tzinfo=JST)
-    on_jst = datetime(2027, 2, 9, 0, 0, 0, tzinfo=JST)
+COMPLETED_COUNT = ["--account-id", ACCOUNT_ID, "--reason", "completed"]
+COMPLETED_DELETE = COMPLETED_COUNT + ["--confirm-delete", POLICY_ID, "--collector-stopped"]
+COMPARISON_START = datetime(2027, 2, 9, tzinfo=JST)
+COMPARISON_END = COMPARISON_START + timedelta(hours=10)
+RECEIPT = {
+    "account_id": ACCOUNT_ID,
+    "policy_id": POLICY_ID,
+    "started_at": COMPARISON_START.isoformat(),
+    "completed_at": "2027-02-09T01:00:00Z",
+    "reconciled": True,
+}
+SCHEDULE = {
+    "Arn": f"arn:aws:scheduler:us-east-1:{ACCOUNT_ID}:schedule/pjt03-course-observe/pjt03-course-observe-collect",
+    "State": "ENABLED",
+    "ScheduleExpression": "cron(0,15,30,45 * 14-27 12 ? 2026)",
+    "EndDate": datetime(2026, 12, 27, 23, 59, 59, tzinfo=JST),
+}
 
+
+@pytest.fixture
+def receipt(tmp_path):
+    path = tmp_path / "private-comparison.json"
+    path.write_text(json.dumps(RECEIPT))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("at", "outcome"),
+    [
+        (COMPARISON_START - timedelta(seconds=1), "NOT_DUE"),
+        (COMPARISON_START, "NOT_DUE"),
+        (COMPARISON_END, "COMPLETION_REQUIRED"),
+    ],
+)
+def test_calendar_alone_never_allows_completed_deletion(at, outcome):
     sts = FakeSTSClient()
     ddb = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1")])
+    code, data, _ = _run_cli(COMPLETED_DELETE, at=at, sts=sts, ddb=ddb)
+    assert code != 0 and data["outcome"] == outcome
+    assert sts.calls == 0 and not ddb.scan_calls and not ddb.delete_calls
 
-    code_count, data_count, _ = _run_cli(
-        ["--account-id", ACCOUNT_ID, "--reason", "completed"],
-        at=before_jst,
+    code, data, _ = _run_cli(COMPLETED_COUNT, at=at, sts=sts, ddb=ddb)
+    assert code == 0 and data["outcome"] == "COMPLETION_REQUIRED"
+    assert data["counts"]["matched"] == 1 and data["counts"]["eligible"] == 0
+    assert not ddb.delete_calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"account_id": OTHER_ACCOUNT_ID},
+        {"policy_id": "another-policy"},
+        {"reconciled": False},
+        {"reconciled": 1},
+        {"started_at": "2027-02-08T14:59:59Z"},
+        {"started_at": "2027-02-09T01:00:00Z"},
+        {"completed_at": "2027-02-09T01:00:01Z"},
+        {"completed_at": "2027-02-09T01:00:00"},
+        {"completed_at": None},
+        {"private": "SECRET"},
+        '{"account_id":',
+        json.dumps(RECEIPT).replace('{"account_id"', '{"reconciled":false,"account_id"'),
+        "x" * 4097,
+    ],
+)
+def test_invalid_completion_fails_before_aws(receipt, change):
+    receipt.write_text(change if isinstance(change, str) else json.dumps(RECEIPT | change))
+    sts = FakeSTSClient()
+    ddb = FakeDDBClient([])
+    code, data, raw = _run_cli(
+        COMPLETED_DELETE + ["--completion-record", str(receipt)],
+        at=COMPARISON_END,
         sts=sts,
         ddb=ddb,
     )
-    assert code_count == 0
-    assert data_count["counts"]["eligible"] == 0
-    assert data_count["counts"]["matched"] == 1
+    assert code == 1 and data["outcome"] == "COMPLETION_INVALID"
+    assert sts.calls == 0 and not ddb.scan_calls and not ddb.delete_calls
+    for secret in (str(receipt), ACCOUNT_ID, OTHER_ACCOUNT_ID, "SECRET"):
+        assert secret not in raw
 
-    sts_delete_before = FakeSTSClient()
-    ddb_delete_before = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1")])
-    code_refused, data_refused, _ = _run_cli(
-        [
-            "--account-id",
-            ACCOUNT_ID,
-            "--reason",
-            "completed",
-            "--confirm-delete",
-            POLICY_ID,
-            "--collector-stopped",
-        ],
-        at=before_jst,
-        sts=sts_delete_before,
-        ddb=ddb_delete_before,
-    )
-    assert code_refused != 0
-    assert data_refused["outcome"] == "NOT_DUE"
-    assert sts_delete_before.calls == 0
-    assert ddb_delete_before.scan_calls == []
-    assert ddb_delete_before.delete_calls == []
 
-    code_ok, data_ok, _ = _run_cli(
-        [
-            "--account-id",
-            ACCOUNT_ID,
-            "--reason",
-            "completed",
-            "--confirm-delete",
-            POLICY_ID,
-            "--collector-stopped",
-        ],
-        at=on_jst,
-        sts=sts,
+def test_receipt_path_and_reason_are_restricted(receipt, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(receipt)
+    sts = FakeSTSClient()
+    ddb = FakeDDBClient([])
+    for path in (link, tmp_path, tmp_path / "missing", "relative.json"):
+        code, data, _ = _run_cli(
+            COMPLETED_DELETE + ["--completion-record", str(path)],
+            at=COMPARISON_END,
+            sts=sts,
+            ddb=ddb,
+        )
+        assert code == 1 and data["outcome"] == "COMPLETION_INVALID"
+    for reason in ("expired", "revoked"):
+        code, data, _ = _run_cli(
+            ["--account-id", ACCOUNT_ID, "--reason", reason, "--completion-record", str(receipt)],
+            at=COMPARISON_END,
+            sts=sts,
+            ddb=ddb,
+        )
+        assert code == 2 and data["outcome"] == "INVALID_ARGS"
+    assert sts.calls == 0 and not ddb.scan_calls and not ddb.delete_calls
+
+
+def test_completed_receipt_rechecked_after_count_and_at_retention_boundary(receipt):
+    ddb = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1")])
+    args = ["--completion-record", str(receipt)]
+    sts = FakeSTSClient()
+    code, data, _ = _run_cli(COMPLETED_COUNT + args, at=COMPARISON_END, sts=sts, ddb=ddb)
+    assert code == 0 and data["counts"]["eligible"] == 1
+    receipt.write_text(json.dumps(RECEIPT | {"completed_at": MATERIAL_EXPIRES_AT.isoformat()}))
+    code, data, _ = _run_cli(COMPLETED_DELETE + args, at=MATERIAL_EXPIRES_AT, sts=sts, ddb=ddb)
+    assert code == 1 and data["outcome"] == "COMPLETION_INVALID"
+    assert sts.calls == 1 and not ddb.delete_calls
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        SCHEDULE | {"EndDate": COMPARISON_END + timedelta(days=1)},
+        SCHEDULE | {"ScheduleExpression": "at(2027-02-10T09:00:00)"},
+        SCHEDULE | {"Arn": "other"},
+        SCHEDULE | {"State": "UNKNOWN"},
+        {},
+        RuntimeError("PRIVATE"),
+    ],
+)
+def test_unverified_scheduler_blocks_delete(receipt, schedule):
+    scheduler = Mock()
+    if isinstance(schedule, Exception):
+        scheduler.get_schedule.side_effect = schedule
+    else:
+        scheduler.get_schedule.return_value = schedule
+    ddb = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1")])
+    code, data, raw = _run_cli(
+        COMPLETED_DELETE + ["--completion-record", str(receipt)],
+        at=COMPARISON_END,
+        sts=FakeSTSClient(),
         ddb=ddb,
+        scheduler=scheduler,
     )
-    assert code_ok == 0
-    assert data_ok["status"] == "DONE"
-    assert data_ok["counts"]["deleted"] == 1
-    assert data_ok["counts"]["remaining"] == 0
+    assert code == 1 and data["outcome"] in ("SCHEDULE_NOT_STOPPED", "COLLECTOR_UNVERIFIED")
+    assert not ddb.delete_calls and "PRIVATE" not in raw
+
+
+@pytest.mark.parametrize("state", ["DISABLED", "ENABLED"])
+def test_completed_count_and_delete_at_exact_reconciled_time(receipt, state):
+    args = ["--completion-record", str(receipt)]
+    expiry = millis(MATERIAL_EXPIRES_AT)
+    ddb = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1", expires_at=expiry, ttl=expiry // 1000)])
+    scheduler = Mock()
+    scheduler.get_schedule.return_value = SCHEDULE | {"State": state}
+    clients = dict(sts=FakeSTSClient(), ddb=ddb, scheduler=scheduler)
+    code, data, _ = _run_cli(COMPLETED_COUNT + args, at=COMPARISON_END, **clients)
+    assert code == 0 and data["counts"]["eligible"] == 1
+    assert not ddb.delete_calls
+    scheduler.get_schedule.assert_not_called()
+
+    code, data, raw = _run_cli(COMPLETED_DELETE + args, at=COMPARISON_END, **clients)
+    scheduler.get_schedule.assert_called_once_with(
+        GroupName="pjt03-course-observe", Name="pjt03-course-observe-collect"
+    )
+    assert code == 0 and data["status"] == "DONE"
+    assert data["completed_at"] == COMPARISON_END.isoformat()
+    assert data["counts"]["deleted"] == 1 and data["counts"]["remaining"] == 0
+    assert len(ddb.delete_calls) == 1
+    assert ACCOUNT_ID not in raw and str(receipt) not in raw and "SENSITIVE" not in raw
+
+
+def test_operator_checks_schedule_with_verified_session(monkeypatch, receipt):
+    sts = FakeSTSClient()
+    sts.meta = Mock(endpoint_url=cleanup_materials.STS_ENDPOINT)
+    ddb = FakeDDBClient([_item("ITEM#s#a1", "INPUT#v1#m1")])
+    ddb.meta = Mock(endpoint_url=cleanup_materials.DDB_ENDPOINT)
+    scheduler = Mock()
+    scheduler.meta.endpoint_url = cleanup_materials.SCHEDULER_ENDPOINT
+    scheduler.get_schedule.return_value = SCHEDULE
+    session = Mock()
+    session.client.side_effect = [sts, ddb, scheduler]
+    monkeypatch.setattr(boto3.session, "Session", lambda **kwargs: session)
+    code, data, _ = _run_cli(
+        COMPLETED_DELETE + ["--completion-record", str(receipt)],
+        at=COMPARISON_END,
+        env={"AWS_PROFILE": "course-operator"},
+    )
+    assert code == 0 and data["counts"]["remaining"] == 0
+    call = session.client.call_args
+    assert call.args == ("scheduler",)
+    assert call.kwargs["endpoint_url"] == "https://scheduler.us-east-1.amazonaws.com"
+    assert call.kwargs["config"].ignore_configured_endpoint_urls is True
+    scheduler.close.assert_called_once()
 
 
 def test_unknown_rows_never_deleted_reported_and_fail_explicit_delete():

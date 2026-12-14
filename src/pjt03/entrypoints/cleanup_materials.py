@@ -7,18 +7,25 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from pjt03.collection.materials import COURSE_POLICY
+from pjt03.collection.materials import (
+    CAPTURE_END,
+    COMPARE_START,
+    COURSE_POLICY,
+    MATERIAL_EXPIRES_AT,
+)
 from pjt03.common.clock import JST, Clock, millis, utc
 
 COURSE_REGION = "us-east-1"
@@ -28,7 +35,12 @@ MATERIALS_TABLE = "pjt03-course-observe-materials"
 TARGET_POLICY_ID = COURSE_POLICY
 PK_PREFIX = "ITEM#"
 SK_PREFIX = "INPUT#"
-COMPLETED_AFTER = datetime(2027, 2, 9, 0, 0, 0, tzinfo=JST)
+SCHEDULE_GROUP = "pjt03-course-observe"
+SCHEDULE_NAME = "pjt03-course-observe-collect"
+SCHEDULER_ENDPOINT = f"https://scheduler.{COURSE_REGION}.amazonaws.com"
+RECORD_LIMIT = 4096
+RECORD_FIELDS = {"account_id", "policy_id", "started_at", "completed_at", "reconciled"}
+TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|\+09:00)")
 REASONS = ("expired", "revoked", "completed")
 ACCOUNT_ID_RE = re.compile(r"[0-9]{12}", re.ASCII)
 
@@ -118,6 +130,11 @@ def _build_parser() -> _SafeArgumentParser:
         help="Cleanup reason.",
     )
     parser.add_argument(
+        "--completion-record",
+        action=_SingleValueAction,
+        help="Absolute path to the private comparison record. Required for completed deletion.",
+    )
+    parser.add_argument(
         "--confirm-delete",
         default=None,
         action=_SingleValueAction,
@@ -131,14 +148,14 @@ def _build_parser() -> _SafeArgumentParser:
     return parser
 
 
-def _parse_args(argv: Sequence[str] | None) -> tuple[str, str, bool]:
+def _parse_args(argv: Sequence[str] | None) -> tuple[str, str, bool, str | None]:
     parser = _build_parser()
     ns = parser.parse_args(list(argv) if argv is not None else None)
     account_id = ns.account_id
     if not isinstance(account_id, str) or not ACCOUNT_ID_RE.fullmatch(account_id):
         raise _OpError("INVALID_ARGS")
     reason = ns.reason
-    if reason not in REASONS:
+    if reason not in REASONS or (ns.completion_record is not None and reason != "completed"):
         raise _OpError("INVALID_ARGS")
     confirm_delete = ns.confirm_delete
     collector_stopped = bool(ns.collector_stopped)
@@ -149,8 +166,53 @@ def _parse_args(argv: Sequence[str] | None) -> tuple[str, str, bool]:
             raise _OpError("INVALID_ARGS")
         if not collector_stopped:
             raise _OpError("COLLECTOR_NOT_STOPPED")
-        return account_id, reason, True
-    return account_id, reason, False
+    return account_id, reason, confirm_delete is not None, ns.completion_record
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError
+    return record
+
+
+def _completion_time(path: str, account_id: str, now: datetime) -> datetime:
+    """Check the operator's reconciliation record without echoing the path or contents."""
+    try:
+        source = Path(path)
+        repo = Path(__file__).resolve().parents[3]
+        if not source.is_absolute() or source.resolve().is_relative_to(repo):
+            raise ValueError
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        fd = os.open(source, flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= RECORD_LIMIT:
+                raise ValueError
+            raw = os.read(fd, RECORD_LIMIT + 1)
+        finally:
+            os.close(fd)
+        if len(raw) != info.st_size:
+            raise ValueError
+        record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+        if (
+            not isinstance(record, dict)
+            or set(record) != RECORD_FIELDS
+            or record["account_id"] != account_id
+            or record["policy_id"] != TARGET_POLICY_ID
+            or record["reconciled"] is not True
+        ):
+            raise ValueError
+        for key in ("started_at", "completed_at"):
+            if not TIMESTAMP.fullmatch(record[key]):
+                raise ValueError
+        start = utc(datetime.fromisoformat(record["started_at"]))
+        end = utc(datetime.fromisoformat(record["completed_at"]))
+        if not utc(COMPARE_START) <= start < end < utc(MATERIAL_EXPIRES_AT) or end > now:
+            raise ValueError
+        return end
+    except OSError, ValueError, TypeError, RecursionError, OverflowError:
+        raise _OpError("COMPLETION_INVALID") from None
 
 
 def _aws_config() -> Config:
@@ -215,6 +277,42 @@ def _build_ddb_client(session: Any) -> Any:
         _safe_close(client)
         raise _OpError("ENDPOINT_DENIED")
     return client
+
+
+def _verify_schedule(session: Any, account_id: str, client: Any = None) -> None:
+    """An operator flag alone cannot establish that the observation schedule has ended."""
+    owned = client is None
+    try:
+        if owned:
+            client = session.client(
+                "scheduler",
+                region_name=COURSE_REGION,
+                endpoint_url=SCHEDULER_ENDPOINT,
+                config=_aws_config(),
+            )
+            if client.meta.endpoint_url != SCHEDULER_ENDPOINT:
+                raise _OpError("ENDPOINT_DENIED")
+        schedule = client.get_schedule(GroupName=SCHEDULE_GROUP, Name=SCHEDULE_NAME)
+        arn = f"arn:aws:scheduler:{COURSE_REGION}:{account_id}:schedule/{SCHEDULE_GROUP}/{SCHEDULE_NAME}"
+        if schedule["Arn"] != arn:
+            raise _OpError("COLLECTOR_UNVERIFIED")
+        if schedule["State"] == "DISABLED":
+            return
+        if schedule["State"] != "ENABLED":
+            raise _OpError("COLLECTOR_UNVERIFIED")
+        # EndDate is not effective for one-time schedules. The observation is a fixed cron.
+        if schedule["ScheduleExpression"].startswith("cron(") and utc(schedule["EndDate"]) <= utc(
+            CAPTURE_END
+        ):
+            return
+        raise _OpError("SCHEDULE_NOT_STOPPED")
+    except _OpError:
+        raise
+    except Exception:
+        raise _OpError("COLLECTOR_UNVERIFIED") from None
+    finally:
+        if owned:
+            _safe_close(client)
 
 
 def _verify_account(sts_client: Any, expected_account_id: str) -> None:
@@ -291,17 +389,21 @@ def _parse_row(item: object) -> _MaterialRow | None:
     )
 
 
-def _is_eligible(row: _MaterialRow, reason: str, now: datetime, now_ms: int) -> bool:
+def _is_eligible(
+    row: _MaterialRow, reason: str, completed_at: datetime | None, now_ms: int
+) -> bool:
     if reason == "revoked":
         return True
     if reason == "completed":
-        return now >= utc(COMPLETED_AFTER)
+        return completed_at is not None and millis(completed_at) <= now_ms
     if reason == "expired":
         return now_ms >= row.expires_at_ms
     raise _OpError("INVALID_ARGS")
 
 
-def _scan_table(ddb_client: Any, reason: str, now: datetime, now_ms: int) -> _ScanSummary:
+def _scan_table(
+    ddb_client: Any, reason: str, completed_at: datetime | None, now_ms: int
+) -> _ScanSummary:
     params: dict[str, Any] = {
         "TableName": MATERIALS_TABLE,
         "ConsistentRead": True,
@@ -337,7 +439,7 @@ def _scan_table(ddb_client: Any, reason: str, now: datetime, now_ms: int) -> _Sc
                 raise _OpError("SCAN_FAILED")
             seen_keys.add(key)
             matched += 1
-            if _is_eligible(row, reason, now, now_ms):
+            if _is_eligible(row, reason, completed_at, now_ms):
                 eligible_rows.append(row)
         last_key = response.get("LastEvaluatedKey")
         if not last_key:
@@ -482,21 +584,21 @@ def _resolve_clients(
     else:
         active_ddb = ddb_client
 
-    return active_sts, active_ddb
+    return session, active_ddb
 
 
 def _run_delete(
     active_ddb: Any,
     initial: _ScanSummary,
     reason: str,
-    now: datetime,
+    completed_at: datetime | None,
     now_ms: int,
     now_iso: str,
     out: TextIO,
 ) -> int:
     deleted, failed, aborted = _delete_rows(active_ddb, initial.eligible_rows)
     try:
-        recount = _scan_table(active_ddb, reason, now, now_ms)
+        recount = _scan_table(active_ddb, reason, completed_at, now_ms)
     except _OpError:
         _emit_failure(
             out,
@@ -543,6 +645,7 @@ def _run_delete(
             "reason": reason,
             "mode": "delete",
             "checked_at": now_iso,
+            **({"completed_at": completed_at.astimezone(JST).isoformat()} if completed_at else {}),
             "counts": counts,
         },
     )
@@ -556,6 +659,7 @@ def run(
     clock: Clock | None = None,
     sts_client: Any = None,
     ddb_client: Any = None,
+    scheduler_client: Any = None,
     stdout: TextIO | None = None,
 ) -> int:
     """Execute the operator cleanup/count workflow and return an exit status code."""
@@ -568,7 +672,7 @@ def run(
 
     try:
         try:
-            account_id, reason, delete_mode = _parse_args(argv)
+            account_id, reason, delete_mode, record_path = _parse_args(argv)
         except SystemExit as exc:
             if exc.code == 0:
                 return 0
@@ -582,22 +686,24 @@ def run(
         except Exception:
             raise _OpError("INVALID_CLOCK") from None
 
-        if delete_mode and reason == "completed" and now < utc(COMPLETED_AFTER):
-            _emit_failure(
-                out,
-                outcome="NOT_DUE",
-                now_iso=now_iso,
-                reason=reason,
-                delete_mode=True,
-                extra={"completed_after": COMPLETED_AFTER.isoformat()},
-            )
-            return 1
+        completed_at = None
+        if reason == "completed":
+            if delete_mode and now <= utc(COMPARE_START):
+                raise _OpError("NOT_DUE")
+            if record_path is not None:
+                completed_at = _completion_time(record_path, account_id, now)
+            elif delete_mode:
+                raise _OpError("COMPLETION_REQUIRED")
 
-        _, active_ddb = _resolve_clients(env_map, account_id, sts_client, ddb_client, owned_clients)
-        initial = _scan_table(active_ddb, reason, now, now_ms)
+        session, active_ddb = _resolve_clients(
+            env_map, account_id, sts_client, ddb_client, owned_clients
+        )
+        initial = _scan_table(active_ddb, reason, completed_at, now_ms)
 
         if not delete_mode:
             outcome = "FOLLOW_UP_UNKNOWN_ROWS" if initial.unknown > 0 else "OK"
+            if outcome == "OK" and reason == "completed" and completed_at is None:
+                outcome = "COMPLETION_REQUIRED"
             _emit(
                 out,
                 {
@@ -611,7 +717,9 @@ def run(
             )
             return 0
 
-        return _run_delete(active_ddb, initial, reason, now, now_ms, now_iso, out)
+        if reason == "completed" and initial.eligible:
+            _verify_schedule(session, account_id, scheduler_client)
+        return _run_delete(active_ddb, initial, reason, completed_at, now_ms, now_iso, out)
     except _OpError as exc:
         raw_argv = sys.argv[1:] if argv is None else argv
         valid_reason = reason if reason in REASONS else _extract_valid_reason(raw_argv)
