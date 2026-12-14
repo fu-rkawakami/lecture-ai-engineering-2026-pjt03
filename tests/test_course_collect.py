@@ -182,6 +182,76 @@ def _summary_logs(caplog) -> list[dict]:
     return summaries
 
 
+def test_daily_collection_preserves_first_day_and_blinds_report(monkeypatch, caplog):
+    """A change in retention must not refetch yesterday or leak the new abstract."""
+    from pjt03.collection.report import build_observation_report
+
+    title, text = "BLIND_TITLE_SEVEN", "BLIND_ABSTRACT_EIGHT"
+    first = _synthetic_arxiv_rss(("2612.00003", title, "NO_RETENTION", "Anon"))
+    second = (
+        _synthetic_arxiv_rss(
+            ("2612.00004", title, text, "Anon"),
+            ("2612.00005", "ANOTHER_TITLE", "REJECT_THIS", "Anon"),
+        )
+        .replace(b"Mon, 14", b"Tue, 15")
+        .replace(b"v1 Abstract:", b"v1 Announce Type: new\nAbstract:")
+        .replace(b"arXiv:2612.00005v1 Announce", b"arXiv:2612.00005v2 Announce")
+    )
+    calls = []
+
+    def fake_get(self, source, headers):
+        calls.append(1)
+        return Reply(200, first if len(calls) == 1 else second, {})
+
+    with mock_aws(), closing(boto3.client("dynamodb", region_name="us-east-1")) as client:
+        _create_course_table()
+        src = _set_valid_env(monkeypatch)
+        monkeypatch.setattr(HttpsFeed, "get", fake_get)
+        _patch_clock(monkeypatch, datetime(2026, 12, 14, 18, 45, tzinfo=JST))
+        assert collect.handler(EVENT_1845, _make_context())["status"] == "DONE"
+
+        table = "pjt03-course-observe-materials"
+        client.create_table(
+            TableName=table,
+            BillingMode="PAY_PER_REQUEST",
+            KeySchema=[
+                {"AttributeName": "pk", "KeyType": "HASH"},
+                {"AttributeName": "sk", "KeyType": "RANGE"},
+            ],
+            AttributeDefinitions=[{"AttributeName": k, "AttributeType": "S"} for k in ("pk", "sk")],
+        )
+        monkeypatch.setenv("PJT03_MATERIALS_POLICY", "arxiv-cs-cl-abstract-20261214")
+        _patch_clock(monkeypatch, datetime(2026, 12, 14, 19, tzinfo=JST))
+        assert (
+            collect.handler(EVENT_1900, _make_context())["results"][0]["reason"] == "ALREADY_DONE"
+        )
+        assert client.scan(TableName=table)["Count"] == 0
+
+        now = datetime(2026, 12, 15, 18, tzinfo=JST)
+        _patch_clock(monkeypatch, now)
+        event = {"scheduled_at": "2026-12-15T09:00:00Z"}
+        outcome = collect.handler(event, _make_context())
+        assert outcome["status"] == "DONE" and outcome["results"][0]["counts"]["created"] == 2
+        assert len(calls) == 2
+        (row,) = client.scan(TableName=table)["Items"]
+        assert row["text"] == {"S": text}
+        expiry = millis(datetime(2027, 2, 12, tzinfo=JST))
+        assert row["expires_at"] == {"N": str(expiry)}
+        assert row["ttl"] == {"N": str(expiry // 1000)}
+        store = Store(client, Settings("course", "observe", None, False))
+        metadata = str(client.scan(TableName=store.table))
+        for token in (text, "NO_RETENTION", "REJECT_THIS"):
+            assert token not in metadata + caplog.text + str(outcome)
+        report = build_observation_report(store, src, ACTIVATED_JST, now)
+        assert [day["candidate_count"] for day in report["days"][:3]] == [1, 2, None]
+        assert report["days"][0]["material"]["mode"] == "METADATA_ONLY"
+        saved = report["days"][1]["material"]
+        assert saved["saved_by_version"] == saved["unavailable"] == 1
+        assert report["totals"]["confirmed_14d_distinct_candidates"] is None
+        for token in (title, text, "2612.00004", src.source_id, src.feed_url):
+            assert token not in str(report)
+
+
 def test_dec14_activation_wait_collect_and_repeat(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="pjt03.entrypoints.collect")
     title_tok, abs_tok, auth_tok = "SYNTH_TITLE_991", "SYNTH_ABSTRACT_992", "SYNTH_AUTHOR_993"
