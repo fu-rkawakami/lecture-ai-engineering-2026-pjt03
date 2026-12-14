@@ -53,17 +53,18 @@ make check  # 静的検査、書式、テスト、デモ
 | 注目点 | 実装 | 試験 |
 | --- | --- | --- |
 | 情報源の登録・接続テスト、取得の停止と再開、出典別の集計 | [台帳](src/pjt03/administration/registry.py)・[運営画面](src/pjt03/entrypoints/sources.py) | [入力と取得の試験](tests/test_sources.py)・[画面操作](scripts/verify_sources.py) |
-| 時刻の境界、正規化、XMLの拒否、許可した項目の照合 | [RSSの解析](src/pjt03/collection/feed.py) | [T01・T11](tests/test_feed.py) |
+| 時刻の境界、正規化、XMLの拒否、許可した項目の照合、arXivの版識別・日別休配判定 | [RSSの解析](src/pjt03/collection/feed.py)・[日別の欠落判定](src/pjt03/collection/snapshot.py) | [T01・T11](tests/test_feed.py)・[arXiv形式の試験](tests/test_arxiv.py) |
 | 実行権の競合、記事ごとの保存、中断後の復旧 | [トランザクション](src/pjt03/adapters/dynamo.py)・[保存処理](src/pjt03/collection/persistence.py) | [T01・T05](tests/test_progress.py) |
 | 取得元の停止、再試行、次の定時取得を優先する条件 | [実行管理](src/pjt03/run_control/job.py)・[再試行](src/pjt03/run_control/policy.py) | [T05](tests/test_retry.py)・[追加の境界例](tests/test_edge_cases.py)・[版の変更と並行実行](tests/test_revision_recovery.py) |
+| 費用予約・精算・日次上限と超過額の記録 | [費用管理](src/pjt03/run_control/costs.py) | [費用予約と精算](tests/test_costs.py) |
 | 用途・接続先を制限し、記事や例外の内容を出力しない | [共通設定](src/pjt03/common/config.py)・[実行入口](src/pjt03/entrypoints/collect.py) | [設定と例外](tests/test_boundaries.py) |
 | 最終成功枠、未起動、未取得、未解消の欠落を別々に数える | [稼働確認](src/pjt03/collection/monitor.py) | [14日間の模擬運転](tests/test_observation.py) |
 | 観測と評価候補の切り替え | [取得制限の引き継ぎ](src/pjt03/collection/handover.py) | [T05・T11](tests/test_handover.py) |
-| 同一発表の判定、選定、出典と生成結果の照合 | [編集処理](src/pjt03/editorial/workflow.py) | [T02・T04・T09](tests/test_editorial.py) |
+| 同一発表の判定、選定、出典と生成結果の主張別照合、送信許可 | [編集処理](src/pjt03/editorial/workflow.py)・[主張の照合](src/pjt03/editorial/claims.py)・[送信許可](src/pjt03/editorial/permissions.py) | [T02・T04・T09](tests/test_editorial.py) |
 | 版別の承認、掲載順、別事例の推薦 | [掲載](src/pjt03/delivery/edition.py)・[復習](src/pjt03/learning/practice.py) | [T03・T06・T08](tests/test_practice.py) |
 | 模擬掲載、採点と推薦の組み合わせ、取り下げ | [デモ生成](src/pjt03/entrypoints/preview.py) | [出力と用途の検査](tests/test_preview.py) |
 
-**2026年12月14日の検証記録**　Python 3.14.6で入力違いを含む276ケースを試した。Moto 5.2.7では275件成功し、同時書き込みの1件は対象外。DynamoDB Local 3.3.2を使う構成では276件すべて成功した。Ruffの静的検査・書式検査も通過。デモはChromeのオフライン環境で幅320・390・830・1,024・1,392pxを試し、検索、回答前の手がかりの非表示、採点、推薦、模擬承認、修正依頼、取り下げ、リセット、外部要求0件を確認した。実機での試読や学習効果の測定は未実施。
+**2026年12月14日の検証記録**　現在の試験374ケース（Python 3.14.6、Moto 5.2.7）では373件成功し、DynamoDB Local専用の同時書き込み1件はスキップ。Ruffの静的検査・書式検査および収集デモ（`make check`）を通過した。なお、DynamoDB Local（3.3.2）の全件確認とChromeオフラインデモ（幅320・390・830・1,024・1,392px、検索・回答前の手がかりの非表示・採点・推薦・模擬承認・修正依頼・取り下げ・リセット・外部要求0件）は276ケース時点での実績であり、今回の追加分を含むDynamoDB Local再試験および実機での試読・学習効果測定は未実施。
 
 ### 4. 定期実行の検証範囲
 
@@ -81,6 +82,7 @@ make check  # 静的検査、書式、テスト、デモ
 
 [初期設定](config/sources.json)は空。個別の実取得元の採用も未確定。講座環境への配置予定は[インフラ設計](docs/detailed-design/10-infrastructure.md)を参照。
 
+- 最初の実用候補としてarXiv RSS 2.0形式（初期候補 `cs.CL`、拡張候補 `cs.AI`・`cs.LG`）の解析と日別判定（`<arxiv:announce_type>` による `new` / `replace` / `cross` / `replace-cross` 区分、`<guid>` の版識別 `vN`、`<lastBuildDate>`、複数 `<category>`、平日発行・土日空フィードと欠落の区別）を実装し、[架空arXiv形式の試験](tests/test_arxiv.py)で確認した。実取得は未実施で、要旨（`<description>`）やPDFは保存しない。[arXiv API Terms of Use](https://info.arxiv.org/help/api/tou.html)（メタデータのCC0 1.0利用と3秒間隔・単一接続の遵守、利用時の帰属表示）を確認した上でA04から登録・有効化する。
 - 記録対象はメタデータ。RSS全文、説明文、本文、認証情報は保存しない。比較用のSHA-256は説明文・本文ごとに許可した項目だけを記録する。ハッシュから元の文章は復元できない。
 - 通信を始める前に、利用条件、取得間隔、実行環境、対象期間を確認する。保存・生成・外部送信・配信の判断は[取得元の管理方針](docs/requirements.md#n01)に従い、別々に行う。
 - 既存の一覧を順次更新するRSSと、日別の更新で項目が入れ替わるRSSを区別する。日別の試験では米国東部の配信日を使う。休配日の例外、発行元固有の書式は実取得前に検証する。

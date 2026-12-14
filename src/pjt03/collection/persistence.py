@@ -4,8 +4,8 @@ from collections.abc import Callable
 
 from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.adapters.feed_http import Reply
-from pjt03.collection.feed import Batch, in_window, zero_counts
-from pjt03.collection.snapshot import coverage, manifest, pages
+from pjt03.collection.feed import Batch, in_window, version_id, zero_counts
+from pjt03.collection.snapshot import coverage, daily_status, manifest, pages
 from pjt03.common.config import ConfigError, digest, encoded
 from pjt03.common.result import Result
 from pjt03.run_control.job import Job
@@ -58,7 +58,13 @@ def completed_items(store: Store, source_id: str, slot: str) -> list[Row]:
         raise Conflict()
     for item in items:
         aid = digest(item["canonical_url"].encode())
-        vid = digest(encoded([aid, item["title"], item["published_at"], item["categories"]]))
+        vid = version_id(
+            aid,
+            item["title"],
+            item["published_at"],
+            item["categories"],
+            item.get("source_version"),
+        )
         if aid != item["article_id"] or vid != item["version_id"]:
             raise Conflict()
         if not in_window(settings.purpose, item["published_at"]):
@@ -101,6 +107,7 @@ def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> 
     else:
         previous, urls = _snapshot(job)
     overlap, gap = coverage(batch, previous, urls, start, job.clock.now())
+    issue_state = daily_status(batch, job.clock.now(), gap)
     parts = list(pages(batch))
     attempt.update(
         part_count=len(parts),
@@ -114,6 +121,8 @@ def stage(job: Job, attempt: Row, batch: Batch, response: Reply, start: int) -> 
         oldest_at=batch.oldest_at,
         newest_at=batch.newest_at,
         channel_at=batch.channel_at,
+        channel_built_at=batch.channel_built_at,
+        issue_state=issue_state,
         counts=batch.counts,
         overlap_count=overlap,
         gap=gap,
@@ -166,6 +175,8 @@ def recover(job: Job) -> list[Row] | Result:
         "oldest_at",
         "newest_at",
         "channel_at",
+        "channel_built_at",
+        "issue_state",
         "counts",
         "overlap_count",
         "gap",
@@ -201,7 +212,10 @@ def _write_one(job: Job, item: Row) -> None:
     elif meta["canonical_url"] != item["canonical_url"]:
         raise Conflict()
     fields = {k: item[k] for k in ("title", "published_at", "categories")}
+    if "source_version" in item:
+        fields["source_version"] = item["source_version"]
     if not existing:
+        metadata = {k: item[k] for k in ("announce_type", "date_kind", "updated_at") if k in item}
         additions.append(
             dict(
                 pk=pk,
@@ -210,9 +224,12 @@ def _write_one(job: Job, item: Row) -> None:
                 first_slot=job.slot,
                 fetched_at=job.run["fetched_at"],
                 **fields,
+                **metadata,
             )
         )
-    elif any(existing[k] != v for k, v in fields.items()):
+    elif any(existing.get(k) != v for k, v in fields.items()) or (
+        "source_version" in existing and "source_version" not in fields
+    ):
         raise Conflict()
     status = "known" if existing else ("updated" if meta else "created")
     job.run["counts"][status] += 1

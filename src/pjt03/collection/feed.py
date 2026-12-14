@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from xml.etree.ElementTree import ParseError
 
@@ -23,6 +24,11 @@ from pjt03.common.config import ConfigError, Purpose, Source, digest, encoded
 
 MAX_RSS_BYTES = 4 * 1024 * 1024
 CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
+ARXIV_ANNOUNCE_TYPE = "{http://arxiv.org/schemas/atom}announce_type"
+ARXIV_ANNOUNCE_TYPES = frozenset({"new", "replace", "cross", "replace-cross"})
+ARXIV_ID_PART = r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Za-z-]+)?/\d{7})"
+ARXIV_GUID = re.compile(rf"^oai:arXiv\.org:(?P<paper_id>{ARXIV_ID_PART})v(?P<version>[1-9]\d*)$")
+ARXIV_ABS_PATH = re.compile(rf"^/abs/(?P<paper_id>{ARXIV_ID_PART})(?:v(?P<version>[1-9]\d*))?$")
 MAX_ITEM_BYTES = 48 * 1024
 
 
@@ -97,6 +103,81 @@ def zero_counts() -> dict[str, int]:
     return dict(received=0, outside=0, held=0, duplicate=0, created=0, updated=0, known=0)
 
 
+def version_id(
+    article_id: str,
+    title: str,
+    published_at: int,
+    categories: list[str],
+    source_version: str | None = None,
+) -> str:
+    payload: list[Any] = [article_id, title, published_at, categories]
+    if source_version is not None:
+        payload.append(source_version)
+    return digest(encoded(payload))
+
+
+def _is_arxiv_host(url: str) -> bool:
+    try:
+        host = (urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("arxiv.org", "arxiv.example.invalid") or host.endswith(
+        (".arxiv.org", ".arxiv.example.invalid")
+    )
+
+
+def _is_arxiv_channel(channel, source: Source, entries: list) -> bool:
+    if _is_arxiv_host(source.feed_url) or _is_arxiv_host(channel.findtext("link", "")):
+        return True
+    for entry in entries:
+        if entry.find(ARXIV_ANNOUNCE_TYPE) is not None:
+            return True
+        for guid in entry.findall("guid"):
+            if normalize(guid.text or "").lower().startswith("oai:arxiv.org:"):
+                return True
+    return False
+
+
+def _parse_arxiv_item(entry, url: str, published: int) -> tuple[str, dict[str, Any]]:
+    guids = entry.findall("guid")
+    if len(guids) != 1:
+        raise ValueError("guid")
+    guid_match = ARXIV_GUID.fullmatch(normalize(guids[0].text or ""))
+    if guid_match is None:
+        raise ValueError("guid")
+    paper_id = guid_match.group("paper_id")
+    version = guid_match.group("version")
+
+    announces = entry.findall(ARXIV_ANNOUNCE_TYPE)
+    if len(announces) != 1:
+        raise ValueError("announce_type")
+    announce_type = normalize(announces[0].text or "").lower()
+    if announce_type not in ARXIV_ANNOUNCE_TYPES:
+        raise ValueError("announce_type")
+
+    split = urlsplit(url)
+    path_match = ARXIV_ABS_PATH.fullmatch(split.path)
+    if path_match is None or path_match.group("paper_id") != paper_id:
+        raise ValueError("link")
+    link_version = path_match.group("version")
+    if link_version is not None and link_version != version:
+        raise ValueError("link")
+    canonical = urlunsplit((split.scheme, split.netloc, f"/abs/{paper_id}", split.query, ""))
+
+    extra: dict[str, Any] = {
+        "source_version": f"v{version}",
+        "announce_type": announce_type,
+        "date_kind": (
+            "updated"
+            if announce_type in ("replace", "replace-cross")
+            else ("cross" if announce_type == "cross" else "published")
+        ),
+    }
+    if extra["date_kind"] == "updated":
+        extra["updated_at"] = published
+    return canonical, extra
+
+
 @dataclass
 class Batch:
     items: list[dict] = field(default_factory=list)
@@ -105,6 +186,7 @@ class Batch:
     oldest_at: int | None = None
     newest_at: int | None = None
     channel_at: int | None = None
+    channel_built_at: int | None = None
     uncertain: bool = False
     issue_weekdays: tuple[int, ...] = tuple(range(7))
     published: dict[str, int] = field(default_factory=dict)
@@ -131,14 +213,35 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
             raise InvalidFeed() from None
         if batch.channel_at > millis(fetched_at):
             raise InvalidFeed()
+    built = channel.findall("lastBuildDate")
+    if len(built) > 1:
+        raise InvalidFeed()
+    if built:
+        try:
+            batch.channel_built_at = instant(built[0].text or "")
+        except ValueError:
+            raise InvalidFeed() from None
+        if batch.channel_built_at > millis(fetched_at):
+            raise InvalidFeed()
+    entries = channel.findall("item")
+    arxiv = _is_arxiv_channel(channel, source, entries)
     seen = set()
-    for entry in channel.findall("item"):
+    for entry in entries:
         batch.counts["received"] += 1
         try:
             published = instant(entry.findtext("pubDate", ""))
             if published > millis(fetched_at):
                 raise ValueError("future")
             url = canonical_url(entry.findtext("link", ""), source.strip_query_keys)
+            arxiv_fields: dict[str, Any] = {}
+            if arxiv:
+                title = normalize(entry.findtext("title", ""))
+                categories = sorted(
+                    {normalize(c.text or "") for c in entry.findall("category")} - {""}
+                )
+                if not title or not categories:
+                    raise ValueError("missing_required")
+                url, arxiv_fields = _parse_arxiv_item(entry, url, published)
             aid = digest(url.encode())
         except ValueError:
             batch.counts["held"] += 1
@@ -151,9 +254,10 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
         if not in_window(purpose, published):
             batch.counts["outside"] += 1
             continue
-        title = normalize(entry.findtext("title", ""))
-        categories = sorted({normalize(c.text or "") for c in entry.findall("category")} - {""})
-        vid = digest(encoded([aid, title, published, categories]))
+        if not arxiv:
+            title = normalize(entry.findtext("title", ""))
+            categories = sorted({normalize(c.text or "") for c in entry.findall("category")} - {""})
+        vid = version_id(aid, title, published, categories, arxiv_fields.get("source_version"))
         if (aid, vid) in seen:
             batch.counts["duplicate"] += 1
             continue
@@ -164,6 +268,7 @@ def parse_feed(payload: bytes, source: Source, purpose: Purpose, fetched_at: dat
             title=title,
             published_at=published,
             categories=categories,
+            **arxiv_fields,
             **hashes(entry, source),
         )
         if not title or len(encoded(item)) > MAX_ITEM_BYTES:

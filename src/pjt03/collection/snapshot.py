@@ -37,7 +37,12 @@ def eastern_day(ms: int):
 
 
 def missing_issue(
-    previous_ms: int | None, current_ms: int, fetched_at: datetime, weekdays: tuple[int, ...]
+    previous_ms: int | None,
+    current_ms: int,
+    fetched_at: datetime,
+    weekdays: tuple[int, ...],
+    *,
+    received: int | None = None,
 ) -> bool:
     """A daily feed can replace every URL. Never infer a missing issue from that alone."""
     eastern = ZoneInfo("America/New_York")
@@ -48,7 +53,8 @@ def missing_issue(
         for i in range(7)
         if (today - timedelta(days=i)).weekday() in weekdays
     )
-    if issue != expected:
+    off_day_empty = today.weekday() not in weekdays and issue == today and received == 0
+    if issue != expected and not off_day_empty:
         return True
     if previous_ms is None:
         return False
@@ -60,13 +66,30 @@ def missing_issue(
     )
 
 
+def daily_status(batch: Batch, fetched_at: datetime, gap: bool) -> str | None:
+    if batch.channel_at is None:
+        return None
+    if gap:
+        return "GAP_SUSPECTED"
+    today = fetched_at.astimezone(ZoneInfo("America/New_York")).date()
+    if today.weekday() not in batch.issue_weekdays:
+        return "OFF_DAY"
+    if batch.counts["received"] == 0:
+        return "EMPTY"
+    return "PUBLISHED"
+
+
 def coverage(
     batch: Batch, prior: dict, previous_urls: set[str], start: int, fetched_at: datetime
 ) -> tuple[int, bool]:
     overlap = len(previous_urls & batch.url_hashes)
     if batch.channel_at is not None:
         return overlap, batch.uncertain or missing_issue(
-            prior.get("channel_at"), batch.channel_at, fetched_at, batch.issue_weekdays
+            prior.get("channel_at"),
+            batch.channel_at,
+            fetched_at,
+            batch.issue_weekdays,
+            received=batch.counts["received"],
         )
     if batch.uncertain:
         return overlap, True
