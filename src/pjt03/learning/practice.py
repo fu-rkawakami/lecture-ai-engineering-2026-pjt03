@@ -1,12 +1,41 @@
 """D02/D03: two answers, explicit version, live visibility and a seven-day delay."""
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from pjt03.common.clock import millis, utc
+from pjt03.common.config import digest, encoded
 from pjt03.delivery.edition import Book, Listing
+from pjt03.editorial.checks import Question
 from pjt03.editorial.selection import Hold, index
+
+
+@dataclass(frozen=True)
+class Presentation:
+    quiz: Question
+    choices: tuple[int, ...]
+    reasons: tuple[int, ...]
+
+    def original(self, choice: int, reason: int) -> tuple[int, int]:
+        return self.choices[index(choice, 3)], self.reasons[index(reason, 3)]
+
+
+def present(q: Question, question_id: str) -> Presentation:
+    """Map display indices to the canonical, approved version, including feedback."""
+
+    def order(axis):
+        return tuple(sorted(range(3), key=lambda i: digest(encoded([question_id, axis, i]))))
+
+    a, b = order("choice"), order("reason")
+    displayed = replace(
+        q,
+        choices=tuple(q.choices[i] for i in a),
+        conditions=tuple(q.conditions[i] for i in a),
+        reasons=tuple(q.reasons[i] for i in b),
+        answer=(a.index(q.answer[0]), b.index(q.answer[1])),
+    )
+    return Presentation(displayed, a, b)
 
 
 @dataclass(frozen=True)

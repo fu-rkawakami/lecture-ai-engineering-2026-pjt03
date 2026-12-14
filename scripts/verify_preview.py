@@ -1,5 +1,6 @@
 """Optional offline UI smoke test. Start with make preview, then use a clean Chrome profile."""
 
+import json
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -20,6 +21,22 @@ def verify(browser, w, h):
         lambda req: errors.append(req.url) if not req.url.startswith("file:") else None,
     )
     page.goto(url)
+    data = json.loads(page.locator("#sample").text_content())
+    first, *_, last = data["cards"]
+
+    def hidden(card):
+        text = page.locator("main").text_content()
+        assert not see(".idea") and not see(".discussion")
+        assert all(
+            s not in text
+            for s in (
+                card["reason"],
+                card["decision"],
+                card["body"]["focus"],
+                card["body"]["explanation"],
+                card["quiz"]["rationale"],
+            )
+        )
 
     def click(s):
         page.locator(s).first.click()
@@ -36,6 +53,7 @@ def verify(browser, w, h):
             page.screenshot(path=screens / f"{name}{w}.png", full_page=True)
 
     assert page.locator(".entry").count() == 3
+    hidden(first)
     check("home")
     click('[data-do="source"]')
     assert page.locator("dialog section").count() == 2
@@ -48,6 +66,7 @@ def verify(browser, w, h):
     assert page.locator(".entry").count() == 1 and not see('#reader [data-do="quiz"]')
     click('[data-do="reset"]')
     click('article [data-do="quiz"]')
+    hidden(first)
     check("quiz")
     click('button[type="submit"]')
     assert "両方" in page.locator("#validation").text_content()
@@ -58,21 +77,36 @@ def verify(browser, w, h):
         click('button[type="submit"]')
         assert see("#result")
 
-    respond(0, 0)
+    a, b = first["quiz"]["answer"]
+    respond(a, (b + 1) % 3)
+    assert first["reason"] in page.locator("#result .idea").text_content()
     assert page.locator(".wrong").count() == 1
     check("response")
     click('nav [data-do="week"]')
-    assert "分類モデル" in page.locator("article h2").text_content()
+    assert last["title"] == page.locator("article h2").text_content()
+    hidden(last)
     check("week")
     click('[data-do="before"]')
     assert not see("article") and "1秒" in page.locator("main h2").text_content()
     click('[data-do="after"]')
     click('article [data-do="quiz"]')
-    respond(2, 2)
+    hidden(last)
+    respond(*last["quiz"]["answer"])
+    assert last["reason"] in page.locator("#result .idea").text_content()
     click('nav [data-do="week"]')
     assert "別の事例でも判断" in page.locator("main h2").text_content()
     click('nav [data-do="log"]')
     check("audit")
+    click('[data-do="start"]')
+    assert page.locator(".evidence p").count() == len(first["sources"][0]["facts"])
+    assert first["body"]["summary"] in page.locator(".approve").text_content()
+    check("approval")
+    click('[data-do="approve"]')
+    assert "秒" in page.locator(".seconds").text_content()
+    click('[data-do="retry"]')
+    click('[data-do="start"]')
+    click('[data-do="revise"]')
+    assert "修正を依頼しました" in page.locator(".approve").text_content()
     assert page.locator(".item").count() == 6
     click('[data-do="withdraw"]')
     click('nav [data-do="home"]')
@@ -81,11 +115,16 @@ def verify(browser, w, h):
     assert "取り下げ" in page.locator("main h2").text_content()
     click('header [data-do="reset"]')
     click('article [data-do="quiz"]')
-    respond(0, 1)
+    respond(a, b)
     click('nav [data-do="week"]')
     assert "両方正解" in page.locator("main h2").first.text_content()
     assert not errors, errors
-    print("PASS", w, h, "desktop/mobile quiz, deadline, correction, filter, no external requests")
+    print(
+        "PASS",
+        w,
+        h,
+        "no answers before submission, quiz, deadline, approval, correction, filter, no external requests",
+    )
     page.close()
 
 

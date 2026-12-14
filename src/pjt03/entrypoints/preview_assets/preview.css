@@ -197,3 +197,18 @@ dialog p{margin-top:8px}
 }
 @media(max-width:360px){.demo{display:none}.barrow{gap:4px}.relation{display:none}.toggle button{font-size:11px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.hint.editorlink{background:white;color:var(--ink);border-color:var(--line)}
+.editorlink .small,.editorlink .link{color:var(--green)}
+.editorlink p{color:var(--muted)}
+#result .idea{margin:22px 0}
+.approve{margin:0 0 20px;scroll-margin-top:18px}
+.approve h2{font-size:clamp(18px,3vw,24px);margin:4px 0 12px}
+.approve h3{font-size:15px;margin:18px 0 5px}
+.approve h3 span,.evidence b,.seconds{color:var(--green);font-size:14px}
+.approve p{line-height:1.75;margin:6px 0;overflow-wrap:anywhere}
+.approve .evidence{padding:15px 18px;background:var(--mist);border-radius:10px;margin:16px 0}
+.approve .evidence h3{margin:0 0 6px}
+.approve .evidence p{line-height:1.5}
+.approve .meta{margin:12px 0}
+.approve .cta{gap:12px;margin-top:18px}

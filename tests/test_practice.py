@@ -267,3 +267,23 @@ def test_freshness_applies_before_publication_only(nights, extra_ms):
     assert book.find(DUE) == list(out)
     if extra_ms:
         assert book.deferred[DAY.date()][review.article_id] == "FRESHNESS_REVIEW"
+
+
+def test_presentation_preserves_choice_conditions_and_grading(nights):
+    from pjt03.learning.practice import present
+
+    quiz = case(nights[0]).question
+    seen = set()
+    for version in map(str, range(25)):
+        shown = present(quiz, version)
+        assert shown == present(quiz, version)
+        seen.add((shown.choices, shown.reasons))
+        assert shown.original(*shown.quiz.answer) == quiz.answer
+        for i in range(3):
+            a, b = shown.original(i, i)
+            assert (shown.quiz.choices[i], shown.quiz.conditions[i]) == (
+                quiz.choices[a],
+                quiz.conditions[a],
+            )
+            assert shown.quiz.reasons[i] == quiz.reasons[b]
+    assert len(seen) > 5

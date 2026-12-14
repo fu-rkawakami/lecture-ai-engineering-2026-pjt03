@@ -62,6 +62,7 @@ def fixture_rss(rows: list[dict]) -> bytes:
 @dataclass(frozen=True)
 class Night:
     delivery_at: datetime
+    collected_at: datetime
     received: int
     reports: tuple[Report, ...]
 
@@ -112,5 +113,5 @@ def rehearse(store: Store) -> tuple[Night, ...]:
             )
             for ev in joined.events
         )
-        nights.append(Night(delivery, result.counts["received"], reports))
+        nights.append(Night(delivery, at, result.counts["received"], reports))
     return tuple(nights)

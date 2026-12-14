@@ -25,9 +25,20 @@ def test_demo_runs_from_beginning_and_matches_python():
     ]
     assert "quiz" not in deadline and "quiz" not in other
     assert len(primary["matrix"]) == 9
-    assert len(primary["sources"]) == 2 and primary["matrix"]["01"]["after"] == "CLEARED"
-    for key, row in primary["matrix"].items():
-        if key != "01":
+    assert len(primary["sources"]) == 2
+    assert primary["announced"] == "12月1日" and later["announced"] == "12月8日"
+    assert data["clock"]["week"] == "12月9日（水）"
+    (mismatch,) = (x for x in data["log"] if x["reason"] == "NUMBER_MISMATCH")
+    assert "20件" in mismatch["detail"] and "200件" in mismatch["detail"]
+    assert primary["proof"] == [[0, 1], [0, 1]] and primary["approved"]
+    for card in (primary, later):
+        a, b = card["quiz"]["answer"]
+        for pair, result in card["matrix"].items():
+            assert (result["choice"], result["reason"]) == (pair[0] == str(a), pair[1] == str(b))
+        assert card["matrix"][f"{a}{b}"]["after"] == "CLEARED"
+        assert sum("同じ" in c for c in card["quiz"]["choices"]) >= 2
+    for row in primary["matrix"].values():
+        if not (row["choice"] and row["reason"]):
             assert (row["before"], row["after"], row["target"]) == (
                 "WAITING",
                 "READY",

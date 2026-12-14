@@ -1,5 +1,7 @@
 """Export a self-contained simulation from synthetic data, never from a live DB."""
 
+import json
+import re
 from dataclasses import asdict
 from datetime import timedelta
 from itertools import product
@@ -10,17 +12,60 @@ from moto import mock_aws
 from pjt03.adapters.dynamo import Store, create_fixture_table, test_client
 from pjt03.common.config import LOCAL_ENDPOINT, Settings, encoded
 from pjt03.delivery.edition import Book
+from pjt03.editorial.checks import quantities
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import ROOT, TOPICS
-from pjt03.entrypoints.rehearsal import rehearse
-from pjt03.learning.practice import Profile
+from pjt03.entrypoints.rehearsal import SAMPLE, rehearse
+from pjt03.learning.practice import Profile, present
 
 ASSETS = Path(__file__).parent / "preview_assets"
+
+
+def short_day(at):
+    return f"{at.month}月{at.day}日"
+
+
+def weekday(at):
+    return f"{short_day(at)}（{'月火水木金土日'[at.weekday()]}）"
+
+
+def figure(report, row):
+    """Only two authored illustrations. Read their measurements from checked text."""
+    spec = row.get("illustration")
+    if not spec:
+        return None
+    unit = spec["unit"]
+    values = re.findall(r"(\d+(?:\.\d+)?)" + re.escape(unit), report.article.summary)
+    facts = quantities(" ".join(report.event.lead.facts))
+    if len(values) != len(spec["rows"]) or not all((v, unit) in facts for v in values):
+        raise ValueError("ILLUSTRATION_MISMATCH")
+    maximum = max(100 if unit == "%" else 1, *map(float, values))
+    return dict(
+        caption=spec["caption"],
+        unit="ms" if unit == "ミリ秒" else unit,
+        rows=[
+            (name, v, context, round(100 * float(v) / maximum, 1))
+            for (name, context), v in zip(spec["rows"], values, strict=True)
+        ],
+    )
+
+
+def detail(r, row):
+    if r.reason == "NUMBER_MISMATCH":
+
+        def numbers(text):
+            return "、".join(sorted(n + u for n, u in quantities(text))) or "該当なし"
+
+        facts = numbers(" ".join(r.event.lead.facts))
+        draft = numbers(row["responses"]["article"]["summary"])
+        return f"出典の数値は{facts}、要約案は{draft}。一致しないため保留しました。"
+    return r.selection.reason if r.selection else r.reason
 
 
 def preview_data(store: Store) -> dict:
     # Do not accept a path, URL, query or environment override for the fixture.
     nights = rehearse(store)
+    examples = {row["url"]: row for row in json.loads(SAMPLE.read_bytes())}
     book = Book()
     for night in nights:
         reviews = []
@@ -47,7 +92,11 @@ def preview_data(store: Store) -> dict:
         when = start if item in first else day7
         card = dict(
             key=item.key,
-            day=when.day,
+            announced=short_day(r.event.lead.announcement.day),
+            figure=figure(r, examples[r.event.lead.url]),
+            proof=r.evidence,
+            version=item.article_id[:8],
+            approved=item.review.article_ok is not None,
             title=r.article.title,
             body=asdict(r.article),
             issuer=r.event.lead.announcement.issuer,
@@ -60,11 +109,14 @@ def preview_data(store: Store) -> dict:
             sources=[dict(title=s.title, url=s.url, facts=s.facts) for s in r.event.stories],
         )
         if item.can_answer(when):
-            q = r.question
+            view = present(r.question, item.question_id)
+            q = view.quiz
             matrix = {}
             for a, b in product(range(3), repeat=2):
                 person = Profile()
-                result = person.answer("example", item, item.question_id, when, a, b)
+                result = person.answer(
+                    "example", item, item.question_id, when, *view.original(a, b)
+                )
                 before = person.plan(q.topic, when + timedelta(days=7, seconds=-1), book)
                 due = person.plan(q.topic, when + timedelta(days=7), book)
                 matrix[f"{a}{b}"] = dict(
@@ -83,7 +135,7 @@ def preview_data(store: Store) -> dict:
             status=r.status,
             reason=r.reason,
             urls=len(r.event.stories),
-            why=r.selection.reason if r.selection else "",
+            detail=detail(r, examples[r.event.lead.url]),
             stages=[c.stage for c in r.calls],
             strength=r.selection.strength if r.selection else None,
         )
@@ -102,6 +154,15 @@ def preview_data(store: Store) -> dict:
         plan=learner.plan(exercise.review.report.selection.topic, day7, book).status,
     )
     return dict(
+        clock=dict(
+            edition=f"{morning.delivery_at.year}年{weekday(morning.delivery_at)}　{morning.delivery_at:%H:%M}",
+            collection=f"{short_day(morning.collected_at)} {morning.collected_at:%H:%M}",
+            start=f"{short_day(start)} {start:%H:%M}",
+            week=weekday(day7),
+            before=f"{day7 - timedelta(seconds=1):%H:%M:%S}",
+            due=f"{day7:%H:%M:%S}",
+            again=short_day(day7 + timedelta(days=7)),
+        ),
         cards=cards,
         first=[s.key for s in first],
         log=log,
