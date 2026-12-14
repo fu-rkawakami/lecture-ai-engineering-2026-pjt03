@@ -218,3 +218,12 @@ dialog p{margin-top:8px}
 @media(min-width:831px) and (max-width:1000px){nav{gap:18px;margin-left:2%}}
 @media(max-width:600px){nav{gap:5px}nav button,.sourceNav{font-size:12px}}
 @media(max-width:369px){nav button,.sourceNav{font-size:11px}}
+
+.approve summary,.costs summary{cursor:pointer;font-weight:700;line-height:1.6}
+.approve details[open] p+p{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.costs{padding:17px 22px;margin-bottom:18px}
+.costs strong,.log .spot{color:var(--green);font-weight:700}
+.costs div{display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);padding:10px 0;font-size:14px}
+.costs div span{font-size:13px;color:var(--muted)}
+.costs div strong{margin-left:auto;font-variant-numeric:tabular-nums}
+@media(max-width:510px){.costs div span{order:1;width:100%}.costs{padding:14px 16px}}

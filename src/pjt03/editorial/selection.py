@@ -85,6 +85,8 @@ class Selection:
     condition: int | None
     deadline: int | None
     deadline_evidence: int | None
+    nearest_topic: str | None = None
+    proximity: str | None = None
 
     @property
     def included(self) -> bool:
@@ -94,7 +96,8 @@ class Selection:
 def select(event: Event, output: object) -> Selection:
     d = exact(
         output,
-        "primary related topic relation strength reason evidence condition deadline deadline_evidence",
+        "primary related topic relation strength reason evidence condition deadline deadline_evidence "
+        "nearest_topic proximity",
     )
     reason = plain(d["reason"])
     strength = d["strength"]
@@ -110,7 +113,16 @@ def select(event: Event, output: object) -> Selection:
         )
         if d["related"] != [] or any(d[k] is not None for k in keys):
             raise Hold()
-        return Selection(event, None, (), None, None, strength, reason, None, None, None, None)
+        topic, proximity = d["nearest_topic"], d["proximity"]
+        if (
+            topic is not None and (type(topic) is not str or topic not in TOPICS)
+        ) or proximity not in ("中", "低", "不明"):
+            raise Hold()
+        return Selection(
+            event, None, (), None, None, strength, reason, None, None, None, None, topic, proximity
+        )
+    if d["nearest_topic"] is not None or d["proximity"] is not None:
+        raise Hold()
     if strength not in ("強", "中") or d["relation"] not in RELATIONS:
         raise Hold()
     primary = lecture(d["primary"])
@@ -176,4 +188,23 @@ def priority(item: Selection, delivery_at: datetime) -> tuple:
         item.deadline if urgent else 0,
         -item.event.lead.published_at,
         item.event.lead.url,
+    )
+
+
+def sample_exclusion(
+    items: list[Selection], delivery_at: datetime, ai_related: set[str], inspected: set[str]
+) -> Selection | None:
+    """One reproducible operator spot check. Only metadata can set the AI flag."""
+    from pjt03.common.clock import JST
+
+    day = delivery_at.astimezone(JST).date().isoformat()
+
+    def key(item: Selection):
+        eid = item.event.event_id
+        return (eid not in ai_related and item.proximity != "中", digest(f"{day}|{eid}".encode()))
+
+    return min(
+        (x for x in items if not x.included and x.event.event_id not in inspected),
+        key=key,
+        default=None,
     )

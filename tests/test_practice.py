@@ -7,6 +7,7 @@ import pytest
 
 from pjt03.common.clock import JST
 from pjt03.delivery.edition import Book
+from pjt03.editorial.claims import reference
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.rehearsal import rehearse
@@ -37,15 +38,28 @@ def approval(report, when=CUTOFF, quiz=True):
     return r
 
 
+def rebind_fixture(report, at=CUTOFF + WEEK):
+    # The practice tests reuse the same authored text for another example/announcement.
+    grants = report.permissions.check(report.event, at)
+    proof = replace(
+        report.proof,
+        version=report.event.lead.version,
+        reference=reference(report.selection, report.article, grants),
+    )
+    return replace(report, grants=grants, proof=proof)
+
+
 def another(report, key, topic="K04"):
     s = report.event.lead
     lead = replace(s, url="https://demo.example.invalid/" + key, version=key)
     event = replace(report.event, event_id=key, stories=(lead,))
-    return replace(
-        report,
-        event=event,
-        selection=replace(report.selection, event=event, topic=topic),
-        question=replace(report.question, topic=topic),
+    return rebind_fixture(
+        replace(
+            report,
+            event=event,
+            selection=replace(report.selection, event=event, topic=topic),
+            question=replace(report.question, topic=topic),
+        )
     )
 
 
@@ -231,7 +245,7 @@ def test_post_publication_merge_does_not_publish_twice(nights):
     merge = Decision("one", "発表資料で確認")
     (joined,) = group([story, second], {s.url: merge for s in (story, second)}).events
     merged = replace(report, event=joined, selection=replace(report.selection, event=joined))
-    assert not book.publish(DAY + timedelta(days=1), [approval(merged)])
+    assert not book.publish(DAY + timedelta(days=1), [approval(rebind_fixture(merged))])
     assert book.find(DUE) == [first]
     assert book.canonical(first.event_id) == joined.event_id
     p = Profile()
@@ -259,7 +273,9 @@ def test_freshness_applies_before_publication_only(nights, extra_ms):
     lead = replace(report.event.lead, published_at=millis(DAY) - 72 * 3600_000 - extra_ms)
     event = replace(report.event, stories=(lead,))
     review = approval(
-        replace(report, event=event, selection=replace(report.selection, event=event))
+        rebind_fixture(
+            replace(report, event=event, selection=replace(report.selection, event=event))
+        )
     )
     book = Book()
     out = book.publish(DAY, [review])
@@ -309,3 +325,65 @@ def test_source_pause_before_release_skips_even_related_source(nights):
     assert book.read(item.key, AT) == item
     review.closed = True
     assert not book.publish(AT, [review])
+
+
+@pytest.mark.parametrize(
+    "when", ["before", "exact", "after", "down", "revision", "missing", "before_slack"]
+)
+def test_approval_is_bound_to_all_live_grants(nights, when):
+    from pjt03.common.clock import millis
+    from pjt03.editorial.permissions import Permissions
+    from pjt03.entrypoints.rehearsal import fixture_grants
+
+    grants = fixture_grants()
+
+    def lookup(key):
+        if not grants:
+            raise RuntimeError("no register")
+        return grants.get(key)
+
+    report = case(nights[0])
+    related = report.event.stories[1].source.source_id
+    if when in ("exact", "after"):
+        expiry = DAY + timedelta(milliseconds=int(when == "after"))
+        grants[related] = replace(grants[related], expires_at=millis(expiry))
+    current = rebind_fixture(replace(report, permissions=Permissions(lookup)), CUTOFF)
+    review = approval(current)
+    book = Book()
+    if when == "before":
+        grants[related] = replace(grants[related], web=False)
+    elif when == "down":
+        grants.clear()
+    elif when == "revision":
+        grants[related] = replace(grants[related], revision=2)
+    elif when == "missing":
+        del grants[related]
+    if when not in ("after", "before_slack"):
+        assert not book.publish(DAY, [review])
+        assert not book.publish(DAY + timedelta(minutes=5), [review])
+        return
+    (item,) = book.publish(DAY, [review])
+    assert book.notification_items(DAY.date(), DAY) == (item,)
+    if when == "before_slack":
+        grants[related] = replace(grants[related], slack=False)
+    later = DAY + timedelta(milliseconds=1)
+    assert not book.notification_items(DAY.date(), later)
+    assert not book.read(item.key, later) and not item.can_answer(later)
+    assert not book.publish(later + timedelta(minutes=10), [review])
+
+
+def test_unchecked_edit_cannot_be_approved(nights):
+    r = case(nights[0])
+    changed = Review(replace(r, article=replace(r.article, summary="確認を受けていない。")))
+    with pytest.raises(Hold, match="UNCHECKED_TEXT"):
+        changed.approve_article(changed.article_id, CUTOFF, "確認")
+    with pytest.raises(Hold, match="UNCHECKED_TEXT"):
+        changed.approve_question(changed.question_id, CUTOFF, "確認")
+
+
+def test_approval_cannot_follow_replaced_report(nights):
+    r = case(nights[0])
+    review = approval(r)
+    review.report = another(r, "another")
+    assert review.article_ok is None and review.question_ok is None
+    assert not Book().publish(DAY, [review])

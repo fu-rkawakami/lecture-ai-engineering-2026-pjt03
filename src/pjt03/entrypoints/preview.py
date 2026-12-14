@@ -19,7 +19,7 @@ from pjt03.common.config import LOCAL_ENDPOINT, Settings, encoded
 from pjt03.delivery.edition import Book
 from pjt03.editorial.checks import quantities
 from pjt03.editorial.review import Review
-from pjt03.editorial.selection import ROOT, TOPICS
+from pjt03.editorial.selection import ROOT, TOPICS, sample_exclusion
 from pjt03.entrypoints.rehearsal import FEEDS, SAMPLE, feed_for, fixture_rss, rehearse
 from pjt03.entrypoints.sources import render as source_page
 from pjt03.learning.practice import Profile, present
@@ -152,7 +152,11 @@ def preview_data(store: Store) -> dict:
             key=item.key,
             announced=short_day(r.event.lead.announcement.day),
             figure=figure(r, examples[r.event.lead.url]),
-            proof=r.evidence,
+            proof=[
+                r.proof.refs("title", "summary"),
+                r.proof.refs("explanation", "focus", "discussion"),
+            ],
+            claims=[asdict(c) for c in r.proof.claims],
             version=item.article_id[:8],
             approved=item.review.article_ok is not None,
             title=r.article.title,
@@ -187,10 +191,32 @@ def preview_data(store: Store) -> dict:
             card.update(quiz=asdict(q), matrix=matrix)
         cards.append(card)
 
+    inspect = sample_exclusion(
+        [r.selection for r in morning.reports if r.selection], morning.delivery_at, set(), set()
+    )
+    fees = []
+    for stage, label in (
+        ("select", "選定"),
+        ("article", "原稿"),
+        ("check", "照合"),
+        ("question", "設問"),
+    ):
+        calls = [c for report in morning.reports for c in report.calls if c.stage == stage]
+        if calls:
+            fees.append(
+                dict(
+                    stage=stage,
+                    label=label,
+                    model=calls[0].route.model,
+                    count=len(calls),
+                    micros=sum(c.estimated_micro_usd for c in calls),
+                )
+            )
     log = [
         dict(
             title=r.article.title if r.article else r.event.lead.title,
             status=r.status,
+            inspect=bool(inspect and r.selection == inspect),
             reason=r.reason,
             urls=len(r.event.stories),
             detail=detail(r, examples[r.event.lead.url]),
@@ -226,6 +252,7 @@ def preview_data(store: Store) -> dict:
         cards=cards,
         first=[s.key for s in first],
         log=log,
+        fees=fees,
         received=morning.received,
         correction=correction,
     )

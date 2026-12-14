@@ -22,8 +22,8 @@ class Action:
 class Review:
     report: Report
     actions: list[Action] = field(default_factory=list, init=False)
-    article_ok: int | None = field(default=None, init=False)
-    question_ok: int | None = field(default=None, init=False)
+    _article: Action | None = field(default=None, init=False)
+    _question: Action | None = field(default=None, init=False)
     closed: bool = field(default=False, init=False)
     _edition: int = field(default=1, init=False)
     _quiz: int = field(default=1, init=False)
@@ -39,13 +39,27 @@ class Review:
             return None
         return digest(encoded([self.article_id, self._quiz, version]))
 
-    def _audit(self, action: str, when: datetime, reason: str):
+    @property
+    def article_ok(self) -> int | None:
+        if self._article and self._article.article_id == self.article_id:
+            return self._article.at
+        return None
+
+    @property
+    def question_ok(self) -> int | None:
+        if self._question and self._question.question_id == self.question_id:
+            return self._question.at
+        return None
+
+    def _audit(self, action: str, when: datetime, reason: str) -> Action:
         stamp = millis(when)
         if self.actions and self.actions[-1].at > stamp:
             raise Hold("INVALID_TIME")
         if not reason.strip():
             raise Hold("REASON_REQUIRED")
-        self.actions.append(Action(stamp, action, self.article_id, self.question_id, reason))
+        record = Action(stamp, action, self.article_id, self.question_id, reason)
+        self.actions.append(record)
+        return record
 
     def approve_article(
         self, expected: str, when: datetime, reason: str, *, confirmed_topic_gap=False
@@ -54,11 +68,9 @@ class Review:
             raise Hold("NOT_READY")
         if self.report.selection.topic is None and not confirmed_topic_gap:
             raise Hold("NO_TOPIC")
-        for source in self.report.event.stories:
-            source.verify(when)
+        self.report.confirm(when, "edit")
         if self.article_ok is None:
-            self._audit("APPROVE_ARTICLE", when, reason)
-            self.article_ok = millis(when)
+            self._article = self._audit("APPROVE_ARTICLE", when, reason)
 
     def approve_question(self, expected: str, when: datetime, reason: str):
         if (
@@ -69,16 +81,16 @@ class Review:
             or expected != self.question_id
         ):
             raise Hold("NOT_READY")
+        self.report.confirm(when, "edit")
         if self.question_ok is None:
-            self._audit("APPROVE_QUESTION", when, reason)
-            self.question_ok = millis(when)
+            self._question = self._audit("APPROVE_QUESTION", when, reason)
 
     def close(self, expected: str, when: datetime, reason: str, *, reject=False):
         if self.closed or expected != self.article_id:
             raise Hold("REVISION_MISMATCH")
         self._audit("REJECT" if reject else "HIDE", when, reason)
         self.closed = True
-        self.article_ok = self.question_ok = None
+        self._article = self._question = None
 
     def revise(self, expected: str, new: Report, when: datetime, reason: str):
         if new.status != "READY" or new.event.event_id != self.report.event.event_id:
@@ -90,9 +102,9 @@ class Review:
             raise Hold("UNCHANGED")
         self._audit("REVISE_ARTICLE" if changed else "REVISE_QUESTION", when, reason)
         self._quiz += 1
-        self.question_ok = None
+        self._question = None
         if changed:
-            self.article_ok = None
+            self._article = None
             self._edition += 1
         self.closed = False
         self.report = new

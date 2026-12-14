@@ -11,12 +11,14 @@ from pjt03.adapters.dynamo import Store
 from pjt03.adapters.feed_http import FixtureTransport, Reply
 from pjt03.collection.collector import Collector
 from pjt03.collection.persistence import completed_items
-from pjt03.common.clock import JST, FixtureClock, edition_day
+from pjt03.common.clock import JST, FixtureClock, edition_day, millis
 from pjt03.common.config import ConfigError, Source, digest, encoded
 from pjt03.editorial.events import Announcement, Story, group
+from pjt03.editorial.permissions import DESTINATIONS, Grant, Permissions
 from pjt03.editorial.selection import ROOT
-from pjt03.editorial.workflow import Report, prepare
+from pjt03.editorial.workflow import Report, Response, Session, prepare_many
 from pjt03.entrypoints.demo import revision
+from pjt03.run_control.costs import EXAMPLE_TOKENS, Budget, Route
 
 SAMPLE = ROOT / "tests" / "fixtures" / "news" / "synthetic.json"
 SOURCE = Source(
@@ -83,14 +85,56 @@ class Replay:
 
     model_id = "fixed-response-v1"
 
-    def __init__(self, responses: dict):
+    def __init__(self, responses: dict, route: Route):
         self.responses = responses
+        self.route = route
 
-    def reply(self, step: str, instruction: str, data: bytes) -> object:
+    def reply(self, step: str, instruction: str, data: bytes) -> Response:
         if not instruction or not json.loads(data)["source_data"]["version"]:
             raise ValueError("INVALID_REQUEST")
+        return self.restore(step, data)
+
+    def restore(self, step: str, data: bytes) -> Response:
         answer = self.responses.get(step, {})
-        return answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+        if step == "check" and isinstance(answer, dict) and answer.get("reference") == "@draft":
+            answer = dict(answer, reference=json.loads(data)["reference"])
+        inputs, outputs = EXAMPLE_TOKENS[step]
+        usage = self.route.usage(
+            inputs=inputs, outputs=outputs, thinking=0, cache_read=0, cache_write=0
+        )
+        return Response(
+            answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False), usage
+        )
+
+
+def fixture_grants():
+    return {
+        src.source_id: Grant(
+            src.fingerprint,
+            src.policy_id,
+            1,
+            src.feed_url + "terms",
+            millis(datetime(2027, 3, 1, tzinfo=JST)),
+            "dev",
+            ("title", "description"),
+            DESTINATIONS,
+            True,
+            True,
+        )
+        for _, src in FEEDS.values()
+    }
+
+
+def fixture_session(store, clock, delivery, rev, resolve, banned=()):
+    return Session(
+        clock,
+        Budget(store, 1_000_000, 8192, 4096),
+        Permissions(fixture_grants().get),
+        resolve,
+        delivery,
+        rev,
+        banned,
+    )
 
 
 def fixture_rss(rows: list[dict]) -> bytes:
@@ -156,15 +200,11 @@ def rehearse(store: Store) -> tuple[Night, ...]:
         joined = group(stories)
         if joined.review_pairs:
             raise RuntimeError("MANUAL_GROUPING_REQUIRED")
-        reports = tuple(
-            prepare(
-                ev,
-                Replay(rows[ev.lead.url]["responses"]),
-                now=at,
-                delivery_at=delivery,
-                code_rev=rev,
-            )
-            for ev in joined.events
-        )
+
+        def resolve(event, stage, route, rows=rows):
+            return Replay(rows[event.lead.url]["responses"], route)
+
+        session = fixture_session(store, FixtureClock(at), delivery, rev, resolve)
+        reports = prepare_many(joined.events, session)
         nights.append(Night(delivery, at, received, reports))
     return tuple(nights)

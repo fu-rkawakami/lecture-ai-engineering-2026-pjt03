@@ -16,7 +16,20 @@
       "Kairo Lab reported that search accuracy rose from 76% to 84% after a ranking change.",
       "The old system was tested on support tickets. The new system was tested on shorter FAQ questions."
     ],
-    "illustration": {"caption":"検索の正答率","rows":[["旧方式","問い合わせ記録"],["新方式","短いFAQ"]],"unit":"%"},
+    "illustration": {
+      "caption": "検索の正答率",
+      "rows": [
+        [
+          "旧方式",
+          "問い合わせ記録"
+        ],
+        [
+          "新方式",
+          "短いFAQ"
+        ]
+      ],
+      "unit": "%"
+    },
     "responses": {
       "select": {
         "primary": 4,
@@ -30,30 +43,112 @@
         "evidence": 0,
         "condition": 1,
         "deadline": null,
-        "deadline_evidence": null
+        "deadline_evidence": null,
+        "nearest_topic": null,
+        "proximity": null
       },
       "article": {
-        "title": "検索の正答率が上昇。何が効いたのか",
+        "title": "検索の正答率が上昇。試験に使った質問も変更",
         "summary": "Kairo Labは検索結果の並べ方を変更し、正答率が76%から84%に上がったと報告した。旧方式には問い合わせ記録を、新方式には短いFAQの質問を使った。",
-        "explanation": "質問の長さや難しさにも差がある。新しい方式で得点が上がっても、どれだけが並べ方の効果かは、この結果だけでは判断できない。",
+        "explanation": "質問の種類と長さが変わっている。新しい方式で得点が上がっても、どれだけが並べ方の効果かは、この結果だけでは判断できない。",
         "focus": "新旧の方式に同じ質問を渡した結果を探そう。",
         "discussion": "新しい方式の採用を決める前に、どんな再試験を頼みますか？"
       },
       "check": {
-        "summary": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        },
-        "explanation": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        }
+        "reference": "@draft",
+        "claims": [
+          {
+            "sentence": 0,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 1,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 2,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 3,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 4,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 5,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+          },
+          {
+            "sentence": 6,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+          },
+          {
+            "sentence": 7,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+          }
+        ]
       },
       "question": {
         "topic": "K04",
@@ -130,7 +225,9 @@
         "evidence": 0,
         "condition": null,
         "deadline": null,
-        "deadline_evidence": null
+        "deadline_evidence": null,
+        "nearest_topic": null,
+        "proximity": null
       },
       "article": {
         "title": "引用元を段落までたどれる社内検索",
@@ -140,20 +237,76 @@
         "discussion": "正しい出典があっても、判断を誤る例はありますか？"
       },
       "check": {
-        "summary": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        },
-        "explanation": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        }
+        "reference": "@draft",
+        "claims": [
+          {
+            "sentence": 0,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 1,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0,
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 2,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+          },
+          {
+            "sentence": 3,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+          },
+          {
+            "sentence": 4,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+          },
+          {
+            "sentence": 5,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+          }
+        ]
       }
     }
   },
@@ -188,7 +341,9 @@
         "evidence": 0,
         "condition": null,
         "deadline": "2026-12-06T12:00:00+09:00",
-        "deadline_evidence": 2
+        "deadline_evidence": 2,
+        "nearest_topic": null,
+        "proximity": null
       },
       "article": {
         "title": "自動処理に公開権限は必要か",
@@ -198,22 +353,79 @@
         "discussion": "閲覧担当と公開担当で、どの操作を分けるべきでしょう？"
       },
       "check": {
-        "summary": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1,
-            2
-          ]
-        },
-        "explanation": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1,
-            2
-          ]
-        }
+        "reference": "@draft",
+        "claims": [
+          {
+            "sentence": 0,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 1,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 2,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              1,
+              2
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 3,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1,
+              2
+            ],
+            "verdict": "妥当",
+            "reason": "作業ごとに必要な権限を分ける判断につながる。"
+          },
+          {
+            "sentence": 4,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1,
+              2
+            ],
+            "verdict": "妥当",
+            "reason": "作業ごとに必要な権限を分ける判断につながる。"
+          },
+          {
+            "sentence": 5,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1,
+              2
+            ],
+            "verdict": "妥当",
+            "reason": "作業ごとに必要な権限を分ける判断につながる。"
+          }
+        ]
       }
     }
   },
@@ -244,7 +456,9 @@
         "evidence": null,
         "condition": null,
         "deadline": null,
-        "deadline_evidence": null
+        "deadline_evidence": null,
+        "nearest_topic": "K13",
+        "proximity": "中"
       }
     }
   },
@@ -275,7 +489,9 @@
         "evidence": null,
         "condition": null,
         "deadline": null,
-        "deadline_evidence": null
+        "deadline_evidence": null,
+        "nearest_topic": null,
+        "proximity": "低"
       }
     }
   },
@@ -309,7 +525,9 @@
         "evidence": 0,
         "condition": 1,
         "deadline": null,
-        "deadline_evidence": null
+        "deadline_evidence": null,
+        "nearest_topic": null,
+        "proximity": null
       },
       "article": {
         "title": "自動振り分けの試験結果",
@@ -319,20 +537,65 @@
         "discussion": "人による再確認が必要な割合をどう測りますか？"
       },
       "check": {
-        "summary": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        },
-        "explanation": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        }
+        "reference": "@draft",
+        "claims": [
+          {
+            "sentence": 0,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 1,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0,
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 2,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "導入前に比較の条件を確認する提案。"
+          },
+          {
+            "sentence": 3,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "導入前に比較の条件を確認する提案。"
+          },
+          {
+            "sentence": 4,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              1
+            ],
+            "verdict": "妥当",
+            "reason": "導入前に比較の条件を確認する提案。"
+          }
+        ]
       }
     }
   },
@@ -353,7 +616,20 @@
       "Sumire compared two classifiers and reported latency falling from 90 ms to 55 ms.",
       "The slower classifier processed batches of requests. The other was measured with one request at a time."
     ],
-    "illustration": {"caption":"応答時間","rows":[["旧モデル","複数の要求"],["新モデル","単独の要求"]],"unit":"ミリ秒"},
+    "illustration": {
+      "caption": "応答時間",
+      "rows": [
+        [
+          "旧モデル",
+          "複数の要求"
+        ],
+        [
+          "新モデル",
+          "単独の要求"
+        ]
+      ],
+      "unit": "ミリ秒"
+    },
     "responses": {
       "select": {
         "primary": 4,
@@ -368,30 +644,114 @@
         "evidence": 0,
         "condition": 1,
         "deadline": null,
-        "deadline_evidence": null
+        "deadline_evidence": null,
+        "nearest_topic": null,
+        "proximity": null
       },
       "article": {
         "title": "分類モデルの応答時間が短縮。新旧の測定結果を発表",
         "summary": "スミレ技術室は、分類モデルの応答時間が90ミリ秒から55ミリ秒になったと発表した。旧モデルには複数の要求をまとめて送り、新モデルは個別に測定した。",
-        "explanation": "応答時間には待ち行列も影響する。異なる負荷で測った値だけから、モデルの処理速度の違いを切り分けることは難しい。",
+        "explanation": "待ち時間が結果に影響した可能性もある。異なる負荷で測った値だけから、モデルの処理速度の違いを切り分けることは難しい。",
         "focus": "モデル以外に、何を固定して測るとよいだろう。",
         "discussion": "同じ処理速度でも、利用者の体感はどう変わるでしょう？"
       },
       "check": {
-        "summary": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        },
-        "explanation": {
-          "verdict": "一致",
-          "evidence": [
-            0,
-            1
-          ]
-        }
+        "reference": "@draft",
+        "claims": [
+          {
+            "sentence": 0,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 1,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0,
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 2,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              0
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 3,
+            "end": null,
+            "kind": "fact",
+            "evidence": [
+              1
+            ],
+            "premise_ids": [],
+            "verdict": "一致",
+            "reason": "発表内容と対応する。"
+          },
+          {
+            "sentence": 4,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+          },
+          {
+            "sentence": 5,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+          },
+          {
+            "sentence": 6,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+          },
+          {
+            "sentence": 7,
+            "end": null,
+            "kind": "inference",
+            "evidence": [],
+            "premise_ids": [
+              2,
+              3
+            ],
+            "verdict": "妥当",
+            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+          }
+        ]
       },
       "question": {
         "topic": "K04",

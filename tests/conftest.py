@@ -85,7 +85,7 @@ def make_run(source, xml, request):
         def build(*replies, purpose="candidate", at=None, hours=(18,), interval=60, kind="rolling"):
             fake = replace(source, hours_jst=hours, min_interval_s=interval, feed_kind=kind)
             settings = Settings("local", purpose, LOCAL_ENDPOINT)
-            store = Store(client, settings, test_id=uuid4() if local else None)
+            store = Store(client, settings, test_id=uuid4() if local or purpose == "dev" else None)
             create_fixture_table(client, store.table)
             if local:
                 owned.append(store.table)

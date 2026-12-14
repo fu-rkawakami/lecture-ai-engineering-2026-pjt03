@@ -87,32 +87,6 @@ def check_texts(selection: Selection, fields: list[str], banned: tuple[str, ...]
         raise Hold("COPY_REVIEW")
 
 
-def evidence(draft: Article, selection: Selection, verdict: object) -> tuple[tuple[int, ...], ...]:
-    checks = exact(verdict, "summary explanation")
-    facts = selection.event.lead.facts
-    references = []
-    for name, text in (
-        ("summary", draft.title + "\n" + draft.summary),
-        ("explanation", draft.explanation + "\n" + draft.focus),
-    ):
-        report = exact(checks[name], "verdict evidence")
-        if report["verdict"] not in ("一致", "不足", "矛盾"):
-            raise Hold()
-        if report["verdict"] != "一致":
-            raise Hold("CONTRADICTION" if report["verdict"] == "矛盾" else "EVIDENCE_REQUIRED")
-        refs = report["evidence"]
-        if not isinstance(refs, list) or not refs:
-            raise Hold("EVIDENCE_REQUIRED")
-        refs = tuple(index(i, len(facts)) for i in refs)
-        supported = "\n".join(facts[i] for i in refs)
-        if not quantities(text, measured_only=name == "explanation").issubset(
-            quantities(supported)
-        ):
-            raise Hold("NUMBER_MISMATCH")
-        references.append(refs)
-    return tuple(references)
-
-
 def triple(value: object) -> tuple[str, ...]:
     if not isinstance(value, list) or len(value) != 3:
         raise Hold("INVALID_OPTIONS")

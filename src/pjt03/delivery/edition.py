@@ -33,9 +33,8 @@ class Listing:
         ):
             return False
         try:
-            for s in r.report.event.stories:
-                s.verify(now)
-        except ConfigError:
+            r.report.confirm(now, "web")
+        except Hold, ConfigError:
             return False
         return True
 
@@ -108,7 +107,13 @@ class Book:
             )
         )
         changes = {}
+        valid = []
         for r in reviews:
+            try:
+                r.report.confirm(now, "web")
+            except Hold, ConfigError:
+                continue
+            valid.append(r)
             event = r.report.event
             for old in event.previous_ids:
                 if changes.setdefault(old, event.event_id) != event.event_id:
@@ -119,15 +124,14 @@ class Book:
             item.attach(cutoff, now)
             published.add(self.canonical(item.event_id))
         candidates = []
-        for r in reviews:
+        for r in valid:
             if self.canonical(r.report.event.event_id) in published:
                 continue
             if millis(now) - r.report.event.lead.published_at > self.freshness_hours * 3600_000:
                 self.deferred.setdefault(day, {})[r.article_id] = "FRESHNESS_REVIEW"
                 continue
             try:
-                for story in r.report.event.stories:
-                    story.verify(now)
+                r.report.confirm(now, "web")
                 key = priority(r.report.selection, release)
                 # Do not publish an already-expired alert on a delayed wake-up.
                 priority(r.report.selection, now)
@@ -177,6 +181,17 @@ class Book:
                 if fold(query.strip()) in fold(report.article.title + " " + report.article.summary):
                     visible.append(item)
         return visible
+
+    def notification_items(self, day: date, now: datetime) -> tuple[Listing, ...]:
+        """Final recheck of a not-yet-sent digest. No network or delivery claim."""
+        eligible = []
+        for item in self.find(now, since=day, through=day):
+            try:
+                item.review.report.confirm(now, "slack")
+            except Hold, ConfigError:
+                continue
+            eligible.append(item)
+        return tuple(eligible)
 
     def read(self, key: str, now: datetime) -> Listing | None:
         return next((i for i in self.find(now) if i.key == key), None)

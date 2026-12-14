@@ -154,21 +154,33 @@
       <h3>要約案　<span>根拠 ${refs(0)}</span></h3><p>${E(c.body.summary)}</p>
       <h3>解説案　<span>根拠 ${refs(1)}</span></h3><p>${E(c.body.explanation)}</p>
       <p>${E(c.body.focus)}</p>
+      <h3>議論の問い</h3><p>${E(c.body.discussion)}</p>
+      <details class="evidence"><summary>主張ごとの照合を見る（${c.claims.length}件）</summary>
+        <p class="meta">架空の原稿と固定判定です。角括弧の数字で出典を、主張の番号で考察の前提を示します。</p>
+        ${c.claims.map((x,i)=>`<p><b>主張${i+1}　${x.kind==="fact"?"事実":"考察"}・${E(x.verdict)}</b><br>${E(x.text)}
+        <br><span class="meta">${x.kind==="fact"?x.evidence.map(n=>"[ "+(n+1)+" ]").join(" "):"前提　"+x.premise_ids.map(n=>"主張"+(n+1)).join("、")}　${E(x.reason)}</span></p>`).join("")}
+      </details>
       <div class="cta">${button("approve","記事を承認する")}${button("revise","修正を依頼する","outline")}</div>
       <p class="meta">操作は模擬です。確認時間は画面内だけに表示します。</p></section>`;
   }
   function log(){
     const approved=data.log.filter(t=>t.status==="READY").length;
     const stats=[[data.received,"架空RSSの項目"],[data.log.length,"統合後の出来事"],[approved,"検査を通過"],[visible().length,"模擬掲載中"]];
-    const status={READY:"確認・承認",HELD:"保留",EXCLUDED:"対象外"};
+    const status={READY:"確認・承認",HELD:"保留",EXCLUDED:"対象外",DEFERRED:"未生成"};
     return `<div class="narrow">${headline(`${E(data.clock.collection)} 収集　/　${E(data.clock.edition)} 配信`,"選定の記録","架空データ・固定したモデル応答")}
       <div class="stats">${stats.map(([v,t])=>`<div><b>${num(v)}</b><span>${t}</span></div>`).join("")}</div>
       <p class="sub">モデルの応答と運営の確認は模擬入力です。統合、出力の検査、掲載順位の決定には実装した処理を使っています。</p>
+      <details class="paper costs">
+        <summary>この日の費用試算　<strong>${(data.fees.reduce((n,x)=>n+x.micros,0)/1e6).toFixed(5)} 米ドル</strong></summary>
+        <p class="meta">模擬呼び出しの回数と仮のトークン数で計算しました。保留した原稿の費用を含みます。実際の課金はありません。</p>
+        ${data.fees.map(x=>`<div><b>${E(x.label)}　${x.count}回</b><span>${E(x.model)}</span><strong>${(x.micros/1e6).toFixed(5)} 米ドル</strong></div>`).join("")}
+      </details>
       ${approvalPanel()}
-      <div class="paper log">${[...data.log].sort((a,b)=>["READY","HELD","EXCLUDED"].indexOf(a.status)-["READY","HELD","EXCLUDED"].indexOf(b.status)).map(t=>{
+      <div class="paper log">${[...data.log].sort((a,b)=>["READY","HELD","EXCLUDED","DEFERRED"].indexOf(a.status)-["READY","HELD","EXCLUDED","DEFERRED"].indexOf(b.status)).map(t=>{
         const withdrawn=state.withdrawn&&t.title===original.title;
         return `<div class="item"><span class="tag ${t.status}">${withdrawn?"取り下げ":status[t.status]}</span>
           <div><strong>${E(t.title)}</strong><p>${E(t.detail)}</p>
+          ${t.inspect?"<p class=spot>今日の点検対象　講義との接点を見落としていないか確認</p>":""}
           <span class="meta">${t.urls>1?`同一発表の${t.urls}件を統合　`:""}関連の強さ　${E(t.strength)}　/　模擬応答 ${t.stages.length}回</span></div></div>`;
       }).join("")}</div>
       <div class="paper quiet"><h3>取り下げの動作確認</h3>

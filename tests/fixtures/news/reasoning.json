@@ -1,0 +1,36 @@
+[
+  {
+    "key": "latency",
+    "title": "応答時間の比較",
+    "facts": [
+      "Two test environments had different concurrent connection counts.",
+      "Response times were 120 ms for A and 90 ms for B. B was 25% shorter."
+    ],
+    "summary": "同時接続数が異なる環境で、応答時間はAが120ms、Bが90ms。BはAより25%短かった。",
+    "good": "同時接続数が違うため、この差だけではモデル改良の効果かは判断できない。",
+    "bad": "Bは同時接続数が少ない環境なので、25%の差は負荷の違いで説明できる。",
+    "cause": "モデルの改良で応答時間が25%短くなった。"
+  },
+  {
+    "key": "search",
+    "title": "検索結果の比較",
+    "facts": [
+      "The old system was tested on support tickets. The new system was tested on shorter FAQ questions.",
+      "Reported search accuracy rose from 76% to 84% after a ranking change."
+    ],
+    "summary": "検索順位の決め方を変えたところ、正答率は76%から84%になった。旧方式には問い合わせ記録を、新方式には短いFAQを使った。",
+    "good": "質問の種類が違うので、順位付けの効果を調べるには同じ質問で測りたい。",
+    "bad": "短いFAQは難易度が低いので、新方式の正答率は上がった。"
+  },
+  {
+    "key": "cost",
+    "title": "要約の費用の比較",
+    "facts": [
+      "The two services summarized documents of different lengths.",
+      "Service A cost 8 USD per job. Service B cost 6 USD per job."
+    ],
+    "summary": "文書の長さが異なる要約で費用を比べた。",
+    "good": "同じ長さの原稿で測れば、原稿の長さによる影響を減らせる。",
+    "bad": "Bは短い原稿だけを選んだため費用が下がった。"
+  }
+]

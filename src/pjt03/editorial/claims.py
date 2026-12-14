@@ -1,0 +1,159 @@
+"""Validate the independent reader's coverage and bind it to one draft."""
+
+import re
+from dataclasses import asdict, dataclass
+
+from pjt03.common.config import digest, encoded
+from pjt03.editorial.checks import NUMBER, Article, quantities
+from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
+
+
+@dataclass(frozen=True)
+class Claim:
+    sentence: int
+    field: str
+    text: str
+    kind: str
+    evidence: tuple[int, ...]
+    premise_ids: tuple[int, ...]
+    verdict: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Proof:
+    reference: str
+    source_id: str
+    version: str
+    claims: tuple[Claim, ...]
+
+    def refs(self, *fields: str) -> tuple[int, ...]:
+        numbers = set()
+        for claim in self.claims:
+            if claim.field in fields:
+                numbers.update(claim.evidence)
+                for i in claim.premise_ids:
+                    numbers.update(self.claims[i].evidence)
+        return tuple(sorted(numbers))
+
+
+def selection_data(value: Selection) -> dict:
+    return {k: v for k, v in vars(value).items() if k != "event"}
+
+
+def reference(selection: Selection, draft: Article, grants: tuple[str, ...]) -> str:
+    event = selection.event
+    sources = [
+        (s.source.fingerprint, s.url, s.version, s.title, s.description_hash) for s in event.stories
+    ]
+    return digest(
+        encoded(
+            [event.event_id, sources, TOPIC_HASH, selection_data(selection), asdict(draft), grants]
+        )
+    )
+
+
+def criteria(selection: Selection) -> list[dict]:
+    return [
+        v
+        for key, v in TOPICS.items()
+        if key == selection.topic or (not selection.topic and selection.primary in v["lectures"])
+    ] or [{"decision": "講義との具体的な接点と判断に必要な条件を説明できるか。"}]
+
+
+def sentences(draft: Article) -> list[dict]:
+    result = []
+    for field, value in asdict(draft).items():
+        for text in re.findall(r"[^。！？!?]*[。！？!?]+|[^。！？!?]+$", value):
+            result.append(dict(sentence=len(result), field=field, text=text))
+    return result
+
+
+def _links(value, length: int) -> tuple[int, ...]:
+    if type(value) is not list:
+        raise Hold()
+    values = tuple(index(i, length) for i in value)
+    if len(values) != len(set(values)):
+        raise Hold("BAD_REFERENCE")
+    return values
+
+
+def verify_claims(
+    draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
+) -> Proof:
+    d = exact(reply, "reference claims")
+    expected = reference(selection, draft, grants)
+    if expected != d["reference"]:
+        raise Hold("REVISION_MISMATCH")
+    parts = sentences(draft)
+    lead = selection.event.lead
+    if type(d["claims"]) is not list or not d["claims"]:
+        raise Hold("UNCHECKED_TEXT")
+    checked: list[Claim] = []
+    pos = offset = 0
+    for item in d["claims"]:
+        c = exact(item, "sentence end kind evidence premise_ids verdict reason")
+        if index(c["sentence"], len(parts)) != pos:
+            raise Hold("UNCHECKED_TEXT")
+        part = parts[pos]
+        whole = part["text"]
+        end = len(whole) if c["end"] is None else index(c["end"], len(whole) + 1)
+        # A split inside an amount (including decimal and unit) could hide a mismatch.
+        if end < len(whole):
+            boundary = len(fold(whole[:end]))
+            if any(m.start() < boundary < m.end() for m in NUMBER.finditer(fold(whole))):
+                raise Hold("UNCHECKED_TEXT")
+        text = whole[offset:end]
+        if not text.strip() or (
+            offset
+            and whole[offset - 1].isascii()
+            and whole[offset - 1].isalnum()
+            and whole[offset].isascii()
+            and whole[offset].isalnum()
+        ):
+            raise Hold("UNCHECKED_TEXT")
+        refs = _links(c["evidence"], len(lead.facts))
+        premises = _links(c["premise_ids"], len(checked))
+        verdict = c["verdict"]
+        if c["kind"] == "fact":
+            if premises or verdict not in ("一致", "不足", "矛盾"):
+                raise Hold()
+            if verdict == "矛盾":
+                raise Hold("CONTRADICTION")
+            if not refs or verdict == "不足":
+                raise Hold("EVIDENCE_REQUIRED")
+            basis = "\n".join(lead.facts[i] for i in refs)
+        elif c["kind"] == "inference":
+            if (
+                refs
+                or part["field"] in ("title", "summary")
+                or verdict not in ("妥当", "前提不足", "飛躍")
+            ):
+                raise Hold()
+            if verdict == "飛躍":
+                raise Hold("INVALID_INFERENCE")
+            if (
+                verdict == "前提不足"
+                or not premises
+                or any(checked[i].kind != "fact" for i in premises)
+                or not any(checked[i].field == "summary" for i in premises)
+            ):
+                raise Hold("PREMISE_REQUIRED")
+            basis = "\n".join(checked[i].text for i in premises)
+        else:
+            raise Hold()
+        if not quantities(text, measured_only=part["field"] not in ("title", "summary")).issubset(
+            quantities(basis)
+        ):
+            raise Hold("NUMBER_MISMATCH")
+        checked.append(
+            Claim(pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"]))
+        )
+        if end == len(whole):
+            pos += 1
+            offset = 0
+        else:
+            offset = end
+    if pos != len(parts):
+        raise Hold("UNCHECKED_TEXT")
+    return Proof(expected, lead.source.source_id, lead.version, tuple(checked))
