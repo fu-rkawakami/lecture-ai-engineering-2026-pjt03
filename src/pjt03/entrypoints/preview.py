@@ -3,19 +3,25 @@
 import json
 import re
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import product
 from pathlib import Path
 
 from moto import mock_aws
 
 from pjt03.adapters.dynamo import Store, create_fixture_table, test_client
+from pjt03.adapters.feed_http import Reply
+from pjt03.administration.metrics import measure
+from pjt03.administration.policy import DEFAULTS
+from pjt03.administration.registry import inspect_reply
+from pjt03.common.clock import FixtureClock, millis
 from pjt03.common.config import LOCAL_ENDPOINT, Settings, encoded
 from pjt03.delivery.edition import Book
 from pjt03.editorial.checks import quantities
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import ROOT, TOPICS
-from pjt03.entrypoints.rehearsal import SAMPLE, rehearse
+from pjt03.entrypoints.rehearsal import FEEDS, SAMPLE, feed_for, fixture_rss, rehearse
+from pjt03.entrypoints.sources import render as source_page
 from pjt03.learning.practice import Profile, present
 
 ASSETS = Path(__file__).parent / "preview_assets"
@@ -60,6 +66,58 @@ def detail(r, row):
         draft = numbers(row["responses"]["article"]["summary"])
         return f"出典の数値は{facts}、要約案は{draft}。一致しないため保留しました。"
     return r.selection.reason if r.selection else r.reason
+
+
+def source_example(morning, book, examples, simulated_now):
+    at = morning.delivery_at
+    metrics = measure(morning.reports, book, at)
+    rows = []
+    available = {}
+    for name, source in FEEDS.values():
+        fields = DEFAULTS | dict(
+            name=name,
+            feed_url=source.feed_url,
+            terms=source.feed_url + "terms",
+            reviewed_on=source.reviewed_on,
+            allow_fetch=True,
+            allow_metadata=True,
+            allow_description_hash=True,
+            allow_model_input=True,
+            hours_jst=source.hours_jst,
+            min_interval_s=source.min_interval_s,
+        )
+        items = [r for url, r in examples.items() if feed_for(url) == source]
+        clock = FixtureClock(max(datetime.fromisoformat(row["when"]) for row in items))
+        sample = inspect_reply(Reply(200, fixture_rss(items)), source, clock)
+        available[source.feed_url] = sample
+        if source.source_id not in metrics:
+            extra = fields
+            continue
+        rows.append(
+            dict(
+                id=source.source_id,
+                fields=fields,
+                status="ACTIVE",
+                checked=millis(morning.collected_at),
+                last=millis(morning.collected_at),
+                reason="OK",
+                wait=0,
+                passed=True,
+            )
+        )
+    return dict(
+        state=dict(revision=1, entries=rows, now=millis(simulated_now)),
+        demo=dict(
+            metrics=metrics,
+            previews=available,
+            extra=extra,
+            day=short_day(at),
+            received=morning.received,
+            events=len(morning.reports),
+            related=sum(bool(r.selection and r.selection.included) for r in morning.reports),
+            published=len(book.find(at)),
+        ),
+    )
 
 
 def preview_data(store: Store) -> dict:
@@ -141,6 +199,7 @@ def preview_data(store: Store) -> dict:
         )
         for r in morning.reports
     ]
+    admin = source_example(morning, book, examples, day7)
     # Verify the real read and recommendation paths after a simulated correction.
     exercise = next(item for item in first if item.can_answer(start))
     learner = Profile()
@@ -163,6 +222,7 @@ def preview_data(store: Store) -> dict:
             due=f"{day7:%H:%M:%S}",
             again=short_day(day7 + timedelta(days=7)),
         ),
+        admin=admin,
         cards=cards,
         first=[s.key for s in first],
         log=log,
@@ -188,20 +248,27 @@ def render(data: dict) -> str:
     )
 
 
-def build() -> str:
+def build_pages() -> tuple[str, str]:
     with mock_aws():
         client = test_client()
         try:
             store = Store(client, Settings("local", "dev", LOCAL_ENDPOINT))
             create_fixture_table(client, store.table)
-            return render(preview_data(store))
+            data = preview_data(store)
+            admin = data.pop("admin")
+            return render(data), source_page(**admin)
         finally:
             client.close()
 
 
+def build() -> str:
+    return build_pages()[0]
+
+
 if __name__ == "__main__":
-    html = build()
+    html, sources = build_pages()
     directory = ROOT / "preview"
     directory.mkdir(exist_ok=True)
     (directory / "index.html").write_text(html)
+    (directory / "sources.html").write_text(sources)
     print("preview/index.html をブラウザで開いてください。架空データのみ。外部通信なし。")

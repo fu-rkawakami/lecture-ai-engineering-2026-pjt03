@@ -212,3 +212,9 @@ dialog p{margin-top:8px}
 .approve .evidence p{line-height:1.5}
 .approve .meta{margin:12px 0}
 .approve .cta{gap:12px;margin-top:18px}
+
+.sourceNav{font-size:14px;text-decoration:none;color:var(--muted);font-weight:650;white-space:nowrap}
+.sourceNav:hover{color:var(--green)}
+@media(min-width:831px) and (max-width:1000px){nav{gap:18px;margin-left:2%}}
+@media(max-width:600px){nav{gap:5px}nav button,.sourceNav{font-size:12px}}
+@media(max-width:369px){nav button,.sourceNav{font-size:11px}}

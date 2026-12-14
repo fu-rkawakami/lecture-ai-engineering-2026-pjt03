@@ -8,16 +8,25 @@ export AWS_CONFIG_FILE := /dev/null
 export AWS_SHARED_CREDENTIALS_FILE := /dev/null
 RUN := uv run --locked
 
-.PHONY: demo preview verify-preview test test-local lint check check-local
+.PHONY: demo preview verify-preview test test-local lint check check-local sources observe-once verify-sources
 
 demo:
 	$(RUN) python -m pjt03.entrypoints.demo
+
+sources:
+	$(RUN) python -m pjt03.entrypoints.sources
+
+observe-once:
+	$(RUN) python -m pjt03.entrypoints.observe
 
 preview:
 	$(RUN) python -m pjt03.entrypoints.preview
 
 verify-preview: preview
 	$(RUN) --with playwright==1.66.0 python scripts/verify_preview.py
+
+verify-sources: preview
+	$(RUN) --with playwright==1.66.0 python scripts/verify_sources.py
 
 test:
 	$(RUN) python -m pytest -q

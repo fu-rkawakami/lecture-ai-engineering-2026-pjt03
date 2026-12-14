@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src __CONNECT__; script-src 'nonce-__NONCE__'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>情報源の管理｜AIE ニュース</title>
+<style>/* STYLE */</style>
+</head>
+<body>
+<header><div class="wrap top"><div class="brand"><svg width="35" height="35" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#16483e"/><path d="M9 12c6 0 8 1 11 4v14c-3-3-6-4-11-4z" fill="#fff"/><path d="M22 16c3-3 6-4 10-4v14c-5 0-7 1-10 4z" fill="#bfe6a2"/><circle cx="21" cy="10" r="2" fill="#eb9160"/></svg>AIE ニュース</div><span class="role">運営</span><span id="mode"></span></div></header>
+<main class="wrap">
+<div class="heading"><div><span id="caption"></span><h1>情報源の管理</h1></div><button class="solid" data-op="new">＋ 情報源を追加</button></div>
+<p id="message" role="status" hidden></p>
+<section id="overview" aria-label="集計"></section>
+<div class="toolrow"><h2>登録一覧 <small id="count"></small></h2><div class="tools"><input id="query" type="search" aria-label="情報源を検索" placeholder="名前・URLで検索"><select id="filter" aria-label="状態で絞り込む"><option value="">すべての状態</option><option value="ACTIVE">有効</option><option value="PAUSED">停止中</option><option value="REVIEW">要確認</option><option value="RETIRED">変更前</option></select></div></div>
+<section id="list" aria-label="情報源"></section>
+<aside><b>集計の読み方</b><p>講義関連率は、判定済みの候補のうち、講義との関連が「強」か「中」の割合です。掲載率は、すべての候補のうち、公開中の記事の出典になった割合です。未判定や件数が少ない場合は、内訳も確認してください。</p>
+<p>同じ発表は情報源ごとに1件、全体では媒体をまたいで1件と数えます。接続テストで読んだ記事は集計に含めません。</p></aside>
+<footer><span>AIE 2026　/　PJT03</span><span id="storage"></span></footer>
+</main>
+<dialog id="drawer" aria-labelledby="title"></dialog>
+<script nonce="__NONCE__" type="application/json" id="sourceData">__SEED__</script>
+<script nonce="__NONCE__">/* SCRIPT */</script>
+</body>
+</html>
