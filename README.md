@@ -58,6 +58,7 @@ make check  # 静的検査、書式、テスト、デモ
 | 取得元の停止、再試行、次の定時取得を優先する条件 | [実行管理](src/pjt03/run_control/job.py)・[再試行](src/pjt03/run_control/policy.py) | [T05](tests/test_retry.py)・[追加の境界例](tests/test_edge_cases.py)・[版の変更と並行実行](tests/test_revision_recovery.py) |
 | 費用予約・精算・日次上限と超過額の記録 | [費用管理](src/pjt03/run_control/costs.py) | [費用予約と精算](tests/test_costs.py) |
 | 用途・接続先を制限し、記事や例外の内容を出力しない | [共通設定](src/pjt03/common/config.py)・[実行入口](src/pjt03/entrypoints/collect.py) | [設定と例外](tests/test_boundaries.py) |
+| 接続テストから観測への引き継ぎ、講座AWSの取得元・時刻・保存範囲 | [講座AWSの構成と停止方法](infra/terraform/README.md)・[収集関数](src/pjt03/entrypoints/collect.py) | [初回の待機](tests/test_observe_start.py)・[講座AWS用の模擬試験](tests/test_course_collect.py) |
 | 最終成功枠、未起動、未取得、未解消の欠落を別々に数える | [稼働確認](src/pjt03/collection/monitor.py) | [14日間の模擬運転](tests/test_observation.py) |
 | 観測と評価候補の切り替え | [取得制限の引き継ぎ](src/pjt03/collection/handover.py) | [T05・T11](tests/test_handover.py) |
 | 同一発表の判定、選定、出典と生成結果の主張別照合、送信許可 | [編集処理](src/pjt03/editorial/workflow.py)・[主張の照合](src/pjt03/editorial/claims.py)・[送信許可](src/pjt03/editorial/permissions.py) | [T02・T04・T09](tests/test_editorial.py) |
@@ -68,8 +69,8 @@ make check  # 静的検査、書式、テスト、デモ
 
 | 確認方法 | 結果 |
 | --- | --- |
-| `make check`（Moto 5.2.7） | 401件成功。DynamoDB Local専用の同時書き込み試験1件をスキップ。 |
-| `make check-local`（DynamoDB Local 3.3.2） | 同時書き込みを含む402件すべて成功。両環境でRuffと収集デモも通過。 |
+| `make check`（Moto 5.2.7） | 477件成功。DynamoDB Local専用の同時書き込み試験1件をスキップ。 |
+| `make check-local`（DynamoDB Local 3.3.2） | 同時書き込みを含む478件すべて成功。講座AWS用のテストは両方の実行でMotoと架空のRSSを使用。両環境でRuffと収集デモも通過。 |
 | `make verify-sources`・`make verify-preview` | Chromeの幅320・390・830・1,024・1,392pxで、架空の情報源の管理、採点、復習、承認、修正依頼、取り下げを確認。外部への要求は0件。 |
 
 実機での試読と学習効果の測定は未実施。
@@ -88,9 +89,9 @@ make check  # 静的検査、書式、テスト、デモ
 
 **収集を起動する場合**　有効化後に[代替観測の前提](docs/detailed-design/10-infrastructure.md#observation)がそろった環境で `make observe-once` が現在の取得枠を1回処理する。専用のDynamoDB Localと既存の観測テーブルが必要。定期実行の登録やAWSへの反映は行わない。
 
-[初期設定](config/sources.json)は空。個別の実取得元の採用も未確定。講座環境への配置予定は[インフラ設計](docs/detailed-design/10-infrastructure.md)を参照。
+[初期設定](config/sources.json)は空。手元の設定変更はAWSに自動反映されない。[講座AWSの先行観測](infra/terraform/README.md)は、2026年12月14日から27日までの `cs.CL` だけを対象にする。毎日日本時間18時の取得枠を15分間隔で確認し、完了済みの枠では再取得しない。同じ取得元を手元で同時に稼働させない。
 
-- 研究速報の候補はarXivの `cs.CL`。実取得前に[利用条件](https://info.arxiv.org/help/api/tou.html)とA04の設定を確認する。要旨とPDFは保存しない。
+- arXivの[利用条件](https://info.arxiv.org/help/api/tou.html)とA04の設定を確認し、今回の先行観測は見出し・論文URL・告知日時・分野・版などのメタデータだけを保存する。要旨・本文・PDFの保存、外部モデルへの送信、記事配信は行わない。
 - [架空のarXiv形式の試験](tests/test_arxiv.py)では、論文IDと出典、改訂、別分野での再掲、休配と欠落の判定を確認する。登録したRSSのホスト名で[解析規則](docs/detailed-design/04-collection.md#arxiv)を選ぶため、一般RSSにarXivの識別子が混ざっても他の記事を扱える。
 - 記録対象はメタデータ。RSS全文、説明文、本文、認証情報は保存しない。比較用のSHA-256は説明文・本文ごとに許可した項目だけを記録する。ハッシュから元の文章は復元できない。
 - 通信を始める前に、利用条件、取得間隔、実行環境、対象期間を確認する。保存・生成・外部送信・配信の判断は[取得元の管理方針](docs/requirements.md#n01)に従い、別々に行う。
@@ -104,4 +105,4 @@ make check  # 静的検査、書式、テスト、デモ
 
 手元の編集処理は架空の出典、テスト用の許可、固定応答に限定する。費用はシミュレーションで、外部APIに接続しない。
 
-今後は利用条件を確認した取得元との接続、許可された資料の隔離保存、講座AWSの権限と定期起動、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、認証付きWebとSlack送達を個別に検証する。
+今後は先行観測の継続性と欠落、許可された資料の隔離保存、実モデルによる関連判定・生成・検査、承認履歴と回答集計の永続化、認証付きWebとSlack送達を個別に検証する。
