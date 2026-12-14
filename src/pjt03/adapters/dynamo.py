@@ -44,6 +44,17 @@ def test_client(endpoint: str | None = None):
     """Only used inside mock_aws() or with an explicit loopback URL."""
     if endpoint not in (None, LOCAL_ENDPOINT):
         raise ConfigError()
+    return _local_client(endpoint)
+
+
+def observation_client(settings: Settings):
+    """No ambient AWS credentials and no fallback to a cloud URL."""
+    if settings != Settings("local", "observe", LOCAL_ENDPOINT, True, True):
+        raise ConfigError("PURPOSE_DENIED")
+    return _local_client(LOCAL_ENDPOINT)
+
+
+def _local_client(endpoint):
     return boto3.session.Session().client(
         "dynamodb",
         region_name="us-east-1",

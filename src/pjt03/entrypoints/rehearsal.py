@@ -1,9 +1,10 @@
 """Run the existing F01 collector on a separate, authored development fixture."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from email.utils import format_datetime
+from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
 from pjt03.adapters.dynamo import Store
@@ -30,6 +31,51 @@ SOURCE = Source(
     reviewed_on="2026-11-30",
     min_interval_s=60,
 )
+
+
+FEEDS = {
+    "kairo": ("Kairo Lab", SOURCE),
+    "relay": (
+        "リレーニュース",
+        replace(
+            SOURCE,
+            source_id="relay",
+            policy_id="example-relay",
+            feed_url="https://relay.example.invalid/rss/",
+        ),
+    ),
+    "nami": (
+        "ナミ文庫",
+        replace(
+            SOURCE,
+            source_id="nami",
+            policy_id="example-nami",
+            feed_url="https://nami.example.invalid/rss/",
+        ),
+    ),
+    "sora": (
+        "空工房",
+        replace(
+            SOURCE,
+            source_id="sora",
+            policy_id="example-sora",
+            feed_url="https://sora.example.invalid/rss/",
+        ),
+    ),
+    "sumire": (
+        "スミレ技術室",
+        replace(
+            SOURCE,
+            source_id="sumire",
+            policy_id="example-sumire",
+            feed_url="https://sumire.example.invalid/rss/",
+        ),
+    ),
+}
+
+
+def feed_for(url):
+    return FEEDS[urlsplit(url).hostname.split(".")[0]][1]
 
 
 class Replay:
@@ -81,25 +127,32 @@ def rehearse(store: Store) -> tuple[Night, ...]:
         at = datetime.combine(date.fromisoformat(day), time(18), JST)
         delivery = datetime.combine(edition_day(at), time(7), JST)
         rows = {row["url"]: row for row in data if row["when"].startswith(day)}
-        rss = fixture_rss(list(rows.values()))
-        collector = Collector(
-            store,
-            FixtureClock(at),
-            FixtureTransport(Reply(200, rss)),
-            activated_at=at,
-            config_hash=digest(encoded(SOURCE.fingerprint)),
-            dependency_hash=digest((ROOT / "uv.lock").read_bytes()),
-            code_rev=rev,
-        )
-        result = collector.collect(SOURCE, at)
-        if result.status != "DONE":
-            raise RuntimeError(result.reason)
+        received = 0
         stories = []
-        for item in completed_items(store, SOURCE.source_id, result.slot_id):
-            row = rows[item["canonical_url"]]
-            meta = dict(row["announcement"])
-            meta["day"] = date.fromisoformat(meta["day"])
-            stories.append(Story.bind(item, SOURCE, tuple(row["facts"]), Announcement(**meta), at))
+        for _, source in FEEDS.values():
+            items = [row for url, row in rows.items() if feed_for(url) == source]
+            if not items:
+                continue
+            collector = Collector(
+                store,
+                FixtureClock(at),
+                FixtureTransport(Reply(200, fixture_rss(items))),
+                activated_at=at,
+                config_hash=digest(encoded(source.fingerprint)),
+                dependency_hash=digest((ROOT / "uv.lock").read_bytes()),
+                code_rev=rev,
+            )
+            result = collector.collect(source, at)
+            if result.status != "DONE":
+                raise RuntimeError(result.reason)
+            received += result.counts["received"]
+            for item in completed_items(store, source.source_id, result.slot_id):
+                row = rows[item["canonical_url"]]
+                meta = dict(row["announcement"])
+                meta["day"] = date.fromisoformat(meta["day"])
+                stories.append(
+                    Story.bind(item, source, tuple(row["facts"]), Announcement(**meta), at)
+                )
         joined = group(stories)
         if joined.review_pairs:
             raise RuntimeError("MANUAL_GROUPING_REQUIRED")
@@ -113,5 +166,5 @@ def rehearse(store: Store) -> tuple[Night, ...]:
             )
             for ev in joined.events
         )
-        nights.append(Night(delivery, at, result.counts["received"], reports))
+        nights.append(Night(delivery, at, received, reports))
     return tuple(nights)

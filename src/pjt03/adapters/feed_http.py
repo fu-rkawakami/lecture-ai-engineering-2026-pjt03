@@ -88,15 +88,16 @@ def _interrupt(sock):
 class HttpsFeed:
     """The approved URL and the full source fingerprint are fixed outside the event."""
 
-    def __init__(self, approved: Mapping[str, str]):
+    def __init__(self, approved: Mapping[str, str], *, connection_factory=None):
         self.approved = dict(approved)
+        self.connection_factory = connection_factory or HTTPSConnection
 
     def get(self, source: Source, headers: dict[str, str]) -> Reply | Failure:
         if self.approved.get(source.policy_id) != source.fingerprint:
             raise ConfigError("SOURCE_DISABLED")
         u = urlsplit(source.feed_url)
         target = (u.path or "/") + ("?" + u.query if u.query else "")
-        conn = HTTPSConnection(
+        conn = self.connection_factory(
             u.hostname, port=443, timeout=5, context=ssl.create_default_context()
         )
         sent = False
