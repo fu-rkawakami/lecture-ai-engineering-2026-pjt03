@@ -88,6 +88,7 @@ class Decision:
 class Event:
     event_id: str
     stories: tuple[Story, ...]
+    previous_ids: tuple[str, ...] = ()
 
     @property
     def lead(self) -> Story:
@@ -115,6 +116,7 @@ def group(stories: Iterable[Story], decisions: Mapping[str, Decision] | None = N
     decisions = decisions or {}
     by_url = {}
     grouped = defaultdict(list)
+    targets = defaultdict(set)
     for story in stories:
         if by_url.setdefault(story.url, story) != story:
             raise ValueError("CONFLICTING_VERSION")
@@ -122,16 +124,23 @@ def group(stories: Iterable[Story], decisions: Mapping[str, Decision] | None = N
         raise ValueError("UNKNOWN_STORY")
     for url, story in by_url.items():
         ref = official(story)
-        if url in decisions:
-            key = ("manual", decisions[url].group)
-        else:
-            key = ("official", ref) if ref else ("source", url)
-        grouped[digest(encoded(key))].append(story)
+        natural = digest(encoded(("official", ref) if ref else ("source", url)))
+        eid = digest(encoded(("manual", decisions[url].group))) if url in decisions else natural
+        targets[natural].add(eid)
+        grouped[eid].append(story)
 
     def order(s):
         return (s.url != official(s), -s.published_at, s.url)
 
-    events = tuple(Event(k, tuple(sorted(v, key=order))) for k, v in sorted(grouped.items()))
+    # A split has multiple destinations and cannot be inferred as a merge.
+    previous = defaultdict(list)
+    for old, destinations in targets.items():
+        if len(destinations) == 1 and old not in destinations:
+            previous[next(iter(destinations))].append(old)
+    events = tuple(
+        Event(k, tuple(sorted(v, key=order)), tuple(sorted(previous[k])))
+        for k, v in sorted(grouped.items())
+    )
     pairs = []
     # Compare only plausible pairs, never merge on keywords or a shared product name.
     buckets = defaultdict(list)

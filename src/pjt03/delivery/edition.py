@@ -65,6 +65,25 @@ class Listing:
 class Book:
     editions: dict[date, tuple[Listing, ...]] = field(default_factory=dict)
 
+    aliases: dict[str, str] = field(default_factory=dict)
+    freshness_hours: int = 72
+    deferred: dict[date, dict[str, str]] = field(default_factory=dict)
+
+    def canonical(self, eid: str, extra: dict[str, str] | None = None) -> str:
+        links = self.aliases if not extra else self.aliases | extra
+        seen = set()
+        while eid in links:
+            if eid in seen or not eid or not links[eid]:
+                raise Hold("INVALID_EVENT_MAP")
+            seen.add(eid)
+            eid = links[eid]
+        return eid
+
+    def link_events(self, changes: dict[str, str]) -> None:
+        for old in changes:
+            self.canonical(old, changes)
+        self.aliases.update(changes)
+
     def publish(self, now: datetime, reviews: Iterable[Review]) -> tuple[Listing, ...]:
         day = now.astimezone(JST).date()
         release = datetime.combine(day, time(7), JST)
@@ -73,13 +92,28 @@ class Book:
             raise Hold("TOO_EARLY")
         if day in self.editions:
             return self.editions[day]
+        reviews = tuple(
+            r
+            for r in reviews
+            if not r.closed and r.article_ok is not None and r.article_ok <= cutoff
+        )
+        changes = {}
+        for r in reviews:
+            event = r.report.event
+            for old in event.previous_ids:
+                if changes.setdefault(old, event.event_id) != event.event_id:
+                    raise Hold("INVALID_EVENT_MAP")
+        self.link_events(changes)
         published = set()
         for item in self.find(now):
             item.attach(cutoff, now)
-            published.add(item.event_id)
+            published.add(self.canonical(item.event_id))
         candidates = []
         for r in reviews:
-            if r.closed or r.article_ok is None or r.article_ok > cutoff:
+            if self.canonical(r.report.event.event_id) in published:
+                continue
+            if millis(now) - r.report.event.lead.published_at > self.freshness_hours * 3600_000:
+                self.deferred.setdefault(day, {})[r.article_id] = "FRESHNESS_REVIEW"
                 continue
             try:
                 for story in r.report.event.stories:
@@ -92,7 +126,7 @@ class Book:
             candidates.append((key, r.article_id, r))
         chosen = []
         for _, version, r in sorted(candidates, key=lambda x: x[:2]):
-            eid = r.report.event.event_id
+            eid = self.canonical(r.report.event.event_id)
             if eid in published:
                 continue
             key = digest(encoded([day.isoformat(), eid, version]))
@@ -115,11 +149,16 @@ class Book:
         through: date | None = None,
     ) -> list[Listing]:
         visible = []
+        first = {}
+        for _, edition in sorted(self.editions.items()):
+            for item in edition:
+                if item.visible(now):
+                    first.setdefault(self.canonical(item.event_id), item.key)
         for day, edition in sorted(self.editions.items(), reverse=True):
             if (since and day < since) or (through and day > through):
                 continue
             for item in edition:
-                if not item.visible(now):
+                if first.get(self.canonical(item.event_id)) != item.key:
                     continue
                 report = item.review.report
                 chosen = report.selection

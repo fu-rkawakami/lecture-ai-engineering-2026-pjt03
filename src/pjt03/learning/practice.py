@@ -75,13 +75,7 @@ class Profile:
         live = {item.key: item for item in book.find(now) if item.can_answer(now)}
 
         def canonical(eid):
-            seen = set()
-            while aliases and eid in aliases:
-                if eid in seen:
-                    raise Hold("INVALID_EVENT_MAP")
-                seen.add(eid)
-                eid = aliases[eid]
-            return eid
+            return book.canonical(eid, aliases)
 
         answered = set()
         last = None

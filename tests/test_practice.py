@@ -214,3 +214,56 @@ def test_rejection_requires_reason_and_new_version(nights):
     with pytest.raises(Hold):
         r.approve_article(r.article_id, CUTOFF, "再申請")
     assert not Book().publish(DAY, [r])
+
+
+def test_post_publication_merge_does_not_publish_twice(nights):
+    from pjt03.editorial.events import Decision, group
+
+    book = Book()
+    report = case(nights[0])
+    (first,) = book.publish(DAY, [approval(report)])
+    story = report.event.lead
+    second = replace(
+        story,
+        url="https://other.example.invalid/doc",
+        announcement=replace(story.announcement, official=None),
+    )
+    merge = Decision("one", "発表資料で確認")
+    (joined,) = group([story, second], {s.url: merge for s in (story, second)}).events
+    merged = replace(report, event=joined, selection=replace(report.selection, event=joined))
+    assert not book.publish(DAY + timedelta(days=1), [approval(merged)])
+    assert book.find(DUE) == [first]
+    assert book.canonical(first.event_id) == joined.event_id
+    p = Profile()
+    p.answer("one", first, first.question_id, AT, 1, 1)
+    assert p.plan("K04", DUE, book).status == "NO_MATCH"
+
+
+def test_already_published_duplicates_hidden_after_confirmation(nights):
+    book = Book()
+    r = case(nights[0])
+    first, other = book.publish(DAY, [approval(another(r, "a")), approval(another(r, "b"))])
+    book.link_events({"a": "new", "b": "new"})
+    assert book.find(AT) == [first]
+    assert not book.read(other.key, AT)
+    with pytest.raises(Hold):
+        book.link_events({"new": "a"})
+    assert book.canonical("a") == "new"
+
+
+@pytest.mark.parametrize("extra_ms", [0, 1])
+def test_freshness_applies_before_publication_only(nights, extra_ms):
+    from pjt03.common.clock import millis
+
+    report = case(nights[0])
+    lead = replace(report.event.lead, published_at=millis(DAY) - 72 * 3600_000 - extra_ms)
+    event = replace(report.event, stories=(lead,))
+    review = approval(
+        replace(report, event=event, selection=replace(report.selection, event=event))
+    )
+    book = Book()
+    out = book.publish(DAY, [review])
+    assert bool(out) == (not extra_ms)
+    assert book.find(DUE) == list(out)
+    if extra_ms:
+        assert book.deferred[DAY.date()][review.article_id] == "FRESHNESS_REVIEW"
