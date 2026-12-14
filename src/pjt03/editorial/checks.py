@@ -41,8 +41,14 @@ def copied(source: str, output: str) -> bool:
     return any(g in needles for g in grams(tuple(WORD.findall(original)), 20))
 
 
-def quantities(text: str) -> set:
-    return {(n, UNITS.get(u, u)) for n, u in NUMBER.findall(fold(text))}
+def quantities(text: str, *, measured_only: bool = False) -> set:
+    # Remove only well-formed thousands separators, never arbitrary commas.
+    normalized = re.sub(
+        r"(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d|,\d)",
+        lambda m: m[0].replace(",", ""),
+        fold(text),
+    )
+    return {(n, UNITS.get(u, u)) for n, u in NUMBER.findall(normalized) if u or not measured_only}
 
 
 @dataclass(frozen=True)
@@ -99,7 +105,9 @@ def evidence(draft: Article, selection: Selection, verdict: object) -> tuple[tup
             raise Hold("EVIDENCE_REQUIRED")
         refs = tuple(index(i, len(facts)) for i in refs)
         supported = "\n".join(facts[i] for i in refs)
-        if not quantities(text).issubset(quantities(supported)):
+        if not quantities(text, measured_only=name == "explanation").issubset(
+            quantities(supported)
+        ):
             raise Hold("NUMBER_MISMATCH")
         references.append(refs)
     return tuple(references)
@@ -134,3 +142,15 @@ def question(output: object, selection: Selection, banned: tuple[str, ...]) -> Q
         selection, [q.situation, *q.choices, *q.reasons, q.rationale, *q.conditions], banned
     )
     return q
+
+
+def check_hints(draft: Article, quiz: Question, selection: Selection) -> None:
+    """An independent review threshold, unrelated to the source copying threshold."""
+
+    def compact(value: str) -> str:
+        return "".join(c for c in fold(value) if c.isalnum())
+
+    front = [compact(s) for s in (draft.explanation, draft.focus, selection.reason)]
+    for option in (quiz.choices[quiz.answer[0]], quiz.reasons[quiz.answer[1]]):
+        if any(fragment in text for fragment in grams(compact(option), 10) for text in front):
+            raise Hold("ANSWER_HINT")

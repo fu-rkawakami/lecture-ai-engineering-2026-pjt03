@@ -1,5 +1,6 @@
 """F02, D01. A model proposes. The application validates, separates and ranks."""
 
+import html
 import json
 import re
 import unicodedata
@@ -46,10 +47,10 @@ def check_exclusions(text: str, banned: tuple[str, ...]) -> None:
 def plain(value: object, *, jp=True) -> str:
     if type(value) is not str or not value.strip() or len(value) > 2000:
         raise Hold()
-    text = fold(value)
+    text = html.unescape(fold(value))
     if (
         re.search(
-            r"[/\\]{2}|[<>]|(?:https?|ftp|mailto|javascript|data):|\bwww\.|@(?:here|channel|everyone)\b|[a-z0-9-]+\.[a-z]{2,}\b",
+            r"[/\\]{2}|<\s*(?:[!#@/?]|[a-z][^<>]*>)|(?:https?|ftp|mailto|javascript|data):|\bwww\.|@[\w-]+|[a-z0-9-]+\.[a-z]{2,}(?![a-z])",
             text,
         )
         or any(unicodedata.category(c) in ("Cf", "Cc") for c in text)
@@ -121,6 +122,8 @@ def select(event: Event, output: object) -> Selection:
     topic = d["topic"]
     if topic is not None and (not isinstance(topic, str) or topic not in TOPICS):
         raise Hold("UNKNOWN_TOPIC")
+    if topic and set(TOPICS[topic]["lectures"]).isdisjoint((primary, *related)):
+        raise Hold("TOPIC_REVIEW")
     facts = event.lead.facts
     evidence = index(d["evidence"], len(facts))
     condition = d["condition"]

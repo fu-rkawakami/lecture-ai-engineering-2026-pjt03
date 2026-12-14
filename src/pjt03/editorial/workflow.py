@@ -5,8 +5,9 @@ from datetime import datetime
 from typing import Protocol
 
 from pjt03.common.config import ConfigError, digest, encoded
-from pjt03.editorial.checks import Article, Question, article, evidence, question
+from pjt03.editorial.checks import Article, Question, article, check_hints, evidence, question
 from pjt03.editorial.events import Event
+from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import (
     ROOT,
     TOPIC_HASH,
@@ -117,7 +118,7 @@ def prepare(
                 digest(content),
             )
         )
-        return answer
+        return parse_response(answer, stage)
 
     try:
         for s in event.stories:
@@ -140,7 +141,9 @@ def prepare(
                 quiz = question(
                     call("question", topic=selection.topic, draft=asdict(draft)), selection, banned
                 )
+                check_hints(draft, quiz, selection)
             except Hold as exc:
+                quiz = None
                 issue = exc.reason
         return Report(event, "READY", "OK", tuple(calls), selection, draft, proof, quiz, issue)
     except ConfigError as exc:

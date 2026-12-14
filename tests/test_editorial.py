@@ -143,7 +143,7 @@ def test_bad_model_fields_hold_before_generation(story, raw, bad):
 @pytest.mark.parametrize("topic", list(TOPICS))
 def test_registered_topics_preserved(story, raw, topic):
     assert len(TOPICS) == 15
-    raw["responses"]["select"].update(topic=topic, primary=13, related=[4])
+    raw["responses"]["select"].update(topic=topic, primary=13, related=TOPICS[topic]["lectures"])
     raw["responses"]["question"].update(topic=topic)
     r = review(story, raw)
     assert r.question.topic == topic and r.selection.primary == 13
@@ -268,3 +268,85 @@ def test_deadline_is_cited_and_ranking_is_stable(story, raw):
     expected = (due, normal, tie, medium)
     for order in permutations(expected):
         assert tuple(sorted(order, key=lambda item: priority(item, MORNING))) == expected
+
+
+def test_quantities_normalization_and_text_scope(story, raw):
+    assert quantities("１，０００件で1,000,000人") == quantities("1000件で1000000人")
+    assert quantities("1,20件") != quantities("120件")
+    raw["responses"]["article"]["explanation"] = (
+        "第4回で学んだ2つの観点から、質問集の違いを振り返る。"
+    )
+    assert review(story, raw).status == "READY"
+    raw["responses"]["article"]["focus"] = "本当に85%まで改善したのか。"
+    assert review(story, raw).reason == "NUMBER_MISMATCH"
+    raw["responses"]["article"]["focus"] = "比較してみよう。"
+    raw["responses"]["article"]["summary"] = "データを99と報告した。"
+    assert review(story, raw).reason == "NUMBER_MISMATCH"
+
+
+@pytest.mark.parametrize(
+    "text", ["目標は200ms未満(<200ms)。", "処理量は x > 1、費用は y < 2。", "値は３＜４。"]
+)
+def test_comparison_allowed_not_markup(text):
+    from pjt03.editorial.selection import plain
+
+    assert plain(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "警告 <b>文</b>",
+        "通知 <@U789>",
+        "全員 <!here>",
+        "投稿先 <#C3>",
+        "不正 ＆lt;span＆gt;",
+        "通知 @foo",
+        "入力 <img src=x>",
+    ],
+)
+def test_do_not_weaken_display_checks(text):
+    from pjt03.editorial.selection import plain
+
+    with pytest.raises(Hold):
+        plain(text)
+
+
+def test_topic_lecture_requires_matching_primary_or_related(story, raw):
+    raw["responses"]["select"].update(primary=13, related=[1])
+    assert review(story, raw).reason == "TOPIC_REVIEW"
+    raw["responses"]["select"]["related"] = [1, 4]
+    assert review(story, raw).status == "READY"
+
+
+def test_parse_text_model_boundary(story, raw):
+    draft = raw["responses"]["article"]
+    text = json.dumps(draft, ensure_ascii=False)
+    for content in (text, "\n```json\n" + text + "\n```\n"):
+        raw["responses"]["article"] = content
+        assert review(story, raw).status == "READY"
+    for invalid in (
+        "[]",
+        text + " trailing",
+        text + text,
+        '{"a":true,"a":false}',
+        "\n",
+        text[:-1] + ',"approved":true}',
+        "null",
+        "[NaN]",
+    ):
+        raw["responses"]["article"] = invalid
+        assert review(story, raw).reason == "INVALID_OUTPUT"
+    raw["responses"]["article"] = "{}"
+    assert review(story, raw).reason == "MODEL_ABSTAINED"
+    raw["responses"]["article"] = draft
+    raw["responses"]["question"] = {}
+    outcome = review(story, raw)
+    assert outcome.status == "READY" and outcome.question_issue == "MODEL_ABSTAINED"
+
+
+def test_prompt_echo_stops_quiz_only(story, raw):
+    a = raw["responses"]["article"]
+    a["focus"] = raw["responses"]["question"]["choices"][0]
+    out = review(story, raw)
+    assert out.status == "READY" and out.question_issue == "ANSWER_HINT" and not out.question

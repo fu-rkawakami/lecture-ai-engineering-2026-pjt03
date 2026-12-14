@@ -43,7 +43,8 @@ class Replay:
     def reply(self, step: str, instruction: str, data: bytes) -> object:
         if not instruction or not json.loads(data)["source_data"]["version"]:
             raise ValueError("INVALID_REQUEST")
-        return self.responses.get(step, {})
+        answer = self.responses.get(step, {})
+        return answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
 
 
 def fixture_rss(rows: list[dict]) -> bytes:
