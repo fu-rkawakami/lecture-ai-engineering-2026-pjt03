@@ -209,6 +209,13 @@ def test_cli_initialization_status_export_and_repeat_revoke(tmp_path, monkeypatc
         assert invoke("status")["coverage"]["slots"][0]["state"] == "OK"
         assert not invoke("export", "--out", out)["complete"]
         assert len(json.loads(out.read_text())["candidates"]) == 1
+        expire = cli.expire
+
+        def check_revoked_before_purge(store, now, *, revoke):
+            assert revoke and store.get("SETUP", "READY")["revoked"] is True
+            return expire(store, now, revoke=revoke)
+
+        monkeypatch.setattr(cli, "expire", check_revoked_before_purge)
         assert invoke("revoke", "--confirm-delete")["removed_or_redacted"] == 1
         assert invoke("revoke", "--confirm-delete")["removed_or_redacted"] == 0
         with pytest.raises(Hold):

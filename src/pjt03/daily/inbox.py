@@ -1,20 +1,24 @@
 """Purpose-specific cs.CL snapshots. Only a complete, grant-bound run is visible."""
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from time import monotonic
+from typing import Never
 from uuid import uuid4
 
-from pjt03.adapters.dynamo import Conflict, Store
+from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.collection.feed import normalize
-from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, utc
+from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
-from pjt03.daily.harvest import DAILY_START, EXTENDED_END, Harvest, HarvestError, _source, fetch
+from pjt03.daily.harvest import Harvest, HarvestError, _source, fetch
+from pjt03.daily.window import CollectionWindow, collection_window
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.run_control.policy import LEASE_MS, MAX_ATTEMPTS, WAIT_REVIEW_MS, next_tick
 
 PK = "INBOX#cs.CL"
-DAY = timedelta(days=1)
+PAGE_ITEMS = 32
 MIN_INTERVAL_MS = 3000
 META = ("event_id", "title", "url", "version", "published_at", "description_hash", "fetched_at")
 
@@ -120,7 +124,7 @@ def _resume(store, run, grant, now, start, end):
     return Harvest((Event(k, tuple(v)) for k, v in grouped.items()), run["held"])
 
 
-def _finish_error(store, state, run, attempt, exc, guard):
+def _finish_error(store, state, run, attempt, exc, guard) -> Never:
     _, at = guard
     # Delta-seconds is measured from the response, not the reservation.
     wait = exc.retry_at + (at - attempt["started_at"]) if exc.retry_at else 0
@@ -146,155 +150,161 @@ def _finish_error(store, state, run, attempt, exc, guard):
     raise HarvestError(exc.reason, retry_at=run["retry_at"], block=stop) from None
 
 
-def _collect(store, now, purpose, grant, extended, revalidate):
-    def check():
-        if revalidate is not None:
+def _check_active(store: Store, state: Row, at: int) -> None:
+    if not state.get("active"):
+        return
+    if at < state["lease_until"]:
+        raise HarvestError("LEASE_BUSY", retry_at=state["lease_until"])
+    # The previous process died after reserving a request. Never blindly resend.
+    old = store.get(PK, state["active"])
+    pending = store.get(PK, old["attempt_key"])
+    pending.update(status="UNKNOWN", reason="OUTCOME_UNKNOWN")
+    old.update(status="FAILED", reason="OUTCOME_UNKNOWN")
+    state.update(active="", blocked=True, blocked_reason="OUTCOME_UNKNOWN")
+    store.commit(state, old, pending)
+    raise HarvestError("OUTCOME_UNKNOWN", block=True)
+
+
+@dataclass(frozen=True, repr=False)
+class _Request:
+    """A single wake-up. Read elapsed time from the same origin through the final write."""
+
+    store: Store
+    window: CollectionWindow
+    purpose: str
+    grant: str
+    revalidate: Callable[[], None] | None
+    began: float
+
+    def current(self) -> int:
+        return millis(self.window.local) + int((monotonic() - self.began) * 1000)
+
+    def check_permission(self) -> None:
+        if self.revalidate is not None:
             try:
-                revalidate()
+                self.revalidate()
             except Exception:
                 raise HarvestError("PERMISSION_CHANGED", block=True) from None
 
-    began = monotonic()
-    try:
-        local = utc(now).astimezone(JST)
-    except ValueError, AttributeError, TypeError:
-        raise HarvestError("PURPOSE_DENIED", block=True) from None
-    slot = local.replace(hour=18, minute=0, second=0, microsecond=0)
-    overnight = local < slot
-    if overnight:
-        slot -= DAY
-    midnight = slot.replace(hour=0) + DAY
-    expiry = midnight + timedelta(hours=7, minutes=15)
-    daily = purpose != "candidate"
-    if daily:
-        floor = DAILY_START if purpose == "daily" else EXTENDED_END + timedelta(days=1)
-        start, end = max(floor, slot - 7 * DAY), midnight
-        if purpose == "rehearsal" and slot >= DAILY_START:
-            raise HarvestError("WINDOW_CLOSED")
-    else:
-        start, end = CANDIDATE_START, EXTENDED_END if extended else CANDIDATE_END
-    # One closing snapshot covers the six hours after the final 18:00 run.
-    # Its publication window is still half-open, even on a retry.
-    closing = not daily and end <= local < end + timedelta(hours=1)
-    if closing:
-        slot = end
-        midnight = end + timedelta(hours=1)
-        overnight = False
-    if (not closing and not start <= slot < end) or (overnight and (not daily or local >= expiry)):
-        raise HarvestError("WINDOW_CLOSED")
+    def execute(self) -> list[Event]:
+        window = self.window
+        state = self.store.get(PK, "STATE") or dict(pk=PK, sk="STATE", next_allowed_at=0)
+        run = self.store.get(PK, "RUN#" + window.day)
+        if run and (run["grant"] != self.grant or run["purpose"] != self.purpose):
+            raise HarvestError("PURPOSE_DENIED", block=True)
+        if state.get("blocked"):
+            raise HarvestError(state["blocked_reason"], block=True)
+        if run.get("status") == "DONE":
+            if window.expires_ms is not None and self.current() >= window.expires_ms:
+                raise HarvestError("WINDOW_CLOSED")
+            return _resume(self.store, run, self.grant, window.local, window.start, window.end)
 
-    day = ("CLOSE#" if closing else "") + slot.date().isoformat()
-    at = millis(local)
+        attempt = self.reserve(state, run)
+        owner = run["owner"]
 
-    def current():
-        return at + int((monotonic() - began) * 1000)
+        def guard() -> tuple[str, int]:
+            at = self.current()
+            if at >= run["lease_until"]:
+                raise HarvestError("LEASE_LOST")
+            return owner, at
 
-    state = store.get(PK, "STATE") or dict(pk=PK, sk="STATE", next_allowed_at=0)
-    run = store.get(PK, "RUN#" + day)
-    if run and (run["grant"] != grant or run["purpose"] != purpose):
-        raise HarvestError("PURPOSE_DENIED", block=True)
-    if state.get("blocked"):
-        raise HarvestError(state["blocked_reason"], block=True)
-    if run and run["status"] == "DONE":
-        if daily and current() >= millis(expiry):
-            raise HarvestError("WINDOW_CLOSED")
-        return _resume(store, run, grant, local, start, end)
-    if state.get("active"):
-        if at < state["lease_until"]:
-            raise HarvestError("LEASE_BUSY", retry_at=state["lease_until"])
-        # The previous process died after reserving a request. Never blindly resend.
-        old = store.get(PK, state["active"])
-        pending = store.get(PK, old["attempt_key"])
-        pending.update(status="UNKNOWN", reason="OUTCOME_UNKNOWN")
-        old.update(status="FAILED", reason="OUTCOME_UNKNOWN")
-        state.update(active="", blocked=True, blocked_reason="OUTCOME_UNKNOWN")
-        store.commit(state, old, pending)
-        raise HarvestError("OUTCOME_UNKNOWN", block=True)
-    if overnight:
-        raise HarvestError("WINDOW_CLOSED")
-    if run and run["status"] != "WAITING":
-        raise HarvestError(run.get("reason", "WINDOW_CLOSED"))
-    until = max(state.get("next_allowed_at", 0), run.get("retry_at", 0))
-    if at < until:
-        raise HarvestError("WAITING", retry_at=until)
-
-    owner = uuid4().hex
-    attempt_no = run.get("attempt_no", 0) + 1
-    sent = current()
-    if sent + MIN_INTERVAL_MS >= millis(midnight) or attempt_no > MAX_ATTEMPTS:
-        raise HarvestError("WINDOW_CLOSED")
-    attempt = dict(pk=PK, sk=f"TRY#{day}#{attempt_no}", started_at=sent, status="RESERVED")
-    run.update(
-        pk=PK,
-        sk="RUN#" + day,
-        day=day,
-        purpose=purpose,
-        grant=grant,
-        status="CALLING",
-        owner=owner,
-        lease_until=sent + LEASE_MS,
-        attempt_no=attempt_no,
-        attempt_key=attempt["sk"],
-        deadline=millis(midnight),
-    )
-    state.update(
-        active=run["sk"], lease_until=run["lease_until"], next_allowed_at=sent + MIN_INTERVAL_MS
-    )
-    store.commit(state, run, attempt)
-
-    def guard():
-        check = current()
-        if check >= run["lease_until"]:
-            raise HarvestError("LEASE_LOST")
-        return owner, check
-
-    try:
-        if guard()[1] + MIN_INTERVAL_MS >= run["deadline"]:
-            raise HarvestError("WINDOW_CLOSED")
-        check()
-        events = fetch(local, start=start, end=end, purpose=purpose)
-        check()
-        if current() >= run["deadline"]:
-            raise HarvestError("WINDOW_CLOSED")
-    except HarvestError as exc:
-        _finish_error(store, state, run, attempt, exc, guard())
-
-    received = current()
-    state["next_allowed_at"] = max(state["next_allowed_at"], received + MIN_INTERVAL_MS)
-    rows = list(_rows(events, purpose, received))
-    # A page holds at most 32 bounded records. An incomplete set is never visible.
-    for n in range(0, len(rows), 32):
-        page = dict(pk=PK, sk=f"ITEM#{day}#{n:08d}", grant=grant, items=rows[n : n + 32])
-        if daily:
-            page["expires_at"] = millis(expiry) // 1000
         try:
-            check()
+            if guard()[1] + MIN_INTERVAL_MS >= run["deadline"]:
+                raise HarvestError("WINDOW_CLOSED")
+            self.check_permission()
+            events = fetch(window.local, start=window.start, end=window.end, purpose=self.purpose)
+            self.check_permission()
+            if self.current() >= run["deadline"]:
+                raise HarvestError("WINDOW_CLOSED")
         except HarvestError as exc:
-            _finish_error(store, state, run, attempt, exc, guard())
-        store.commit(
-            run, page, guard=guard(), active_grant=grant if revalidate is not None else None
+            _finish_error(self.store, state, run, attempt, exc, guard())
+
+        self.save(state, run, attempt, events, guard)
+        return events if self.purpose != "candidate" else Harvest([], run["held"])
+
+    def reserve(self, state: Row, run: Row) -> Row:
+        at = millis(self.window.local)
+        _check_active(self.store, state, at)
+        if self.window.resume_only:
+            raise HarvestError("WINDOW_CLOSED")
+        if run and run["status"] != "WAITING":
+            raise HarvestError(run.get("reason", "WINDOW_CLOSED"))
+        until = max(state.get("next_allowed_at", 0), run.get("retry_at", 0))
+        if at < until:
+            raise HarvestError("WAITING", retry_at=until)
+        day = self.window.day
+        owner = uuid4().hex
+        attempt_no = run.get("attempt_no", 0) + 1
+        sent = self.current()
+        if sent + MIN_INTERVAL_MS >= self.window.deadline_ms or attempt_no > MAX_ATTEMPTS:
+            raise HarvestError("WINDOW_CLOSED")
+        attempt = dict(pk=PK, sk=f"TRY#{day}#{attempt_no}", started_at=sent, status="RESERVED")
+        run.update(
+            pk=PK,
+            sk="RUN#" + day,
+            day=day,
+            purpose=self.purpose,
+            grant=self.grant,
+            status="CALLING",
+            owner=owner,
+            lease_until=sent + LEASE_MS,
+            attempt_no=attempt_no,
+            attempt_key=attempt["sk"],
+            deadline=self.window.deadline_ms,
         )
-    run.update(
-        status="DONE",
-        held=getattr(events, "held", 0),
-        count=len(rows),
-        snapshot_hash=digest(encoded(rows)),
-        reason="",
-        retry_at=0,
-    )
-    if purpose == "rehearsal":
-        # Retain only the version-free exclusion keys until this purpose is revoked.
-        run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
-    attempt.update(status="SETTLED", reason="DONE")
-    state["active"] = ""
-    store.commit(
-        run,
-        state,
-        attempt,
-        guard=guard(),
-        active_grant=grant if purpose == "rehearsal" and revalidate is not None else None,
-    )
-    return events if daily else Harvest([], run["held"])
+        state.update(
+            active=run["sk"], lease_until=run["lease_until"], next_allowed_at=sent + MIN_INTERVAL_MS
+        )
+        self.store.commit(state, run, attempt)
+        return attempt
+
+    def save(
+        self,
+        state: Row,
+        run: Row,
+        attempt: Row,
+        events: list[Event],
+        guard: Callable[[], tuple[str, int]],
+    ) -> None:
+        received = self.current()
+        state["next_allowed_at"] = max(state["next_allowed_at"], received + MIN_INTERVAL_MS)
+        rows = list(_rows(events, self.purpose, received))
+        active_grant = self.grant if self.revalidate is not None else None
+        # Pages are invisible until the final transaction marks the run DONE.
+        for n in range(0, len(rows), PAGE_ITEMS):
+            page = dict(
+                pk=PK,
+                sk=f"ITEM#{self.window.day}#{n:08d}",
+                grant=self.grant,
+                items=rows[n : n + PAGE_ITEMS],
+            )
+            if self.window.expires_ms is not None:
+                page["expires_at"] = self.window.expires_ms // 1000
+            try:
+                self.check_permission()
+            except HarvestError as exc:
+                _finish_error(self.store, state, run, attempt, exc, guard())
+            self.store.commit(run, page, guard=guard(), active_grant=active_grant)
+        run.update(
+            status="DONE",
+            held=getattr(events, "held", 0),
+            count=len(rows),
+            snapshot_hash=digest(encoded(rows)),
+            reason="",
+            retry_at=0,
+        )
+        if self.purpose == "rehearsal":
+            # Retain only the version-free exclusion keys until this purpose is revoked.
+            run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
+        attempt.update(status="SETTLED", reason="DONE")
+        state["active"] = ""
+        self.store.commit(
+            run,
+            state,
+            attempt,
+            guard=guard(),
+            active_grant=active_grant if self.purpose == "rehearsal" else None,
+        )
 
 
 def collect(
@@ -302,9 +312,9 @@ def collect(
 ) -> list[Event]:
     """Single scheduled wake-up. Caller validates grant scope, expiry and revocation."""
     _check(store, purpose, grant)
-    if type(extended) is not bool or (extended and purpose != "candidate"):
-        raise HarvestError("PURPOSE_DENIED", block=True)
     try:
-        return _collect(store, now, purpose, grant, extended, revalidate)
+        began = monotonic()
+        window = collection_window(now, purpose, extended)
+        return _Request(store, window, purpose, grant, revalidate, began).execute()
     except Conflict:
         raise HarvestError("STORE_CONFLICT") from None

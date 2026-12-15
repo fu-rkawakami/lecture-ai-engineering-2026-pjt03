@@ -13,6 +13,8 @@ from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, millis
 from pjt03.common.config import DailyLedger, digest
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import PK, candidate_metadata, carry_forward, collect
+from pjt03.daily.retention import expire
+from pjt03.daily.window import collection_window
 
 GRANT = digest(b"fictional-grant")
 HOUR = timedelta(hours=1)
@@ -134,7 +136,8 @@ def test_interval_and_persistent_refusal(stores, responses):
         assert exc.value.block
 
 
-def test_orphaned_request_requires_review(stores, responses, monkeypatch):
+@pytest.mark.parametrize("elapsed", [timedelta(minutes=13, seconds=1), 6 * HOUR])
+def test_orphaned_request_requires_review(stores, responses, monkeypatch, elapsed):
     store, _ = stores
 
     def crash(*args, **kwargs):
@@ -146,7 +149,7 @@ def test_orphaned_request_requires_review(stores, responses, monkeypatch):
     with pytest.raises(HarvestError, match="LEASE_BUSY"):
         daily(store, AT + timedelta(minutes=12))
     with pytest.raises(HarvestError, match="OUTCOME_UNKNOWN"):
-        daily(store, AT + timedelta(minutes=13, seconds=1))
+        daily(store, AT + elapsed)
     (attempt,) = store.query(PK, "TRY#")
     assert attempt["status"] == "UNKNOWN" and store.get(PK, "STATE")["blocked"]
 
@@ -199,3 +202,52 @@ def test_closing_issue_before_midnight_only(stores, responses):
     assert candidate(store, CANDIDATE_END + timedelta(minutes=15)) == []
     (row,) = candidate_metadata(store, GRANT)
     assert row["published_at"] == millis(CANDIDATE_END - HOUR)
+
+
+@pytest.mark.parametrize("end,extended", [(CANDIDATE_END, False), (EXTENDED_END, True)])
+def test_closing_request_deadline_does_not_extend_publication_window(end, extended):
+    slot = collection_window(end + HOUR - timedelta(milliseconds=1), "candidate", extended)
+    assert slot.day == "CLOSE#" + end.date().isoformat()
+    assert slot.deadline_ms == millis(end + HOUR)
+    assert (slot.start, slot.end) == (CANDIDATE_START, end)
+    assert not slot.resume_only and slot.expires_ms is None
+    with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
+        collection_window(end + HOUR, "candidate", extended)
+
+
+def test_rehearsal_and_daily_are_disjoint_even_at_the_overnight_cutoff():
+    before = DAILY_START - 6 * HOUR
+    resume = collection_window(DAILY_START, "rehearsal", False)
+    assert resume.day == before.date().isoformat() and resume.resume_only
+    assert resume.expires_ms == millis(DAILY_START + HOUR * 7.25)
+    with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
+        collection_window(DAILY_START + HOUR * 7.25, "rehearsal", False)
+    with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
+        collection_window(DAILY_START, "daily", False)
+    with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
+        collection_window(AT, "rehearsal", False)
+    assert collection_window(AT, "daily", False).start == DAILY_START
+
+
+def test_grant_lost_between_pages_never_exposes_a_partial_candidate_run(stores, responses):
+    _, store = stores
+    store.commit(dict(pk="SETUP", sk="READY", purpose="candidate", grant=GRANT))
+    responses.append(issue(*(item(CAND, paper=f"2612.{n:05d}") for n in range(33)), at=CAND))
+
+    def check():
+        if next(store.query(PK, "ITEM#"), None):
+            raise ValueError("permission revoked")
+
+    with pytest.raises(HarvestError, match="PERMISSION_CHANGED"):
+        collect(store, CAND, purpose="candidate", grant=GRANT, revalidate=check)
+    assert len(list(store.query(PK, "ITEM#"))) == 1
+    assert store.get(PK, "STATE")["blocked"]
+    assert not candidate_metadata(store, GRANT)
+    assert next(store.query(PK, "RUN#"))["status"] == "FAILED"
+    # The revoke command marks the ledger first and purges even unfinished snapshots.
+    binding = store.get("SETUP", "READY")
+    binding["revoked"] = True
+    store.commit(binding)
+    assert expire(store, CAND, revoke=True) == 1
+    assert not list(store.query(PK, "ITEM#"))
+    assert expire(store, CAND, revoke=True) == 0
