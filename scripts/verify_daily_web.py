@@ -13,7 +13,7 @@ from pjt03.daily.http import server
 
 def inspect_edition(browser, origin, password, desk):
     issue = desk.store.get("ISSUE", desk.now().date().isoformat())
-    assert not web_check.verify(desk, issue)
+    assert not web_check.verify(desk, issue, include_reader=False)
     latest = desk.detail(issue["ids"][0])
     page = browser.new_page(viewport={"width": 390, "height": 844})
     admin = browser.new_page(
@@ -61,7 +61,7 @@ def inspect_edition(browser, origin, password, desk):
     page.goto(origin)
     expect(page.locator(".card")).to_have_count(3)
     expect(page.get_by_role("link", name=latest["title"])).to_have_count(0)
-    assert web_check.verify(desk, issue) == "ISSUE_CHANGED"
+    assert web_check.verify(desk, issue, include_reader=False) == "ISSUE_CHANGED"
     print("PASS: published issue, date/lecture/text search, source, grading, withdrawal")
 
 

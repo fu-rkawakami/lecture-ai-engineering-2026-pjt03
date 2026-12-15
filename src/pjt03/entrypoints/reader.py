@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, urlsplit
 from pjt03.common.clock import Clock
 from pjt03.common.config import Hold, encoded
 from pjt03.reader.contract import ApiError
+from pjt03.reader.daily import DailyShelf
 from pjt03.reader.drafts import DraftShelf
 from pjt03.reader.service import Reader, Role
 
@@ -61,10 +62,16 @@ class LocalServer(ThreadingHTTPServer):
         pass  # no request URLs, submitted answers or payloads in logs
 
 
-def server(shelf: DraftShelf, static: Path, port: int):
+def server(shelf: DraftShelf | DailyShelf, static: Path, port: int):
     api = Reader(shelf, Clock(), lambda: Role.READER)
     root = static.resolve(strict=True)
     html = (root / "index.html").read_bytes()
+    if isinstance(shelf, DailyShelf):
+        mode = "daily" if shelf.desk.permit.purpose == "daily" else "rehearsal"
+        marker = f'<meta name="pjt03-edition" content="{mode}">'.encode()
+        if b"</head>" not in html:
+            raise ValueError("INVALID_BUILD")
+        html = html.replace(b"</head>", marker + b"</head>", 1)
     policy = _policy(html)
 
     class Handler(BaseHTTPRequestHandler):

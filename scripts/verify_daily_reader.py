@@ -1,0 +1,125 @@
+"""Exercise the daily Next.js UI against the live approval queue, on loopback only."""
+
+from secrets import token_hex
+from threading import Thread
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from pjt03.daily import web_check
+from pjt03.daily.demo import demo
+from pjt03.daily.http import server
+from pjt03.editorial.selection import ROOT
+from pjt03.entrypoints.reader import server as reader_server
+from pjt03.reader.daily import DailyShelf
+
+
+def local_page(browser, origin, path="", **kwargs):
+    page = browser.new_page(**kwargs)
+    page.set_default_timeout(6000)
+    page.route(
+        "**/*",
+        lambda route: (
+            route.continue_() if route.request.url.startswith(origin + "/") else route.abort()
+        ),
+    )
+    page.goto(origin + path)
+    return page
+
+
+def choose(page):
+    page.get_by_role("radiogroup").nth(0).get_by_role("radio").first.click()
+    page.get_by_role("radiogroup").nth(1).get_by_role("radio").first.click()
+    return page.get_by_role("button", name="採点して解説を読む")
+
+
+def inspect(browser, origin, admin_origin, password, desk):
+    issue = desk.store.get("ISSUE", desk.now().date().isoformat())
+    assert web_check.verify_reader(desk, issue)
+    latest = desk.detail(issue["ids"][0])
+    page = local_page(browser, origin, viewport={"width": 390, "height": 844})
+    expect(page.locator(".story-card")).to_have_count(4)
+    expect(page.locator(".result-bar")).to_contain_text("本日配信済み")
+    assert not page.get_by_text("端末内・未承認").count()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    for width in (320, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.locator(".meta .lecture, .meta time").evaluate_all(
+            "(items) => items.length === 8 && items.every(el => el.offsetHeight <= 34)"
+        )
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_label("記事を検索").fill("正答率")
+    page.get_by_label("講義回で絞り込む").select_option("4")
+    page.get_by_role("button", name="期間を指定").click()
+    page.get_by_label("開始日").fill("2026-12-02")
+    page.get_by_label("終了日").fill("2026-12-02")
+    page.get_by_role("button", name="適用する").click()
+    expect(page.locator(".story-card")).to_have_count(1)
+    page.locator(".story-card a").click()
+    expect(page.locator(".quiz")).to_be_visible()
+    expect(page.locator(".outcome, .notes")).to_have_count(0)
+    choose(page).click()
+    expect(page.locator(".outcome")).to_be_visible()
+    expect(page.locator(".notes")).to_be_visible()
+    page.goto(origin)
+    page.get_by_role("link", name=latest["title"]).click()
+    submit = choose(page)
+    link = page.url
+    operator = local_page(
+        browser,
+        admin_origin,
+        "/admin",
+        http_credentials={"username": "admin", "password": password, "origin": admin_origin},
+    )
+    row = operator.locator(".review").filter(has_text=latest["title"])
+    row.locator(":scope > summary").click()
+    row.locator("textarea").fill("端末内テストのため取り下げ")
+    row.get_by_role("button", name="取り下げ").click()
+    expect(row.locator("summary .tag")).to_have_text("取り下げ")
+    with page.expect_response("**/answers") as sent:
+        submit.click()
+    assert sent.value.status == 404
+    expect(page.locator(".quiz, .notes, .outcome")).to_have_count(0)
+    page.goto(link)
+    expect(page.locator("main [role=alert]")).to_contain_text("閲覧できません")
+    page.goto(origin)
+    expect(page.locator(".story-card")).to_have_count(3)
+    assert not web_check.verify_reader(desk, issue)
+    print("PASS: Next.js daily search, approved editions, scoring and live withdrawal")
+
+
+def with_browser(desk, inspect_page):
+    password = token_hex(16)
+    with (
+        server(desk, password, 0) as admin,
+        reader_server(DailyShelf(desk), ROOT / "web/out", 0) as reader,
+        patch.object(web_check, "PORT", admin.server_port),
+        patch.object(web_check, "READER_PORT", reader.server_port),
+    ):
+        servers = [admin, reader]
+        workers = [Thread(target=http.serve_forever, daemon=True) for http in servers]
+        for worker in workers:
+            worker.start()
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(
+                    channel="chrome", headless=True, args=["--disable-background-networking"]
+                )
+                try:
+                    inspect_page(
+                        browser,
+                        f"http://127.0.0.1:{reader.server_port}",
+                        f"http://127.0.0.1:{admin.server_port}",
+                        password,
+                        desk,
+                    )
+                finally:
+                    browser.close()
+        finally:
+            for http, worker in zip(servers, workers, strict=True):
+                http.shutdown()
+                worker.join()
+
+
+if __name__ == "__main__":
+    demo(lambda desk: with_browser(desk, inspect))

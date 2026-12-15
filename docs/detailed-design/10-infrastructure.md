@@ -282,7 +282,7 @@ uv run --locked python -m pjt03.daily export candidate --policy "$PRIVATE/candid
 
 出力は[抽出用のひな形](08-trial-evaluation.md)。比較と開発の実績を補い、延長時は下記の `renew` で同じ台帳を引き継ぐ。
 
-通常配信の最初の対象は2027年2月7日18時。定期処理だけに秘密管理機能から環境変数 `PJT03_OPENAI_KEY` と `PJT03_GEMINI_KEY` を渡す。コマンドやファイルにはキーを書かない。運営画面は別のターミナルから鍵なしで起動し、`http://127.0.0.1:8765/admin` で審査する。ユーザー名は admin、起動時のパスワードはASCII英数字16文字以上。受講生用の入口は同一端末の `/`。外部に転送しない。
+通常配信の最初の対象は2027年2月7日18時。定期処理だけに秘密管理機能から環境変数 `PJT03_OPENAI_KEY` と `PJT03_GEMINI_KEY` を渡す。コマンドやファイルにはキーを書かない。運営画面は別のターミナルから鍵なしで起動し、`http://127.0.0.1:8765/admin` で審査する。ユーザー名は admin、起動時のパスワードはASCII英数字16文字以上。事前に[Next.jsをビルド](../../README.md#local-reader)する。`serve daily` と `serve rehearsal` は同時に受講生用の `http://127.0.0.1:8767/` を開設する。静的出力がない場合やポートが使用中の場合は停止する。運営側も受講生側も外部に転送しない。
 
 ```sh
 uv run --locked python -m pjt03.daily init daily --records "$PRIVATE/records-daily.json" --policy "$PRIVATE/daily.json" --prior "$PRIVATE/prior-daily.json"

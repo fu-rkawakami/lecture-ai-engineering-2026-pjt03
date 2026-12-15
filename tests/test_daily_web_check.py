@@ -181,3 +181,33 @@ def test_evidence_does_not_cover_another_version(morning):
     desk.store.commit(issue)
     assert not report(desk)[0]["web_confirmed"]
     assert wake(desk, 5)["reason"] == "ISSUE_CHANGED"
+
+
+@pytest.mark.parametrize("suffix", ["/", "/news", "/news/accepted"])
+def test_next_reader_failure_blocks_delivery_and_recovers_without_republication(
+    morning, monkeypatch, suffix
+):
+    desk, _ = morning
+    get = web_check._reader_get
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            web_check,
+            "_reader_get",
+            lambda path, media: b"{}" if path.endswith(suffix) else get(path, media),
+        )
+        assert wake(desk, 0)["reason"] == "READER_MISMATCH"
+    assert wake(desk, 5)["state"] == "PUBLISHED"
+    assert wake(desk, 15)["state"] == "OK"
+    assert desk.store.get("ISSUE", DAY)["revision"] == 1
+
+
+def test_withdrawal_does_not_certify_a_different_edition(morning):
+    desk, _ = morning
+    assert wake(desk, 0)["state"] == "PUBLISHED"
+    desk.decide("accepted", desk.detail("accepted")["version"], "hide", "訂正のため取り下げ")
+    assert not desk.listing()[0]
+    # A withdrawal has its own reason. It is not an outage and must not be republished.
+    assert wake(desk, 15)["reason"] == "ISSUE_CHANGED"
+    assert desk.store.get("WEB_CHECK", DAY)["state"] == "OK"
+    assert desk.store.get("ISSUE", DAY)["revision"] == 1
+    assert not desk.listing()[0]

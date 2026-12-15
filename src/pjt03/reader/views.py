@@ -7,6 +7,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.delivery.edition import Listing
 from pjt03.learning.practice import Grade, present
 from pjt03.reader.contract import validate
+from pjt03.reader.daily import DailyEntry
 from pjt03.reader.drafts import Draft
 
 
@@ -14,15 +15,15 @@ def _opaque(kind: str, value: str | None) -> str:
     return digest(encoded([kind, value]))
 
 
-def versions(item: Listing | Draft) -> tuple[str, str]:
+def versions(item: Listing | Draft | DailyEntry) -> tuple[str, str]:
     return _opaque("article", item.article_id), _opaque("question", item.question_id)
 
 
-def question_id(item: Listing | Draft) -> str:
+def question_id(item: Listing | Draft | DailyEntry) -> str:
     return _opaque("practice", item.key)
 
 
-def card(item: Listing | Draft) -> dict:
+def card(item: Listing | Draft | DailyEntry) -> dict:
     report = item.report
     return {
         "entry_id": item.key,
@@ -35,7 +36,7 @@ def card(item: Listing | Draft) -> dict:
     }
 
 
-def _commentary(item: Listing | Draft) -> dict:
+def _commentary(item: Listing | Draft | DailyEntry) -> dict:
     report = item.report
     return {
         "relation": report.selection.relation,
@@ -46,12 +47,18 @@ def _commentary(item: Listing | Draft) -> dict:
 
 
 def detail(
-    item: Listing | Draft, now: datetime, *, event_token: str | None, operation: dict | None
+    item: Listing | Draft | DailyEntry,
+    now: datetime,
+    *,
+    event_token: str | None,
+    operation: dict | None,
 ) -> dict:
     report = item.report
     data = {
         "article": card(item),
-        "sources": [
+        "sources": [{"issuer": item.source, "url": item.url}]
+        if isinstance(item, DailyEntry)
+        else [
             {"issuer": story.announcement.issuer, "url": story.url}
             for story in report.event.stories
         ],
@@ -83,7 +90,7 @@ def detail(
     return data
 
 
-def feedback(item: Listing | Draft, result: Grade, *, already_counted: bool) -> dict:
+def feedback(item: Listing | Draft | DailyEntry, result: Grade, *, already_counted: bool) -> dict:
     view = present(item.report.question, item.question_id)
     a, b = result.answer
     article_version, quiz_version = versions(item)

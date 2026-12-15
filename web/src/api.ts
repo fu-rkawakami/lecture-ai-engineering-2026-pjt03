@@ -34,12 +34,23 @@ async function request<T>(path: string, signal: AbortSignal, body?: Submission):
   return data;
 }
 
-export function list(filters: Filter, signal: AbortSignal) {
+export async function list(filters: Filter, signal: AbortSignal) {
   const params = new URLSearchParams();
   for (const [key, val] of Object.entries(filters)) {
     if (val !== undefined && val !== "") params.set(key, String(val));
   }
-  return request<PageData>("/news?" + params, signal);
+  const page = await request<PageData>("/news?" + params, signal);
+  const cursors = new Set<string>();
+  while (page.next_cursor) {
+    const cursor = page.next_cursor;
+    if (cursors.has(cursor)) throw new Failure(500, "INVALID_RESPONSE");
+    cursors.add(cursor);
+    params.set("cursor", cursor);
+    const more = await request<PageData>("/news?" + params, signal);
+    page.items.push(...more.items);
+    page.next_cursor = more.next_cursor;
+  }
+  return page;
 }
 
 export function detail(entry: string, signal: AbortSignal, via?: string) {

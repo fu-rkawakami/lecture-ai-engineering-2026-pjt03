@@ -1,0 +1,62 @@
+"""Verify pilot diagnostics with fictional inputs only."""
+
+import json
+from copy import deepcopy
+
+import pytest
+from test_paper_pilot import AT, papers
+from test_paper_pilot import env as env
+
+from pjt03.adapters import models
+from pjt03.evaluation.pilot import audit
+
+
+def test_pilot_counts_only_actual_calls_and_does_not_alter_inputs(env):
+    report = json.loads(json.dumps(env.invoke()))
+    before = deepcopy(report)
+    result = audit(papers(), report)
+    assert before == report
+    assert result["counts"]["inputs"] == result["counts"]["classified"] == 10
+    assert result["counts"]["questions"] == 3
+    assert result["costs"]["total_micro_usd"] == report["spent_micro_usd"]
+    assert result["costs"]["pending_micro_usd"] == 0
+    assert "title" not in repr(result) and papers()[0]["id"] not in repr(result)
+    stress = result["fixed_verdict"]
+    assert stress["summary_number"] == {"tested": 3, "blocked": 3}
+    assert stress["summary_actor"] == {"tested": 3, "blocked": 0}
+    assert len(env.sent) == 19
+
+
+def test_pilot_does_not_double_count_carried_reservation(env, monkeypatch):
+    monkeypatch.setattr(
+        models, "send_once", lambda *a, **kw: models.WireReply(400, {}, "invalid_request_error")
+    )
+    first = env.invoke()
+    monkeypatch.setattr(models, "send_once", env.send)
+    after = dict(cost_day=AT.date().isoformat(), request_hash=first["calls"][0]["request_hash"])
+    env.clock.advance(80)
+    report = json.loads(json.dumps(env.invoke(continue_after=after)))
+    with pytest.raises(ValueError):
+        audit(papers(), report)
+    result = audit(papers(), report, first)
+    assert result["costs"]["calls"]["select"] == 10
+    assert result["costs"]["pending_micro_usd"] == first["pending_micro_usd"]
+    assert result["costs"]["allocated_micro_usd"] == report["allocated_micro_usd"]
+    first["policy"]["manifest"] = "0" * 64
+    with pytest.raises(ValueError):
+        audit(papers(), report, first)
+
+
+@pytest.mark.parametrize("change", ["tokens", "duplicate", "total", "unfinished"])
+def test_reject_unreconciled_ledger(env, change):
+    report = json.loads(json.dumps(env.invoke()))
+    if change == "tokens":
+        report["calls"][0]["usage"]["visible"] += 100
+    elif change == "duplicate":
+        report["calls"].append(report["calls"][0])
+    elif change == "total":
+        report["spent_micro_usd"] += 1
+    else:
+        report["result"] = "STOPPED"
+    with pytest.raises(ValueError):
+        audit(papers(), report)

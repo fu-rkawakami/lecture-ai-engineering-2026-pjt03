@@ -1,14 +1,72 @@
 """M-4/M-5. Verify the local reader through its public GETs, without operator credentials."""
 
+import json
 from datetime import date
 from http.client import HTTPConnection, HTTPException
 from urllib.parse import quote
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import Clock, millis
 from pjt03.common.config import digest, encoded
 from pjt03.daily import pages
 from pjt03.daily.desk import Desk, minute
 from pjt03.daily.http import PORT
+
+READER_PORT = 8767
+
+
+def _reader_get(path, media):
+    connection = HTTPConnection("127.0.0.1", READER_PORT, timeout=3)
+    try:
+        connection.request(
+            "GET", path, headers={"X-PJT03-Reader": "local", "Cache-Control": "no-cache"}
+        )
+        with connection.getresponse() as response:
+            if response.status != 200 or response.headers.get_content_type() != media:
+                raise ValueError
+            body = response.read(2_000_001)
+            if not body or len(body) > 2_000_000:
+                raise ValueError
+            return body
+    finally:
+        connection.close()
+
+
+def verify_reader(desk, issue):
+    """Verify the same-origin Next.js shell and its live, answer-free JSON projections."""
+    from pjt03.reader.contract import ApiError, validate
+    from pjt03.reader.daily import DailyShelf
+    from pjt03.reader.service import Reader, Role
+
+    def get(path):
+        return json.loads(_reader_get("/api/v1/news" + path, "application/json"))
+
+    mode = "daily" if desk.permit.purpose == "daily" else "rehearsal"
+    day = issue["sk"]
+    api = Reader(DailyShelf(desk), Clock(), lambda: Role.READER)
+    try:
+        marker = f'<meta name="pjt03-edition" content="{mode}">'.encode()
+        if marker not in _reader_get("/", "text/html"):
+            return False
+        if get("") != api.news():
+            return False
+        by_day = get(f"?since={day}&through={day}")
+        if (
+            by_day != api.news(since=day, through=day)
+            or [i["entry_id"] for i in by_day["items"]] != issue["ids"]
+        ):
+            return False
+        for key in issue["ids"]:
+            expected = api.detail(key)
+            result = get("/" + key)
+            validate("NewsDetail", result)
+            # A different one-time token and expiry are expected on each GET.
+            expected.pop("operation", None)
+            result.pop("operation", None)
+            if result != expected:
+                return False
+    except ValueError, RecursionError, ApiError:
+        return False
+    return True
 
 
 def _matches(path: str, html: str) -> bool:
@@ -42,7 +100,7 @@ def confirmed_at(issue: dict, check: dict) -> int | None:
     return None
 
 
-def verify(desk: Desk, issue: dict) -> str:
+def verify(desk: Desk, issue: dict, *, include_reader: bool = True) -> str:
     """Compare the actual responses to the same day's published, reader-safe projections."""
     day = issue["sk"]
     all_items, status = desk.listing()
@@ -59,6 +117,8 @@ def verify(desk: Desk, issue: dict) -> str:
         for item in today:
             if not _matches("/news/" + quote(item["id"], safe=""), pages.detail(item)):
                 return "DETAIL_MISMATCH"
+        if include_reader and not verify_reader(desk, issue):
+            return "READER_MISMATCH"
     except OSError, HTTPException:
         return "WEB_UNREACHABLE"
     # Do not certify a version that was withdrawn while the pages were being read.

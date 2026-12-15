@@ -23,13 +23,34 @@ from pjt03.editorial.selection import ROOT, Hold
 from pjt03.evaluation.__main__ import reject, unique
 
 
-def _serve(desk):
+def _serve(desk, *, next_reader=True):
     password = getpass("運営画面の一時パスワードを入力（英数字16文字以上） ")
     if not password.isascii() or not password.isalnum() or len(password) < 16:
         raise Hold("INVALID_PASSWORD")
     with server(desk, password) as httpd:
-        print(f"http://127.0.0.1:{httpd.server_port}/  運営画面は /admin （admin）", flush=True)
-        httpd.serve_forever()
+        if not next_reader:
+            print(f"http://127.0.0.1:{httpd.server_port}/  運営画面は /admin （admin）", flush=True)
+            httpd.serve_forever()
+            return
+
+        from threading import Thread
+
+        from pjt03.daily.web_check import READER_PORT
+        from pjt03.entrypoints.reader import server as reader_server
+        from pjt03.reader.daily import DailyShelf
+
+        with reader_server(DailyShelf(desk), ROOT / "web/out", READER_PORT) as reader:
+            worker = Thread(target=reader.serve_forever, daemon=True)
+            worker.start()
+            print(
+                f"記事 http://127.0.0.1:{reader.server_port}/　運営 http://127.0.0.1:{httpd.server_port}/admin （admin）",
+                flush=True,
+            )
+            try:
+                httpd.serve_forever()
+            finally:
+                reader.shutdown()
+                worker.join()
 
 
 def _private(path):
@@ -104,7 +125,9 @@ def _write(path, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("demo").add_argument("--serve", action="store_true")
+    preview = commands.add_parser("demo").add_mutually_exclusive_group()
+    preview.add_argument("--serve", action="store_true")
+    preview.add_argument("--reader", action="store_true")
     for cmd in (
         "exclusions",
         "renew",
@@ -138,7 +161,9 @@ def main():
     if args.command == "demo":
         from pjt03.daily.demo import demo
 
-        return demo(_serve if args.serve else None)
+        if args.reader:
+            return demo(_serve)
+        return demo((lambda desk: _serve(desk, next_reader=False)) if args.serve else None)
     if args.command == "exclusions":
         record = exclusions(_read(args.records), args.purpose)
         _write(args.out, record)

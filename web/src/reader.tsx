@@ -22,6 +22,20 @@ import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Cover } from "./cover";
 import { Button } from "./ui/button";
 
+type Edition = "daily" | "rehearsal" | "draft";
+const captions = {
+  daily: "端末内・日次配信",
+  rehearsal: "端末内・配信テスト",
+  draft: "端末内・未承認",
+};
+const statusText = {
+  PENDING: "本日の更新待ち",
+  PUBLISHED: "本日配信済み",
+  EMPTY: "本日の新着なし",
+  WITHHELD: "本日の掲載は見送り",
+  PARTIAL: "一部の情報源を未確認",
+  FAILED: "本日の更新は未完了です",
+};
 type Location = { entry?: string; via?: string; invalid?: boolean };
 type View = { data?: PageData; item?: Detail; error?: string };
 
@@ -38,7 +52,7 @@ function route(): Location {
   return { entry: p.get("entry") ?? undefined, via: p.get("via") ?? undefined };
 }
 
-function Help() {
+function Help({ daily }: { daily: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
@@ -62,7 +76,11 @@ function Help() {
             <X size={20} />
           </button>
         </div>
-        <p>開発用に選んだ実際の論文から作成した、配信前の原稿です。記事の日付は原稿の作成日です。</p>
+        <p>
+          {daily
+            ? "掲載された記事を配信日・講義回・キーワードで検索できます。設問付きの記事は採点後に解説が表示されます。"
+            : "開発用に選んだ実際の論文から作成した、配信前の原稿です。記事の日付は原稿の作成日です。"}
+        </p>
         <p>
           記事を開いて、判断とその理由を一つずつ選んでください。採点すると、講義とのつながりや、他の選択肢が有効になる条件も読めます。
         </p>
@@ -74,7 +92,15 @@ function Help() {
   );
 }
 
-function Tools({ filters, onChange }: { filters: Filter; onChange: (value: Filter) => void }) {
+function Tools({
+  filters,
+  onChange,
+  daily,
+}: {
+  daily: boolean;
+  filters: Filter;
+  onChange: (value: Filter) => void;
+}) {
   const dates = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState(filters.q || "");
   const [invalid, setInvalid] = useState(false);
@@ -106,7 +132,9 @@ function Tools({ filters, onChange }: { filters: Filter; onChange: (value: Filte
         <select
           value={filters.lecture_no ?? ""}
           aria-label="講義回で絞り込む"
-          onChange={(e) => onChange({ ...filters, lecture_no: Number(e.target.value) || undefined })}
+          onChange={(e) =>
+            onChange({ ...filters, lecture_no: Number(e.target.value) || undefined })
+          }
         >
           <option value="">すべての講義</option>
           {lectures.slice(1).map((l, i) => (
@@ -146,7 +174,7 @@ function Tools({ filters, onChange }: { filters: Filter; onChange: (value: Filte
           }}
         >
           <div className="flex items-center justify-between">
-            <h2 id="date-title">原稿の作成日で絞り込む</h2>
+            <h2 id="date-title">{daily ? "配信日" : "原稿の作成日"}で絞り込む</h2>
             <button
               aria-label="閉じる"
               className="help"
@@ -185,6 +213,8 @@ function Tools({ filters, onChange }: { filters: Filter; onChange: (value: Filte
 }
 
 export function Reader() {
+  const [edition, setEdition] = useState<Edition | null>(null);
+  const daily = edition === "daily" || edition === "rehearsal";
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, setFilters] = useState<Filter>({});
   const [view, setView] = useState<View>({});
@@ -199,6 +229,8 @@ export function Reader() {
   };
 
   useEffect(() => {
+    const mode = document.querySelector<HTMLMetaElement>('meta[name="pjt03-edition"]')?.content;
+    setEdition(mode === "daily" || mode === "rehearsal" ? mode : "draft");
     const restorePage = () => {
       setView({});
       setLocation(route());
@@ -317,7 +349,10 @@ export function Reader() {
               <FileText />
               記事一覧
             </button>
-            <button aria-current={savedTab && !detailView ? "page" : undefined} onClick={() => home(true)}>
+            <button
+              aria-current={savedTab && !detailView ? "page" : undefined}
+              onClick={() => home(true)}
+            >
               <Bookmark />
               あとで読む{stored.length > 0 && <span>{stored.length}</span>}
             </button>
@@ -325,9 +360,9 @@ export function Reader() {
           <div className="private">
             <span>
               <Laptop size={16} />
-              端末内・未承認
+              {edition ? captions[edition] : "端末内"}
             </span>
-            <Help />
+            <Help daily={daily} />
           </div>
         </div>
       </header>
@@ -343,14 +378,17 @@ export function Reader() {
               <p>
                 {savedTab
                   ? "このタブで保存した記事です。再読み込みすると解除されます。"
-                  : "講義に関連する論文を読み、別の事例で判断を試してみましょう。"}
+                  : daily
+                    ? "講義とつながるニュースを読み、別の事例で判断を試してみましょう。"
+                    : "講義に関連する論文を読み、別の事例で判断を試してみましょう。"}
               </p>
             </div>
-            <Tools filters={filters} onChange={setFilters} key={toolVersion} />
+            <Tools daily={daily} filters={filters} onChange={setFilters} key={toolVersion} />
             {view.data && (
               <div className="result-bar">
                 <div className="flex items-center gap-2">
-                  {rows.length > 0 && (
+                  {daily && <span>{statusText[view.data.status]}</span>}
+                  {!daily && rows.length > 0 && (
                     <>
                       <CalendarDays size={16} />
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
@@ -380,7 +418,11 @@ export function Reader() {
                 <div className="card-copy">
                   <div className="meta">
                     <Lecture card={c} />
-                    <span className="source-name">arXiv</span>
+                    {daily ? (
+                      <time dateTime={c.date}>{dateLabel(c.date)} 配信</time>
+                    ) : (
+                      <span className="source-name">arXiv</span>
+                    )}
                   </div>
                   <h2>
                     <a
@@ -412,7 +454,9 @@ export function Reader() {
                     ? "条件に合う記事がありません"
                     : savedTab
                       ? "保存した記事はありません"
-                      : "表示できる原稿がありません"}
+                      : daily
+                        ? "掲載中の記事はありません"
+                        : "表示できる原稿がありません"}
                 </h2>
                 {filtered ? (
                   <Button variant="outline" onClick={clear}>
@@ -421,6 +465,10 @@ export function Reader() {
                 ) : savedTab ? (
                   <Button variant="outline" onClick={() => home(false)}>
                     記事一覧へ
+                  </Button>
+                ) : daily ? (
+                  <Button variant="outline" onClick={reload}>
+                    再読み込み
                   </Button>
                 ) : (
                   <p>原稿が更新された場合はサーバーを起動し直してください。</p>
@@ -431,6 +479,7 @@ export function Reader() {
         )}
         {view.item && (
           <Article
+            daily={daily}
             item={view.item}
             back={() => go()}
             saved={saveProps(view.item.article.entry_id)}

@@ -14,6 +14,7 @@ from pjt03.editorial.selection import Hold
 from pjt03.learning.practice import AnonymousCounter, Profile, grade, present
 from pjt03.reader import views
 from pjt03.reader.contract import ApiError, validate, validate_query
+from pjt03.reader.daily import DailyEntry, DailyShelf
 from pjt03.reader.drafts import Draft, DraftShelf
 
 
@@ -70,7 +71,7 @@ class Reader:
 
     def __init__(
         self,
-        book: Book | DraftShelf,
+        book: Book | DraftShelf | DailyShelf,
         clock: Clock,
         authorize: Callable[[], Role | None],
         *,
@@ -78,7 +79,7 @@ class Reader:
         profile: Profile | None = None,
     ):
         self.book = book
-        self._drafts = isinstance(book, DraftShelf)
+        self._local = isinstance(book, (DraftShelf, DailyShelf))
         self.clock = clock
         self._authorize = authorize
         self._issued: dict[str, Operation] = {}
@@ -94,11 +95,11 @@ class Reader:
             raise ApiError(401, "UNAUTHORIZED")
         if not isinstance(role, Role) or (role is Role.REVIEW and self._profile is None):
             raise ApiError(403, "FORBIDDEN")
-        if self._drafts and role is not Role.READER:
+        if self._local and role is not Role.READER:
             raise ApiError(403, "FORBIDDEN")
         return role
 
-    def _read(self, entry_id: str, now: datetime) -> Listing | Draft:
+    def _read(self, entry_id: str, now: datetime) -> Listing | Draft | DailyEntry:
         item = self.book.read(entry_id, now)
         if item is None:
             raise ApiError(404, "UNAVAILABLE")
@@ -111,6 +112,8 @@ class Reader:
         if start and end and start > end:
             raise ApiError(400, "INVALID_INPUT")
         now = self.clock.now()
+        if isinstance(self.book, DailyShelf):
+            return self.book.news(filters)
         today = now.astimezone(JST).date()
         entries = self.book.find(
             now,
@@ -124,7 +127,7 @@ class Reader:
         edition = self.book.editions.get(today)
         visible = self.book.find(now, since=today, through=today)
         updated = max((entry.published_at for entry in visible), default=None)
-        if self._drafts:
+        if self._local:
             status, updated = "PENDING", None
         elif visible:
             status = "PUBLISHED"
@@ -162,7 +165,7 @@ class Reader:
             versions = views.versions(item)
             expected = item.current_question
             expires = now + timedelta(minutes=15)
-            token = token_urlsafe(24) if role is Role.READER and not self._drafts else None
+            token = token_urlsafe(24) if role is Role.READER and not self._local else None
             operation = None
             if role is not Role.MONITOR and item.can_answer(now):
                 key = token_urlsafe(24)
@@ -215,7 +218,7 @@ class Reader:
                     return self._review_answer(key, op, item, version, now, pair)
                 result = grade(item, version, now, *pair)
                 data = views.feedback(item, result, already_counted=key in self.counter.receipts)
-                if self._drafts:
+                if self._local:
                     checked = self.clock.now()
                     if not item.can_answer(checked):
                         raise Hold("STALE_QUESTION")

@@ -80,6 +80,7 @@ def _failures(issue, monitor, count):
             "WEB_UNREACHABLE",
             "WEB_LATE",
             "INDEX_MISMATCH",
+            "READER_MISMATCH",
             "SEARCH_MISMATCH",
             "DETAIL_MISMATCH",
         }:

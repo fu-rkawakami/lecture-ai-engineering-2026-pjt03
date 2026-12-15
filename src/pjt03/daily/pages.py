@@ -201,13 +201,22 @@ def detail(item: dict, result: Feedback | None = None) -> str:
     )
 
 
-def _claim(claim: dict) -> str:
+def _claim(claim: dict, facts, claims) -> str:
     fact = claim["kind"] == "fact"
     refs = claim["evidence"] if fact else claim["premise_ids"]
     keys = "、".join(str(idx + 1) for idx in refs)
+    indices = refs if fact else sorted({i for ref in refs for i in claims[ref]["evidence"]})
+    evidence = "".join(
+        f"<p>出典 {i + 1}　{_e(facts[i])}</p>" for i in indices if 0 <= i < len(facts)
+    )
+    support = (
+        f'<details class="support"><summary>この主張の根拠を読む</summary>{evidence}</details>'
+        if evidence
+        else ""
+    )
     return f"""<li><b>{_e(claim["text"])}</b>
     <p>{"事実・出典" if fact else "考察・前提の主張"} {keys}　
-    <span class="tag">{_e(claim["verdict"])}</span></p><p>{_e(claim["reason"])}</p></li>"""
+    <span class="tag">{_e(claim["verdict"])}</span></p><p>{_e(claim["reason"])}</p>{support}</li>"""
 
 
 def _decision(item: dict, token: str) -> str:
@@ -233,7 +242,7 @@ def _decision(item: dict, token: str) -> str:
 
 def _review(item: dict, token: str) -> str:
     facts = "".join(f"<li>{_e(text)}</li>" for text in item["facts"])
-    claims = "".join(_claim(c) for c in item["claims"])
+    claims = "".join(_claim(c, item["facts"], item["claims"]) for c in item["claims"])
     quiz = _feedback(item["question"], None) if item.get("question") else ""
     return f"""<details class="panel review">
     <summary><span class="tag">{_STATES.get(item["state"], "要確認")}</span>
@@ -242,7 +251,9 @@ def _review(item: dict, token: str) -> str:
     <div class="compare">
     <section><h2>出典と照合</h2><p>{_e(item["original_title"])}</p>{_source(item)}
     <h3>出典の根拠</h3><ol>{facts}</ol>
-    <h3>主張の判定</h3><ol>{claims}</ol></section>
+    <h3>主張の判定</h3>
+    <p class="note">誰が行ったか、何と比較したか、因果関係まで言えるかを出典と照らしてください。</p>
+    <ol>{claims}</ol></section>
     <section><h2>原稿</h2>{_meta(item)}<p>選定理由（運営専用）　{_e(item["why"])}</p>
     <p>関連度　{_e(item["strength"])}　論点　{_e(item.get("topic") or "未設定")}</p>
     <p>{_e(item["summary"])}</p>{_commentary(item)}{quiz}</section></div>

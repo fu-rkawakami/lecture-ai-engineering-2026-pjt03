@@ -27,6 +27,7 @@ import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Button } from "./ui/button";
 
 type Props = {
+  daily: boolean;
   item: Detail;
   saved: Saved;
   back: () => void;
@@ -123,7 +124,11 @@ function Notes({ notes }: { notes: Result["commentary"] }) {
   );
 }
 
-function Quiz({ item, reload, unavailable }: Pick<Props, "reload" | "unavailable"> & { item: Exercise }) {
+function Quiz({
+  item,
+  reload,
+  unavailable,
+}: Pick<Props, "reload" | "unavailable"> & { item: Exercise }) {
   const [choice, setChoice] = useState<Index>();
   const [reason, setReason] = useState<Index>();
   const [posting, setPosting] = useState(false);
@@ -164,7 +169,11 @@ function Quiz({ item, reload, unavailable }: Pick<Props, "reload" | "unavailable
     setPosting(true);
     setError("");
     try {
-      const data = await answer(item.question.question_id, { ...ids, choice, reason }, pending.signal);
+      const data = await answer(
+        item.question.question_id,
+        { ...ids, choice, reason },
+        pending.signal,
+      );
       if (pending.signal.aborted) return;
       if (
         data.entry_id !== ids.entry_id ||
@@ -249,8 +258,22 @@ function Quiz({ item, reload, unavailable }: Pick<Props, "reload" | "unavailable
             </h2>
             {(
               [
-                ["判断", result.choice_correct, letters, choice, result.solution.choice, quiz.choices],
-                ["理由", result.reason_correct, digits, reason, result.solution.reason, quiz.reasons],
+                [
+                  "判断",
+                  result.choice_correct,
+                  letters,
+                  choice,
+                  result.solution.choice,
+                  quiz.choices,
+                ],
+                [
+                  "理由",
+                  result.reason_correct,
+                  digits,
+                  reason,
+                  result.solution.reason,
+                  quiz.reasons,
+                ],
               ] as const
             ).map(([name, ok, labels, index, correct, options]) => (
               <div key={name} className={ok ? "right" : "wrong"}>
@@ -299,7 +322,7 @@ function Quiz({ item, reload, unavailable }: Pick<Props, "reload" | "unavailable
   );
 }
 
-export function Article({ item, saved, back, reload, unavailable }: Props) {
+export function Article({ item, saved, back, reload, unavailable, daily }: Props) {
   const c = item.article;
   return (
     <article className="reading">
@@ -310,7 +333,9 @@ export function Article({ item, saved, back, reload, unavailable }: Props) {
       <div className="sheet">
         <div className="article-meta">
           <Lecture card={c} />
-          <time dateTime={c.date}>{dateLabel(c.date)} 作成</time>
+          <time dateTime={c.date}>
+            {dateLabel(c.date)} {daily ? "配信" : "作成"}
+          </time>
           <Save saved={saved} />
         </div>
         <h1 id="article-title" tabIndex={-1}>
@@ -318,18 +343,23 @@ export function Article({ item, saved, back, reload, unavailable }: Props) {
         </h1>
         <p className="abstract">{c.summary}</p>
         <p className="draft-note">
-          論文の要旨からAIが作成した確認前の原稿です。数値や結論は原文でも確認してください。
+          {daily
+            ? "AIを使って要約・解説を作成しています。数値や結論は出典もご確認ください。"
+            : "論文の要旨からAIが作成した確認前の原稿です。数値や結論は原文でも確認してください。"}
         </p>
         <div className="source">
-          {item.sources.map(
-            (s) =>
-              /^https:\/\/arxiv\.org\/abs\/[0-9]{4}\.[0-9]{5}v[1-9][0-9]{0,2}$/.test(s.url) && (
-                <a key={s.url} target="_blank" href={s.url} rel="noopener noreferrer">
-                  arXiv で原文を読む
-                  <ExternalLink size={15} />
-                </a>
-              ),
-          )}
+          {item.sources.map((s) => {
+            const arxiv = /^https:\/\/arxiv\.org\/abs\/[0-9]{4}\.[0-9]{5}v[1-9][0-9]{0,2}$/.test(
+              s.url,
+            );
+            if (!arxiv) return daily ? <span key={s.url}>出典　{s.issuer}</span> : null;
+            return (
+              <a key={s.url} target="_blank" href={s.url} rel="noopener noreferrer">
+                arXiv で原文を読む
+                <ExternalLink size={15} />
+              </a>
+            );
+          })}
           {c.related.map((n) => (
             <span key={n}>
               関連　第{n}回 {lectures[n]}

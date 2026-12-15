@@ -171,3 +171,13 @@ def test_operator_and_reader_cannot_inject_markup():
     ):
         assert escape(x) in html and "<script" not in html
         assert "default-src 'none'" in html and 'content="same-origin"' in html
+
+
+def test_operator_sees_original_basis_on_facts_and_inferences_until_retirement():
+    edition = sample(state="READY", facts=["<script>原文</script>"])
+    html = pages.admin([edition], "private")
+    assert html.count("この主張の根拠を読む") == 2
+    assert html.count("出典 1　&lt;script&gt;原文&lt;/script&gt;") == 2
+    assert "因果関係" in html and "<script>" not in html
+    assert "この主張の根拠を読む" not in pages.admin([dict(edition, facts=[])], "private")
+    assert "この主張の根拠を読む" not in pages.detail(sample())

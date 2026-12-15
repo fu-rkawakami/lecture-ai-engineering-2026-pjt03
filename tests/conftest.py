@@ -47,13 +47,19 @@ def guard_sockets(monkeypatch, request):
 
 
 @pytest.fixture
-def local_reader(monkeypatch):
+def local_reader(monkeypatch, tmp_path):
     """Connect the actual delivery probe to the loopback handler via an in-memory socket."""
     from http.client import HTTPConnection
     from io import BytesIO
     from unittest.mock import Mock
 
     from pjt03.daily import http, web_check
+    from pjt03.entrypoints import reader
+    from pjt03.reader.daily import DailyShelf
+
+    (tmp_path / "index.html").write_text("<html><head></head></html>")
+    monkeypatch.setattr(reader.LocalServer, "server_bind", lambda self: None)
+    monkeypatch.setattr(reader.LocalServer, "server_activate", lambda self: None)
 
     monkeypatch.setattr(http._Loopback, "server_bind", lambda self: None)
     monkeypatch.setattr(http._Loopback, "server_activate", lambda self: None)
@@ -63,18 +69,24 @@ def local_reader(monkeypatch):
 
         class Connection(HTTPConnection):
             def connect(self):
-                assert (self.host, self.port) == ("127.0.0.1", 8765)
+                assert self.host == "127.0.0.1" and self.port in (8765, 8767)
                 self.sock = Mock()
 
             def getresponse(self):
                 raw = b"".join(call.args[0] for call in self.sock.sendall.call_args_list)
                 assert raw.startswith(b"GET /") and b"Authorization" not in raw
-                paths.append(raw.split(b" ")[1].decode())
+                if self.port == 8765:
+                    paths.append(raw.split(b" ")[1].decode())
                 sock = Mock()
                 sent = BytesIO()
                 sock.makefile.return_value = BytesIO(raw)
                 sock.sendall.side_effect = sent.write
-                with http.server(desk, "fixture-password") as listener:
+                service = (
+                    http.server(desk, "fixture-password")
+                    if self.port == 8765
+                    else reader.server(DailyShelf(desk), tmp_path, self.port)
+                )
+                with service as listener:
                     listener.server_port = self.port
                     listener.finish_request(sock, ("127.0.0.1", 50000))
                 self.sock.makefile.return_value = BytesIO(sent.getvalue())

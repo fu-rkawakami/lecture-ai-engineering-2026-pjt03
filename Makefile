@@ -78,3 +78,14 @@ daily-demo:
 
 daily-web:
 	$(RUN) python -m pjt03.daily demo --serve
+
+.PHONY: daily-reader verify-daily-reader
+daily-reader:
+	$(RUN) python -m pjt03.daily demo --reader
+
+verify-daily-reader:
+	$(RUN) --with playwright==1.66.0 python scripts/verify_daily_reader.py
+
+.PHONY: verify-daily-papers
+verify-daily-papers:
+	$(RUN) --with playwright==1.66.0 python scripts/verify_daily_papers.py --papers "$(PAPERS)" --report "$(REPORT)"

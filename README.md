@@ -57,14 +57,16 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
-**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。画面は端末内専用。上記のデモにNode.jsは不要。
+**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。画面は端末内専用。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
+
+**日次配信の検証**　[開発用実論文2件の掲載・採点と費用](docs/detailed-design/11-testing.md#pilot-replay)、[講座AWSの障害復旧](docs/detailed-design/11-testing.md#drill-results)を検証した。実論文は手元の一時DBで承認操作を再現し、AWSの復旧試験には架空記事を使った。
 
 受講生への公開・Slack送信は未実施。14日間の稼働率、学習効果、運営の時間短縮も未測定。[要件別の実装状況](docs/detailed-design/README.md#alignment)と[試験手順](docs/detailed-design/11-testing.md)で確認できる。
 
 <a name="local-reader"></a>
 
 <details>
-<summary>研究ダイジェストを端末内で開く（開発用原稿を持つ場合）</summary>
+<summary>Next.jsで日次配信を試す（架空記事のみで実行可）</summary>
 
 [Node.jsの指定版](web/.nvmrc)を用意する。静的ビルドと契約試験は公開リポジトリだけで実行できる。
 
@@ -73,13 +75,24 @@ npm --prefix web ci --ignore-scripts
 make check-web
 ```
 
-次はリポジトリ外で保管する、開発用の10件の入力と同じ実行の完了報告を指定する。保存済みの原稿を再検査し、新しい取得や推論は行わない。
+**承認済みの記事を読む**　ビルド後に以下を実行する。1行目でChromeの操作を自動確認できる。2行目は自分で操作する場合に使う。
+
+```sh
+make verify-daily-reader
+make daily-reader
+```
+
+一時パスワード（英数字16文字以上）を入力し、[Next.jsの日次画面](http://127.0.0.1:8767/)を開く。[運営画面](http://127.0.0.1:8765/admin)で架空記事を取り下げ、一覧に戻って変化を確認する。終了は Ctrl+C。
+
+**未承認原稿を確認する**　次はリポジトリ外で保管する、開発用の10件の入力と同じ実行の完了報告を指定する。保存済みの原稿を再検査し、新しい取得や推論は行わない。
 
 ```sh
 make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 ```
 
 同じ端末で [研究ダイジェスト](http://127.0.0.1:8766/) を開く。終了は Ctrl+C。別のターミナルで `make verify-reader` を実行すると、起動中の画面をChromeで検証できる。操作IDの有効期間は15分。「あとで読む」はタブを再読み込みすると消える。
+
+同じ入力で `make verify-daily-papers PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json` を実行すると、[一時DBでの承認・掲載・採点](docs/detailed-design/11-testing.md#daily-test)も検証できる。モデルを再度呼び出すことはない。
 
 原稿は未承認。端末内の他のプロセスを信頼できる環境で使う。認証を付けていないため、ポート転送や外部公開は行わない。[試験範囲と制約](docs/detailed-design/11-testing.md#web-test)を参照。
 
@@ -119,7 +132,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
 
-- **端末内の日次配信**　[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
+- **端末内の日次配信**　[Next.jsをビルド](#local-reader)してから、[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
 - **講座AWSの先行観測**　[Terraformの設定手順](infra/terraform/README.md)に沿って `enable_schedule=false`、`fetch_enabled=false` で配置し、権限と動作を確認後に両方を有効化する。2026年12月14〜27日は15分ごとに起動し、毎日18時の未完了分だけを取得する。同じ取得元を手元で並行稼働させない。
 - **情報源の設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開く。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れない。「接続テスト」は外部へ1回アクセスする。設定はAWSに自動反映されない。[代替観測の条件](docs/detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できる。
 

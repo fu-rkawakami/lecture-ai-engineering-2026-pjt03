@@ -1,0 +1,107 @@
+"""The same approval and revocation gates apply to both daily readers."""
+
+from datetime import timedelta
+
+import pytest
+from test_daily_desk import MORNING, night, queue
+from test_daily_desk import desk as desk
+
+from pjt03.common.clock import FixtureClock
+from pjt03.reader.contract import ApiError
+from pjt03.reader.daily import DailyShelf
+from pjt03.reader.service import Reader, Role
+
+
+def _api(desk):
+    return Reader(DailyShelf(desk), FixtureClock(MORNING), lambda: Role.READER)
+
+
+def test_reader_only_returns_approved_content_and_checks_again_at_submission(desk):
+    api = _api(desk)
+    for key in ("approved", "article", "waiting"):
+        queue(desk, key)
+    night(desk)
+    desk.decide("approved", 1, "approve_both", "確認")
+    desk.decide("article", 1, "approve", "記事を確認")
+    assert api.news()["status"] == "PENDING"
+    assert not api.news()["items"]
+    desk.clock.at = MORNING
+    desk.publish()
+    assert api.news(q="別の語")["status"] == "PUBLISHED"
+    assert len(api.news(lecture_no=5)["items"]) == 2
+    assert not api.news(lecture_no=2)["items"]
+    assert api.detail("article")["kind"] == "article"
+    assert "question" not in api.detail("article")
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        api.detail("waiting")
+    d = api.detail("approved")
+    assert not d["record_events"]
+    for forbidden in ("原文の抜粋", "正答の根拠", "選定の理由", "条件い", "講義の解説"):
+        assert forbidden not in str(d)
+    question = d["question"]
+    challenge = question["challenge"]
+    body = dict(
+        entry_id="approved",
+        entry_version=d["article"]["entry_version"],
+        question_version=question["question_version"],
+        operation_id=d["operation"]["operation_id"],
+        choice=challenge["choices"].index("案い"),
+        reason=challenge["reasons"].index("根拠ろ"),
+    )
+    assert api.answer(question["question_id"], body)["correct"]
+    assert not api.counter.counts and not api._tickets
+    with pytest.raises(ApiError, match="STALE_QUESTION"):
+        api.answer(question["question_id"], dict(body, question_version="v0"))
+    desk.decide("approved", desk.detail("approved")["version"], "hide", "掲載中止")
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        api.answer(question["question_id"], body)
+    assert api.news()["items"][0]["entry_id"] == "article"
+    desk.clock.at += timedelta(days=4)
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        api.news()
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        api.detail("article")
+
+
+def test_daily_reader_refuses_mismatched_seal(desk):
+    queue(desk, "change")
+    night(desk)
+    desk.decide("change", 1, "approve_both", "確認")
+    desk.clock.at = MORNING
+    desk.publish()
+    api = _api(desk)
+    row = desk.store.get("NEWS", "change")
+    row["item"]["summary"] = "確認されていない変更"
+    desk.store.commit(row)
+    assert api.news()["status"] == "WITHHELD"
+    assert api.news()["items"] == []
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        api.detail("change")
+
+
+def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
+    from dataclasses import replace
+
+    from pjt03.common.clock import millis
+
+    desk.permit = replace(desk.permit, until=millis(MORNING + timedelta(days=12)))
+    for i in range(7):
+        at = MORNING + timedelta(days=i)
+        desk.clock.at = at - timedelta(hours=1)
+        for j in range(3):
+            key = f"entry-{i}-{j}"
+            queue(desk, key, age=24 - 24 * i)
+            desk.decide(key, 1, "approve", "確認")
+        night(desk, at.date())
+        desk.clock.at = at
+        desk.publish()
+    api = _api(desk)
+    first = api.news(lecture_no=4)
+    assert len(first["items"]) == 20
+    last = first["items"][-1]["entry_id"]
+    desk.decide(last, desk.detail(last)["version"], "hide", "訂正")
+    more = api.news(lecture_no=4, cursor=first["next_cursor"])
+    assert [c["entry_id"] for c in more["items"]] == ["entry-0-2"]
+    assert more["next_cursor"] is None
+    with pytest.raises(ApiError, match="INVALID_INPUT"):
+        api.news(lecture_no=5, cursor=first["next_cursor"])
