@@ -1,6 +1,6 @@
 # PJT03 AIE受講生向けニュース共有ツール
 
-[デモを試す](#demo) · [検証範囲](#verified) · [定期実行](#schedule) · [利用条件](#licenses) · [設計書と版管理](#versioning)
+[デモを試す](#demo) · [検証範囲](#verified) · [開発日程](docs/requirements.md#sec10) · [定期実行](#schedule) · [利用条件](#licenses) · [設計書と版管理](#versioning)
 
 ## 最終課題での取り組み
 
