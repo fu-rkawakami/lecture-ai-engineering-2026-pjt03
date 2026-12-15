@@ -65,7 +65,7 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 
 **本人限定の運営画面**　記事一覧の下部から「運営画面へ」を開く。「原稿」で主張と出典を照合し、必要なら修正する。「運転実績」で直近7配信日の件数・推論費用・確認時間を、「AI評価」で[照合AIと人の判定、修正前後の比較](docs/detailed-design/08-trial-evaluation.md#operator-quality)を確認できる。
 
-[11配信日のレポート](docs/detailed-design/09-web-admin.md#early-report)は、運転実績から日別CSVと要約Markdownを作成する。AWS反映前のため模擬試験まで完了。[照合AIの比較結果](docs/evaluation/judge-comparison.md)では、AIが誤りを見逃す条件で、確認を促せなかった誤りが10件中2件から0件に減った。人が見抜いた件数は未測定。
+[11配信日のレポート](docs/detailed-design/09-web-admin.md#early-report)は、運転実績から日別CSVと要約Markdownを作成する。[講座AWSでの確認](docs/detailed-design/11-testing.md#early)では、初回収集前の11日すべてが判定前となった。[照合AIの比較結果](docs/evaluation/judge-comparison.md)では、AIが誤りを見逃す条件で、確認を促せなかった誤りが10件中2件から0件に減った。人が見抜いた件数は未測定。
 
 **受講生向けWeb「AIE Journal」**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。開発用の2件は、12月27日まで[講座AWSの本人限定画面](docs/detailed-design/09-web-admin.md#owner-papers)でも確認できる。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
 
