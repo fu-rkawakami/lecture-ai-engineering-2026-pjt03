@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from pjt03.common.clock import millis, utc
 from pjt03.common.config import digest, encoded
@@ -10,6 +11,9 @@ from pjt03.delivery.edition import Book, Listing
 from pjt03.editorial.checks import Question
 from pjt03.editorial.selection import Hold, index
 from pjt03.learning.scoring import Grade, score
+
+if TYPE_CHECKING:
+    from pjt03.reader.drafts import Draft
 
 
 @dataclass(frozen=True)
@@ -39,14 +43,14 @@ def present(q: Question, question_id: str) -> Presentation:
     return Presentation(displayed, a, b)
 
 
-def _require_question(item: Listing, version: str, when: datetime) -> None:
+def _require_question(item: Listing | Draft, version: str, when: datetime) -> None:
     if not item.can_answer(when) or item.question_id != version:
         raise Hold("STALE_QUESTION")
 
 
-def grade(item: Listing, version: str, when: datetime, choice: int, reason: int) -> Grade:
+def grade(item: Listing | Draft, version: str, when: datetime, choice: int, reason: int) -> Grade:
     _require_question(item, version, when)
-    q = item.review.report.question
+    q = item.report.question
     return score(choice, reason, answer=q.answer, rationale=q.rationale, conditions=q.conditions)
 
 

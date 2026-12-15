@@ -1,0 +1,467 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowRight,
+  Bookmark,
+  BookOpen,
+  CalendarDays,
+  ChevronDown,
+  CircleHelp,
+  FileText,
+  Laptop,
+  RefreshCw,
+  Search,
+  SearchX,
+  X,
+} from "lucide-react";
+
+import { dateLabel, detail, list, message, type Detail, type Filter, type PageData } from "./api";
+import { Article } from "./article";
+import { Lecture, lectures, Save, type Saved } from "./meta";
+import { Cover } from "./cover";
+import { Button } from "./ui/button";
+
+type Location = { entry?: string; via?: string; invalid?: boolean };
+type View = { data?: PageData; item?: Detail; error?: string };
+
+function route(): Location {
+  const p = new URLSearchParams(window.location.search);
+  if (
+    p.has("view") ||
+    p.getAll("entry").length > 1 ||
+    p.getAll("via").length > 1 ||
+    ["entry", "via"].some((k) => p.has(k) && !/^[a-zA-Z0-9_-]{1,128}$/.test(p.get(k)!))
+  ) {
+    return { invalid: true };
+  }
+  return { entry: p.get("entry") ?? undefined, via: p.get("via") ?? undefined };
+}
+
+function Help() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button
+        type="button"
+        className="help"
+        aria-label="使い方"
+        onClick={() => dialog.current?.showModal()}
+      >
+        <CircleHelp size={21} />
+      </button>
+      <dialog ref={dialog} aria-labelledby="guide">
+        <div className="flex items-center justify-between">
+          <h2 id="guide">この画面の使い方</h2>
+          <button
+            type="button"
+            aria-label="閉じる"
+            className="help"
+            onClick={() => dialog.current?.close()}
+          >
+            <X size={20} />
+          </button>
+        </div>
+        <p>開発用に選んだ実際の論文から作成した、配信前の原稿です。記事の日付は原稿の作成日です。</p>
+        <p>
+          記事を開いて、判断とその理由を一つずつ選んでください。採点すると、講義とのつながりや、他の選択肢が有効になる条件も読めます。
+        </p>
+        <p>
+          採点はこの端末で行い、回答を保存・集計しません。「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
+        </p>
+      </dialog>
+    </>
+  );
+}
+
+function Tools({ filters, onChange }: { filters: Filter; onChange: (value: Filter) => void }) {
+  const dates = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState(filters.q || "");
+  const [invalid, setInvalid] = useState(false);
+  useEffect(() => {
+    if (query === (filters.q || "")) return;
+    const timer = window.setTimeout(() => onChange({ ...filters, q: query }), 260);
+    return () => clearTimeout(timer);
+  }, [query, filters, onChange]);
+  return (
+    <div className="tools">
+      <label className="search">
+        <Search size={19} />
+        <input
+          aria-label="記事を検索"
+          type="search"
+          value={query}
+          maxLength={120}
+          placeholder="タイトル・要約を検索"
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {query && (
+          <button aria-label="検索語を消す" type="button" onClick={() => setQuery("")}>
+            <X size={16} />
+          </button>
+        )}
+      </label>
+      <label className="lecture-select">
+        <BookOpen size={17} />
+        <select
+          value={filters.lecture_no ?? ""}
+          aria-label="講義回で絞り込む"
+          onChange={(e) => onChange({ ...filters, lecture_no: Number(e.target.value) || undefined })}
+        >
+          <option value="">すべての講義</option>
+          {lectures.slice(1).map((l, i) => (
+            <option key={l} value={i + 1}>
+              第{i + 1}回　{l}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={16} />
+      </label>
+      <Button
+        variant="outline"
+        className="date-button"
+        onClick={() => {
+          setInvalid(false);
+          dates.current?.showModal();
+        }}
+      >
+        <CalendarDays size={17} />
+        {filters.since || filters.through ? "期間指定中" : "期間を指定"}
+        <ChevronDown size={16} />
+      </Button>
+      <dialog ref={dates} aria-labelledby="date-title">
+        <form
+          key={(filters.since || "") + "/" + (filters.through || "")}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const data = new FormData(e.currentTarget);
+            const since = String(data.get("since") || "");
+            const through = String(data.get("through") || "");
+            if (since && through && since > through) {
+              setInvalid(true);
+              return;
+            }
+            onChange({ ...filters, since, through });
+            dates.current?.close();
+          }}
+        >
+          <div className="flex items-center justify-between">
+            <h2 id="date-title">原稿の作成日で絞り込む</h2>
+            <button
+              aria-label="閉じる"
+              className="help"
+              type="button"
+              onClick={() => dates.current?.close()}
+            >
+              <X size={20} />
+            </button>
+          </div>
+          <label>
+            開始日
+            <input name="since" type="date" defaultValue={filters.since} />
+          </label>
+          <label>
+            終了日
+            <input name="through" type="date" defaultValue={filters.through} />
+          </label>
+          {invalid && <p role="alert">終了日は開始日以降にしてください。</p>}
+          <div className="flex items-center justify-between mt-6">
+            <Button
+              variant="ghost"
+              type="button"
+              onClick={() => {
+                onChange({ ...filters, since: "", through: "" });
+                dates.current?.close();
+              }}
+            >
+              指定を解除
+            </Button>
+            <Button type="submit">適用する</Button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+  );
+}
+
+export function Reader() {
+  const [location, setLocation] = useState<Location | null>(null);
+  const [filters, setFilters] = useState<Filter>({});
+  const [view, setView] = useState<View>({});
+  const [stored, setStored] = useState<string[]>([]);
+  const [savedTab, setSavedTab] = useState(false);
+  const [revision, refresh] = useState(0);
+  const [toolVersion, resetTool] = useState(0);
+  const restore = useRef<{ scroll: number; entry: string } | null>(null);
+  const reload = () => {
+    setView({});
+    refresh((v) => v + 1);
+  };
+
+  useEffect(() => {
+    const restorePage = () => {
+      setView({});
+      setLocation(route());
+    };
+    const hide = () => {
+      document.documentElement.dataset.hidden = "true";
+      setView({});
+      setLocation(null);
+    };
+    const show = (event: PageTransitionEvent) => {
+      delete document.documentElement.dataset.hidden;
+      if (event.persisted) restorePage();
+    };
+    restorePage();
+    history.scrollRestoration = "manual";
+    addEventListener("popstate", restorePage);
+    addEventListener("pagehide", hide);
+    addEventListener("pageshow", show);
+    return () => {
+      removeEventListener("popstate", restorePage);
+      removeEventListener("pagehide", hide);
+      removeEventListener("pageshow", show);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!location) return;
+    if (location.invalid) {
+      setView({ error: "この端末では記事一覧と判断問題を利用できます。" });
+      return;
+    }
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const load = async () => {
+      try {
+        const value = location.entry
+          ? { item: await detail(location.entry, signal, location.via) }
+          : { data: await list(filters, signal) };
+        if (!signal.aborted) setView(value);
+      } catch (err) {
+        if (!signal.aborted) setView({ error: message(err) });
+      }
+    };
+    setView({});
+    load();
+    return () => controller.abort();
+  }, [location, filters, revision]);
+
+  useEffect(() => {
+    if (view.item) {
+      document.title = "記事を読む | AIE ニュース";
+      window.scrollTo(0, 0);
+      document.getElementById("article-title")?.focus({ preventScroll: true });
+    } else if (view.data) {
+      document.title = "研究ダイジェスト | AIE ニュース";
+      const pos = restore.current;
+      if (pos) {
+        window.scrollTo(0, pos.scroll);
+        document.getElementById("link-" + pos.entry)?.focus({ preventScroll: true });
+        restore.current = null;
+      }
+    }
+  }, [view]);
+
+  function go(id?: string) {
+    if (id) restore.current = { scroll: window.scrollY, entry: id };
+    history.pushState({}, "", id ? "/?entry=" + encodeURIComponent(id) : "/");
+    setView({});
+    setLocation(route());
+    window.scrollTo(0, 0);
+  }
+  function home(saved: boolean) {
+    restore.current = null;
+    setSavedTab(saved);
+    go();
+  }
+  function saveProps(key: string): Saved {
+    return {
+      active: stored.includes(key),
+      onToggle: () =>
+        setStored((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key])),
+    };
+  }
+  const rows = view.data?.items.filter((c) => !savedTab || stored.includes(c.entry_id)) ?? [];
+  const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
+  const detailView = Boolean(location?.entry || location?.invalid);
+  const clear = () => {
+    setFilters({});
+    resetTool((v) => v + 1);
+  };
+  return (
+    <>
+      <header className="mast">
+        <div className="bar shell">
+          <button
+            className="brand"
+            aria-label="AIE ニュースの先頭へ"
+            onClick={() => {
+              clear();
+              home(false);
+            }}
+          >
+            <svg viewBox="0 0 40 40" width="37" height="37" aria-hidden>
+              <rect x="1" y="1" width="38" height="38" rx="11" fill="#104e41" />
+              <path d="M9 12c6 0 8 1 11 4v14c-3-3-6-4-11-4z" fill="#fff" />
+              <path d="M22 16c3-3 6-4 10-4v14c-5 0-7 1-10 4z" fill="#bfe6a2" />
+              <circle cx="21" cy="10" r="2" fill="#bfe6a2" />
+            </svg>
+            <span>AIE ニュース</span>
+          </button>
+          <nav aria-label="記事の表示">
+            <button
+              aria-current={!savedTab && !detailView ? "page" : undefined}
+              onClick={() => home(false)}
+            >
+              <FileText />
+              記事一覧
+            </button>
+            <button aria-current={savedTab && !detailView ? "page" : undefined} onClick={() => home(true)}>
+              <Bookmark />
+              あとで読む{stored.length > 0 && <span>{stored.length}</span>}
+            </button>
+          </nav>
+          <div className="private">
+            <span>
+              <Laptop size={16} />
+              端末内・未承認
+            </span>
+            <Help />
+          </div>
+        </div>
+      </header>
+      <main className="shell">
+        {!detailView && (
+          <>
+            <div className="intro">
+              <div className="kicker">
+                <i />
+                AI ENGINEERING 2026
+              </div>
+              <h1>{savedTab ? "あとで読む" : "研究ダイジェスト"}</h1>
+              <p>
+                {savedTab
+                  ? "このタブで保存した記事です。再読み込みすると解除されます。"
+                  : "講義に関連する論文を読み、別の事例で判断を試してみましょう。"}
+              </p>
+            </div>
+            <Tools filters={filters} onChange={setFilters} key={toolVersion} />
+            {view.data && (
+              <div className="result-bar">
+                <div className="flex items-center gap-2">
+                  {rows.length > 0 && (
+                    <>
+                      <CalendarDays size={16} />
+                      <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
+                    </>
+                  )}
+                  {(filters.since || filters.through) && (
+                    <small>
+                      {filters.since} ～ {filters.through}
+                    </small>
+                  )}
+                </div>
+                <div className="flex items-center gap-4">
+                  {filtered && (
+                    <button className="text-link" onClick={clear}>
+                      条件をクリア
+                    </button>
+                  )}
+                  <span role="status">{rows.length} 件</span>
+                </div>
+              </div>
+            )}
+            {rows.map((c) => (
+              <article key={c.entry_id} className="story-card">
+                <div className="art">
+                  <Cover lecture={c.primary} />
+                </div>
+                <div className="card-copy">
+                  <div className="meta">
+                    <Lecture card={c} />
+                    <span className="source-name">arXiv</span>
+                  </div>
+                  <h2>
+                    <a
+                      id={"link-" + c.entry_id}
+                      href={"/?entry=" + c.entry_id}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          go(c.entry_id);
+                        }
+                      }}
+                    >
+                      {c.title}
+                    </a>
+                  </h2>
+                  <p>{c.summary}</p>
+                  <span className="read-link">
+                    記事を読む <ArrowRight size={17} />
+                  </span>
+                </div>
+                <Save saved={saveProps(c.entry_id)} />
+              </article>
+            ))}
+            {view.data && !rows.length && (
+              <section className="empty">
+                <SearchX />
+                <h2>
+                  {filtered
+                    ? "条件に合う記事がありません"
+                    : savedTab
+                      ? "保存した記事はありません"
+                      : "表示できる原稿がありません"}
+                </h2>
+                {filtered ? (
+                  <Button variant="outline" onClick={clear}>
+                    検索条件をクリア
+                  </Button>
+                ) : savedTab ? (
+                  <Button variant="outline" onClick={() => home(false)}>
+                    記事一覧へ
+                  </Button>
+                ) : (
+                  <p>原稿が更新された場合はサーバーを起動し直してください。</p>
+                )}
+              </section>
+            )}
+          </>
+        )}
+        {view.item && (
+          <Article
+            item={view.item}
+            back={() => go()}
+            saved={saveProps(view.item.article.entry_id)}
+            reload={reload}
+            unavailable={(error) => setView({ error })}
+          />
+        )}
+        {!view.item && !view.data && !view.error && (
+          <div className="busy" role="status">
+            記事を読み込んでいます…
+          </div>
+        )}
+        {view.error && (
+          <section className="empty" role="alert">
+            <p>{view.error}</p>
+            <Button onClick={location?.invalid ? () => home(false) : reload}>
+              <RefreshCw size={17} />
+              {location?.invalid ? "記事一覧へ" : "再読み込み"}
+            </Button>
+            {location?.entry && (
+              <Button variant="ghost" onClick={() => go()}>
+                記事一覧へ
+              </Button>
+            )}
+          </section>
+        )}
+      </main>
+      <footer className="shell">
+        <span>AIE ニュース</span>
+        <span>AI Engineering 2026　/　PJT03</span>
+      </footer>
+    </>
+  );
+}

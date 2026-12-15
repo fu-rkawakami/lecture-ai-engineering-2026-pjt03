@@ -40,10 +40,19 @@ verify-sources: preview
 test:
 	$(RUN) python -m pytest -q
 
-.PHONY: check-contract
+.PHONY: check-contract check-web reader verify-reader
 check-contract:
-	$(RUN) python -m pytest -q tests/test_openapi.py tests/test_reader.py
+	$(RUN) python -m pytest -q tests/test_openapi.py tests/test_reader.py tests/test_reader_http.py
 	npm --prefix web run check
+
+check-web: check-contract
+	NEXT_TELEMETRY_DISABLED=1 npm --prefix web run build
+
+reader:
+	$(RUN) python -m pjt03.entrypoints.reader --papers "$(PAPERS)" --report "$(REPORT)"
+
+verify-reader:
+	$(RUN) --with playwright==1.66.0 python scripts/verify_reader.py
 
 test-local:
 	sh scripts/test_local.sh $(RUN) python -m pytest --dynamodb-local -q

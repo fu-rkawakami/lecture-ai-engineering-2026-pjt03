@@ -1,4 +1,4 @@
-"""U01–U03 contract rehearsal against a published Book. No HTTP listener or user store."""
+"""U01–U03 for published editions and isolated, unapproved development snapshots."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -14,6 +14,7 @@ from pjt03.editorial.selection import Hold
 from pjt03.learning.practice import AnonymousCounter, Profile, grade, present
 from pjt03.reader import views
 from pjt03.reader.contract import ApiError, validate, validate_query
+from pjt03.reader.drafts import Draft, DraftShelf
 
 
 class Role(Enum):
@@ -43,7 +44,9 @@ def _date(value: str | None) -> date | None:
     return None if value is None else date.fromisoformat(value)
 
 
-def _page(book: Book, entries: list[Listing], filters: dict) -> tuple[list[Listing], str | None]:
+def _page[T: (Listing, Draft)](
+    book: Book | DraftShelf, entries: list[T], filters: dict
+) -> tuple[list[T], str | None]:
     """Resume from the fixed edition order, even if its last visible item was withdrawn."""
     query = {k: v for k, v in filters.items() if k != "cursor"}
 
@@ -67,7 +70,7 @@ class Reader:
 
     def __init__(
         self,
-        book: Book,
+        book: Book | DraftShelf,
         clock: Clock,
         authorize: Callable[[], Role | None],
         *,
@@ -75,6 +78,7 @@ class Reader:
         profile: Profile | None = None,
     ):
         self.book = book
+        self._drafts = isinstance(book, DraftShelf)
         self.clock = clock
         self._authorize = authorize
         self._issued: dict[str, Operation] = {}
@@ -90,15 +94,17 @@ class Reader:
             raise ApiError(401, "UNAUTHORIZED")
         if not isinstance(role, Role) or (role is Role.REVIEW and self._profile is None):
             raise ApiError(403, "FORBIDDEN")
+        if self._drafts and role is not Role.READER:
+            raise ApiError(403, "FORBIDDEN")
         return role
 
-    def _read(self, entry_id: str, now: datetime) -> Listing:
+    def _read(self, entry_id: str, now: datetime) -> Listing | Draft:
         item = self.book.read(entry_id, now)
         if item is None:
             raise ApiError(404, "UNAVAILABLE")
         return item
 
-    def news(self, **filters) -> dict:
+    def news(self, /, **filters) -> dict:
         self._role()
         validate_query("/news", filters)
         start, end = _date(filters.get("since")), _date(filters.get("through"))
@@ -118,7 +124,9 @@ class Reader:
         edition = self.book.editions.get(today)
         visible = self.book.find(now, since=today, through=today)
         updated = max((entry.published_at for entry in visible), default=None)
-        if visible:
+        if self._drafts:
+            status, updated = "PENDING", None
+        elif visible:
             status = "PUBLISHED"
         elif edition is None or (edition and all(e.published_at > now for e in edition)):
             status = "PENDING"
@@ -152,9 +160,9 @@ class Reader:
             self._expire(now)
             item = self._read(entry_id, now)
             versions = views.versions(item)
-            expected = item.review.question_id
+            expected = item.current_question
             expires = now + timedelta(minutes=15)
-            token = token_urlsafe(24) if role is Role.READER else None
+            token = token_urlsafe(24) if role is Role.READER and not self._drafts else None
             operation = None
             if role is not Role.MONITOR and item.can_answer(now):
                 key = token_urlsafe(24)
@@ -163,7 +171,7 @@ class Reader:
             checked = self.clock.now()
             if (
                 not item.visible(checked)
-                or expected != item.review.question_id
+                or expected != item.current_question
                 or versions != views.versions(item)
                 or ("question" in data and not item.can_answer(checked))
             ):
@@ -201,12 +209,19 @@ class Reader:
             if op.role is not role:
                 raise ApiError(403, "FORBIDDEN")
             try:
-                view = present(item.review.report.question, version)
+                view = present(item.report.question, version)
                 pair = view.original(submission["choice"], submission["reason"])
                 if role is Role.REVIEW:
                     return self._review_answer(key, op, item, version, now, pair)
                 result = grade(item, version, now, *pair)
                 data = views.feedback(item, result, already_counted=key in self.counter.receipts)
+                if self._drafts:
+                    checked = self.clock.now()
+                    if not item.can_answer(checked):
+                        raise Hold("STALE_QUESTION")
+                    if checked >= op.expires:
+                        raise Hold("STALE_OPERATION")
+                    return data
                 self.counter.count_once(key, op.expires, item, version, self.clock.now())
             except Hold as error:
                 if not item.visible(self.clock.now()):

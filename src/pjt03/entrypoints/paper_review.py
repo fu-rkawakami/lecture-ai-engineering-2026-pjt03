@@ -5,17 +5,13 @@ import base64
 import hashlib
 import json
 import os
-from dataclasses import asdict
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
 from pjt03.common.clock import JST
-from pjt03.common.config import digest, encoded
-from pjt03.editorial import paper_pilot as pilot
-from pjt03.editorial.checks import article, check_hints, question
-from pjt03.editorial.claims import verify_claims
-from pjt03.editorial.selection import ROOT, TOPIC_HASH, TOPICS, Hold, select
+from pjt03.editorial.saved_papers import check_draft, checked_rows
+from pjt03.editorial.selection import ROOT, TOPICS
 
 ASSETS = Path(__file__).parent / "paper_assets"
 STATUS = {"HELD": "保留", "DRAFT": "確認待ち", "EXCLUDED": "対象外", "DEFERRED": "選定のみ"}
@@ -71,27 +67,10 @@ def practice(quiz):
     <b>各案が有効になる条件</b><ol>{tips}</ol></div></form></details>"""
 
 
-def verify_saved(proof, selected, draft, grant):
-    """Rebuild the verifier input from stored claim spans before displaying evidence."""
-    claims = []
-    for claim in proof["claims"]:
-        end = len(claim["text"])
-        if claims and claims[-1]["sentence"] == claim["sentence"]:
-            end += claims[-1]["end"]
-        claims.append(dict({k: v for k, v in claim.items() if k not in ("field", "text")}, end=end))
-    checked = verify_claims(
-        draft, selected, (grant,), dict(reference=proof["reference"], claims=claims)
-    )
-    if encoded(asdict(checked)) != encoded(proof):
-        raise Hold("REVISION_MISMATCH")
-
-
-def card(event, row, grant):
+def card(event, row, policy):
     story = event.lead
-    selected = select(event, row["selection"])
-    draft = article(row["article"], selected, ())
-    proof = row["proof"]
-    verify_saved(proof, selected, draft, grant)
+    paper = check_draft(event, row, policy)
+    selected, draft, proof = paper.selection, paper.article, row["proof"]
     facts = "".join(f"<li>{escape(text)}</li>" for text in story.facts)
     marks = []
     for claim in proof["claims"]:
@@ -102,10 +81,8 @@ def card(event, row, grant):
             f"<li>{escape(claim['text'])}<br><small>{escape(claim['verdict'])}"
             f" ・ {label} {source}　{escape(claim['reason'])}</small></li>"
         )
-    if "question" in row:
-        quiz = question(row["question"], selected, ())
-        check_hints(draft, quiz, selected)
-        exercise = practice(quiz)
+    if paper.question is not None:
+        exercise = practice(paper.question)
     else:
         exercise = '<p class="warn">設問は保留　' + note(row.get("question_issue", "")) + "</p>"
     topic = TOPICS.get(selected.topic, {}).get("decision", "論点の確認が必要")
@@ -125,22 +102,13 @@ def card(event, row, grant):
 
 def render(papers, report):
     policy = report["policy"]
-    events = pilot.load_batch(papers, policy["manifest"])
-    if (
-        policy["purpose"] != pilot.PURPOSE
-        or policy["topic_hash"] != TOPIC_HASH
-        or policy["policy"] != pilot.POLICY
-    ):
-        raise Hold("PERMISSION_DENIED")
+    pairs = checked_rows(papers, report)
     rows = report["rows"]
-    grant = digest(encoded(policy))
     cards, decisions = [], []
-    for event, row in zip(events, rows, strict=True):
+    for event, row in pairs:
         story = event.lead
-        if row["id"] != story.version or row["event_id"] != event.event_id:
-            raise Hold("REVISION_MISMATCH")
         if row["status"] == "DRAFT":
-            cards.append((int(row["rank"]), card(event, row, grant)))
+            cards.append((int(row["rank"]), card(event, row, policy)))
         s = row.get("selection", {})
         reason = escape(s.get("reason", ""))
         decisions.append(f"""<details><summary><span class="tag">{STATUS[row["status"]]}</span>

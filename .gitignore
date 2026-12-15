@@ -45,3 +45,4 @@ config/*.local.json
 /web/.next/
 /web/out/
 /web/*.tsbuildinfo
+/web/next-env.d.ts

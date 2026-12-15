@@ -55,9 +55,33 @@ make daily-web
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
-**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。一覧・詳細・採点（匿名と架空プロフィール）は架空記事で[Pythonの処理](src/pjt03/reader/service.py)を直接試せる。Next.jsの画面、HTTPでの公開、実認証と永続化は未接続。上記のデモにNode.jsは不要。
+**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。画面は端末内専用。上記のデモにNode.jsは不要。
 
 受講生への公開・Slack送信は未実施。14日間の稼働率、学習効果、運営の時間短縮も未測定。[要件別の実装状況](docs/detailed-design/README.md#alignment)と[試験手順](docs/detailed-design/11-testing.md)で確認できる。
+
+<a name="local-reader"></a>
+
+<details>
+<summary>研究ダイジェストを端末内で開く（開発用原稿を持つ場合）</summary>
+
+[Node.jsの指定版](web/.nvmrc)を用意する。静的ビルドと契約試験は公開リポジトリだけで実行できる。
+
+```sh
+npm --prefix web ci --ignore-scripts
+make check-web
+```
+
+次はリポジトリ外で保管する、開発用の10件の入力と同じ実行の完了報告を指定する。保存済みの原稿を再検査し、新しい取得や推論は行わない。
+
+```sh
+make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
+```
+
+同じ端末で [研究ダイジェスト](http://127.0.0.1:8766/) を開く。終了は Ctrl+C。別のターミナルで `make verify-reader` を実行すると、起動中の画面をChromeで検証できる。操作IDの有効期間は15分。「あとで読む」はタブを再読み込みすると消える。
+
+原稿は未承認。端末内の他のプロセスを信頼できる環境で使う。認証を付けていないため、ポート転送や外部公開は行わない。[試験範囲と制約](docs/detailed-design/11-testing.md#web-test)を参照。
+
+</details>
 
 <a name="local-test"></a>
 
@@ -112,6 +136,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 | --- | --- |
 | Python実行時の直接依存 | [Boto3](https://github.com/boto/boto3) は Apache-2.0、[defusedxml](https://github.com/tiran/defusedxml) は Python Software Foundation License v2。 |
 | APIの入出力検査 | jsonschema・referencing・PyYAML と関連する attrs・jsonschema-specifications・rpds-py は MIT。Pythonの[ロックファイル](uv.lock)に版を記録。 |
+| Webの実装 | Next.js・React・Radix UI・Tailwind CSS・PostCSS・clsx・tailwind-merge は MIT、class-variance-authority は Apache-2.0、lucide-react は ISC。イラストは自作のSVG。 |
 | Webの型生成・検査 | openapi-typescript は MIT、TypeScript は Apache-2.0。[npmのロックファイル](web/package-lock.json)に開発用依存の版とライセンスを記録。 |
 | AWS SDKの間接依存 | botocore・s3transfer は Apache-2.0、jmespath・six・urllib3 は MIT。[python-dateutil](https://github.com/dateutil/dateutil) は同梱のBSD条項と、対象の寄与分に適用されるApache-2.0の記載を参照。 |
 | 開発・試験 | [Moto](https://github.com/getmoto/moto) は Apache-2.0、[pytest](https://github.com/pytest-dev/pytest) と [Ruff](https://github.com/astral-sh/ruff) は MIT。ブラウザ試験の [Playwright](https://github.com/microsoft/playwright-python)、[DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html)、環境構築用の [Terraform](https://github.com/hashicorp/terraform) と [AWS Provider](https://github.com/hashicorp/terraform-provider-aws) は別途取得し、使用版の条件を確認する。 |

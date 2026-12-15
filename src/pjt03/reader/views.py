@@ -7,22 +7,23 @@ from pjt03.common.config import digest, encoded
 from pjt03.delivery.edition import Listing
 from pjt03.learning.practice import Grade, present
 from pjt03.reader.contract import validate
+from pjt03.reader.drafts import Draft
 
 
 def _opaque(kind: str, value: str | None) -> str:
     return digest(encoded([kind, value]))
 
 
-def versions(item: Listing) -> tuple[str, str]:
+def versions(item: Listing | Draft) -> tuple[str, str]:
     return _opaque("article", item.article_id), _opaque("question", item.question_id)
 
 
-def question_id(item: Listing) -> str:
+def question_id(item: Listing | Draft) -> str:
     return _opaque("practice", item.key)
 
 
-def card(item: Listing) -> dict:
-    report = item.review.report
+def card(item: Listing | Draft) -> dict:
+    report = item.report
     return {
         "entry_id": item.key,
         "entry_version": _opaque("article", item.article_id),
@@ -34,8 +35,8 @@ def card(item: Listing) -> dict:
     }
 
 
-def _commentary(item: Listing) -> dict:
-    report = item.review.report
+def _commentary(item: Listing | Draft) -> dict:
+    report = item.report
     return {
         "relation": report.selection.relation,
         "explanation": report.article.explanation,
@@ -45,9 +46,9 @@ def _commentary(item: Listing) -> dict:
 
 
 def detail(
-    item: Listing, now: datetime, *, event_token: str | None, operation: dict | None
+    item: Listing | Draft, now: datetime, *, event_token: str | None, operation: dict | None
 ) -> dict:
-    report = item.review.report
+    report = item.report
     data = {
         "article": card(item),
         "sources": [
@@ -72,7 +73,7 @@ def detail(
         }
         if operation:
             data["operation"] = operation
-    elif item.review.question_id:
+    elif item.current_question:
         # The current approved article has a draft or revised question. An explicit
         # removal leaves only the superseded Listing.question_id, which cannot be used.
         data["kind"] = "pending"
@@ -82,8 +83,8 @@ def detail(
     return data
 
 
-def feedback(item: Listing, result: Grade, *, already_counted: bool) -> dict:
-    view = present(item.review.report.question, item.question_id)
+def feedback(item: Listing | Draft, result: Grade, *, already_counted: bool) -> dict:
+    view = present(item.report.question, item.question_id)
     a, b = result.answer
     article_version, quiz_version = versions(item)
     data = {

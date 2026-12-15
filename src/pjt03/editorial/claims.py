@@ -42,13 +42,27 @@ def selection_data(value: Selection) -> dict:
 
 
 def reference(selection: Selection, draft: Article, grants: tuple[str, ...]) -> str:
+    return reference_for_catalog(selection, draft, grants, TOPIC_HASH)
+
+
+def reference_for_catalog(
+    selection: Selection, draft: Article, grants: tuple[str, ...], catalog_hash: str
+) -> str:
+    """Reconstruct a digest. Live verification always calls reference with the current catalog."""
     event = selection.event
     sources = [
         (s.source.fingerprint, s.url, s.version, s.title, s.description_hash) for s in event.stories
     ]
     return digest(
         encoded(
-            [event.event_id, sources, TOPIC_HASH, selection_data(selection), asdict(draft), grants]
+            [
+                event.event_id,
+                sources,
+                catalog_hash,
+                selection_data(selection),
+                asdict(draft),
+                grants,
+            ]
         )
     )
 

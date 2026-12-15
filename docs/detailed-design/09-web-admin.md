@@ -4,9 +4,9 @@
 
 <a name="static-web"></a>
 
-## 受講生向けWeb（案A・画面は実装予定）
+## 受講生向けWeb（案A）
 
-`web/` にNext.js App RouterとTypeScriptの画面を置く。`output: 'export'` でビルドし、[固定の入口](10-infrastructure.md#web-stack)を配信する。Tailwind CSSとshadcn/uiで入力部品をそろえ、Lucideのアイコンには文字の説明を添える。集計グラフが必要になるまでグラフ用ライブラリの導入は見送る。
+`web/` にNext.js App RouterとTypeScriptの画面を置く。`output: 'export'` でビルドし、[固定の入口](10-infrastructure.md#web-stack)を配信する。Tailwind CSSを使い、shadcn/uiの構成を参考に[ボタン](../../web/src/ui/button.tsx)と[Radix UIのラジオボタン](../../web/src/article.tsx)を組み合わせる。Lucideのアイコンには文字の説明を添える。集計グラフが必要になるまでグラフ用ライブラリの導入は見送る。
 
 | 入口 | 操作と表示 |
 | --- | --- |
@@ -17,7 +17,19 @@
 
 記事ごとのHTMLは生成しない。[静的出力の制約](https://nextjs.org/docs/app/guides/static-exports)に合わせ、ブラウザで画面が起動してからURLを解釈する。[`useSearchParams` を使う部品は `Suspense` で囲む](https://nextjs.org/docs/app/api-reference/functions/use-search-params)。ビルド中のデータ取得は禁止。APIから受けた文章はテキストとして表示し、出典は確認済みのHTTPSリンクに限る。
 
-### ログインと再表示
+<a name="local-reader"></a>
+
+### 端末内の研究ダイジェスト
+
+[起動方法](../../README.md#local-reader)に沿って、ビルド済みの画面と[PythonのHTTP処理](../../src/pjt03/entrypoints/reader.py)を `127.0.0.1:8766` だけで提供する。対象は開発者が手元で確認するU01〜U03。通常配信・監視・復習・試読に接続しない。以下の制限がある。
+
+- [入力の検査](../../src/pjt03/editorial/saved_papers.py)では、開発用の目的・方針と10件の入力ハッシュ、各行の論文版と出来事IDを照合する。過去の保存記録は、当時の論点一覧単独のハッシュにも対応する。元の参照値を復元してから、現在の検査でも全主張と根拠の一致を確認する。通常配信時の許可や講義設定の照合には転用しない。
+- [開発用の一覧](../../src/pjt03/reader/drafts.py)には完了報告のうち設問を検査できる原稿だけを入れる。画面に「端末内・未承認」と表示する。日付は原稿の作成日。配信状態は `PENDING` で公開の更新時刻は空とする。入力ファイルの変更・消失後は取得と採点を止める。再確認には再起動が必要。
+- [一覧](../../web/src/reader.tsx)では検索語・講義回・作成日で絞り込める。「あとで読む」はタブのメモリに掲載IDだけを持つ。記事から戻ったときに条件と一覧位置を復元する。出典は論文の版まで指定したarXivのHTTPSリンクを使う。
+- [採点](../../web/src/article.tsx)は入力した判断と理由がそろった時点で送信できる。通信断の再開に必要なIDと期限だけをタブに退避する。正解や解説の表示はPythonの応答後に限る。練習用の再回答を含め、閲覧・回答・正誤を記録しない。
+- 端末内の利用者とプロセスを信頼する。APIはHostと専用ヘッダーを検査し、送信時はOriginの一致も求める。静的画面のスクリプトは同一オリジンとビルド時のインラインスクリプトのハッシュに限る。ログとキャッシュを残さない。外部公開には次の認証が別途必要。
+
+### ログインと再表示（外部配信の設計）
 
 1. 入口ごとに必要なGETを送る。トークンがなければ保護データは取得できず、401でログインを案内する。[本人用デモ](#owner-preview)と同じPKCE・乱数・有効時間を使い、認証先とクライアントはデモから分離する。
 2. `state` とPKCE検証子、発行時刻、戻る画面名・掲載ID・配信リンクIDをタブの `sessionStorage` に一時保存する。10分で失効し、認証の成否を問わず取り出し時に削除する。任意の戻り先URL、試験番号や権限を受け付けない。Cognitoの戻り先は登録済みの `/`。認可コードと `state` を直ちに履歴から消し、照合と交換を一度だけ行う。アクセストークンだけをメモリに置き、目的の入口を復元する。
@@ -31,7 +43,7 @@
 
 [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0.html) の [contracts/openapi.yaml](../../contracts/openapi.yaml) を入出力の正本とする。[経路一覧](../basic-design.md#web-endpoints)の通常閲覧・試読を対象とし、接頭辞は `/api/v1`。本人用デモと運営用のAPIは含めない。
 
-**ローカルでの確認範囲**　[Reader](../../src/pjt03/reader/service.py) は架空記事の `Book` と時計、用途を返す関数を受け取る。一覧・詳細・採点をPythonから直接呼び、[返却する項目](../../src/pjt03/reader/views.py)を[契約と照合](../../src/pjt03/reader/contract.py)する。通常閲覧、監視、復習検証の用途を呼び出し元が指定する。復習検証にはインスタンスごとに1つの架空プロフィールをあらかじめ割り当てる。未登録の復習利用と用途をまたいだ操作IDの使用は403とする。HTTPの受付やJWT検証は行わない。復習一覧・集計イベント・試読2操作は型定義まで。
+**架空記事の契約試験**　[Reader](../../src/pjt03/reader/service.py) は架空記事の `Book` と時計、用途を返す関数を受け取る。一覧・詳細・採点をPythonから直接呼び、[返却する項目](../../src/pjt03/reader/views.py)を[契約と照合](../../src/pjt03/reader/contract.py)する。通常閲覧、監視、復習検証の用途を呼び出し元が指定する。復習検証にはインスタンスごとに1つの架空プロフィールをあらかじめ割り当てる。未登録の復習利用と用途をまたいだ操作IDの使用は403とする。HTTPの受付やJWT検証は行わない。復習一覧・集計イベント・試読2操作は型定義まで。
 
 | 操作 | 入力・応答の境界 |
 | --- | --- |
@@ -47,7 +59,7 @@
 
 認証失敗は401、用途違反は403。認証と用途の確認後に入力不正を400で返す。非公開・権限外・存在しない記事は同じ404にする。版違いと操作期限切れは[異なる409の理由コード](07-learning.md#grading)で示し、再読を案内する。期限内の匿名回答の再送には再採点した結果を表示する。通信断で更新結果が不明なら新しい操作IDで自動再送しない。
 
-**変更時の検査**　Node.jsと依存パッケージの版を固定し、[openapi-typescript](https://openapi-ts.dev/cli) で `web/src/generated/api.d.ts` を生成してGit管理する。現時点で `make check-contract` はPythonの契約試験、再生成差分、型検査を行う。画面実装後に静的ビルドを加えてCIに組み込む。回答前・採点後・試読の各段階でスキーマを分け、入れ子も含め未定義の項目を拒否する。ブラウザの型検査だけに頼らず、Pythonで返却直前にも許可項目を検査し、不一致なら内容を返さずに止める。
+**変更時の検査**　Node.jsと依存パッケージの版を固定し、[openapi-typescript](https://openapi-ts.dev/cli) で `web/src/generated/api.d.ts` を生成してGit管理する。現時点で `make check-contract` はPythonの契約試験、再生成差分、型検査を行う。`make check-web` はこれに静的ビルドを加える。CIへの組み込みは未実施。回答前・採点後・試読の各段階でスキーマを分け、入れ子も含め未定義の項目を拒否する。ブラウザの型検査だけに頼らず、Pythonで返却直前にも許可項目を検査し、不一致なら内容を返さずに止める。
 
 公開IDと内部の版を混同しない。`entry_id` は掲載枠、`question_id` はその枠の設問を指す。`entry_version` と `question_version` はそれぞれ [Listing](../../src/pjt03/delivery/edition.py) の `article_id` と `question_id` に一対一で対応する外部用の不透明な版識別子とする。URLやクライアント指定のIDだけで版の一致を判定しない。
 

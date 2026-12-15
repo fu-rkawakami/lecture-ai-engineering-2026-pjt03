@@ -23,6 +23,14 @@ class Listing:
         self._book: Book | None = None
 
     @property
+    def report(self):
+        return self.review.report
+
+    @property
+    def current_question(self) -> str | None:
+        return self.review.question_id
+
+    @property
     def event_id(self) -> str:
         return self.review.report.event.event_id
 
