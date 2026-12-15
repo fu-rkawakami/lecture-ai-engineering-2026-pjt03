@@ -55,6 +55,8 @@ make daily-web
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
+**受講生向けWebは[Next.jsの静的配信とPython API](docs/detailed-design/09-web-admin.md#static-web)で設計済み。実装はこれから。** 上記のデモは引き続きPythonだけで動き、Node.jsは不要。
+
 受講生への公開・Slack送信は未実施。14日間の稼働率、学習効果、運営の時間短縮も未測定。[要件別の実装状況](docs/detailed-design/README.md#alignment)と[試験手順](docs/detailed-design/11-testing.md)で確認できる。
 
 <a name="local-test"></a>

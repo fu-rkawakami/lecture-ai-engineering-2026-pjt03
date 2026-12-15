@@ -1,8 +1,51 @@
 # 09 Webと運営画面
 
-対象 [F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)・[N05](../requirements.md#n05)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)・[監視](../basic-design.md#operations)　｜　実装 `src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
+対象 F04・F07・D02〜D04・X01・[F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)・[N05](../requirements.md#n05)　｜　基本設計 [案A](../basic-design.md#static-web)・[A04 情報源](../basic-design.md#admin-sources)・[監視](../basic-design.md#operations)　｜　実装 `web/`・`contracts/openapi.yaml`（予定）・`src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [Web受入](11-testing.md#web-test)・[T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
 
-## 受講生への表示
+<a name="static-web"></a>
+
+## 受講生向けWeb（案A・実装予定）
+
+`web/` にNext.js App RouterとTypeScriptの画面を置く。`output: 'export'` でビルドし、[固定の入口](10-infrastructure.md#web-stack)を配信する。Tailwind CSSとshadcn/uiで入力部品をそろえ、Lucideのアイコンには文字の説明を添える。集計グラフが必要になるまでグラフ用ライブラリの導入は見送る。
+
+| 入口 | 操作と表示 |
+| --- | --- |
+| `/` | U01。検索語・講義回・配信期間と一覧の位置はタブのメモリで保持する。読み込み中、0件、掲載見送り、取得失敗を区別する。 |
+| `/?entry=<掲載ID>&via=<配信リンクID>` | U02・U03。`via` は任意。ログイン後に詳細を再取得し、掲載中の版だけを表示する。未承認の設問は出さない。片方だけの選択では不足を伝え、回答を送らない。 |
+| `/?view=review` | U04。[復習検証専用のクライアント](10-infrastructure.md#web-stack)で認証する。推薦先も `view=review` を保って詳細を開く。プロフィールはAPIが特定し、URLに含めない。 |
+| `/?view=trial` | X01。試読専用の認証とAPIを使う。通常記事の検索、推薦、Slack、集計の経路を呼ばない。 |
+
+記事ごとのHTMLは生成しない。[静的出力の制約](https://nextjs.org/docs/app/guides/static-exports)に合わせ、ブラウザで画面が起動してからURLを解釈する。[`useSearchParams` を使う部品は `Suspense` で囲む](https://nextjs.org/docs/app/api-reference/functions/use-search-params)。ビルド中のデータ取得は禁止。APIから受けた文章はテキストとして表示し、出典は確認済みのHTTPSリンクに限る。
+
+### ログインと再表示
+
+1. 入口ごとに必要なGETを送る。トークンがなければ保護データは取得できず、401でログインを案内する。[本人用デモ](#owner-preview)と同じPKCE・乱数・有効時間を使い、認証先とクライアントはデモから分離する。
+2. `state` とPKCE検証子、発行時刻、戻る画面名・掲載ID・配信リンクIDをタブの `sessionStorage` に一時保存する。10分で失効し、認証の成否を問わず取り出し時に削除する。任意の戻り先URL、試験番号や権限を受け付けない。Cognitoの戻り先は登録済みの `/`。認可コードと `state` を直ちに履歴から消し、照合と交換を一度だけ行う。アクセストークンだけをメモリに置き、目的の入口を復元する。
+3. [権限と期限](../basic-design.md#web-auth)はAPIで毎回確認する。離脱・ログアウト・失効時は表示と保護データを破棄する。画面の切替時は古い要求を中断し、世代の異なる応答は捨てる。履歴移動・ページ復元時は再取得まで記事を隠す。ログアウト時はCognitoのセッションも終了する。
+
+**通常回答の復旧**　選択内容と正誤はメモリだけに置く。送信直前に掲載ID、記事版、設問版、操作IDと期限だけをタブの `sessionStorage` に一時退避する。通信断では同じ操作IDでの再送を案内する。401や再読み込み後はログインと詳細の再取得を経て、同一の公開版かつ期限内に限り退避した操作IDで再選択できる。自動送信はしない。送信成功、操作期限切れ、版変更、権限拒否、ログアウト時に破棄する。試読の進捗はサーバーだけで復元する。
+
+<a name="api-contract"></a>
+
+### 画面とPython APIの契約（実装予定）
+
+実装時は[OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0.html) の `contracts/openapi.yaml` を入出力の正本とする。[経路一覧](../basic-design.md#web-endpoints)の通常閲覧・試読を対象とし、接頭辞は `/api/v1`。本人用デモと運営用のAPIは含めない。
+
+| 操作 | 入力・応答の境界 |
+| --- | --- |
+| 一覧・詳細 | `GET /news` は `q, lecture_no, since, through, cursor` を任意で受け、状態・更新時刻・掲載順の要約・次の位置を返す。`GET /news/{entry_id}` は `entry_id, entry_version`、事実・講義回・出典を返す。設問なしなら講義解説も返す。 |
+| 出題 | 設問ありの詳細は `question_id, question_version, situation, choices[3], reasons[3]` を加える。回答可能な利用者に限り `operation_id, operation_expires_at` も返す。正解、根拠、各案の成立条件、講義解説、着眼点、議論の問いは返さない。内部の設問オブジェクトを直接シリアライズしない。 |
+| 採点 | `POST /practice/{question_id}/answers` は `entry_id, entry_version, question_version, choice, reason, operation_id` を受ける。選択は表示順の整数0〜2。Pythonが掲載と版の対応を再確認し、[採点](07-learning.md#grading)成功時だけ、表示順の正解・判定・根拠・条件と回答後の解説を返す。 |
+| 復習・集計 | `GET /review` は許可された架空プロフィールの予定と推薦だけを返す。復習の詳細では `record_events=false` とする。`POST /events` は実際の詳細表示・原文クリックごとに一度だけ送る。詳細の `record_events` が真のときだけ送る。流入は掲載と配信リンクIDで照合し、先読み、再描画、運営、監視、試読を除く。APIも用途を再検査する。 |
+| 試読 | `GET /trial` は現在の段階と提示IDを返す。`POST /trial/responses` は提示IDと操作IDを必須とし、段階に応じて回答・見送り・評定・進行を受ける。サーバーが割り付けと期間を照合し、[X01の開示順](08-trial-evaluation.md#trial-ui)を守る。 |
+
+入力不正は400、認証失敗は401、用途違反は403。非公開・権限外・存在しない記事は同じ404にする。版違いと操作期限切れは[異なる409の理由コード](07-learning.md#grading)で示し、再読を案内する。期限内の匿名回答の再送には再採点した結果を表示する。通信断で更新結果が不明なら新しい操作IDで自動再送しない。
+
+**変更時の検査**　Node.jsと依存パッケージの版を固定し、[openapi-typescript](https://openapi-ts.dev/cli) で `web/src/generated/api.d.ts` を生成してGit管理する。CIでは定義の検証、再生成差分、型検査、静的ビルド、Pythonの要求・応答の照合を行う。回答前・採点後・試読の各段階でスキーマを分け、入れ子も含め未定義の項目を拒否する。ブラウザの型検査だけに頼らず、Pythonで返却直前にも許可項目を検査し、不一致なら内容を返さずに止める。
+
+公開IDと内部の版を混同しない。`entry_id` は掲載枠、`question_id` はその枠の設問を指す。`entry_version` と `question_version` はそれぞれ [Listing](../../src/pjt03/delivery/edition.py) の `article_id` と `question_id` に一対一で対応する外部用の不透明な版識別子とする。URLやクライアント指定のIDだけで版の一致を判定しない。
+
+### 既存画面との分離
 
 受講生の画面には記事の出典を表示する。情報源の設定・確認日・テスト・有効化の経路を提供しない。手元の `preview/index.html` から開ける `preview/sources.html` は架空データでの操作例。外部通信・端末への設定保存を行わず、再読込で初期状態に戻る。通常閲覧と試読のAPIは[認証と権限の分離](../basic-design.md#web-auth)に従って別に実装する。
 

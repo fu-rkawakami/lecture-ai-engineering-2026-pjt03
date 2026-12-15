@@ -69,6 +69,30 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 専用表の各行を許可ID・期限・TTLの一致を条件に削除し、改めて件数を取る。終了記録のパス、アカウントID、資料本文は出力しない。
 
+<a name="web-stack"></a>
+
+## 受講生向けWebの配置（案A・未配置）
+
+[受講生用の静的出力](09-web-admin.md#static-web)とPython APIを、本人用プレビューとは別のTerraform構成で管理する。CloudFrontの一つのドメインで次の二つの配信先を使う。HTTPSを必須とする。
+
+| リクエスト | 配信先と設定 |
+| --- | --- |
+| 既定の動作 | 非公開S3のRESTエンドポイントを使う。パブリックアクセスをブロックし、[OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)で対象の配信からの読み取りだけを許可する。[ルートオブジェクト](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DefaultRootObject.html)は `index.html`。クエリ、Cookie、認証ヘッダーをS3に転送しない。入口は毎回再検証し、ファイル名にハッシュを持つ静的資産だけ長期キャッシュする。 |
+| `/api/v1/*` | API Gateway HTTP API の `$default` ステージにパスを保って転送する。CloudFrontでPOSTを許可し、API側は定義したGET・POSTだけを受け付ける。[AllViewerExceptHostHeader](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html) で認証ヘッダーと検索条件を転送する。Cookieには依存しない。 |
+| APIの応答 | [CachingDisabled](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html) と `Cache-Control: private, no-store` を適用し、対象の[エラーキャッシュ最小TTL](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/custom-error-pages-expiration.html)も0秒とする。APIの失敗を `index.html` や200に変換しない。 |
+
+**用途別の認証**　通常閲覧と試読には[別のCognitoユーザープールとアプリクライアント](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-client-apps.html)を割り当てる。本人用デモのプールは両方から独立させる。API Gatewayは経路別に発行者・対象・スコープを検証する。[Lambdaの認可](../basic-design.md#web-auth)ではアクセストークンの用途、クライアント、利用者の登録・停止・期限を毎回照合する。通常用と試読用で関数・実行ロール・データを分け、直接APIを呼んでも同じ条件を課す。経路とスコープをOpenAPIとTerraformで照合する。
+
+**架空プロフィールの認可**　通常用プールに復習検証専用のCognitoクライアントとスコープ `pjt03/review` を設ける。運営が専用に招待した検証アカウントに限り、発行者と `sub` の組を有効期限付きで架空プロフィール1件に対応付ける。実際の受講生・試読者のIDを登録しない。Lambdaはこの許可記録、専用の `client_id`、スコープをすべて確認する。`GET /review` と履歴の書き込みはこの組だけに許可する。共通の詳細・回答APIでも用途が一致しない組は403とし、通常閲覧の処理に切り替えない。利用集計と履歴を同時に更新しない。
+
+**表示確認専用のLambda**　通常用プールの機械間クライアントには一覧・詳細GET専用のスコープだけを与える。利用者の代わりに専用クライアントIDとこのスコープを組で検証する。朝の関数だけが[表示確認](06-delivery.md#web-probe)を起動する。Python・[SeleniumとChromeDriver](https://www.selenium.dev/documentation/webdriver/browsers/chrome/)・Chromiumの版を固定した[コンテナイメージ](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html)を専用に用意し、初期値をメモリ2,048MB、タイムアウト40秒とする。実行ロールはログ出力に限り、Slack・DB・Secrets Managerの権限を与えない。ECR・起動権限、ブラウザの隔離と処理時間を配置前後に確認する。
+
+**ログとブラウザの保護**　CloudFrontとS3のアクセスログは無効にし、API・Lambdaは[許可した項目](../basic-design.md#logging)だけを残す。画面に `Referrer-Policy: no-referrer` とCSPを付ける。[スクリプト](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src)は同一オリジンとビルド時に計算したインライン部分のハッシュだけを許可し、接続先は自身と対象のCognitoに絞る。[`frame-ancestors 'none'`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors) で外部の枠内での表示を拒否する。
+
+**切替と復旧**　互換性を保つAPIを先に配置し、検査済みの `web/out/` から静的資産、最後に入口を更新する。切替中のCSPでは新旧のスクリプトハッシュをともに許可する。前版の資産を残し、失敗時は入口を前版に戻して再検証する。記事の訂正や停止はAPIで即時に反映し、画面を戻しても公開状態を巻き戻さない。
+
+**権限不足時**　検証端末のループバックで同じ静的ファイルとAPIを配信し、用途別のセッションで試す。模擬認証は検証用の構成に限定する。外部閲覧・監視は未検証とし、[表示確認](06-delivery.md#web-probe)を通せない通常配信のSlack投稿は保留する。
+
 <a name="owner-stack"></a>
 
 ## 本人用プレビューの配置
