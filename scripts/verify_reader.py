@@ -38,6 +38,7 @@ def verify(browser, origin, width, height, pictures):
     cards.first.wait_for()
     n = cards.count()
     assert 1 <= n <= 3
+    expect(cards.locator("img, picture")).to_have_count(0)
     check("news")
     page.locator(".save").first.click()
     page.locator("nav button").last.click()

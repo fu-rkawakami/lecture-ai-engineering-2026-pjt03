@@ -43,7 +43,10 @@ def inspect(browser, origin, admin_origin, password, desk):
     expect(page.locator(".result-bar")).to_contain_text("本日配信済み")
     assert not page.get_by_text("端末内・未承認").count()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    for width in (320, 390):
+    expect(page.locator(".stories img, .stories picture")).to_have_count(0)
+    expect(page.locator(".story-card h2 a")).to_have_count(4)
+    expect(page.locator(".story-card .card-copy p")).to_have_count(4)
+    for width in (1185, 961, 960, 320, 390):
         page.set_viewport_size({"width": width, "height": 844})
         assert page.locator(".meta .lecture, .meta time").evaluate_all(
             "(items) => items.length === 8 && items.every(el => el.offsetHeight <= 34)"
@@ -52,8 +55,6 @@ def inspect(browser, origin, admin_origin, password, desk):
     assert page.locator(".search input, .lecture-select select").evaluate_all(
         "(nodes) => nodes.length === 2 && nodes.every(n => parseFloat(getComputedStyle(n).fontSize) >= 16)"
     )
-    expect(page.locator(".cover")).to_have_count(1)
-    assert page.locator(".cover").evaluate("(img) => img.decode().then(() => img.naturalWidth > 0)")
     page.locator(".story-card .save").first.click()
     page.get_by_role("navigation").get_by_role("button", name="あとで読む").click()
     expect(page.locator(".story-card")).to_have_count(1)

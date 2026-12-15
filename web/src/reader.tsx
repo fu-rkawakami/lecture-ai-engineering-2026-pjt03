@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -16,7 +15,6 @@ import {
 import { dateLabel, detail, list, message, type Detail, type Filter, type PageData } from "./api";
 import { Article } from "./article";
 import { Lecture, lectures, Save, type Saved } from "./meta";
-import cradle from "./cradle.webp";
 import { Button } from "./ui/button";
 
 type Edition = "daily" | "rehearsal" | "draft";
@@ -429,22 +427,17 @@ export function Reader() {
               </div>
             )}
             <div className="stories">
-              {rows.map((c, index) => (
+              {rows.map((c) => (
                 <article key={c.entry_id} className="story-card">
-                  {index === 0 && (
-                    <div className="art">
-                      <Image src={cradle} alt="" className="cover" unoptimized loading="eager" />
-                    </div>
-                  )}
+                  <div className="meta">
+                    <Lecture card={c} />
+                    {daily ? (
+                      <time dateTime={c.date}>{dateLabel(c.date)} 配信</time>
+                    ) : (
+                      <span className="source-name">arXiv</span>
+                    )}
+                  </div>
                   <div className="card-copy">
-                    <div className="meta">
-                      <Lecture card={c} />
-                      {daily ? (
-                        <time dateTime={c.date}>{dateLabel(c.date)} 配信</time>
-                      ) : (
-                        <span className="source-name">arXiv</span>
-                      )}
-                    </div>
                     <h2>
                       <a
                         id={"link-" + c.entry_id}
@@ -460,11 +453,11 @@ export function Reader() {
                       </a>
                     </h2>
                     <p>{c.summary}</p>
-                    <span className="read-link">
-                      記事を読む <ArrowRight size={26} aria-hidden />
-                    </span>
-                    <Save saved={saveProps(c.entry_id)} />
                   </div>
+                  <span className="read-link" aria-hidden>
+                    記事を読む <ArrowRight size={24} />
+                  </span>
+                  <Save saved={saveProps(c.entry_id)} />
                 </article>
               ))}
             </div>
