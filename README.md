@@ -54,7 +54,7 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 
 | 環境 | 確かめたこと |
 | --- | --- |
-| 通常配信用AWS（未配置） | [運営・閲覧・試読と日次処理](infra/operations/README.md)を専用の構成に分離。模擬AWSで承認から翌朝の掲載まで確認。認証・操作のブラウザ試験は架空の利用者と応答を使用。 |
+| 通常配信用AWS（配置済み・定期処理停止中） | [専用構成](infra/operations/README.md)で本人を運営者として招待。実際のログイン画面への遷移と[未認証時の拒否](docs/detailed-design/11-testing.md#operations-test)を確認。承認から翌朝の掲載までは模擬AWSで検証。 |
 | 端末内の模擬運転 | 収集・選定・照合・承認・掲載、[HTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)、検索・採点・取り下げを確認。7日後の推薦は架空プロフィールで検証。 |
 | 講座AWSの先行観測 | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信しない。 |
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)に向け、専用環境を停止状態で配置。Scheduler と Lambda の両方で `DISABLED` を確認。 |
@@ -136,7 +136,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 ### 定期実行の設定
 
-日常の運営はブラウザだけで行えるようにする。開発端末を停止しても収集・掲載・監視が続くことを、配置後に実測する。以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
+日常の運営はブラウザだけで行えるようにする。開発端末を停止しても収集・掲載・監視が続くことを、日次処理を有効にした後で実測する。以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
 
 - **通常配信**　[専用AWSの準備と停止](infra/operations/README.md)に従う。初期状態は停止。運営者がスマートフォンやPCから根拠と原稿を照合し、翌朝6時45分までに承認する。未承認の版は掲載しない。既存の本人用デモとは別に配置する。
 
