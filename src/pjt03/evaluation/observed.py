@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from pjt03.collection.report import _read_confirmed_slot_items
+from pjt03.collection.persistence import observed_items
 from pjt03.common.clock import CANDIDATE_START, EPOCH, observation_day
 from pjt03.daily.scope import source_event
 from pjt03.evaluation import require
@@ -34,14 +34,23 @@ def comparison_bundle(store, source, report, records, now):
         key = slot["slot"]
         run = store.get("SRC#" + source.source_id, "RUN#" + key)
         require(run.get("status") == "DONE" and run["reason"] == slot["reason"])
-        items = []
-        _read_confirmed_slot_items(store, source.source_id, key, run, private_rows=items)
-        for item in items:
-            event = source_event(item["canonical_url"])
-            item.update(
-                event=event, source="arxiv_cs_cl", primary=True, language="und", seen=event in seen
+        for item in observed_items(store, source.source_id, key, run):
+            event = source_event(item.canonical_url)
+            row = dict(
+                canonical_url=item.canonical_url,
+                title=item.title,
+                categories=item.categories,
+                published_at=item.published_at,
+                version_id=item.version_id,
+                announce_type=item.announce_type,
+                fetched_at=run["fetched_at"],
+                event=event,
+                source="arxiv_cs_cl",
+                primary=True,
+                language="und",
+                seen=event in seen,
             )
-            by_version.setdefault(item["version_id"], item)
+            by_version.setdefault(item.version_id, row)
     rows = list(by_version.values())
     result = comparison(
         dict(

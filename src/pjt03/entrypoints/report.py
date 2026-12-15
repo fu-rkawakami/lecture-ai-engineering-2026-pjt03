@@ -23,6 +23,7 @@ from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.collection.report import SUMMARY_STATUSES, build_observation_report
 from pjt03.common.clock import Clock, utc
 from pjt03.common.config import ConfigError, Settings, digest
+from pjt03.common.result import diagnostic
 from pjt03.entrypoints import collect
 
 ACCOUNT_ID_RE = re.compile(r"^[0-9]{12}$", re.ASCII)
@@ -88,29 +89,7 @@ def _valid_sts_endpoint(endpoint_url: object) -> bool:
 
 
 def _diagnose(exc: Exception) -> None:
-    """Log only the last pjt03 frame and error class name, never messages or secrets."""
-    location = {"module": __name__, "function": "main", "line": 0}
-    tb = exc.__traceback__
-    while tb is not None:
-        module = tb.tb_frame.f_globals.get("__name__", "")
-        name = tb.tb_frame.f_code.co_name
-        if (
-            module.startswith("pjt03.")
-            and all(part.isidentifier() for part in module.split("."))
-            and name.isidentifier()
-        ):
-            location = {"module": module, "function": name, "line": tb.tb_lineno}
-        tb = tb.tb_next
-    cls = type(exc)
-    kind = (
-        cls.__name__
-        if cls.__module__.split(".")[0] in {"builtins", "pjt03", "botocore", "ssl", "socket"}
-        and cls.__name__.isidentifier()
-        else "Exception"
-    )
-    logging.getLogger(__name__).error(
-        json.dumps({"reason": "UNEXPECTED", "error_type": kind, **location}, sort_keys=True)
-    )
+    logging.getLogger(__name__).error(json.dumps(diagnostic(exc, __name__, "main"), sort_keys=True))
 
 
 def _log_summary(status: str, reason: str, summary: Mapping[str, Any] | None = None) -> None:

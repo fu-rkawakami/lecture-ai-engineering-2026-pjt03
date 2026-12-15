@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import stat
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -19,14 +19,22 @@ from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.adapters.feed_http import HttpsFeed, Reply
 from pjt03.administration.policy import as_source, identifier
 from pjt03.collection.feed import version_id
-from pjt03.collection.persistence import resolve_gap
+from pjt03.collection.persistence import completed_items, observed_items, resolve_gap
 from pjt03.collection.report import (
     MECHANICAL_RULE_VERSION,
     build_observation_report,
     classify_item_mechanical,
 )
 from pjt03.collection.snapshot import manifest
-from pjt03.common.clock import JST, OBSERVE_START, FixtureClock, millis, slot_id
+from pjt03.common.clock import (
+    JST,
+    OBSERVE_AFTER,
+    OBSERVE_START,
+    OBSERVE_THROUGH,
+    FixtureClock,
+    millis,
+    slot_id,
+)
 from pjt03.common.config import ConfigError, Settings, Source, digest, encoded
 from pjt03.entrypoints import collect, report
 
@@ -1115,3 +1123,136 @@ def test_private_comparison_export_only_after_observation(tmp_path, capsys):
 
         assert len(exclusions(json.loads(dst.read_text()), "candidate")["excluded_event_ids"]) == 7
         assert "Fictional title" not in dst.read_text() and not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("done", [False, True])
+def test_read_each_source_record_set_once_and_include_unscheduled_gaps(make_run, monkeypatch, done):
+    """The monitor and slot detail must describe the same reads, including old gaps."""
+    r = make_run(purpose="observe", at=OBSERVE_START)
+    pk = f"SRC#{r.source.source_id}"
+    r.store.commit({"pk": pk, "sk": "GAP#20261213T0000Z", "status": "OPEN"})
+    at = OBSERVE_START + timedelta(hours=18)
+    if done:
+        _commit_done_slot(r.store, r.source.source_id, at, [], issue_state="EMPTY")
+    reads = []
+    get, query = r.store.get, r.store.query
+
+    def get_once(key, name):
+        reads.append((key, name))
+        return get(key, name)
+
+    def query_once(key, prefix):
+        reads.append((key, prefix))
+        return query(key, prefix)
+
+    monkeypatch.setattr(r.store, "get", get_once)
+    monkeypatch.setattr(r.store, "query", query_once)
+    result = build_observation_report(r.store, r.source, OBSERVE_START, at)
+    assert sorted(name for key, name in reads if key == pk) == ["GAP#", "RUN#", "STATE"]
+    job = f"JOB#{r.source.source_id}#{slot_id(at)}"
+    expected = [(job, "TRY#1"), (job, "PART#1#")] if done else []
+    assert [(key, name) for key, name in reads if key != pk] == expected
+    assert result["summary"]["done"] == int(done)
+    assert result["summary"]["open_gaps"] == 1
+    assert result["totals"]["observed_distinct_candidates"] == (0 if done else None)
+    assert not any(slot["gap_open"] for slot in result["slots"])
+
+
+def test_multi_slot_day_keeps_unknown_count_separate_from_measured_zero(make_run):
+    r = make_run(purpose="observe", at=OBSERVE_START)
+    source = replace(r.source, hours_jst=(6, 18))
+    early = OBSERVE_START + timedelta(hours=6)
+    late = OBSERVE_START + timedelta(hours=18)
+    _commit_done_slot(
+        r.store,
+        source.source_id,
+        early,
+        [],
+        issue_state="EMPTY",
+        run_extra={"material_saved": 0, "material_unavailable": 0},
+    )
+    partial = build_observation_report(r.store, source, OBSERVE_START, early)
+    assert partial["days"][0]["candidate_count"] is None
+    assert partial["days"][0]["status"] == "NO_DUE"
+    assert partial["days"][0]["material"] == {
+        "mode": "MATERIAL_REFS",
+        "slot_saved": 0,
+        "saved_by_version": 0,
+        "by_kind": {},
+        "unavailable": 0,
+    }
+    _commit_304_slot(r.store, source.source_id, late)
+    complete = build_observation_report(r.store, source, OBSERVE_START, late)
+    day = complete["days"][0]
+    assert day["candidate_count"] == 0 and day["complete"]
+    assert not day["http_304"] and day["status"] == "NOT_MODIFIED"
+    assert "slot_saved" not in complete["totals"]["material"]
+    assert "day_slot_state" not in json.dumps(complete)
+
+
+@pytest.mark.parametrize(
+    "counters",
+    [
+        {"material_saved": 0},
+        {"material_unavailable": 0},
+        {"material_saved": False, "material_unavailable": 0},
+        {"material_saved": 1, "material_unavailable": 0},
+        {"material_saved": 0, "material_unavailable": -1},
+    ],
+)
+def test_invalid_material_counters_cannot_be_reported_as_zero(make_run, counters):
+    r = make_run(purpose="observe", at=OBSERVE_START)
+    at = OBSERVE_START + timedelta(hours=18)
+    _commit_done_slot(r.store, r.source.source_id, at, [], run_extra=counters)
+    with pytest.raises(Conflict):
+        build_observation_report(r.store, r.source, OBSERVE_START, at)
+
+
+@pytest.mark.parametrize(
+    "published,day",
+    [
+        (OBSERVE_AFTER, None),
+        (OBSERVE_AFTER + timedelta(milliseconds=1), "2026-12-14"),
+        (OBSERVE_THROUGH, "2026-12-27"),
+        (OBSERVE_THROUGH + timedelta(milliseconds=1), None),
+    ],
+)
+def test_publication_cutoffs_are_exclusive_then_inclusive(make_run, published, day):
+    r = make_run(purpose="observe", at=OBSERVE_START)
+    item = _make_item("2612.40002", "Fictional time boundary", published)
+    _commit_done_slot(r.store, r.source.source_id, OBSERVE_THROUGH, [item])
+    if day is None:
+        with pytest.raises(ConfigError, match="PURPOSE_DENIED"):
+            build_observation_report(r.store, r.source, OBSERVE_START, OBSERVE_THROUGH)
+        return
+    result = build_observation_report(r.store, r.source, OBSERVE_START, OBSERVE_THROUGH)
+    assert [d["date"] for d in result["days"] if d["observed_candidates"]] == [day]
+    assert result["totals"]["observed_distinct_candidates"] == 1
+
+
+@pytest.mark.parametrize("purpose", ["dev", "observe"])
+def test_observed_metadata_requires_read_only_observation_context(make_run, purpose):
+    r = make_run(purpose=purpose, at=OBSERVE_START)
+    store = r.store
+    if purpose == "observe":
+        store = Store(r.store.client, Settings("course", "observe", None, True, False))
+    with pytest.raises(ConfigError, match="PURPOSE_DENIED"):
+        observed_items(store, r.source.source_id, slot_id(OBSERVE_START), {})
+
+
+@pytest.mark.parametrize("corruption", [None, "staged_attempt", "next_item", "missing_title"])
+def test_development_replay_validates_settled_records(make_run, corruption):
+    r = make_run(purpose="dev", at=OBSERVE_AFTER)
+    item = _make_item("2612.40003", "Fictional development input", OBSERVE_AFTER)
+    extra = {}
+    if corruption == "missing_title":
+        del item["title"]
+    elif corruption:
+        # True equals 1 in Python but is not an attempt number or item count.
+        extra[corruption] = True
+    slot = _commit_done_slot(r.store, r.source.source_id, OBSERVE_AFTER, [item], run_extra=extra)
+    if corruption is None:
+        assert completed_items(r.store, r.source.source_id, slot) == [item]
+    else:
+        with pytest.raises(Conflict):
+            completed_items(r.store, r.source.source_id, slot)

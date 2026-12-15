@@ -6,8 +6,8 @@ from fractions import Fraction
 from itertools import permutations
 from statistics import median
 
+from pjt03.collection.estimates import classify_item_mechanical
 from pjt03.collection.feed import canonical_url, in_window
-from pjt03.collection.report import classify_item_mechanical
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, observation_day
 from pjt03.common.config import digest, encoded
 from pjt03.evaluation import OBSERVATION, flag, integer, ratio, require, seal, text, unseal

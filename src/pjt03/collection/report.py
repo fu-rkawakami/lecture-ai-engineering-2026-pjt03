@@ -1,14 +1,20 @@
 """Read-only blinded daily observation report for F01 (Dec 14-27, 2026 JST)."""
 
 import re
-import unicodedata
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 
 from pjt03.adapters.dynamo import Conflict, Row, Store
-from pjt03.collection.feed import in_window, validate_material_ref, version_id
-from pjt03.collection.monitor import check_observation, observation_slots
-from pjt03.collection.persistence import _read_parts
+from pjt03.collection.estimates import (
+    MECHANICAL_RULE_ID,
+    MECHANICAL_RULE_VERSION,
+    Estimate,
+    classify_item_mechanical,
+)
+from pjt03.collection.monitor import Observation
+from pjt03.collection.persistence import ObservedItem, observed_items
 from pjt03.common.clock import (
     EPOCH,
     JST,
@@ -19,10 +25,8 @@ from pjt03.common.clock import (
     slot_id,
     utc,
 )
-from pjt03.common.config import ConfigError, Source, digest
-
-MECHANICAL_RULE_ID = "cs-cl-title-category-heuristic"
-MECHANICAL_RULE_VERSION = "v1"
+from pjt03.common.config import ConfigError, Source
+from pjt03.common.result import RUN_REASONS, RUN_STATUSES, known_value, safe_counts
 
 SLOT_RE = re.compile(r"^[0-9]{8}T[0-9]{4}Z$", re.ASCII)
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -30,87 +34,13 @@ WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 SUMMARY_STATUSES = frozenset(
     {"OK", "CHECK", "NOT_DUE", "NOT_YET_ACTIVE", "BLOCKED", "SOURCE_DISABLED"}
 )
-RUN_STATUSES = frozenset(
-    {
-        "DONE",
-        "INCOMPLETE",
-        "SKIPPED",
-        "FAILED",
-        "MISSED",
-        "BLOCKED",
-        "READY",
-        "WAITING",
-        "CALLING",
-        "STAGED",
-    }
-)
-RUN_REASONS = frozenset(
-    {
-        "OK",
-        "ALREADY_DONE",
-        "NOT_MODIFIED",
-        "GAP_SUSPECTED",
-        "NO_DUE_SLOT",
-        "SOURCE_DISABLED",
-        "TOO_EARLY",
-        "INVALID_EVENT",
-        "CONFIG_INVALID",
-        "PURPOSE_DENIED",
-        "STORE_CONFLICT",
-        "LEASE_LOST",
-        "LEASE_BUSY",
-        "REVISION_MISMATCH",
-        "WINDOW_CLOSED",
-        "TIME_SLICE",
-        "RETRY_LIMIT",
-        "FETCH_REFUSED",
-        "TEMPORARY_FAILURE",
-        "FETCH_CONFIG_ERROR",
-        "OUTCOME_UNKNOWN",
-        "RETRY_AFTER_REVIEW",
-        "INVALID_FEED",
-        "OPERATOR_CLOSED",
-        "NON_PUBLIC",
-        "UNEXPECTED",
-    }
-)
 ISSUE_STATES = frozenset({"PUBLISHED", "EMPTY", "OFF_DAY", "GAP_SUSPECTED"})
 GAP_STATUSES = frozenset({"OPEN", "RESOLVED"})
 GAP_REASONS = frozenset({"GAP_SUSPECTED", "OPERATOR_CLOSED"})
-COUNT_KEYS = ("received", "outside", "held", "duplicate", "created", "updated", "known")
-
-_RELEVANT_TITLE_RE = re.compile(
-    r"\b("
-    r"language models?|llms?|large language|transformers?|attention|rag|"
-    r"retrieval[- ]augmented|agents?|agentic|prompt(?:ing|s)?|"
-    r"fine[- ]tun(?:e|ed|ing)|alignment|rlhf|dpo|preference optimization|"
-    r"benchmarks?|evaluat(?:e|ed|ing|ion)|reasoning|multimodal|"
-    r"code generation|coding|tool use|function calling|instruction|"
-    r"hallucinations?|safety|jailbreaks?|guardrails?|"
-    r"quantiz(?:e|ed|ing|ation)|distill(?:ed|ing|ation)|inference|"
-    r"tokeniz(?:e|er|ing|ation)|embeddings?|semantic search|"
-    r"summariz(?:e|ing|ation)|translation|question answering|dialog(?:ue)?|"
-    r"chatbots?|named entity|sentiment|natural language|nlp|"
-    r"synthetic data|structured output"
-    r")\b"
-)
-_LIKELY_OUT_TITLE_RE = re.compile(
-    r"\b("
-    r"erratum|corrigendum|retraction|preface|proceedings|"
-    r"workshop summary|shared task overview|"
-    r"phonolog(?:y|ical)|morpholog(?:y|ical)|etymolog(?:y|ical)|"
-    r"historical linguistics|ancient|sanskrit|latin|cuneiform|hieroglyph|"
-    r"dialects?|dialectal|prosod(?:y|ic)|acoustic model|audiometric|"
-    r"eeg|fmri|clinical trial|radiology|pathology"
-    r")\b"
-)
-_OUT_ADJACENT_CATS = frozenset(
-    {"q-bio.NC", "q-bio.QM", "q-bio.BM", "physics.soc-ph", "eess.SP", "math.LO"}
-)
 
 
-def _known(value: object, allowed: frozenset[str], fallback: str) -> str:
-    return value if isinstance(value, str) and value in allowed else fallback
+def _nonnegative(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
 
 
 def _known_optional(value: object, allowed: frozenset[str]) -> str | None:
@@ -121,236 +51,236 @@ def _safe_slot(value: object) -> str | None:
     return value if isinstance(value, str) and SLOT_RE.fullmatch(value) else None
 
 
-def _safe_counts(raw: object) -> dict[str, int] | None:
-    if not isinstance(raw, dict):
-        return None
-    out = {
-        key: raw[key]
-        for key in COUNT_KEYS
-        if key in raw and type(raw[key]) is int and raw[key] >= 0
-    }
-    return out if out else None
+@dataclass(repr=False)
+class _Candidates:
+    """Per publication day or whole period. Revisions share a candidate, not a material."""
+
+    articles: dict[str, Estimate] = field(default_factory=dict)
+    materials: dict[str, str] = field(default_factory=dict)
+
+    def record(self, item: ObservedItem, estimate: Estimate) -> None:
+        self.articles[item.article_id] = estimate
+        if item.material_kind is not None:
+            self.materials.setdefault(item.version_id, item.material_kind)
+
+    def estimates(self) -> dict[str, int]:
+        counts = Counter(self.articles.values())
+        return {label: counts[label] for label in ("relevant", "likely_out", "unknown")}
 
 
-def _optional_nonneg_int(row: Row, *keys: str) -> int | None:
-    for key in keys:
-        if key in row and row[key] is not None:
-            val = row[key]
-            if type(val) is int and val >= 0:
-                return val
+def _slot_material(run: Row | None, items: list[ObservedItem]) -> Row:
+    """An explicit zero is a measurement. Both counters must agree with the pages."""
+    if run is None:
+        return dict(mode="NOT_OBSERVED", material_saved=None, material_unavailable=None)
+    saved = run.get("material_saved")
+    unavailable = run.get("material_unavailable")
+    refs = sum(item.material_kind is not None for item in items)
+    if saved is None and unavailable is None:
+        if refs:
             raise Conflict()
-    return None
-
-
-def classify_item_mechanical(
-    title: object,
-    categories: object,
-    announce_type: object = None,
-) -> Literal["relevant", "likely_out", "unknown"]:
-    """Deterministic title/category heuristic. Strictly mechanical and NOT F02."""
-    if (
-        not isinstance(title, str)
-        or not title.strip()
-        or not isinstance(categories, list)
-        or not categories
-    ):
-        return "unknown"
-    norm_title = unicodedata.normalize("NFC", title).casefold()
-    cats = {unicodedata.normalize("NFC", c) for c in categories if isinstance(c, str) and c.strip()}
-    if not cats:
-        return "unknown"
-    rel_hit = bool(_RELEVANT_TITLE_RE.search(norm_title))
-    out_hit = bool(_LIKELY_OUT_TITLE_RE.search(norm_title))
-    if rel_hit and not out_hit:
-        return "relevant"
-    if out_hit and not rel_hit:
-        return "likely_out"
-    if rel_hit and out_hit:
-        return "unknown"
-    if "cs.CL" not in cats or (announce_type == "cross" and bool(cats & _OUT_ADJACENT_CATS)):
-        return "likely_out"
-    return "unknown"
-
-
-def _read_confirmed_slot_items(
-    store: Store, source_id: str, slot_key: str, run: Row, *, private_rows=None
-) -> list[dict[str, Any]]:
-    """Read and verify completed PART items for one confirmed DONE RUN only."""
-    if run.get("status") != "DONE":
-        return []
-    if run.get("reason") == "NOT_MODIFIED":
-        return []
-    number = run.get("staged_attempt")
-    if type(number) is not int or number < 1:
+        return dict(mode="METADATA_ONLY", material_saved=None, material_unavailable=None)
+    if _nonnegative(saved) != refs or _nonnegative(unavailable) != len(items) - refs:
         raise Conflict()
-    job_pk = f"JOB#{source_id}#{slot_key}"
-    attempt = store.get(job_pk, f"TRY#{number}")
-    if (
-        not attempt
-        or attempt.get("status") != "SETTLED"
-        or attempt.get("manifest_hash") != run.get("manifest_hash")
-        or attempt.get("part_count") != run.get("part_count")
-    ):
-        raise Conflict()
-    parts = _read_parts(store, job_pk, attempt)
-    if parts is None:
-        raise Conflict()
-    raw_items = [item for part in parts for item in part["items"]]
-    if type(run.get("next_item")) is not int or len(raw_items) != run["next_item"]:
-        raise Conflict()
-
-    projected: list[dict[str, Any]] = []
-    for item in raw_items:
-        if not isinstance(item, dict):
-            raise Conflict()
-        try:
-            canonical_url = item["canonical_url"]
-            aid = item["article_id"]
-            vid = item["version_id"]
-            title = item["title"]
-            published_at = item["published_at"]
-            categories = item["categories"]
-        except KeyError:
-            raise Conflict() from None
-        if (
-            not isinstance(canonical_url, str)
-            or not isinstance(aid, str)
-            or not isinstance(vid, str)
-            or not isinstance(title, str)
-            or type(published_at) is not int
-            or not isinstance(categories, list)
-        ):
-            raise Conflict()
-        expected_aid = digest(canonical_url.encode())
-        expected_vid = version_id(
-            expected_aid,
-            title,
-            published_at,
-            categories,
-            item.get("source_version"),
-        )
-        if expected_aid != aid or expected_vid != vid:
-            raise Conflict()
-        if not in_window("observe", published_at):
-            raise ConfigError("PURPOSE_DENIED")
-        pub_day = observation_day(EPOCH + timedelta(milliseconds=published_at))
-        material_kind: str | None = None
-        if "material" in item and item["material"] is not None:
-            try:
-                material_kind = validate_material_ref(item["material"])["kind"]
-            except ValueError:
-                raise Conflict() from None
-        if private_rows is not None:
-            private_rows.append(
-                dict(
-                    canonical_url=canonical_url,
-                    title=title,
-                    categories=categories,
-                    published_at=published_at,
-                    version_id=vid,
-                    announce_type=item.get("announce_type"),
-                    fetched_at=run["fetched_at"],
-                )
-            )
-        projected.append(
-            {
-                "article_id": aid,
-                "version_id": vid,
-                "pub_day": pub_day,
-                "material_kind": material_kind,
-                "estimate": classify_item_mechanical(title, categories, item.get("announce_type")),
-            }
-        )
-    return projected
+    return dict(mode="MATERIAL_REFS", material_saved=saved, material_unavailable=unavailable)
 
 
-def _day_material_summary(
-    versions: dict[str, str],
-    slot_entries: list[dict[str, Any]],
-) -> dict[str, Any]:
-    by_kind: dict[str, int] = {}
-    for kind in versions.values():
-        by_kind[kind] = by_kind.get(kind, 0) + 1
-    run_saved = [
+def _material_summary(versions: dict[str, str], slots: list[Row], *, period: bool) -> Row:
+    """Count distinct versions separately from the number of writes at fetch time."""
+    saved = [
         s["material"]["material_saved"]
-        for s in slot_entries
+        for s in slots
         if s["material"]["material_saved"] is not None
     ]
-    run_unavail = [
+    unavailable = [
         s["material"]["material_unavailable"]
-        for s in slot_entries
+        for s in slots
         if s["material"]["material_unavailable"] is not None
     ]
-    has_refs_or_counts = bool(versions or run_saved or run_unavail)
-    if not has_refs_or_counts:
-        return {
-            "mode": "METADATA_ONLY"
-            if any(s["status"] == "DONE" for s in slot_entries)
-            else "NOT_OBSERVED"
-        }
+    fields = dict(
+        saved_by_version=len(versions),
+        by_kind=dict(Counter(versions.values())),
+        unavailable=sum(unavailable) if unavailable else None,
+    )
+    if not (versions or saved or unavailable):
+        observed = (
+            any(s["due_state"] == "DUE" and s["status"] == "DONE" for s in slots)
+            if period
+            else any(s["status"] == "DONE" for s in slots)
+        )
+        return dict(
+            mode="METADATA_ONLY" if observed else "NOT_OBSERVED", **(fields if period else {})
+        )
+    if not period:
+        fields["slot_saved"] = sum(saved) if saved else len(versions)
+    return dict(mode="MATERIAL_REFS", **fields)
+
+
+def _slot_entry(
+    ts: datetime, due_state: str, run: Row | None, gap: Row | None, items: list[ObservedItem]
+) -> Row:
+    local = ts.astimezone(JST)
+    status = known_value(run.get("status"), RUN_STATUSES, "FAILED") if run else None
+    reason = known_value(run.get("reason"), RUN_REASONS, "UNEXPECTED") if run else None
+    issue = _known_optional(run.get("issue_state"), ISSUE_STATES) if run else None
+    gap_status = _known_optional(gap.get("status"), GAP_STATUSES) if gap else None
+    gap_reason = _known_optional(gap.get("reason"), GAP_REASONS) if gap else None
+    # A resolved GAP supersedes the original suspicion recorded on the RUN.
+    gap_open = gap_status == "OPEN" if gap is not None else "GAP_SUSPECTED" in (reason, issue)
+    confirmed = due_state == "DUE" and status == "DONE"
+    if run is None:
+        status = "UNSTARTED" if due_state == "DUE" else due_state
+    counters = run or {}
     return {
-        "mode": "MATERIAL_REFS",
-        "saved_by_version": len(versions),
-        "by_kind": by_kind,
-        "slot_saved": sum(run_saved) if run_saved else len(versions),
-        "unavailable": sum(run_unavail) if run_unavail else None,
+        "slot": slot_id(ts),
+        "slot_jst": local.isoformat(),
+        "date": local.date().isoformat(),
+        "due_state": due_state,
+        "status": status,
+        "reason": reason,
+        "issue_state": issue,
+        "attempt_no": _nonnegative(counters.get("attempt_no")) or 0,
+        "resume_count": _nonnegative(counters.get("resume_count")) or 0,
+        "counts": safe_counts(counters.get("counts")) or None,
+        "http_304": status == "DONE" and reason == "NOT_MODIFIED",
+        "gap_open": gap_open,
+        "gap_status": gap_status,
+        "gap_reason": gap_reason,
+        "material": _slot_material(run if confirmed else None, items),
     }
 
 
-def _slot_status_for_day(slot_entries: list[dict[str, Any]]) -> str:
-    statuses = [s["day_slot_state"] for s in slot_entries]
-    for candidate in (
-        "GAP_OPEN",
-        "FAILED",
-        "PENDING",
-        "UNSTARTED",
-        "NO_DUE",
-        "NOT_ACTIVE",
-        "NOT_MODIFIED",
-        "EMPTY",
-        "OFF_DAY",
-        "PUBLISHED",
-    ):
-        if candidate in statuses:
-            return candidate
-    return "UNSTARTED"
-
-
-def _classify_slot_state(
-    due_state: str,
-    run_status: str | None,
-    run_reason: str | None,
-    issue_state: str | None,
-    gap_open: bool,
-) -> str:
-    if due_state == "NOT_ACTIVE":
-        return "NOT_ACTIVE"
-    if due_state == "NO_DUE":
-        return "NO_DUE"
-    if run_status is None:
+def _slot_state(slot: Row) -> str:
+    if slot["due_state"] != "DUE":
+        return slot["due_state"]
+    status = slot["status"]
+    if status in (None, "UNSTARTED"):
         return "UNSTARTED"
-    if run_status in ("READY", "WAITING", "CALLING", "STAGED"):
+    if status in ("READY", "WAITING", "CALLING", "STAGED"):
         return "PENDING"
-    if gap_open:
+    if slot["gap_open"]:
         return "GAP_OPEN"
-    if run_status != "DONE":
+    if status != "DONE":
         return "FAILED"
-    if run_reason == "NOT_MODIFIED":
+    if slot["http_304"]:
         return "NOT_MODIFIED"
-    if issue_state == "OFF_DAY":
-        return "OFF_DAY"
-    if issue_state == "EMPTY":
-        return "EMPTY"
+    if slot["issue_state"] in ("OFF_DAY", "EMPTY"):
+        return slot["issue_state"]
     return "PUBLISHED"
 
 
-def _tally_estimates(
-    articles: dict[str, Literal["relevant", "likely_out", "unknown"]],
-) -> dict[str, int]:
-    counts = {"relevant": 0, "likely_out": 0, "unknown": 0}
-    for label in articles.values():
-        counts[label] += 1
-    return counts
+_DAY_PRIORITY = (
+    "GAP_OPEN",
+    "FAILED",
+    "PENDING",
+    "UNSTARTED",
+    "NO_DUE",
+    "NOT_ACTIVE",
+    "NOT_MODIFIED",
+    "EMPTY",
+    "OFF_DAY",
+    "PUBLISHED",
+)
+
+
+def _day_entry(day: date, source: Source, slots: list[Row], candidates: _Candidates) -> Row:
+    statuses = {_slot_state(s) for s in slots}
+    status = next((state for state in _DAY_PRIORITY if state in statuses), "NO_DUE")
+    due = {s["due_state"] for s in slots}
+    expected = day.weekday() in source.issue_weekdays
+    only_304 = bool(slots) and all(s["http_304"] for s in slots)
+    complete = bool(slots) and all(
+        s["due_state"] == "DUE" and s["status"] == "DONE" and not s["gap_open"] for s in slots
+    )
+    # A successful 304 does not confirm a new weekday issue.
+    if only_304 and source.feed_kind == "daily" and expected:
+        complete = False
+    count = len(candidates.articles)
+    return {
+        "date": day.isoformat(),
+        "weekday": WEEKDAY_NAMES[day.weekday()],
+        "expected_issue_day": expected,
+        "due_state": "NOT_ACTIVE"
+        if "NOT_ACTIVE" in due
+        else "NO_DUE"
+        if "NO_DUE" in due
+        else "DUE",
+        "status": status,
+        "complete": complete,
+        "gap_open": any(s["gap_open"] for s in slots),
+        "http_304": only_304,
+        "candidate_count": count if complete else None,
+        "observed_candidates": count if complete or count else None,
+        "material": _material_summary(candidates.materials, slots, period=False),
+        "mechanical_estimate": candidates.estimates() if complete or count else None,
+    }
+
+
+def _public_summary(
+    records: Observation, raw: Row, slots: list[Row], probe_wait_active: bool
+) -> Row:
+    state = records.state
+    return {
+        "status": known_value(raw.get("status"), SUMMARY_STATUSES, "CHECK"),
+        "expected_slot": _safe_slot(raw.get("expected_slot")),
+        "last_success_slot": _safe_slot(raw.get("last_success_slot")),
+        "last_success_at": _nonnegative(raw.get("last_success_at")),
+        "before_activation": raw["before_activation"],
+        "due": raw["due"],
+        "done": raw["done"],
+        "unstarted": raw["unstarted"],
+        "missed": raw["missed"],
+        "pending": raw["pending"],
+        "open_gaps": raw["open_gaps"],
+        "not_due": sum(1 for s in slots if s["due_state"] == "NO_DUE"),
+        "not_active": sum(1 for s in slots if s["due_state"] == "NOT_ACTIVE"),
+        "total_slots": len(slots),
+        "blocked": bool(state.get("blocked")),
+        "blocked_reason": (
+            known_value(state.get("blocked_reason"), RUN_REASONS, "UNEXPECTED")
+            if state.get("blocked")
+            else None
+        ),
+        "unobserved_since": _nonnegative(state.get("unobserved_since")),
+        "probe_wait_active": probe_wait_active,
+    }
+
+
+def _totals(summary: Row, days: list[Row], slots: list[Row], candidates: _Candidates) -> Row:
+    confirmed_days = sum(day["complete"] for day in days)
+    complete = (
+        confirmed_days == len(days)
+        and summary["open_gaps"] == 0
+        and summary["before_activation"] == 0
+        and summary["due"] == summary["done"] == len(slots)
+        and summary["last_success_slot"] == summary["expected_slot"]
+        and not summary["blocked"]
+        and summary["unobserved_since"] is None
+    )
+    count = len(candidates.articles)
+    return {
+        "window": {
+            "start_jst": OBSERVE_START.date().isoformat(),
+            "end_jst": OBSERVE_THROUGH.date().isoformat(),
+            "day_count": len(days),
+            "cutoff_rule": "JST previous 18:00 excl to 18:00 incl",
+        },
+        "complete": complete,
+        "confirmed_days": confirmed_days,
+        "incomplete_or_unobserved_days": len(days) - confirmed_days,
+        "day_status_counts": dict(Counter(day["status"] for day in days)),
+        "confirmed_14d_distinct_candidates": count if complete else None,
+        "observed_distinct_candidates": count if summary["done"] else None,
+        "material": _material_summary(candidates.materials, slots, period=True),
+        "mechanical_estimate": {
+            "is_f02": False,
+            "f02_status": "NOT_F02",
+            "rule_id": MECHANICAL_RULE_ID,
+            "rule_version": MECHANICAL_RULE_VERSION,
+            "scope": "all_14_days" if complete else "confirmed_observed_only",
+            "complete": complete,
+            "counts": candidates.estimates() if summary["done"] else None,
+        },
+    }
 
 
 def build_observation_report(
@@ -364,297 +294,47 @@ def build_observation_report(
     """Generate a blinded read-only observation report for Dec 14-27, 2026 JST."""
     if store.settings.purpose != "observe" or store.settings.fetch_enabled:
         raise ConfigError("PURPOSE_DENIED")
+    now, active_since = utc(now), utc(activated_at)
+    records = Observation.read(store, source)
+    raw = records.summary(active_since, now)
+    first = OBSERVE_START.date()
+    days = [first + timedelta(days=i) for i in range((OBSERVE_THROUGH.date() - first).days + 1)]
+    by_day = {day: _Candidates() for day in days}
+    period = _Candidates()
+    slots: list[Row] = []
+    by_slot_day: dict[date, list[Row]] = {day: [] for day in days}
 
-    now_utc = utc(now)
-    now_ms = millis(now_utc)
-    active_since = utc(activated_at)
-
-    raw_summary = check_observation(store, source, active_since, now_utc)
-    pk = f"SRC#{source.source_id}"
-    state = store.get(pk, "STATE")
-    runs_by_slot = {row["sk"].removeprefix("RUN#"): row for row in store.query(pk, "RUN#")}
-    gaps_by_slot = {row["sk"].removeprefix("GAP#"): row for row in store.query(pk, "GAP#")}
-
-    all_slots = observation_slots(source)
-    all_slot_keys = {slot_id(ts) for ts in all_slots}
-    extra_open_gaps = sum(
-        1
-        for key, row in gaps_by_slot.items()
-        if key not in all_slot_keys and row.get("status") == "OPEN"
-    )
-
-    first_day = OBSERVE_START.date()
-    last_day = OBSERVE_THROUGH.date()
-    observe_days = [first_day + timedelta(days=i) for i in range((last_day - first_day).days + 1)]
-
-    # Per-day and overall deduplicated maps (never storing titles, URLs, or IDs in output).
-    day_articles: dict[date, dict[str, Literal["relevant", "likely_out", "unknown"]]] = {
-        d: {} for d in observe_days
-    }
-    day_materials: dict[date, dict[str, str]] = {d: {} for d in observe_days}
-    all_articles: dict[str, Literal["relevant", "likely_out", "unknown"]] = {}
-    all_materials: dict[str, str] = {}
-    slots_by_day: dict[date, list[dict[str, Any]]] = {d: [] for d in observe_days}
-    slot_entries: list[dict[str, Any]] = []
-    confirmed_done_slots = 0
-
-    for ts in all_slots:
+    for ts in records.slots:
         key = slot_id(ts)
-        ts_jst = ts.astimezone(JST)
-        slot_day = ts_jst.date()
+        run = records.runs.get(key)
+        due = "NOT_ACTIVE" if ts < active_since else "NO_DUE" if ts > now else "DUE"
+        items = []
+        if due == "DUE" and run is not None and run.get("status") == "DONE":
+            items = observed_items(store, source.source_id, key, run)
+        entry = _slot_entry(ts, due, run, records.gaps.get(key), items)
+        slots.append(entry)
+        slot_day = ts.astimezone(JST).date()
+        if slot_day in by_slot_day:
+            by_slot_day[slot_day].append(entry)
+        # Publication cutoff and collection slot date are distinct.
+        for item in items:
+            pub_day = observation_day(EPOCH + timedelta(milliseconds=item.published_at))
+            estimate = classify_item_mechanical(item.title, item.categories, item.announce_type)
+            if pub_day in by_day:
+                by_day[pub_day].record(item, estimate)
+            period.record(item, estimate)
 
-        if ts < active_since:
-            due_state = "NOT_ACTIVE"
-        elif ts > now_utc:
-            due_state = "NO_DUE"
-        else:
-            due_state = "DUE"
-
-        run = runs_by_slot.get(key)
-        gap = gaps_by_slot.get(key)
-
-        run_status = _known(run.get("status"), RUN_STATUSES, "FAILED") if run else None
-        run_reason = _known(run.get("reason"), RUN_REASONS, "UNEXPECTED") if run else None
-        issue_state = _known_optional(run.get("issue_state"), ISSUE_STATES) if run else None
-        gap_status = _known_optional(gap.get("status"), GAP_STATUSES) if gap else None
-        gap_reason = _known_optional(gap.get("reason"), GAP_REASONS) if gap else None
-        if gap is not None:
-            gap_open = gap_status == "OPEN"
-        else:
-            gap_open = bool(
-                run is not None
-                and (run_reason == "GAP_SUSPECTED" or issue_state == "GAP_SUSPECTED")
-            )
-
-        slot_items: list[dict[str, Any]] = []
-        if due_state == "DUE" and run is not None and run.get("status") == "DONE":
-            confirmed_done_slots += 1
-            slot_items = _read_confirmed_slot_items(store, source.source_id, key, run)
-            for proj in slot_items:
-                pub_day = proj["pub_day"]
-                aid = proj["article_id"]
-                vid = proj["version_id"]
-                est = proj["estimate"]
-                if pub_day in day_articles:
-                    day_articles[pub_day][aid] = est
-                all_articles[aid] = est
-                mat_kind = proj["material_kind"]
-                if mat_kind is not None:
-                    if pub_day in day_materials:
-                        day_materials[pub_day].setdefault(vid, mat_kind)
-                    all_materials.setdefault(vid, mat_kind)
-
-        # These are observed results, never an inference from A04's general text flags.
-        saved = unavailable = None
-        confirmed = due_state == "DUE" and run_status == "DONE"
-        if confirmed:
-            saved = _optional_nonneg_int(run, "material_saved")
-            unavailable = _optional_nonneg_int(run, "material_unavailable")
-            references = sum(proj["material_kind"] is not None for proj in slot_items)
-            if saved is not None or unavailable is not None:
-                if saved != references or unavailable != len(slot_items) - references:
-                    raise Conflict()
-            elif references:
-                raise Conflict()
-        slot_material = {
-            "mode": (
-                "MATERIAL_REFS"
-                if saved is not None
-                else "METADATA_ONLY"
-                if confirmed
-                else "NOT_OBSERVED"
-            ),
-            "material_saved": saved,
-            "material_unavailable": unavailable,
-        }
-
-        attempt_no = run.get("attempt_no", 0) if run else 0
-        resume_count = run.get("resume_count", 0) if run else 0
-        if type(attempt_no) is not int or attempt_no < 0:
-            attempt_no = 0
-        if type(resume_count) is not int or resume_count < 0:
-            resume_count = 0
-
-        day_slot_state = _classify_slot_state(
-            due_state, run_status, run_reason, issue_state, gap_open
-        )
-        slot_status = (
-            run_status if run is not None else (due_state if due_state != "DUE" else "UNSTARTED")
-        )
-        entry = {
-            "slot": key,
-            "slot_jst": ts_jst.isoformat(),
-            "date": slot_day.isoformat(),
-            "due_state": due_state,
-            "status": slot_status,
-            "reason": run_reason,
-            "issue_state": issue_state,
-            "attempt_no": attempt_no,
-            "resume_count": resume_count,
-            "counts": _safe_counts(run.get("counts")) if run else None,
-            "http_304": bool(run_status == "DONE" and run_reason == "NOT_MODIFIED"),
-            "gap_open": gap_open,
-            "gap_status": gap_status,
-            "gap_reason": gap_reason,
-            "material": slot_material,
-            "day_slot_state": day_slot_state,
-        }
-        slot_entries.append(entry)
-        if slot_day in slots_by_day:
-            slots_by_day[slot_day].append(entry)
-
-    days_out: list[dict[str, Any]] = []
-    day_status_counts: dict[str, int] = {}
-    for d in observe_days:
-        day_slots = slots_by_day[d]
-        articles = day_articles[d]
-        status = _slot_status_for_day(day_slots) if day_slots else "NO_DUE"
-        day_status_counts[status] = day_status_counts.get(status, 0) + 1
-        gap_open = any(s["gap_open"] for s in day_slots)
-        http_304 = bool(day_slots) and all(s["http_304"] for s in day_slots)
-        due_state = (
-            "NOT_ACTIVE"
-            if any(s["due_state"] == "NOT_ACTIVE" for s in day_slots)
-            else ("NO_DUE" if any(s["due_state"] == "NO_DUE" for s in day_slots) else "DUE")
-        )
-        complete = bool(day_slots) and all(
-            s["due_state"] == "DUE" and s["status"] == "DONE" and not s["gap_open"]
-            for s in day_slots
-        )
-        # A 304 can confirm a successful request but cannot establish a new weekday issue.
-        if http_304 and source.feed_kind == "daily" and d.weekday() in source.issue_weekdays:
-            complete = False
-        observed_count = len(articles) if (complete or articles) else None
-        candidate_count = len(articles) if complete else None
-        estimate = _tally_estimates(articles) if observed_count is not None else None
-        days_out.append(
-            {
-                "date": d.isoformat(),
-                "weekday": WEEKDAY_NAMES[d.weekday()],
-                "expected_issue_day": d.weekday() in source.issue_weekdays,
-                "due_state": due_state,
-                "status": status,
-                "complete": complete,
-                "gap_open": gap_open,
-                "http_304": http_304,
-                "candidate_count": candidate_count,
-                "observed_candidates": observed_count,
-                "material": _day_material_summary(day_materials[d], day_slots),
-                "mechanical_estimate": estimate,
-            }
-        )
-
-    # Strip day_slot_state helper from public slot rows.
-    public_slots = [{k: v for k, v in row.items() if k != "day_slot_state"} for row in slot_entries]
-
-    unobserved_since = state.get("unobserved_since")
-    unobserved_since_val = (
-        unobserved_since if type(unobserved_since) is int and unobserved_since >= 0 else None
+    summary = _public_summary(
+        records, raw, slots, probe_wait is not None and millis(now) < probe_wait
     )
-    last_success_at = raw_summary.get("last_success_at")
-    last_success_at_val = (
-        last_success_at if type(last_success_at) is int and last_success_at >= 0 else None
-    )
-
-    summary = {
-        "status": _known(raw_summary.get("status"), SUMMARY_STATUSES, "CHECK"),
-        "expected_slot": _safe_slot(raw_summary.get("expected_slot")),
-        "last_success_slot": _safe_slot(raw_summary.get("last_success_slot")),
-        "last_success_at": last_success_at_val,
-        "before_activation": raw_summary["before_activation"],
-        "due": raw_summary["due"],
-        "done": raw_summary["done"],
-        "unstarted": raw_summary["unstarted"],
-        "missed": raw_summary["missed"],
-        "pending": raw_summary["pending"],
-        "open_gaps": raw_summary["open_gaps"],
-        "not_due": sum(1 for s in slot_entries if s["due_state"] == "NO_DUE"),
-        "not_active": sum(1 for s in slot_entries if s["due_state"] == "NOT_ACTIVE"),
-        "total_slots": len(all_slots),
-        "blocked": bool(state.get("blocked")),
-        "blocked_reason": (
-            _known(state.get("blocked_reason"), RUN_REASONS, "UNEXPECTED")
-            if state.get("blocked")
-            else None
-        ),
-        "unobserved_since": unobserved_since_val,
-        "probe_wait_active": bool(probe_wait is not None and now_ms < probe_wait),
-    }
-
-    all_complete = (
-        bool(days_out)
-        and all(day["complete"] for day in days_out)
-        and summary["open_gaps"] == 0
-        and extra_open_gaps == 0
-        and summary["before_activation"] == 0
-        and summary["due"] == len(all_slots)
-        and summary["done"] == len(all_slots)
-        and summary["last_success_slot"] == summary["expected_slot"]
-        and not summary["blocked"]
-        and unobserved_since_val is None
-    )
-
-    all_by_kind: dict[str, int] = {}
-    for kind in all_materials.values():
-        all_by_kind[kind] = all_by_kind.get(kind, 0) + 1
-    slot_unavail_vals = [
-        s["material"]["material_unavailable"]
-        for s in public_slots
-        if s["material"]["material_unavailable"] is not None
-    ]
-    slot_saved_vals = [
-        s["material"]["material_saved"]
-        for s in public_slots
-        if s["material"]["material_saved"] is not None
-    ]
-    if not all_materials and not slot_saved_vals and not slot_unavail_vals:
-        total_material: dict[str, Any] = {
-            "mode": "METADATA_ONLY" if confirmed_done_slots else "NOT_OBSERVED",
-            "saved_by_version": 0,
-            "by_kind": {},
-            "unavailable": None,
-        }
-    else:
-        total_material = {
-            "mode": "MATERIAL_REFS",
-            "saved_by_version": len(all_materials),
-            "by_kind": all_by_kind,
-            "unavailable": sum(slot_unavail_vals) if slot_unavail_vals else None,
-        }
-
-    confirmed_days = sum(1 for day in days_out if day["complete"])
-    totals = {
-        "window": {
-            "start_jst": first_day.isoformat(),
-            "end_jst": last_day.isoformat(),
-            "day_count": len(observe_days),
-            "cutoff_rule": "JST previous 18:00 excl to 18:00 incl",
-        },
-        "complete": all_complete,
-        "confirmed_days": confirmed_days,
-        "incomplete_or_unobserved_days": len(observe_days) - confirmed_days,
-        "day_status_counts": day_status_counts,
-        "confirmed_14d_distinct_candidates": len(all_articles) if all_complete else None,
-        "observed_distinct_candidates": len(all_articles) if confirmed_done_slots else None,
-        "material": total_material,
-        "mechanical_estimate": {
-            "is_f02": False,
-            "f02_status": "NOT_F02",
-            "rule_id": MECHANICAL_RULE_ID,
-            "rule_version": MECHANICAL_RULE_VERSION,
-            "scope": "all_14_days" if all_complete else "confirmed_observed_only",
-            "complete": all_complete,
-            "counts": _tally_estimates(all_articles) if confirmed_done_slots else None,
-        },
-    }
-
+    daily = [_day_entry(day, source, by_slot_day[day], by_day[day]) for day in days]
     return {
         "report_type": "observation_daily_blinded",
         "purpose": "observe",
-        "generated_at_jst": now_utc.astimezone(JST).isoformat(),
+        "generated_at_jst": now.astimezone(JST).isoformat(),
         "blinded": True,
         "summary": summary,
-        "totals": totals,
-        "days": days_out,
-        "slots": public_slots,
+        "totals": _totals(summary, daily, slots, period),
+        "days": daily,
+        "slots": slots,
     }

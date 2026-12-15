@@ -38,6 +38,7 @@ from pjt03.common.config import (
     encoded,
     load_sources,
 )
+from pjt03.common.result import RUN_REASONS, RUN_STATUSES, diagnostic, known_value, safe_counts
 
 COURSE_REGION = "us-east-1"
 COURSE_FUNCTION = "pjt03-course-observe-collect"
@@ -58,79 +59,12 @@ SHA256_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
 MANIFEST_KEYS = frozenset({"source", "tested", "enabled_at", "probe_wait"})
 SOURCE_KEYS = frozenset(f.name for f in fields(Source))
-KNOWN_STATUSES = frozenset(
-    {
-        "DONE",
-        "INCOMPLETE",
-        "SKIPPED",
-        "FAILED",
-        "MISSED",
-        "BLOCKED",
-        "READY",
-        "WAITING",
-        "CALLING",
-        "STAGED",
-    }
-)
-KNOWN_REASONS = frozenset(
-    {
-        "OK",
-        "ALREADY_DONE",
-        "NOT_MODIFIED",
-        "GAP_SUSPECTED",
-        "NO_DUE_SLOT",
-        "SOURCE_DISABLED",
-        "TOO_EARLY",
-        "INVALID_EVENT",
-        "CONFIG_INVALID",
-        "PURPOSE_DENIED",
-        "STORE_CONFLICT",
-        "LEASE_LOST",
-        "LEASE_BUSY",
-        "REVISION_MISMATCH",
-        "WINDOW_CLOSED",
-        "TIME_SLICE",
-        "RETRY_LIMIT",
-        "FETCH_REFUSED",
-        "TEMPORARY_FAILURE",
-        "FETCH_CONFIG_ERROR",
-        "OUTCOME_UNKNOWN",
-        "RETRY_AFTER_REVIEW",
-        "INVALID_FEED",
-        "OPERATOR_CLOSED",
-        "NON_PUBLIC",
-        "UNEXPECTED",
-    }
-)
-KNOWN_COUNT_KEYS = ("received", "outside", "held", "duplicate", "created", "updated", "known")
 
 logging.getLogger(__name__).setLevel(logging.INFO)
 
 
 def _diagnose(exc: Exception) -> None:
-    # Only the last application frame, without paths, exception arguments or local data.
-    location = {"module": __name__, "function": "dispatch", "line": 0}
-    tb = exc.__traceback__
-    while tb is not None:
-        module = tb.tb_frame.f_globals.get("__name__", "")
-        name = tb.tb_frame.f_code.co_name
-        if (
-            module.startswith("pjt03.")
-            and all(part.isidentifier() for part in module.split("."))
-            and name.isidentifier()
-        ):
-            location = dict(module=module, function=name, line=tb.tb_lineno)
-        tb = tb.tb_next
-    cls = type(exc)
-    kind = (
-        cls.__name__
-        if cls.__module__.split(".")[0] in {"builtins", "pjt03", "botocore", "ssl", "socket"}
-        and cls.__name__.isidentifier()
-        else "Exception"
-    )
-    logging.getLogger(__name__).error(
-        json.dumps(dict(reason="UNEXPECTED", error_type=kind, **location))
-    )
+    logging.getLogger(__name__).error(json.dumps(diagnostic(exc, __name__, "dispatch")))
 
 
 def _parse_event(event: object) -> datetime:
@@ -486,22 +420,8 @@ def course_client(settings: Settings):
     return client
 
 
-def _known(value: object, allowed: frozenset[str], fallback: str) -> str:
-    return value if isinstance(value, str) and value in allowed else fallback
-
-
-def _safe_counts(raw: object) -> dict[str, int]:
-    if not isinstance(raw, dict):
-        return {}
-    return {
-        key: raw[key]
-        for key in KNOWN_COUNT_KEYS
-        if key in raw and type(raw[key]) is int and raw[key] >= 0
-    }
-
-
 def _log_summary(outcome: dict) -> None:
-    status = _known(outcome.get("status"), KNOWN_STATUSES, "FAILED")
+    status = known_value(outcome.get("status"), RUN_STATUSES, "FAILED")
     entry: dict[str, object] = {"status": status}
     results = outcome.get("results")
     row = (
@@ -510,16 +430,16 @@ def _log_summary(outcome: dict) -> None:
         else None
     )
     if "reason" in outcome:
-        entry["reason"] = _known(outcome.get("reason"), KNOWN_REASONS, "UNEXPECTED")
+        entry["reason"] = known_value(outcome.get("reason"), RUN_REASONS, "UNEXPECTED")
     elif row is not None and "reason" in row:
-        entry["reason"] = _known(row.get("reason"), KNOWN_REASONS, "UNEXPECTED")
+        entry["reason"] = known_value(row.get("reason"), RUN_REASONS, "UNEXPECTED")
     elif status not in ("DONE", "SKIPPED"):
         entry["reason"] = "UNEXPECTED"
     if row is not None:
         sid = row.get("source_id")
         if isinstance(sid, str) and IDENTIFIER.fullmatch(sid):
             entry["source_id"] = sid
-        counts = _safe_counts(row.get("counts"))
+        counts = safe_counts(row.get("counts"))
         if counts:
             entry["counts"] = counts
         for key in ("attempt_no", "resume_count"):

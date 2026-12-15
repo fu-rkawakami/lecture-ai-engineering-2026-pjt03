@@ -1,10 +1,11 @@
 """Crash-safe pages for one attempt followed by one transaction per article."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.adapters.feed_http import Reply
-from pjt03.collection.feed import Batch, in_window, version_id, zero_counts
+from pjt03.collection.feed import Batch, in_window, validate_material_ref, version_id, zero_counts
 from pjt03.collection.snapshot import coverage, daily_status, manifest, pages
 from pjt03.common.config import ConfigError, digest, encoded
 from pjt03.common.result import Result
@@ -30,22 +31,19 @@ def _read_parts(store: Store, pk: str, attempt: Row) -> list[dict] | None:
     return parts
 
 
-def completed_items(store: Store, source_id: str, slot: str) -> list[Row]:
-    """Only finished, consistent development batches can enter the editorial demo."""
-    settings = store.settings
-    if settings.env != "local" or settings.purpose != "dev" or settings.fetch_enabled:
-        raise ConfigError("PURPOSE_DENIED")
-    run = store.get(f"SRC#{source_id}", f"RUN#{slot}")
+def _settled_items(store: Store, source_id: str, slot: str, run: Row) -> list[Row]:
+    """Both readers require the same completed attempt, pages and item identities."""
     if run.get("status") != "DONE":
         raise Conflict()
     if run.get("reason") == "NOT_MODIFIED":
         return []
     number = run.get("staged_attempt")
+    if type(number) is not int or number < 1:
+        raise Conflict()
     pk = f"JOB#{source_id}#{slot}"
     attempt = store.get(pk, f"TRY#{number}")
     if (
-        not number
-        or attempt.get("status") != "SETTLED"
+        attempt.get("status") != "SETTLED"
         or attempt.get("manifest_hash") != run.get("manifest_hash")
         or attempt.get("part_count") != run.get("part_count")
     ):
@@ -54,21 +52,81 @@ def completed_items(store: Store, source_id: str, slot: str) -> list[Row]:
     if parts is None:
         raise Conflict()
     items = [item for page in parts for item in page["items"]]
-    if len(items) != run.get("next_item"):
+    if type(run.get("next_item")) is not int or len(items) != run["next_item"]:
         raise Conflict()
     for item in items:
-        aid = digest(item["canonical_url"].encode())
-        vid = version_id(
-            aid,
-            item["title"],
-            item["published_at"],
-            item["categories"],
-            item.get("source_version"),
+        _verify_item(store, item)
+    return items
+
+
+def _verify_item(store: Store, item: Row) -> None:
+    if (
+        not isinstance(item, dict)
+        or not isinstance(item.get("canonical_url"), str)
+        or not isinstance(item.get("article_id"), str)
+        or not isinstance(item.get("version_id"), str)
+        or not isinstance(item.get("title"), str)
+        or type(item.get("published_at")) is not int
+        or not isinstance(item.get("categories"), list)
+    ):
+        raise Conflict()
+    aid = digest(item["canonical_url"].encode())
+    vid = version_id(
+        aid, item["title"], item["published_at"], item["categories"], item.get("source_version")
+    )
+    if aid != item["article_id"] or vid != item["version_id"]:
+        raise Conflict()
+    if not in_window(store.settings.purpose, item["published_at"]):
+        raise ConfigError("PURPOSE_DENIED")
+
+
+def completed_items(store: Store, source_id: str, slot: str) -> list[Row]:
+    """Only finished, consistent development batches can enter the editorial demo."""
+    settings = store.settings
+    if settings.env != "local" or settings.purpose != "dev" or settings.fetch_enabled:
+        raise ConfigError("PURPOSE_DENIED")
+    run = store.get(f"SRC#{source_id}", f"RUN#{slot}")
+    return _settled_items(store, source_id, slot, run)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ObservedItem:
+    """Internal metadata only. Do not serialize this record into a public report."""
+
+    article_id: str
+    version_id: str
+    published_at: int
+    canonical_url: str
+    title: str
+    categories: list[str]
+    announce_type: str | None
+    material_kind: str | None
+
+
+def observed_items(store: Store, source_id: str, slot: str, run: Row) -> list[ObservedItem]:
+    """Read the verified metadata of a confirmed observation without loading any abstracts."""
+    if store.settings.purpose != "observe" or store.settings.fetch_enabled:
+        raise ConfigError("PURPOSE_DENIED")
+    items = []
+    for row in _settled_items(store, source_id, slot, run):
+        kind = None
+        if row.get("material") is not None:
+            try:
+                kind = validate_material_ref(row["material"])["kind"]
+            except ValueError:
+                raise Conflict() from None
+        items.append(
+            ObservedItem(
+                article_id=row["article_id"],
+                version_id=row["version_id"],
+                published_at=row["published_at"],
+                canonical_url=row["canonical_url"],
+                title=row["title"],
+                categories=row["categories"],
+                announce_type=row.get("announce_type"),
+                material_kind=kind,
+            )
         )
-        if aid != item["article_id"] or vid != item["version_id"]:
-            raise Conflict()
-        if not in_window(settings.purpose, item["published_at"]):
-            raise ConfigError("PURPOSE_DENIED")
     return items
 
 
