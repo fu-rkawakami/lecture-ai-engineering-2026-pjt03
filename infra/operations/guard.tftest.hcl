@@ -12,6 +12,7 @@ run "default_disabled" {
   assert {
     condition = (
       aws_dynamodb_table.operations.name == "pjt03-course-operations" &&
+      length(aws_dynamodb_table.early) == 0 &&
       aws_dynamodb_table.operations.ttl[0].attribute_name == "expires_at" &&
       aws_dynamodb_table.operations.ttl[0].enabled &&
       length(aws_lambda_function.runtime) == 3 &&
@@ -58,6 +59,75 @@ run "default_disabled" {
     )
     error_message = "Scheduled or retry invocations must not start automatically."
   }
+}
+
+run "isolated_early" {
+  command = plan
+  variables {
+    early     = true
+    owner_sub = "00000000-0000-0000-0000-000000000000"
+  }
+  assert {
+    condition = (
+      aws_dynamodb_table.operations.name == "pjt03-course-operations" &&
+      aws_dynamodb_table.early[0].name == "pjt03-course-operations-early" &&
+      aws_dynamodb_table.early[0].ttl[0].attribute_name == "expires_at" &&
+      aws_dynamodb_table.early[0].ttl[0].enabled &&
+      alltrue([for fn in aws_lambda_function.runtime : (
+        fn.environment[0].variables["TABLE"] == "pjt03-course-operations-early" &&
+        fn.environment[0].variables["PURPOSE"] == "early" &&
+        fn.environment[0].variables["UNTIL"] == "2026-12-27T15:00:00Z"
+      )]) &&
+      length(local.runtime_access.admin) == 2 &&
+      toset(local.runtime_access.admin[1].Action) == toset(["dynamodb:GetItem", "dynamodb:PutItem"]) &&
+      toset(local.runtime_access.admin[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["DEV_PREVIEW"]) &&
+      local.runtime_access.admin[1].Condition.Null["dynamodb:LeadingKeys"] == "false" &&
+      local.runtime_access.admin[1].Condition.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
+      local.secret_window.DateGreaterThanEquals["aws:CurrentTime"] == "2026-12-16T09:18:00Z" &&
+      local.secret_window.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
+      length(local.runtime_access.job) == 2
+    )
+    error_message = "Isolate early data and bound legacy preview and model permissions."
+  }
+  assert {
+    condition = (
+      length(aws_scheduler_schedule.job) == 3 &&
+      aws_scheduler_schedule.job["ticks"].schedule_expression == "cron(3,18,33,48 0-6,19-23 * * ? *)" &&
+      aws_scheduler_schedule.job["evening"].schedule_expression == "cron(18,33,48 18 * * ? *)" &&
+      aws_scheduler_schedule.job["catchup"].schedule_expression == "cron(0,5,10,15 7 * * ? *)" &&
+      alltrue([for job in aws_scheduler_schedule.job : (
+        job.state == "DISABLED" &&
+        job.start_date == "2026-12-16T09:17:00Z" &&
+        job.end_date == "2026-12-27T15:00:00Z" &&
+        job.schedule_expression_timezone == "Asia/Tokyo" &&
+        job.target[0].retry_policy[0].maximum_retry_attempts == 0
+      )])
+    )
+    error_message = "Early collection must stay off until opted in, with no overlap with cs.CL requests."
+  }
+}
+
+run "retain_early_after_switch" {
+  command = plan
+  variables { keep_early = true }
+  assert {
+    condition = (
+      length(aws_dynamodb_table.early) == 1 &&
+      length(local.runtime_access.admin) == 1 &&
+      length(aws_scheduler_schedule.job) == 2 &&
+      alltrue([for fn in aws_lambda_function.runtime : (
+        fn.environment[0].variables["PURPOSE"] == "daily" &&
+        fn.environment[0].variables["TABLE"] == "pjt03-course-operations"
+      )])
+    )
+    error_message = "Retaining the early table must not reroute normal traffic."
+  }
+}
+
+run "early_without_owner" {
+  command = plan
+  variables { early = true }
+  expect_failures = [aws_dynamodb_table.early]
 }
 
 run "missing_read_grant" {

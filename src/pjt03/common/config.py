@@ -113,10 +113,16 @@ class DailyLedger:
 class OperationsLedger:
     """The operations stack cannot select a pilot, observation or local table."""
 
-    purpose = "daily"
+    purpose: str = "daily"
     env = "course"
     fetch_enabled = True
     table = "pjt03-course-operations"
+
+    def __post_init__(self):
+        if self.purpose == "early":
+            object.__setattr__(self, "table", "pjt03-course-operations-early")
+        elif self.purpose != "daily":
+            raise ConfigError("PURPOSE_DENIED")
 
 
 @dataclass(frozen=True)

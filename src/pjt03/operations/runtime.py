@@ -12,7 +12,8 @@ from botocore.config import Config
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import millis
 from pjt03.common.config import OperationsLedger, digest, encoded
-from pjt03.daily.inbox import PK
+from pjt03.daily import early
+from pjt03.daily.inbox import pk_for
 from pjt03.daily.policy import Permit, parse_permit
 from pjt03.daily.scope import initial_binding
 from pjt03.editorial.selection import Hold, exact
@@ -32,10 +33,20 @@ def client(service):
     )
 
 
-def deadline():
-    if os.environ["TABLE"] != OperationsLedger.table or os.environ["PURPOSE"] != "daily":
+def ledger():
+    purpose = os.environ["PURPOSE"]
+    if purpose not in ("daily", "early"):
         raise Hold("PURPOSE_DENIED")
-    return millis(datetime.fromisoformat(os.environ["UNTIL"]))
+    settings = OperationsLedger(purpose)
+    if os.environ["TABLE"] != settings.table:
+        raise Hold("PURPOSE_DENIED")
+    return settings
+
+
+def deadline():
+    settings = ledger()
+    until = millis(datetime.fromisoformat(os.environ["UNTIL"]))
+    return min(until, millis(early.STOP)) if settings.purpose == "early" else until
 
 
 def live():
@@ -65,7 +76,8 @@ class CloudPermit(Permit):
             millis(now) >= min(self.until, deadline())
             or expected not in (None, self.grant)
             or row.get("grant") != self.grant
-            or row.get("purpose") != "daily"
+            or row.get("purpose") != self.purpose
+            or self.store.settings != ledger()
             or "paused" in row
             or "revoked" in row
         ):
@@ -73,11 +85,15 @@ class CloudPermit(Permit):
 
 
 def permit_for(store, data):
-    if type(store.settings) is not OperationsLedger or store.table != OperationsLedger.table:
+    if (
+        type(store.settings) is not OperationsLedger
+        or store.settings != ledger()
+        or store.table != store.settings.table
+    ):
         raise Hold("PURPOSE_DENIED")
     if not isinstance(data, dict) or len(encoded(data)) > 340_000:
         raise Hold("INVALID_PERMISSION")
-    permit = parse_permit(data, "daily")
+    permit = parse_permit(data, store.settings.purpose)
     if permit.until > deadline():
         raise Hold("INVALID_PERMISSION")
     return CloudPermit(**vars(permit), store=store)
@@ -109,7 +125,11 @@ def install(store, now, body):
     store.commit(
         binding,
         dict(pk="CONTROL", sk="PERMISSION", data=data),
-        dict(pk=PK, sk="STATE", next_allowed_at=max(prior["next_allowed_at"], prior["retry_at"])),
+        dict(
+            pk=pk_for(permit.purpose),
+            sk="STATE",
+            next_allowed_at=max(prior["next_allowed_at"], prior["retry_at"]),
+        ),
     )
 
 

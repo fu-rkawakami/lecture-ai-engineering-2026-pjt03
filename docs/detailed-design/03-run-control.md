@@ -2,6 +2,12 @@
 
 対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)〜[N07](../requirements.md#n07)　｜　基本設計 [02 再試行](../basic-design.md#retry-policy)・[05 再開](../basic-design.md#intake)・[06 配信](../basic-design.md#release)　｜　実装 `src/pjt03/run_control/`　｜　試験 [T05](../requirements.md#t05)・[T08](../requirements.md#t08)
 
+<a name="early"></a>
+
+## 本人限定運転の予算
+
+`early` では日本時間の予約日ごとに `PROBE_DAY#YYYY-MM-DD / TOTAL` の `providers` に `openai` と `google` の `spent`・`reserved` をマイクロ米ドルで記録する。合計上限400万、個別上限300万・100万を同一トランザクションで検査し、超過する新規予約は `BUDGET_BLOCKED` とする。結果不明は予約を維持し、取消は解放、課金分は予約日に精算する。先行運転の台帳は独立しており、他の台帳とは自動合算しない。運転中は同じ予算で別の有料試験を並行実行しない。
+
 ## 実行権の取得と引き継ぎ
 
 `acquire(key, run_id, now_ms) -> Lease | Skip` は[02のRUN](02-database.md#keys)を条件付きで更新する。`Lease` は `key`、`owner`、`lease_until` を持つ。`Skip` は[理由コード](01-common.md#reasons)を返す。

@@ -8,6 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
+from pjt03.daily import early
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import MAX_AGE, Desk, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -258,6 +259,12 @@ def _tick(store, clock, permit):
         return dict(state="IDLE")
     if permit.purpose == "rehearsal" and now >= DAILY_START.replace(hour=18):
         return dict(state="IDLE")
+    if permit.purpose == "early":
+        if not early.START.replace(hour=18, minute=15) <= now < early.LAST.replace(hour=18):
+            return dict(state="IDLE")
+        if now.hour == 18 and now.minute < 15:
+            return dict(state="IDLE")
+        start = early.START
     if now < start.replace(hour=18):
         return dict(state="IDLE")
     desk = Desk(store, clock, permit)

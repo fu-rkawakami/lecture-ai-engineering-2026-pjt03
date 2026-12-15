@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 from pjt03.adapters.dynamo import Store, pack, unpack
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
-from pjt03.daily.inbox import PK
+from pjt03.daily.inbox import pk_for
 from pjt03.editorial.selection import Hold
 
 
@@ -66,7 +66,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
     """Count deleted and redacted rows. A race leaves the newer revision untouched."""
     if (
         type(store.settings) not in (DailyLedger, OperationsLedger)
-        or store.settings.purpose not in ("daily", "candidate", "rehearsal")
+        or store.settings.purpose not in ("daily", "candidate", "rehearsal", "early")
         or (type(store.settings) is DailyLedger and store.settings.env != "local")
         or store.table != store.settings.table
         or type(revoke) is not bool
@@ -74,7 +74,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
         raise Hold("PURPOSE_DENIED")
     at = millis(now) // 1000
     count = 0
-    targets = [(PK, "ITEM#"), ("CACHE", "")]
+    targets = [(pk_for(store.settings.purpose), "ITEM#"), ("CACHE", "")]
     if revoke:
         targets.extend([("NEWS", ""), ("REVIEW", "")])
     for pk, prefix in targets:
@@ -99,7 +99,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
                 count += 1
     if revoke:
         if store.settings.purpose == "rehearsal":
-            for row in store.query(PK, "RUN#"):
+            for row in store.query(pk_for(store.settings.purpose), "RUN#"):
                 if "paper_ids" in row:
                     row.pop("paper_ids")
                     store.commit(row)

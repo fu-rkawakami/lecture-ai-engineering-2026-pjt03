@@ -10,6 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
+from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.paper_pilot import LIMITS, inputs
@@ -32,20 +33,37 @@ def check_input(event, permit, now):
     story = event.lead
     base = story.version.rsplit("v", 1)[0]
     url = "https://arxiv.org/abs/" + base
+    if permit.purpose == "early":
+        allowed = (
+            story.source.source_id == early.SOURCE_ID
+            and story.source.feed_url == early.URL
+            and story.source.policy_id == early.POLICY_ID
+            and story.version.endswith("v1")
+            and millis(early.START) <= story.published_at < millis(early.LAST)
+            and early.START.replace(hour=18, minute=15)
+            <= now
+            < early.LAST.replace(hour=6, minute=45)
+        )
+    else:
+        allowed = (
+            story.source.source_id == "arxiv_cs_cl"
+            and story.source.feed_url == ALLOWED_LIVE_FEED_URL
+            and story.source.policy_id == f"arxiv-cs-cl-{permit.purpose}-v1"
+            and millis(
+                DAILY_START if permit.purpose == "daily" else EXTENDED_END + timedelta(days=1)
+            )
+            <= story.published_at
+        )
     if not (
-        permit.purpose in ("daily", "rehearsal")
+        permit.purpose in ("daily", "rehearsal", "early")
         and event.event_id not in permit.excluded
-        and story.source.source_id == "arxiv_cs_cl"
-        and story.source.feed_url == ALLOWED_LIVE_FEED_URL
-        and story.source.policy_id == f"arxiv-cs-cl-{permit.purpose}-v1"
+        and allowed
         and re.fullmatch(r"[0-9]{4}\.[0-9]{5}v[1-9][0-9]*", story.version)
         and story.url == "https://arxiv.org/abs/" + story.version
         and event.event_id == digest(encoded(("source", url)))
         and story.facts
         and digest(normalize("\n".join(story.facts)).encode()) == story.description_hash
-        and millis(DAILY_START if permit.purpose == "daily" else EXTENDED_END + timedelta(days=1))
-        <= story.published_at
-        <= millis(now)
+        and story.published_at <= millis(now)
         and (
             permit.purpose != "rehearsal"
             or story.published_at < millis(DAILY_START)
@@ -63,6 +81,7 @@ class Calls:
         ) or desk.store.settings.purpose not in (
             "daily",
             "rehearsal",
+            "early",
         ):
             raise Hold("PURPOSE_DENIED")
         self.desk = desk

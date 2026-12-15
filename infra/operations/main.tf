@@ -30,6 +30,20 @@ variable "enabled" {
   nullable    = false
 }
 
+variable "early" {
+  description = "Select the owner-only cs.IR rehearsal. Does not enable jobs by itself."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "keep_early" {
+  description = "Keep the isolated table when switching back to the daily deployment."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "until" {
   description = "Exclusive stop time in RFC 3339 UTC. No later than the course deadline."
   type        = string
@@ -74,12 +88,15 @@ variable "gemini_secret_arn" {
 }
 
 locals {
-  name   = "pjt03-course-operations"
-  region = "us-east-1"
-  roles  = toset(["admin", "web", "job"])
-  url    = aws_apigatewayv2_api.operations.api_endpoint
-  issuer = "https://cognito-idp.${local.region}.amazonaws.com/${aws_cognito_user_pool.operations.id}"
-  login  = "https://${aws_cognito_user_pool_domain.login.domain}.auth.${local.region}.amazoncognito.com"
+  early_start = "2026-12-16T09:18:00Z"
+  early_stop  = "2026-12-27T15:00:00Z"
+  stop        = var.early && timecmp(var.until, local.early_stop) > 0 ? local.early_stop : var.until
+  name        = "pjt03-course-operations"
+  region      = "us-east-1"
+  roles       = toset(["admin", "web", "job"])
+  url         = aws_apigatewayv2_api.operations.api_endpoint
+  issuer      = "https://cognito-idp.${local.region}.amazonaws.com/${aws_cognito_user_pool.operations.id}"
+  login       = "https://${aws_cognito_user_pool_domain.login.domain}.auth.${local.region}.amazoncognito.com"
 }
 
 provider "aws" {
@@ -108,9 +125,38 @@ resource "aws_dynamodb_table" "operations" {
     precondition {
       condition = !var.enabled || (
         var.owner_sub != "" && var.openai_secret_arn != "" && var.gemini_secret_arn != "" &&
-        timecmp(var.until, plantimestamp()) > 0
+        timecmp(local.stop, plantimestamp()) > 0
       )
       error_message = "Enable only after operator, secrets and an unexpired deadline have been verified."
+    }
+  }
+}
+
+# The database survives a change of operating mode. Removing the last copy
+# requires an explicit lifecycle change after checking the retention policy.
+resource "aws_dynamodb_table" "early" {
+  count        = var.early || var.keep_early ? 1 : 0
+  name         = "${local.name}-early"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+  lifecycle {
+    prevent_destroy = true
+    precondition {
+      condition     = !var.early || (var.owner_sub != "" && timecmp(local.stop, local.early_start) > 0)
+      error_message = "Early operation requires a designated owner and a valid December window."
     }
   }
 }

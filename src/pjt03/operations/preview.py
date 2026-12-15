@@ -73,10 +73,14 @@ class Shelf(DraftShelf):
 
 
 def current(store, clock):
-    if os.environ.get("LIVE_ENABLED") != "false" or clock.now().timestamp() >= STOP:
+    # In early mode the archive table is not a daily store. Its IAM grant only covers PK.
+    isolated = os.environ.get("PURPOSE") == "early" and store.settings.purpose == "daily"
+    if (
+        not isolated and os.environ.get("LIVE_ENABLED") != "false"
+    ) or clock.now().timestamp() >= STOP:
         return {}
     row = store.get(PK, "PAIR")
-    if not row or row.get("owner") != owner() or store.get("SETUP", "READY"):
+    if not row or row.get("owner") != owner() or (not isolated and store.get("SETUP", "READY")):
         return {}
     if row.get("expires_at") != STOP or row["seal"] != digest(encoded(row["data"])):
         raise Hold("REVISION_MISMATCH")
@@ -160,6 +164,15 @@ def route(store, clock, path, method, query, body):
     row = current(store, clock)
     if not row:
         raise ApiError(404, "UNAVAILABLE")
+    if (method, path) == ("GET", "desk") and not query:
+        return dict(
+            preview=True,
+            articles=panel(store, clock, row),
+            reviews=[],
+            sources=[],
+            control=None,
+            metrics=dict(published=0, views=0, answers=0, last_monitor="対象外", spent_micro_usd=0),
+        )
     if (method, path) == ("POST", "decision") and not query:
         return decide(store, clock, row, body)
     removed = {k for k, v in row.get("decisions", {}).items() if v["state"] == "REMOVED"}

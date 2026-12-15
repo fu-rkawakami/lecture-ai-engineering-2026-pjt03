@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from pjt03.collection.feed import ARXIV_ABS_PATH
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.daily import early
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.daily.inbox import PK, accepted_grants
 from pjt03.editorial.selection import Hold
@@ -28,7 +29,9 @@ def source_event(url):
 def exclusions(records, purpose):
     """Input consists of original records. Never interpret a hash as an article ID."""
     names = {"development", "comparison"}
-    if purpose != "candidate":
+    if purpose == "early":
+        names = {"development"}
+    elif purpose != "candidate":
         names.add("evaluation")
     if purpose == "daily":
         names.add("rehearsal")
@@ -78,6 +81,10 @@ def initial_binding(permit, records):
     if permit.purpose == "candidate":
         # Allow the final hour of catch-up and a full day for an operator export.
         minimum = (EXTENDED_END if permit.extended else CANDIDATE_END) + timedelta(hours=25)
+    elif permit.purpose == "early":
+        minimum = early.STOP
+        if permit.until != millis(minimum):
+            raise Hold("PILOT_OVERLAP")
     elif permit.purpose == "rehearsal":
         minimum = DAILY_START.replace(hour=8)
         if permit.until > millis(DAILY_START.replace(hour=18)):

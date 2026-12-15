@@ -22,8 +22,8 @@ export class Failure extends Error {
 
 let preview = false;
 
-export function clearPreview() {
-  preview = false;
+export function setPreview(enabled: boolean) {
+  preview = enabled;
 }
 
 export async function ownerPreview() {
@@ -33,8 +33,7 @@ export async function ownerPreview() {
   });
   if (!response.ok) throw Error();
   const { until } = await response.json();
-  preview = typeof until === "number" && until > 0;
-  return preview ? until * 1000 : 0;
+  return typeof until === "number" && until > 0 ? until * 1000 : 0;
 }
 
 export async function request<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {

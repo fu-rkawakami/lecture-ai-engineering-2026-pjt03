@@ -201,3 +201,25 @@ def rehearsal_input(store, permit, now):
     return dict(
         rehearsal=[dict(canonical_url="https://arxiv.org/abs/" + paper) for paper in sorted(papers)]
     )
+
+
+def early_development(store: Store) -> list[dict[str, str]]:
+    """Append to development before comparison selection and candidate exclusion."""
+    from pjt03.common.config import OperationsLedger
+    from pjt03.daily.inbox import pk_for
+    from pjt03.daily.scope import source_event
+
+    if store.settings != OperationsLedger("early") or store.table != store.settings.table:
+        raise HarvestError("PURPOSE_DENIED", block=True)
+    binding = store.get("SETUP", "READY")
+    if not binding or binding.get("purpose") != "early":
+        raise HarvestError("RECOVERY_UNAVAILABLE")
+    urls = set()
+    for run in store.query(pk_for("early"), "RUN#"):
+        if run["status"] != "DONE":
+            continue
+        for paper in run["paper_ids"]:
+            url = "https://arxiv.org/abs/" + paper
+            source_event(url)
+            urls.add(url)
+    return [dict(canonical_url=url) for url in sorted(urls)]

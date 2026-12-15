@@ -72,6 +72,11 @@ def dashboard(store, clock):
             for r in store.query("SOURCES", "")
         ],
     )
+    early = store.settings.purpose == "early"
+    if early:
+        result["early"] = True
+        if not binding:
+            return result
     if not binding:
         from pjt03.operations.preview import available
 
@@ -84,7 +89,7 @@ def dashboard(store, clock):
     result["control"] = dict(
         enabled=enabled,
         revision=binding["revision"],
-        source="arXiv cs.CL",
+        source="arXiv cs.IR" if early else "arXiv cs.CL",
         until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
         limit_micro_usd=binding["limit"],
         live=live(),
@@ -99,6 +104,14 @@ def dashboard(store, clock):
 
 
 def route(store, clock, path, method, data):
+    if store.settings.purpose == "early" and path not in (
+        "desk",
+        "decision",
+        "edit",
+        "resolve",
+        "control",
+    ):
+        raise ApiError(403, "FORBIDDEN")
     if method == "GET":
         if path == "desk":
             return dashboard(store, clock)

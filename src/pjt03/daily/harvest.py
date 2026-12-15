@@ -1,11 +1,11 @@
-"""F01: one bounded cs.CL issue for a permitted candidate or daily job.
+"""F01: one arXiv issue from the source bound to this run.
 
 The caller owns authorization, scheduling, rate limits, cross-run exclusions and
 storage. No observation store, paper page, PDF or model is accessed here.
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from xml.etree.ElementTree import ParseError
 
 from defusedxml import ElementTree
@@ -26,11 +26,14 @@ from pjt03.collection.feed import (
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL, extract_arxiv_abstract
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, utc
 from pjt03.common.config import ConfigError, Hold, Source, digest, encoded
+from pjt03.daily import early
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.run_control.policy import Failure, http_failure, retry_after_ms
 
 DAILY_START = datetime(2027, 2, 7, tzinfo=JST)
 EXTENDED_END = CANDIDATE_END + timedelta(days=7)
+EARLY_OPEN = time(18, 15)
+EARLY_CUTOFF = time(6, 45)
 
 
 class HarvestError(Hold):
@@ -59,6 +62,16 @@ def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Sour
         and (
             (purpose == "daily" and first >= DAILY_START)
             or (
+                purpose == "early"
+                and early.START <= first < last <= early.LAST
+                and last.astimezone(JST).time() == time.min
+                and datetime.combine(
+                    last.astimezone(JST).date() - timedelta(days=1), EARLY_OPEN, JST
+                )
+                <= at
+                < datetime.combine(last.astimezone(JST).date(), EARLY_CUTOFF, JST)
+            )
+            or (
                 purpose == "rehearsal"
                 and EXTENDED_END + timedelta(days=1) <= first
                 and last <= DAILY_START
@@ -69,11 +82,11 @@ def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Sour
     ):
         raise HarvestError("PURPOSE_DENIED", block=True)
     return Source(
-        "arxiv_cs_cl",
-        ALLOWED_LIVE_FEED_URL,
+        early.SOURCE_ID if purpose == "early" else "arxiv_cs_cl",
+        early.URL if purpose == "early" else ALLOWED_LIVE_FEED_URL,
         feed_kind="daily",
         issue_weekdays=(0, 1, 2, 3, 4),
-        policy_id=f"arxiv-cs-cl-{purpose}-v1",
+        policy_id=early.POLICY_ID if purpose == "early" else f"arxiv-cs-cl-{purpose}-v1",
         allow_description_hash=True,
         min_interval_s=3,
     )
@@ -100,16 +113,34 @@ def _issue(payload: bytes, now_ms: int):
         raise HarvestError("INVALID_FEED") from None
 
 
-def _event(item, source: Source, published: int) -> Event:
-    fields = ("title", "link", "category", "guid", ARXIV_ANNOUNCE_TYPE)
+def _identity(item, published: int):
+    fields = ("link", "guid", ARXIV_ANNOUNCE_TYPE)
     if any(len(child) for tag in fields for child in item.findall(tag)):
-        raise ValueError
-    if "cs.CL" not in {normalize(c.text or "") for c in item.findall("category")}:
         raise ValueError
     url = _singleton_text(item, "link")
     if "?" in url or "#" in url:
         raise ValueError
-    base, info = _parse_arxiv_item(item, canonical_url(url, ()), published, "arxiv.org")
+    return _parse_arxiv_item(item, canonical_url(url, ()), published, "arxiv.org")
+
+
+def _early_eligible(item, info) -> bool:
+    categories = [normalize(c.text or "") for c in item.findall("category")]
+    return (
+        info["announce_type"] == "new"
+        and info["source_version"] == "v1"
+        and categories[:1] == ["cs.IR"]
+        and "cs.cl" not in {c.casefold() for c in categories}
+        and all(re.fullmatch("[A-Za-z0-9.-]+", c) for c in categories)
+    )
+
+
+def _event(item, source: Source, published: int, base, info) -> Event:
+    if any(len(child) for tag in ("title", "category") for child in item.findall(tag)):
+        raise ValueError
+    if source.source_id != early.SOURCE_ID and "cs.CL" not in {
+        normalize(c.text or "") for c in item.findall("category")
+    }:
+        raise ValueError
     paper = base.removeprefix("https://arxiv.org/abs/")
     version = paper + info["source_version"]
     raw = _raw_description(item)
@@ -146,6 +177,8 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     insufficient. A partial issue exposes held counts, a wholly invalid one fails.
     """
     source = _source(now, start, end, purpose)
+    if purpose == "early" and now >= end:
+        raise HarvestError("WINDOW_CLOSED")
     try:
         reply = HttpsFeed(
             {source.policy_id: source.fingerprint}, connection_factory=PublicConnection
@@ -168,15 +201,28 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     events: dict[str, Event] = {}
     conflicts = set()
     held = 0
+    excluded = set()
     for item in _issue(reply.payload, at):
+        base = None
         try:
             published = instant(_singleton_text(item, "pubDate"))
             if published > at or len(item.find("pubDate")):
                 raise ValueError
-            if not start <= EPOCH + timedelta(milliseconds=published) < end:
+            within = start <= EPOCH + timedelta(milliseconds=published) < end
+            if purpose != "early" and not within:
                 continue
-            event = _event(item, source, published)
+            base, info = _identity(item, published)
+            if purpose == "early" and (not within or not _early_eligible(item, info)):
+                # Veto the entire paper even if its eligible copy occurs first.
+                excluded.add(digest(encoded(("source", base))))
+                continue
+            event = _event(item, source, published, base, info)
         except ValueError:
+            if purpose == "early":
+                if base is None:
+                    # A conflicting GUID/link cannot be safely assigned to a paper.
+                    raise HarvestError("INVALID_FEED") from None
+                excluded.add(digest(encoded(("source", base))))
             held += 1
             continue
         # Keep distinct revisions together for the caller's cross-purpose ID checks.
@@ -189,6 +235,8 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
             held += 2
         else:
             events[key] = event
+    if excluded:
+        events = {key: event for key, event in events.items() if event.event_id not in excluded}
     if held and not events:
         raise HarvestError("INVALID_FEED")
     grouped: dict[str, list[Story]] = {}

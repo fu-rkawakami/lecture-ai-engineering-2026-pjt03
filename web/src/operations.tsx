@@ -59,6 +59,7 @@ type Draft = {
 type Desk = {
   articles: Draft[];
   preview?: boolean;
+  early?: boolean;
   review_count?: number;
   control: Control | null;
   sources: Source[];
@@ -436,7 +437,9 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
 const tabs = ["原稿", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
-export function Operations() {
+export function Operations({ early, pilot }: { early: boolean; pilot: boolean }) {
+  const archive = early && pilot;
+  const endpoint = archive ? "pilot/desk" : "desk";
   const [section, setSection] = useState<Section>("原稿");
   const [desk, setDesk] = useState<Desk>();
   const [notice, setNotice] = useState("");
@@ -472,7 +475,7 @@ export function Operations() {
     perform(async () => {
       setResults(undefined);
       setReport("");
-      setDesk(await admin<Desk>("desk"));
+      setDesk(await admin<Desk>(endpoint));
       return "";
     });
 
@@ -484,7 +487,7 @@ export function Operations() {
       setResults(undefined);
       setReport("");
       setDesk(undefined);
-      setDesk(await admin<Desk>("desk"));
+      setDesk(await admin<Desk>(endpoint));
       return "更新しました。";
     });
     window.scrollTo(0, 0);
@@ -496,6 +499,8 @@ export function Operations() {
   }, []);
 
   const control = desk?.control;
+  const limited = early || desk?.early;
+  const sections = tabs.filter((t) => !limited || t === "原稿" || (t === "設定" && !archive));
   return (
     <main className={"shell " + styles.page}>
       <div className={styles.heading}>
@@ -536,7 +541,7 @@ export function Operations() {
             </div>
           </dl>
           <div className={styles.tabs} role="group" aria-label="運営メニュー">
-            {tabs.map((t) => (
+            {sections.map((t) => (
               <button key={t} aria-pressed={section === t} onClick={() => setSection(t)}>
                 {t}
               </button>
@@ -544,13 +549,16 @@ export function Operations() {
           </div>
           <p className={styles.note}>
             {desk.preview
-              ? "本人限定の実論文プレビューです。通常配信は停止中です。"
+              ? "本人限定の実論文プレビューです。確認しても日次記事には掲載されません。"
               : control
-                ? (control.enabled && control.live ? "日次処理が有効" : "停止中") +
+                ? (limited ? "本人限定・先行運転　／　" : "") +
+                  (control.enabled && control.live ? "日次処理が有効" : "停止中") +
                   "　／　" +
                   control.source +
                   (control.live ? "" : "　AWSの定期起動が無効です")
-                : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
+                : limited
+                  ? "本人限定・先行運転の準備中です。"
+                  : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
           </p>
           {section === "原稿" && (
             <>
@@ -683,7 +691,7 @@ export function Operations() {
                   >
                     {control.enabled ? "一時停止する" : "再開する"}
                   </Button>
-                  {control.enabled && (
+                  {!limited && control.enabled && (
                     <details className="mt-5">
                       <summary>運転と費用の記録</summary>
                       <Button
@@ -708,9 +716,7 @@ export function Operations() {
                     <Files path="resolve" send={send} />
                   </details>
                 </>
-              ) : (
-                <Files path="setup" send={send} />
-              )}
+              ) : !limited && <Files path="setup" send={send} />}
             </>
           )}
         </fieldset>

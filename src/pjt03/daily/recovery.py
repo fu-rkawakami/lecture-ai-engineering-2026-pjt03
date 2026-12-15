@@ -5,7 +5,7 @@ from datetime import date
 
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest, encoded
-from pjt03.daily.inbox import PK
+from pjt03.daily.inbox import pk_for
 from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import Attempt, Budget, Usage
@@ -73,7 +73,7 @@ def resolve(store, now, receipt, *, course_grant=None):
         ):
             raise Hold("INVALID_RECEIPT")
         if target == "source":
-            row = store.get(PK, "STATE")
+            row = store.get(pk_for(store.settings.purpose), "STATE")
             if not row.get("blocked") or row.get("active") or row.get("lease_until", 0) > at:
                 raise Hold("UNSAFE_WINDOW")
             row.update(blocked=False, blocked_reason="")

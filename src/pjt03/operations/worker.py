@@ -5,15 +5,17 @@ from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, Clock, millis, slot_id
-from pjt03.common.config import OperationsLedger
+from pjt03.daily import early
 from pjt03.daily.jobs import tick
 from pjt03.daily.retention import expire
-from pjt03.operations.runtime import active, client, deadline, live
+from pjt03.operations.runtime import active, client, deadline, ledger, live
 
 
 def execute(store, clock, event):
     now = clock.now().astimezone(JST)
     end = deadline()
+    if store.settings != ledger() or store.table != store.settings.table:
+        raise ValueError
     binding = store.get("SETUP", "READY")
     if not binding:
         return {"state": "NOT_CONFIGURED"}
@@ -31,10 +33,21 @@ def execute(store, clock, event):
     if at.utcoffset() is None:
         raise ValueError
     at = at.astimezone(JST)
+    if store.settings.purpose == "early":
+        valid_slot = early.START.replace(hour=18, minute=18) <= at < early.STOP and (
+            (at.hour == 7 and at.minute in (0, 5, 10, 15))
+            or (
+                (at.hour < 7 or at.hour >= 18)
+                and at.minute % 15 == 3
+                and (at.hour, at.minute) != (18, 3)
+            )
+        )
+    else:
+        valid_slot = at.minute % 15 == 0 or (at.hour, at.minute) in ((7, 5), (7, 10))
     if (
         at.second
         or at.microsecond
-        or (at.minute % 15 and (at.hour, at.minute) not in ((7, 5), (7, 10)))
+        or not valid_slot
         or not timedelta() <= now - at < timedelta(minutes=3)
     ):
         raise ValueError
@@ -61,6 +74,6 @@ def execute(store, clock, event):
 def job(event, context):
     try:
         with closing(client("dynamodb")) as db:
-            return execute(Store(db, OperationsLedger()), Clock(), event)
+            return execute(Store(db, ledger()), Clock(), event)
     except Exception:
         raise RuntimeError("OPERATIONS_JOB_FAILED") from None

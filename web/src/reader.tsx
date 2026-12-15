@@ -55,7 +55,7 @@ const editionNotice = process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
   ? "回答数は個人を特定せずに集計します。"
   : "回答は採点のみに使い、保存・集計しません。";
 
-function Help({ daily, pilot }: { daily: boolean; pilot: boolean }) {
+function Help({ daily, personal }: { daily: boolean; personal: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
@@ -88,7 +88,7 @@ function Help({ daily, pilot }: { daily: boolean; pilot: boolean }) {
           記事を開いて、判断とその理由を一つずつ選んでください。採点すると、講義とのつながりや、他の選択肢が有効になる条件も読めます。
         </p>
         <p>
-          {pilot ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
+          {personal ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
         </p>
       </dialog>
     </>
@@ -277,7 +277,15 @@ function Tools({
   );
 }
 
-export function Reader({ actions, pilot = false }: { actions?: React.ReactNode; pilot?: boolean }) {
+export function Reader({
+  actions,
+  pilot = false,
+  early = false,
+}: {
+  actions?: React.ReactNode;
+  pilot?: boolean;
+  early?: boolean;
+}) {
   const [edition, setEdition] = useState<Edition | null>(null);
   const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
   const [location, setLocation] = useState<Location | null>(null);
@@ -391,8 +399,8 @@ export function Reader({ actions, pilot = false }: { actions?: React.ReactNode; 
 
   const editionLabel = (
     <div className="edition">
-      {pilot ? "本人限定・実論文プレビュー" : edition ? captions[edition] : "端末内"}
-      <Help daily={daily} pilot={pilot} />
+      {pilot ? "本人限定・実論文プレビュー" : early ? "本人限定・先行運転" : edition ? captions[edition] : "端末内"}
+      <Help daily={daily} personal={pilot || early} />
     </div>
   );
   return (
@@ -531,7 +539,7 @@ export function Reader({ actions, pilot = false }: { actions?: React.ReactNode; 
                   <Button variant="outline" onClick={() => home(false)}>
                     記事一覧へ
                   </Button>
-                ) : daily ? (
+                ) : daily || pilot ? (
                   <Button variant="outline" onClick={reload}>
                     再読み込み
                   </Button>

@@ -2,6 +2,12 @@
 
 対象 F04・F07・D02〜D04・X01・[F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)・[N05](../requirements.md#n05)　｜　基本設計 [案A](../basic-design.md#static-web)・[A04 情報源](../basic-design.md#admin-sources)・[監視](../basic-design.md#operations)　｜　実装 `web/`・`contracts/openapi.yaml`・`src/pjt03/reader/`・`src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [Web受入](11-testing.md#web-test)・[T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
 
+<a name="early"></a>
+
+## 本人限定の先行運転
+
+`GET /api/v1/session` が `role=operator` と `early=true` を返す。本人以外のJWTは閲覧グループ所属でも403。監視用IAM認証は表示確認専用。運営APIは新着の一覧・判断・修正・不明結果の照合・停止再開と、過去2原稿の専用経路に限る。初期設定・試読・情報源変更は受け付けない。翌6時45分を過ぎた新着の承認は `WINDOW_CLOSED`。
+
 <a name="operations"></a>
 
 ## 通常配信の入口

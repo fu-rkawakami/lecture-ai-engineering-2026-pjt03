@@ -16,8 +16,21 @@ resource "aws_iam_role" "runtime" {
 }
 
 locals {
-  deadline = { DateLessThan = { "aws:CurrentTime" = var.until } }
-  database = aws_dynamodb_table.operations.arn
+  deadline     = { DateLessThan = { "aws:CurrentTime" = local.stop } }
+  database     = var.early ? aws_dynamodb_table.early[0].arn : aws_dynamodb_table.operations.arn
+  preview_keys = ["DEV_PREVIEW"]
+  preview_access = {
+    Effect   = "Allow"
+    Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+    Resource = aws_dynamodb_table.operations.arn
+    Condition = merge(local.deadline, {
+      Null                        = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = local.preview_keys }
+    })
+  }
+  secret_window = merge(local.deadline, var.early ? {
+    DateGreaterThanEquals = { "aws:CurrentTime" = local.early_start }
+  } : {})
   web_access = [
     {
       Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], Resource = local.database
@@ -36,8 +49,11 @@ locals {
   ]
   mutable = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"]
   runtime_access = {
-    web   = local.web_access
-    admin = [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.deadline }]
+    web = local.web_access
+    admin = concat(
+      [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.deadline }],
+      var.early ? [local.preview_access] : []
+    )
     # Allow the explicit cleanup path after the end date, without granting secret access.
     job = concat([
       { Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database },
@@ -47,7 +63,7 @@ locals {
       }
       ], var.enabled ? [{
         Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.openai_secret_arn, var.gemini_secret_arn]
-        Condition = merge(local.deadline, {
+        Condition = merge(local.secret_window, {
           ArnEquals    = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${local.region}:${var.account_id}:function:${local.name}-job" }
           StringEquals = { "secretsmanager:VersionStage" = "AWSCURRENT" }
         })
@@ -100,9 +116,9 @@ resource "aws_lambda_function" "runtime" {
   timeout          = each.key == "job" ? 720 : 25
   environment {
     variables = merge({
-      TABLE   = aws_dynamodb_table.operations.name
-      UNTIL   = var.until
-      PURPOSE = "daily"
+      TABLE   = var.early ? aws_dynamodb_table.early[0].name : aws_dynamodb_table.operations.name
+      UNTIL   = local.stop
+      PURPOSE = var.early ? "early" : "daily"
       API_ID  = aws_apigatewayv2_api.operations.id
     }, local.runtime_environment[each.key])
   }

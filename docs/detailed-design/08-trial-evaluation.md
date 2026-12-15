@@ -145,6 +145,8 @@ grade_pilot --answers "$PRIVATE/pilot-lectures.private.json" "$PRIVATE/pilot-acc
 
 **作業時間比較**　12月28日0時以降、運営が既存の[観測レポート](../../infra/terraform/README.md#report)のコマンドに `--comparison-records "$PRIVATE/used.json" --output "$PRIVATE/records-candidate.json"` を追加する。出力先はリポジトリ外の新規ファイル。通常レポートは引き続き件数だけを返す。入力JSONには `development` と `seen` を指定する。各配列は開発に使った論文と、計測前に内容を見た論文の原記録で、各行が `canonical_url` を持つ。閲覧がなければ seen は空配列とする。
 
+比較群作成時のみ、[観測レポート](../../src/pjt03/entrypoints/report.py)が本人限定の先行運転表から取得成功分のURLを自動で開発分に加える。版を外したURLから出来事IDを再計算し、同じ論文を含む日を選定から外す。先行運転表や初期化記録を読めなければ出力を中止する。識別不能で取得全体を保留した回は、原稿化も閲覧もできないので対象に含めない。
+
 [比較群作成](../../src/pjt03/evaluation/observed.py)では取得完了とページの整合性を検証し、完全な日だけを選定対象とする。見出しとカテゴリを機械判定に使い、出力は `compare`（群・欠測・ハッシュ）、`development`、`comparison`（照合用URLと出来事ID）に絞る。要旨を読み出さず、6群に足りなければ不足を残す。観測期間中と標準出力への書き出しは拒否する。
 
 **候補収集**　`coverage.slots` に対象日と最終補完を時刻順で記録する。ZERO は正常0件、MISSING は起動記録なし、FUTURE は未到来、INCOMPLETE は解析保留あり。失敗、復旧、試行数も記録する。延長時の旧補完と同日夕方の枠は別のキーを使う。抽出前に `coverage.complete` と取得元の掲載範囲を確認する。全枠成功でもRSSから消えた論文の存在は検出できない。抽出順序の記録に実施状況とハッシュを引き継ぐ。

@@ -14,7 +14,7 @@ from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.operations import console, trial
-from pjt03.operations.runtime import active, client, deadline
+from pjt03.operations.runtime import active, client, deadline, ledger
 from pjt03.reader.contract import ApiError, validate
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Operation, Reader, Role
@@ -37,6 +37,8 @@ def identity(store, ctx):
         deny()
     if sid == os.environ["OWNER_SUB"]:
         return sid, "operator"
+    if store.settings.purpose == "early":
+        deny()
     if trial.enrolled(store, sid):
         return sid, "trial"
     groups = claims.get("cognito:groups", [])
@@ -144,7 +146,12 @@ def dispatch(store, clock, event, operator=False):
     ctx = event["requestContext"]
     path = event["rawPath"]
     method = ctx["http"]["method"]
-    if ctx["apiId"] != os.environ["API_ID"] or millis(clock.now()) >= deadline():
+    if (
+        ctx["apiId"] != os.environ["API_ID"]
+        or millis(clock.now()) >= deadline()
+        or store.settings != ledger()
+        or store.table != store.settings.table
+    ):
         deny()
     query = _query(event.get("rawQueryString", ""))
     if not operator and path.startswith("/api/probe/"):
@@ -163,7 +170,14 @@ def dispatch(store, clock, event, operator=False):
             from pjt03.operations.preview import route
 
             body = request_body(event, 24000) if method == "POST" else {}
-            return route(store, clock, path.removeprefix("/api/admin/pilot/"), method, query, body)
+            archive = (
+                Store(store.client, OperationsLedger())
+                if store.settings.purpose == "early"
+                else store
+            )
+            return route(
+                archive, clock, path.removeprefix("/api/admin/pilot/"), method, query, body
+            )
         if query or not path.startswith("/api/admin/"):
             deny()
         name = path.removeprefix("/api/admin/")
@@ -174,7 +188,7 @@ def dispatch(store, clock, event, operator=False):
         deny()
     name = path.removeprefix("/api/v1/")
     if name == "session" and method == "GET" and not query:
-        return dict(role=role)
+        return dict(role=role, early=True) if store.settings.purpose == "early" else dict(role=role)
     if role == "trial":
         if not query and (method, name) == ("GET", "trial"):
             return trial.step(store, clock, sid)
@@ -193,7 +207,7 @@ def handle(event, operator):
         ):
             return asset(event["rawPath"])
         with closing(client("dynamodb")) as db:
-            result = dispatch(Store(db, OperationsLedger()), Clock(), event, operator)
+            result = dispatch(Store(db, ledger()), Clock(), event, operator)
         return response(200, result)
     except ApiError as exc:
         return response(exc.status, dict(code=exc.code))

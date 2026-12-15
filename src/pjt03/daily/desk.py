@@ -83,6 +83,7 @@ class Desk:
     def __init__(self, store, clock, permit):
         if (store.settings.purpose, permit.purpose) not in (
             ("daily", "daily"),
+            ("early", "early"),
             ("dev", "demo"),
             ("rehearsal", "rehearsal"),
         ):
@@ -167,7 +168,7 @@ class Desk:
         def current(row):
             view = _view(row, True)
             view["editable"] = (
-                self.permit.purpose in ("daily", "rehearsal")
+                self.permit.purpose in ("daily", "rehearsal", "early")
                 and row.get("selection")
                 and row["state"] in ("READY", "APPROVED", "HELD")
                 and self.now() < minute(date.fromisoformat(row["due"]), 6, 45)
@@ -220,6 +221,10 @@ class Desk:
         elif action == "reject":
             row.update(state="REJECTED")
         elif action in ("approve", "approve_both"):
+            if self.permit.purpose == "early" and now > minute(
+                date.fromisoformat(row["due"]), 6, 45
+            ):
+                raise Hold("WINDOW_CLOSED")
             if self.permit.purpose != "demo" and millis(now) // 1000 >= row["review_until"]:
                 raise Hold("WINDOW_CLOSED")
             if _flags(row) and confirmed is not True:

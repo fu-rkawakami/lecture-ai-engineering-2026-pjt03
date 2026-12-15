@@ -124,15 +124,16 @@ def wake(env):
     return worker.execute(*env, dict(scheduled_at=env[1].now().isoformat()))["state"]
 
 
-def test_cloud_cycle(env, monkeypatch):
-    store, clock = env
+def mock_services(env, monkeypatch, make_item=item):
+    _, clock = env
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
     calls = []
 
     def feed(self, source, headers):
         calls.append("rss")
         return issue(
-            item(EVENING, title=sample["title"], abstract=" ".join(sample["facts"])), at=EVENING
+            make_item(clock.at, title=sample["title"], abstract=" ".join(sample["facts"])),
+            at=clock.at,
         )
 
     def send(route, instruction, data, max_outputs, *, api_key):
@@ -165,6 +166,12 @@ def test_cloud_cycle(env, monkeypatch):
         )
 
     monkeypatch.setattr(probe, "get", get)
+    return calls
+
+
+def test_cloud_cycle(env, monkeypatch):
+    store, clock = env
+    calls = mock_services(env, monkeypatch)
     assert wake(env) == "NOT_CONFIGURED"
     start(env)
     assert wake(env) == "DONE"

@@ -316,8 +316,14 @@ def generate_course_report(
         )
 
         if records is not None:
+            from pjt03.common.config import OperationsLedger
+            from pjt03.daily.export import early_development
             from pjt03.evaluation.observed import comparison_bundle
 
+            # Only the post-close comparison command needs the isolated URL list.
+            if not isinstance(records.get("development"), list) or not records["development"]:
+                raise ConfigError("PURPOSE_DENIED")
+            records["development"].extend(early_development(Store(ddb, OperationsLedger("early"))))
             report = comparison_bundle(store, source, report, records, active_clock.now())
     payload = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if output_target is not None:

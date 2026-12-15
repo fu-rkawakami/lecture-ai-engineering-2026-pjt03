@@ -1,10 +1,11 @@
-"""Publication bounds, request deadline and resume cutoff for one cs.CL run."""
+"""Publication bounds, request deadline and resume cutoff for one RSS run."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis, utc
-from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
+from pjt03.daily import early
+from pjt03.daily.harvest import DAILY_START, EARLY_CUTOFF, EARLY_OPEN, EXTENDED_END, HarvestError
 
 DAY = timedelta(days=1)
 
@@ -22,7 +23,7 @@ class CollectionWindow:
 
 def collection_window(now: datetime, purpose: str, extended: bool) -> CollectionWindow:
     """Only the final candidate snapshot may start a new fetch after midnight."""
-    if purpose not in ("candidate", "daily", "rehearsal"):
+    if purpose not in ("candidate", "daily", "rehearsal", "early"):
         raise HarvestError("PURPOSE_DENIED", block=True)
     if type(extended) is not bool or (extended and purpose != "candidate"):
         raise HarvestError("PURPOSE_DENIED", block=True)
@@ -53,6 +54,17 @@ def collection_window(now: datetime, purpose: str, extended: bool) -> Collection
             raise HarvestError("WINDOW_CLOSED")
         start = CANDIDATE_START
         expires_ms = None
+    elif purpose == "early":
+        # Never issue a new GET after midnight. A finished snapshot can still
+        # supply the remaining model stages until the operator cutoff.
+        expiry = datetime.combine(midnight.date(), EARLY_CUTOFF, JST)
+        if not (
+            early.START <= slot < early.LAST
+            and datetime.combine(slot.date(), EARLY_OPEN, JST) <= local < expiry
+        ):
+            raise HarvestError("WINDOW_CLOSED")
+        start, end = max(early.START, slot - 7 * DAY), midnight
+        expires_ms = millis(expiry)
     else:
         floor = DAILY_START if purpose == "daily" else EXTENDED_END + DAY
         expiry = midnight + timedelta(hours=7, minutes=15)

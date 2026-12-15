@@ -30,7 +30,7 @@ QUIZ = dict(
 def _context(desk, row):
     now = desk.now()
     desk.check(now, row["grant"])
-    if desk.permit.purpose not in ("daily", "rehearsal"):
+    if desk.permit.purpose not in ("daily", "rehearsal", "early"):
         raise Hold("PURPOSE_DENIED")
     if (
         now >= minute(date.fromisoformat(row["due"]), 6, 45)

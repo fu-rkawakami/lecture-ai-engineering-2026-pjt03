@@ -2,6 +2,12 @@
 
 対象 [F01](../requirements.md#f01)・[N01](../requirements.md#n01)・[N03](../requirements.md#n03)・[N06](../requirements.md#n06)　｜　基本設計 [05 収集と生成](../basic-design.md#intake)　｜　実装 `src/pjt03/collection/`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)
 
+<a name="early"></a>
+
+## 本人限定運転の取得条件
+
+[対象期間](10-infrastructure.md#early)は `https://rss.arxiv.org/rss/cs.IR` を使う。先頭カテゴリが `cs.IR`、`announce_type=new`、版が `v1` のものに限る。cs.CL 併記・別分野からの転載・改訂を含む論文は同じIDをまとめて除外する。識別子同士の矛盾で論文を特定できない場合は応答全体を保留する。翌朝7時時点で公開から72時間以内の未処理分を選定に渡す。
+
 <a name="source"></a>
 
 ## 取得元と呼び出し口

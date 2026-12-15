@@ -125,7 +125,7 @@ class Budget:
         conf = self.store.settings
         if (
             type(conf) in (DailyLedger, OperationsLedger)
-            and conf.purpose in ("daily", "rehearsal")
+            and conf.purpose in ("daily", "rehearsal", "early")
             and self.store.table == conf.table
         ):
             return
@@ -228,6 +228,14 @@ class Budget:
             > self.limit_micro_usd
         ):
             raise Hold("BUDGET_BLOCKED")
+        if self.store.settings.purpose == "early":
+            ceiling = {"openai": 3_000_000, "google": 1_000_000}.get(selected.provider, 0)
+            provider = total.setdefault("providers", {}).setdefault(
+                selected.provider, dict(reserved=0, spent=0)
+            )
+            if provider["reserved"] + provider["spent"] + amount > ceiling:
+                raise Hold("BUDGET_BLOCKED")
+            provider["reserved"] += amount
         total["reserved_micro_usd"] += amount
         run.update(
             status="RESERVED",
@@ -342,6 +350,10 @@ class Budget:
         total = self.store.get(total_pk, "TOTAL")
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
+        if self.store.settings.purpose == "early":
+            provider = total["providers"][route.provider]
+            provider["reserved"] -= row["reserved_micro_usd"]
+            provider["spent"] += actual
         # Settle the full amount and close the paid provider in the same transaction.
         # A fresh event, new prompt or date rollover must not bypass this stop.
         if not simulated and actual > row["reserved_micro_usd"]:

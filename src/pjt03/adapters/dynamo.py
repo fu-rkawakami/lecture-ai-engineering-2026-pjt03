@@ -167,6 +167,13 @@ class Store:
             )
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
+            if self.settings.purpose == "early" and (
+                row["pk"] in ("NEWS", "REVIEW") or row["pk"].startswith("DECISION#")
+            ):
+                from pjt03.daily.early import STOP
+
+                limit = int(STOP.timestamp())
+                row["expires_at"] = min(row.get("expires_at", limit), limit)
             put = {"TableName": self.table, "Item": pack(dict(row, revision=rev + 1))}
             if rev:
                 put.update(

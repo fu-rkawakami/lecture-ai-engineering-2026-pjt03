@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pjt03.common.clock import millis
 from pjt03.common.config import digest, encoded
+from pjt03.daily import early
 from pjt03.editorial.paper_pilot import TERMS
 from pjt03.editorial.selection import ROOT, Hold, exact
 
@@ -56,7 +57,7 @@ def parse_permit(row, purpose, path=None):
             ):
                 raise ValueError
             common += " banned"
-        if purpose in ("daily", "rehearsal"):
+        if purpose in ("daily", "rehearsal", "early"):
             exact(row, common + f" retain_abstract openai_paid google_paid {web} limit_micro_usd")
             limit = row["limit_micro_usd"]
             if (
@@ -75,10 +76,17 @@ def parse_permit(row, purpose, path=None):
             limit = 0
         else:
             raise ValueError
+        if purpose == "early" and (
+            path is not None
+            or row["policy_id"] != early.POLICY_ID
+            or limit > 4_000_000
+            or millis(datetime.fromisoformat(row["expires_at"])) != millis(early.STOP)
+        ):
+            raise ValueError
         ids = row["excluded_event_ids"]
         if not (
             row["purpose"] == purpose
-            and row["source"] == "arxiv_cs_cl"
+            and row["source"] == (early.SOURCE_ID if purpose == "early" else "arxiv_cs_cl")
             and row["basis"] == TERMS
             and row["fetch"] is True
             and row["metadata"] is True

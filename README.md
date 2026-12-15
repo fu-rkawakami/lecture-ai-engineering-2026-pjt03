@@ -54,7 +54,7 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 
 | 環境 | 確かめたこと |
 | --- | --- |
-| 通常配信用AWS（配置済み・定期処理停止中） | [専用構成](infra/operations/README.md)で本人を運営者として招待。実際のログイン画面への遷移と[未認証時の拒否](docs/detailed-design/11-testing.md#operations-test)を確認。承認から翌朝の掲載までは模擬AWSで検証。 |
+| 通常配信用AWS（12月は本人限定） | [専用構成](infra/operations/README.md)で本人を運営者として招待。実際のログイン画面への遷移と[未認証時の拒否](docs/detailed-design/11-testing.md#operations-test)を確認。承認から翌朝の掲載までは模擬AWSで検証。 |
 | 端末内の模擬運転 | 収集・選定・照合・承認・掲載、[HTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)、検索・採点・取り下げを確認。7日後の推薦は架空プロフィールで検証。 |
 | 講座AWSの先行観測 | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信しない。 |
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)に向け、専用環境を停止状態で配置。Scheduler と Lambda の両方で `DISABLED` を確認。 |
@@ -138,6 +138,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 日常の運営はブラウザだけで行えるようにする。開発端末を停止しても収集・掲載・監視が続くことを、日次処理を有効にした後で実測する。以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
 
+- **12月の先行運転**　[情報検索分野の新着](docs/requirements.md#early)を本人だけで確認する。16〜26日夕方に取得し、17〜27日朝に承認済みの記事を掲載する。[運転と停止](infra/operations/README.md#early)を参照。
 - **通常配信**　[専用AWSの準備と停止](infra/operations/README.md)に従う。初期状態は停止。運営者がスマートフォンやPCから根拠と原稿を照合し、翌朝6時45分までに承認する。未承認の版は掲載しない。既存の本人用デモとは別に配置する。
 
 - **端末内での再現試験・代替運転**　[Next.jsをビルド](#local-reader)してから、[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
@@ -150,7 +151,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 自作のソースコードは [Apache License 2.0](LICENSE) で公開する。実際の論文・教材、試読用の問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを含むLambda用ZIPは配布しない。
 
-[arXiv cs.CL](https://rss.arxiv.org/rss/cs.CL) から新着論文の情報を取得する。[arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱う。本文・PDFの権利は個別に扱い、記事には出典と要旨ページへのリンクを添える。取得・保存・モデル入力・再配信の可否は個別に確認する。[取得元別の方針](docs/requirements.md#n01)を参照。
+観測・評価用の [arXiv cs.CL](https://rss.arxiv.org/rss/cs.CL) と先行運転用の [cs.IR](https://rss.arxiv.org/rss/cs.IR) を分けて新着論文の情報を取得する。[arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱う。本文・PDFの権利は個別に扱い、記事には出典と要旨ページへのリンクを添える。取得・保存・モデル入力・再配信の可否は個別に確認する。[取得元別の方針](docs/requirements.md#n01)を参照。
 
 <details>
 <summary>外部ライブラリ・APIのライセンスと利用条件</summary>

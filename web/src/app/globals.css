@@ -163,7 +163,7 @@ main { flex: 1; }
 footer { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); border-top: 1px solid var(--color-line); margin-top: 28px; min-height: 72px; }
 footer > span:first-child { font: 700 20px var(--display); letter-spacing: -.025em; color: var(--ink); }
 footer:has(.account-actions) { gap: 8px 20px; justify-content: flex-start; }
-.account-actions { display: flex; margin-left: auto; gap: 10px; align-items: center; font-size: 13px; }
+.account-actions { display: flex; flex-wrap: wrap; margin-left: auto; gap: 10px; align-items: center; font-size: 13px; }
 .account-actions button { min-height: 44px; color: var(--muted); font-weight: 500; }
 .account-actions button:hover { color: var(--color-accent); }
 .account-actions button + button { position: relative; }
@@ -285,6 +285,7 @@ summary { color: var(--color-accent); font-weight: 600; }
   nav { gap: 4vw; font-size: 14px; }
   nav > button { gap: 4px; }
   .edition { font-size: 11px; }
+  .account-actions:has(button:nth-child(3)) button { padding-inline: 4px; font-size: 12px; }
   .lecture { font-size: 12px; }
   .tools .date-button { gap: 5px; }
   .result-bar { gap: 0 6px; }

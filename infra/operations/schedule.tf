@@ -1,4 +1,15 @@
-locals { job = "${local.name}-daily" }
+locals {
+  job = "${local.name}-daily"
+  # Offset acquisition from the cs.CL feed and its quarter-hour retries.
+  schedules = var.early ? tomap({
+    ticks   = "cron(3,18,33,48 0-6,19-23 * * ? *)"
+    evening = "cron(18,33,48 18 * * ? *)"
+    catchup = "cron(0,5,10,15 7 * * ? *)"
+    }) : tomap({
+    ticks   = "cron(0,15,30,45 * * * ? *)"
+    catchup = "cron(5,10 7 * * ? *)"
+  })
+}
 
 resource "aws_lambda_function_event_invoke_config" "job" {
   function_name                = aws_lambda_function.runtime["job"].function_name
@@ -35,13 +46,14 @@ resource "aws_iam_role_policy" "scheduler" {
 }
 
 resource "aws_scheduler_schedule" "job" {
-  for_each                     = { ticks = "cron(0,15,30,45 * * * ? *)", catchup = "cron(5,10 7 * * ? *)" }
+  for_each                     = local.schedules
   name                         = "${local.job}-${each.key}"
   group_name                   = aws_scheduler_schedule_group.job.name
   state                        = var.enabled ? "ENABLED" : "DISABLED"
   schedule_expression          = each.value
   schedule_expression_timezone = "Asia/Tokyo"
-  end_date                     = var.until
+  start_date                   = var.early ? timeadd(local.early_start, "-1m") : null
+  end_date                     = local.stop
   flexible_time_window { mode = "OFF" }
   target {
     arn      = aws_lambda_function.runtime["job"].arn

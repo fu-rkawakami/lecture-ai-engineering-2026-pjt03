@@ -5,19 +5,23 @@ import { Reader } from "./reader";
 import { TrialPanel } from "./trial";
 import { Operations } from "./operations";
 import { login, finish, logout } from "./owner";
-import { clearPreview, ownerPreview, request } from "./api";
+import { ownerPreview, request, setPreview } from "./api";
 import { Button } from "./ui/button";
 
 type Role = "operator" | "reader" | "trial";
 
 export function OperationsGate() {
   const [role, setRole] = useState<Role>();
+  const [early, setEarly] = useState(false);
+  const [canSwitch, setCanSwitch] = useState(false);
   const [pilot, setPilot] = useState(false);
   const [manage, setManage] = useState(false);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
   function end() {
-    clearPreview();
+    setPreview(false);
+    setEarly(false);
+    setCanSwitch(false);
     setPilot(false);
     setRole(undefined);
     setManage(false);
@@ -37,13 +41,20 @@ export function OperationsGate() {
     setWorking(true);
     finish()
       .then(async (until) => {
-        const { role } = await request<{ role: Role }>("/session", AbortSignal.timeout(15000));
+        const { role, early } = await request<{ role: Role; early?: boolean }>(
+          "/session", AbortSignal.timeout(15000),
+        );
         if (!["operator", "reader", "trial"].includes(role) || Date.now() >= until) throw Error();
-        clearPreview();
+        setPreview(false);
         if (role === "operator") {
-          const stop = await ownerPreview();
-          if (stop) until = Math.min(until, stop);
-          setPilot(Boolean(stop));
+          const live = early === true;
+          const stop = live ? await ownerPreview().catch(() => 0) : await ownerPreview();
+          const available = stop > Date.now();
+          if (available) until = Math.min(until, stop);
+          setEarly(live);
+          setCanSwitch(live && available);
+          setPreview(!live && available);
+          setPilot(!live && available);
         }
         if (Date.now() >= until) throw Error();
         setTimeout(end, until - Date.now());
@@ -94,6 +105,19 @@ export function OperationsGate() {
           {manage ? "← 記事一覧へ" : "運営画面へ"}
         </Button>
       )}
+      {!manage && canSwitch && (
+        <Button
+          variant="ghost"
+          onClick={() => {
+            history.replaceState(null, "", "/");
+            setPreview(!pilot);
+            setPilot(!pilot);
+            window.scrollTo(0, 0);
+          }}
+        >
+          {pilot ? "日次記事へ" : "過去の原稿へ"}
+        </Button>
+      )}
       <Button className="ml-auto" variant="ghost" onClick={end}>
         ログアウト
       </Button>
@@ -103,9 +127,9 @@ export function OperationsGate() {
     return (
       <>
         <div className="shell flex items-center gap-3 pt-2 text-sm">{actions}</div>
-        {role === "trial" ? <TrialPanel /> : <Operations />}
+        {role === "trial" ? <TrialPanel /> : <Operations early={early} pilot={pilot} />}
       </>
     );
   }
-  return <Reader actions={actions} pilot={pilot} />;
+  return <Reader key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} early={early} />;
 }

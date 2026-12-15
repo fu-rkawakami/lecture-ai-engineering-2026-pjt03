@@ -47,12 +47,21 @@ DESK = dict(
 )
 
 
-def check(browser, out, role, width):
+def check(browser, out, role, width, *, early=False, preview=False):
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
     errors, posts, reads = [], [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("dialog", lambda d: d.accept())
+
+    early_desk = dict(DESK, early=True, control=dict(DESK["control"], source="arXiv cs.IR"))
+    archive = dict(
+        DESK,
+        preview=True,
+        articles=[dict(DRAFT, state="PREVIEW", editable=False, title="過去の原稿")],
+        control=None,
+    )
+    empty = dict(items=[], status="EMPTY", next_cursor=None, updated_at=None)
 
     def route(r):
         req = r.request
@@ -82,11 +91,12 @@ def check(browser, out, role, width):
             reads.append(path)
             return r.fulfill(
                 json={
-                    "/api/v1/session": dict(role=role),
-                    "/api/v1/news": dict(
-                        items=[], status="EMPTY", next_cursor=None, updated_at=None
-                    ),
-                    "/api/admin/desk": DESK,
+                    "/api/v1/session": dict(role=role, early=True) if early else dict(role=role),
+                    "/api/v1/news": empty,
+                    "/api/admin/pilot/status": dict(until=4102444800 if preview else None),
+                    "/api/admin/pilot/news": dict(empty, status="PENDING"),
+                    "/api/admin/pilot/desk": archive,
+                    "/api/admin/desk": early_desk if early else archive if preview else DESK,
                     "/api/admin/results": dict(version="v1", closed=False),
                     "/api/v1/trial": dict(
                         kind="initial_survey", operation_id="a", presentation_id="b"
@@ -127,6 +137,11 @@ def check(browser, out, role, width):
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
         if role == "operator":
+            assert reads[:3] == ["/api/v1/session", "/api/admin/pilot/status", "/api/v1/news"]
+            if early:
+                expect(page.get_by_text("本人限定・先行運転")).to_be_visible()
+            if not preview:
+                expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
             footer.get_by_role("button", name="運営画面へ").click()
             page.locator("summary").filter(has_text=DRAFT["title"]).click()
             page.get_by_label("判断の理由").fill("確認済み")
@@ -139,22 +154,49 @@ def check(browser, out, role, width):
             assert path == "/api/admin/decision" and data == dict(
                 id=DRAFT["id"], version=3, action="approve", confirmed=True, reason="確認済み"
             )
-            page.get_by_role("button", name="情報源").click()
-            page.get_by_text("情報源を追加").click()
-            page.get_by_label("表示名").fill("検証用")
-            page.get_by_label("RSSのURL").fill(HOME + "rss")
-            page.get_by_text("保存", exact=True).click()
-            expect(page.get_by_text("更新しました。")).to_be_visible()
-            assert posts[-1][0] == "/api/admin/source" and posts[-1][1]["enabled"] is False
-            page.get_by_role("button", name="試読", exact=True).click()
-            page.get_by_text("試読の集計を表示").click()
-            page.get_by_text("集計を確定し、教材と回答を削除").click()
-            expect(page.get_by_text("更新しました。")).to_be_visible()
-            assert posts[-1] == ("/api/admin/trial/close", {"version": "v1"})
+            if early:
+                expect(page.get_by_text("arXiv cs.IR", exact=False)).to_be_visible()
+                for name in ("情報源", "試読"):
+                    expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
+            else:
+                page.get_by_role("button", name="情報源").click()
+                page.get_by_text("情報源を追加").click()
+                page.get_by_label("表示名").fill("検証用")
+                page.get_by_label("RSSのURL").fill(HOME + "rss")
+                page.get_by_text("保存", exact=True).click()
+                expect(page.get_by_text("更新しました。")).to_be_visible()
+                assert posts[-1][0] == "/api/admin/source" and posts[-1][1]["enabled"] is False
+                page.get_by_role("button", name="試読", exact=True).click()
+                page.get_by_text("試読の集計を表示").click()
+                page.get_by_text("集計を確定し、教材と回答を削除").click()
+                expect(page.get_by_text("更新しました。")).to_be_visible()
+                assert posts[-1] == ("/api/admin/trial/close", {"version": "v1"})
             page.get_by_role("button", name="設定", exact=True).click()
+            if early:
+                expect(page.get_by_text("運転と費用の記録")).to_have_count(0)
             page.get_by_text("一時停止する").click()
             expect(page.get_by_text("更新しました。")).to_be_visible()
             assert posts[-1] == ("/api/admin/control", {"enabled": False, "revision": 4})
+            if early and preview:
+                page.get_by_role("button", name="← 記事一覧へ").click()
+                footer.get_by_role("button", name="過去の原稿へ").click()
+                expect(page.get_by_text("本人限定・実論文プレビュー")).to_be_visible()
+                expect(page.get_by_text("表示できる原稿がありません")).to_be_visible()
+                assert reads[-1] == "/api/admin/pilot/news"
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                footer.get_by_role("button", name="運営画面へ").click()
+                page.locator("summary").filter(has_text="過去の原稿").click()
+                expect(page.get_by_role("button", name="設定", exact=True)).to_have_count(0)
+                page.get_by_label("判断の理由").fill("出典を確認")
+                page.get_by_role("checkbox").check()
+                page.get_by_role("button", name="確認済みにする").click()
+                expect(page.get_by_text("更新しました。")).to_be_visible()
+                assert posts[-1][0] == "/api/admin/pilot/decision"
+                assert reads[-1] == "/api/admin/pilot/desk"
+                page.get_by_role("button", name="← 記事一覧へ").click()
+                footer.get_by_role("button", name="日次記事へ").click()
+                expect(page.get_by_text("本日の新着なし")).to_be_visible()
+                assert reads[-1] == "/api/v1/news"
         else:
             assert reads == ["/api/v1/session", "/api/v1/news"]
     if role != "operator":
@@ -175,4 +217,9 @@ if __name__ == "__main__":
         ]:
             check(chrome, Path(sys.argv[1]).resolve(), role, width)
             print(role, width, "OK")
+        for width, preview in [(320, True), (390, False), (1180, True)]:
+            check(
+                chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, preview=preview
+            )
+            print("early", width, preview, "OK")
         chrome.close()

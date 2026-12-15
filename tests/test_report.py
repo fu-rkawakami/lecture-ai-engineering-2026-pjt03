@@ -107,7 +107,7 @@ def _write_manifest(
     return source, path
 
 
-def _create_course_table() -> None:
+def _create_course_table(table="pjt03-course-observe") -> None:
     cfg = Config(ignore_configured_endpoint_urls=True, proxies={})
     with contextlib.closing(
         boto3.session.Session(region_name="us-east-1").client(
@@ -115,7 +115,7 @@ def _create_course_table() -> None:
         )
     ) as client:
         client.create_table(
-            TableName="pjt03-course-observe",
+            TableName=table,
             BillingMode="PAY_PER_REQUEST",
             KeySchema=[
                 {"AttributeName": "pk", "KeyType": "HASH"},
@@ -1115,13 +1115,32 @@ def test_private_comparison_export_only_after_observation(tmp_path, capsys):
             )
         with pytest.raises(ConfigError):
             report.generate_course_report(**opts, clock=FixtureClock(CANDIDATE_START))
+        from pjt03.common.config import OperationsLedger
+        from pjt03.daily.harvest import HarvestError
+
+        settings = OperationsLedger("early")
+        _create_course_table(settings.table)
+        early = Store(store.client, settings)
+        with pytest.raises(HarvestError):
+            report.generate_course_report(
+                **opts, clock=FixtureClock(CANDIDATE_START), output_path=str(dst)
+            )
+        assert not dst.exists()
+        early.commit(
+            dict(pk="SETUP", sk="READY", purpose="early"),
+            dict(pk="INBOX#cs.IR", sk="RUN#2026-12-16", status="DONE", paper_ids=["2612.00010"]),
+            dict(pk="INBOX#cs.IR", sk="RUN#2026-12-17", status="FAILED"),
+        )
         report.generate_course_report(
             **opts, clock=FixtureClock(CANDIDATE_START), output_path=str(dst)
         )
         assert len(json.loads(dst.read_text())["comparison"]) == 6
         from pjt03.daily.scope import exclusions
 
-        assert len(exclusions(json.loads(dst.read_text()), "candidate")["excluded_event_ids"]) == 7
+        result = json.loads(dst.read_text())
+        assert len(exclusions(result, "candidate")["excluded_event_ids"]) == 8
+        assert result["development"][-1]["canonical_url"].endswith("/2612.00010")
+        assert all(not row["canonical_url"].endswith("/2612.00010") for row in result["comparison"])
         assert "Fictional title" not in dst.read_text() and not capsys.readouterr().out
 
 

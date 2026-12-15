@@ -1,4 +1,4 @@
-"""Purpose-specific cs.CL snapshots. Only a complete, grant-bound run is visible."""
+"""Purpose-specific arXiv snapshots. Only a complete, grant-bound run is visible."""
 
 import re
 from collections.abc import Callable
@@ -25,10 +25,18 @@ MIN_INTERVAL_MS = 3000
 META = ("event_id", "title", "url", "version", "published_at", "description_hash", "fetched_at")
 
 
+def pk_for(purpose: str) -> str:
+    if purpose == "early":
+        return "INBOX#cs.IR"
+    if purpose not in ("daily", "candidate", "rehearsal"):
+        raise HarvestError("PURPOSE_DENIED", block=True)
+    return PK
+
+
 def _check(store, purpose, grant):
+    pk_for(purpose)
     if (
-        purpose not in ("daily", "candidate", "rehearsal")
-        or store.settings.purpose != purpose
+        store.settings.purpose != purpose
         or not isinstance(grant, str)
         or not re.fullmatch("[0-9a-f]{64}", grant)
     ):
@@ -37,9 +45,8 @@ def _check(store, purpose, grant):
 
 def carry_forward(store: Store, previous_state: dict) -> None:
     """Import only source-wide stop/interval controls, never material or run keys."""
-    if store.settings.purpose not in ("candidate", "daily", "rehearsal"):
-        raise HarvestError("PURPOSE_DENIED", block=True)
-    state = store.get(PK, "STATE") or dict(pk=PK, sk="STATE")
+    pk = pk_for(store.settings.purpose)
+    state = store.get(pk, "STATE") or dict(pk=pk, sk="STATE")
     until = max(previous_state.get("next_allowed_at", 0), previous_state.get("retry_at", 0))
     if until > state.get("next_allowed_at", 0):
         state["next_allowed_at"] = until
@@ -73,7 +80,7 @@ def _snapshot(store, run, grant):
     if run["status"] != "DONE":
         raise HarvestError("RECOVERY_UNAVAILABLE")
     rows = []
-    for page in store.query(PK, "ITEM#" + run["day"] + "#"):
+    for page in store.query(pk_for(run["purpose"]), "ITEM#" + run["day"] + "#"):
         if page["grant"] != grant:
             raise HarvestError("PURPOSE_DENIED", block=True)
         rows.extend(page["items"])
@@ -158,11 +165,12 @@ def _check_active(store: Store, state: Row, at: int, day: str) -> None:
     if at < state["lease_until"]:
         raise HarvestError("LEASE_BUSY", retry_at=state["lease_until"])
     # The previous process died after reserving a request. Never blindly resend.
-    old = store.get(PK, state["active"])
+    pk = pk_for(store.settings.purpose)
+    old = store.get(pk, state["active"])
     if old.get("status") != "CALLING":
         # A concurrent final transaction may already have advanced both rows.
         raise Conflict()
-    pending = store.get(PK, old["attempt_key"])
+    pending = store.get(pk, old["attempt_key"])
     if old.get("purpose") == "candidate" and pending.get("status") == "RECEIVED":
         pending.update(status="SETTLED", reason="STORE_UNAVAILABLE")
         old.update(status="FAILED", reason="STORE_UNAVAILABLE", retry_at=0)
@@ -189,6 +197,10 @@ class _Request:
     revalidate: Callable[[], None] | None
     began: float
 
+    @property
+    def pk(self) -> str:
+        return pk_for(self.purpose)
+
     def current(self) -> int:
         return millis(self.window.local) + int((monotonic() - self.began) * 1000)
 
@@ -207,8 +219,8 @@ class _Request:
 
     def execute(self) -> list[Event]:
         window = self.window
-        state = self.store.get(PK, "STATE") or dict(pk=PK, sk="STATE", next_allowed_at=0)
-        run = self.store.get(PK, "RUN#" + window.day)
+        state = self.store.get(self.pk, "STATE") or dict(pk=self.pk, sk="STATE", next_allowed_at=0)
+        run = self.store.get(self.pk, "RUN#" + window.day)
         if run and (run["grant"] != self.grant or run["purpose"] != self.purpose):
             raise HarvestError("PURPOSE_DENIED", block=True)
         if state.get("blocked"):
@@ -254,10 +266,10 @@ class _Request:
             self.save(state, run, attempt, events, guard)
         except BotoCoreError, ClientError:
             # Transactions can complete on the service even if the reply is lost.
-            persisted = self.store.get(PK, run["sk"])
+            persisted = self.store.get(self.pk, run["sk"])
             if persisted.get("status") == "DONE" and persisted.get("grant") == self.grant:
                 return Harvest([], persisted["held"])
-            current = self.store.get(PK, "STATE")
+            current = self.store.get(self.pk, "STATE")
             if (
                 persisted.get("owner") != owner
                 or persisted.get("status") != "CALLING"
@@ -268,7 +280,7 @@ class _Request:
                 self.store,
                 current,
                 persisted,
-                self.store.get(PK, attempt["sk"]),
+                self.store.get(self.pk, attempt["sk"]),
                 HarvestError("STORE_UNAVAILABLE"),
                 guard(),
             )
@@ -290,9 +302,9 @@ class _Request:
         sent = self.current()
         if sent + MIN_INTERVAL_MS >= self.window.deadline_ms or attempt_no > MAX_ATTEMPTS:
             raise HarvestError("WINDOW_CLOSED")
-        attempt = dict(pk=PK, sk=f"TRY#{day}#{attempt_no}", started_at=sent, status="RESERVED")
+        attempt = dict(pk=self.pk, sk=f"TRY#{day}#{attempt_no}", started_at=sent, status="RESERVED")
         run.update(
-            pk=PK,
+            pk=self.pk,
             sk="RUN#" + day,
             day=day,
             purpose=self.purpose,
@@ -327,7 +339,7 @@ class _Request:
         # Pages are invisible until the final transaction marks the run DONE.
         for n in range(0, len(rows), PAGE_ITEMS):
             page = dict(
-                pk=PK,
+                pk=self.pk,
                 sk=f"ITEM#{self.window.day}#{n:08d}",
                 grant=self.grant,
                 items=rows[n : n + PAGE_ITEMS],
@@ -347,7 +359,7 @@ class _Request:
             reason="",
             retry_at=0,
         )
-        if self.purpose == "rehearsal":
+        if self.purpose in ("rehearsal", "early"):
             # Retain only the version-free exclusion keys until this purpose is revoked.
             run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
         attempt.update(status="SETTLED", reason="DONE")
