@@ -177,26 +177,58 @@ def accuracy(data):
     )
 
 
+def _verdicts(rows, field):
+    counts = Counter()
+    for r in rows:
+        bad = flag(r["has_error"])
+        held = flag(r[field])
+        counts["errors"] += bad
+        counts["detected"] += bad and held
+        counts["false"] += not bad and held
+    n = counts["errors"]
+    detected = counts["detected"]
+    false = counts["false"]
+    return dict(
+        agreement=ratio(len(rows) - n + detected - false, len(rows)),
+        detected=ratio(detected, n),
+        missed=n - detected,
+        false_hold=ratio(false, len(rows) - n),
+        target=(detected >= 9 and false <= 1) if len(rows) == 20 else None,
+    )
+
+
 def artificial(rows):
     require(len(rows) <= 20 and len({text(r["id"]) for r in rows}) == len(rows))
     errors = Counter()
-    n = correct = 0
     for row in rows:
         bad = flag(row["has_error"])
         if bad:
             require(row["type"] in ("number", "unit", "actor", "comparison", "cause"))
             errors[row["type"]] += 1
-        n += bad
-        correct += bad == flag(row["held"])
-    detected = sum(r["has_error"] and r["held"] for r in rows)
-    false = sum(not r["has_error"] and r["held"] for r in rows)
-    require(len(rows) - n <= 10 and all(n <= 2 for n in errors.values()))
-    return dict(
-        agreement=ratio(correct, len(rows)),
-        detected=ratio(detected, n),
-        false_hold=ratio(false, len(rows) - n),
-        target=(detected >= 9 and false <= 1) if len(rows) == 20 else None,
-    )
+    require(len(rows) - errors.total() <= 10 and all(n <= 2 for n in errors.values()))
+    result = _verdicts(rows, "held")
+    # Keep the existing N02 target tied to automatic holds. An alert alone is
+    # neither a machine hold nor proof of a correct human decision.
+    stages = {"judge_held", "review_prompt", "operator_held"}
+    if any(stages.intersection(r) for r in rows):
+        require(all(stages <= r.keys() for r in rows))
+        for row in rows:
+            require(not flag(row["judge_held"]) or row["held"])
+            require(not flag(row["review_prompt"]) or not row["held"])
+        result["judge"] = _verdicts(rows, "judge_held")
+        result["operator"] = _verdicts(rows, "operator_held")
+        result["prompts"] = sum(r["review_prompt"] for r in rows)
+        result["caught_after_prompt"] = sum(
+            r["review_prompt"] and r["has_error"] and r["operator_held"] for r in rows
+        )
+        result["new_false_holds"] = sum(
+            not r["has_error"] and not r["held"] and r["operator_held"] for r in rows
+        )
+        result["automatic_by_error"] = {
+            kind: ratio(sum(r["held"] for r in rows if r["has_error"] and r["type"] == kind), n)
+            for kind, n in errors.items()
+        }
+    return result
 
 
 def operations(data):
