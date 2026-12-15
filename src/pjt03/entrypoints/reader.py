@@ -38,6 +38,14 @@ def _query(query):
     )
 
 
+def list_query(query):
+    if "lecture_no" in query:
+        if not re.fullmatch(r"[1-9][0-9]?", query["lecture_no"]):
+            raise ValueError
+        query["lecture_no"] = int(query["lecture_no"])
+    return query
+
+
 def _policy(html: bytes) -> str:
     # Static export embeds React bootstrapping data in inline scripts.
     scripts = re.findall(rb"<script\b[^>]*>(.*?)</script>", html, re.S)
@@ -151,11 +159,7 @@ def server(shelf: DraftShelf | DailyShelf, static: Path, port: int):
                 raise ApiError(403, "FORBIDDEN")
             query = _query(url.query)
             if not post and url.path == PREFIX + "/news":
-                if "lecture_no" in query:
-                    if not re.fullmatch(r"[1-9][0-9]?", query["lecture_no"]):
-                        raise ValueError
-                    query["lecture_no"] = int(query["lecture_no"])
-                result = api.news(**query)
+                result = api.news(**list_query(query))
             elif not post and (detail := re.fullmatch(PREFIX + "/news/" + IDENTIFIER, url.path)):
                 if query.keys() - {"via"}:
                     raise ValueError

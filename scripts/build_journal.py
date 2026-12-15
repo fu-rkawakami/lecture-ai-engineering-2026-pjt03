@@ -1,0 +1,68 @@
+"""Bundle the owner build and the authored fixture only. No local settings or real data."""
+
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from build_editorial_check import ROOT, build
+
+
+def bundle(deps, out, web):
+    if not (web / "index.html").is_file() or not any(
+        b"/owner.json" in f.read_bytes() for f in web.rglob("*.js")
+    ):
+        raise ValueError("Build with NEXT_PUBLIC_PJT03_OWNER=1")
+    files = {
+        p.relative_to(ROOT).as_posix(): p
+        for p in (ROOT / "src/pjt03").rglob("*.py")
+        if not p.is_symlink()
+    }
+    for p in (
+        "config/topics.json",
+        "config/lectures.json",
+        "contracts/openapi.yaml",
+        "tests/fixtures/news/synthetic.json",
+    ):
+        files[p] = p
+    for f in (web / "_next/static").rglob("*"):
+        if f.is_file() and not f.is_symlink() and f.suffix in (".js", ".css", ".woff2"):
+            files["public/" + f.relative_to(web).as_posix()] = f.resolve()
+    files["public/icon.svg"] = (web / "icon.svg").resolve()
+    build(
+        deps,
+        out,
+        sources=files,
+        packages=(
+            "attr",
+            "attrs",
+            "defusedxml",
+            "jsonschema",
+            "jsonschema_specifications",
+            "referencing",
+            "rpds",
+            "yaml",
+        ),
+    )
+    index = (
+        (web / "index.html")
+        .read_bytes()
+        .replace(b"<head>", b'<head><meta name="pjt03-edition" content="owner">', 1)
+    )
+    with ZipFile(out, "a", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("public/index.html", index)
+        archive.writestr(
+            "bootstrap.py",
+            """import sys
+sys.path.insert(0,"/var/task/src")
+from pjt03.entrypoints.journal import handler as job
+from pjt03.entrypoints.journal_web import handler as web
+""",
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    for name in ("deps", "output", "web"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    bundle(args.deps, args.output, args.web)

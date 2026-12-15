@@ -17,7 +17,6 @@ from pjt03.editorial.events import Announcement, Story, group
 from pjt03.editorial.permissions import DESTINATIONS, Grant, Permissions
 from pjt03.editorial.selection import ROOT
 from pjt03.editorial.workflow import Report, Response, Session, prepare_many
-from pjt03.entrypoints.demo import revision
 from pjt03.run_control.costs import EXAMPLE_TOKENS, Budget, Route
 
 SAMPLE = ROOT / "tests" / "fixtures" / "news" / "synthetic.json"
@@ -165,6 +164,8 @@ def rehearse(store: Store) -> tuple[Night, ...]:
     ):
         raise ConfigError("PURPOSE_DENIED")
     data = json.loads(SAMPLE.read_bytes())
+    from pjt03.entrypoints.demo import revision
+
     rev = revision()
     nights = []
     for day in sorted({row["when"][:10] for row in data}):

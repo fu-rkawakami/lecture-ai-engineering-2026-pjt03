@@ -1,3 +1,4 @@
+import { ownerHeaders } from "./owner";
 import type { components, operations } from "./generated/api";
 
 type Models = components["schemas"];
@@ -26,7 +27,7 @@ async function request<T>(path: string, signal: AbortSignal, body?: Submission):
     redirect: "error",
     signal,
     method: body ? "POST" : "GET",
-    headers: { "X-PJT03-Reader": "local", ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...ownerHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
@@ -78,11 +79,11 @@ export function message(error: unknown) {
   if (error instanceof Failure) {
     if (error.status === 404) return "現在この記事は閲覧できません。";
     if (error.status === 401 || error.status === 403)
-      return "閲覧権限を確認できません。端末内の入口から開き直してください。";
+      return "閲覧権限を確認できません。入口から開き直してください。";
     if (error.code === "OPERATION_EXPIRED")
       return "回答期限が過ぎました。記事を再読み込みして、もう一度お試しください。";
     if (error.status === 409) return "設問が更新されました。記事を再読み込みしてください。";
     if (error.status === 400) return "検索条件または入力した内容をご確認ください。";
   }
-  return "通信できませんでした。端末内のサーバーが動いているか確認してください。";
+  return "通信できませんでした。接続を確認して再度お試しください。";
 }
