@@ -1,0 +1,587 @@
+openapi: 3.1.0
+info:
+  title: PJT03 受講生向けWeb API
+  version: 1.0.0
+  description: |
+    通常閲覧・架空プロフィールによる復習・試読の契約。本人用デモと運営操作は別経路。
+    サーバーが認証後に用途・権限・期限を照合する。利用者IDや試験番号を入力に使わない。
+    全応答を private, no-store とする。版と操作の識別子はクライアントで生成・解釈しない。
+servers:
+  - url: /api/v1
+paths:
+  /news:
+    get:
+      operationId: listNews
+      summary: 公開中の記事を配信日と掲載順位で検索する
+      security:
+        - Reader: []
+        - Review: []
+        - Monitor: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+        - { name: lecture_no, in: query, schema: { $ref: '#/components/schemas/Lecture' } }
+        - { name: since, in: query, schema: { type: string, format: date } }
+        - { name: through, in: query, schema: { type: string, format: date } }
+        - { name: cursor, in: query, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 公開中の記事を配信日と掲載順位で検索する
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NewsPage' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/Failure' }
+  /news/{entry_id}:
+    get:
+      operationId: getNews
+      summary: 指定した掲載の現在の公開版を読む
+      security:
+        - Reader: []
+        - Review: []
+        - Monitor: []
+      parameters:
+        - { name: entry_id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: via, in: query, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 指定した掲載の現在の公開版を読む
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NewsDetail' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/Failure' }
+  /practice/{question_id}/answers:
+    post:
+      operationId: answerQuestion
+      summary: 表示順で判断と理由を採点する
+      security:
+        - Reader: []
+        - Review: []
+      parameters:
+        - { name: question_id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Submission' }
+      responses:
+        '200':
+          description: 表示順で判断と理由を採点する
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Feedback' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Unavailable' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Failure' }
+  /review:
+    get:
+      operationId: getReview
+      summary: 認可された架空プロフィールの復習予定を読む
+      security:
+        - Review: []
+      responses:
+        '200':
+          description: 認可された架空プロフィールの復習予定を読む
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewPage' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        default: { $ref: '#/components/responses/Failure' }
+  /events:
+    post:
+      operationId: recordEvent
+      summary: 詳細表示または原文クリックを匿名で一度だけ数える
+      security:
+        - Reader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReaderEvent' }
+      responses:
+        '204': { description: 受付済み。再送時も再加算しない。 }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Unavailable' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Failure' }
+  /trial:
+    get:
+      operationId: getTrial
+      summary: 試読者に許可した現在の一段階だけを読む
+      security:
+        - Trial: []
+      responses:
+        '200':
+          description: 試読者に許可した現在の一段階だけを読む
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrialStep' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        default: { $ref: '#/components/responses/Failure' }
+  /trial/responses:
+    post:
+      operationId: advanceTrial
+      summary: 提示中の段階への応答を保存し次の段階を返す
+      security:
+        - Trial: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TrialResponse' }
+      responses:
+        '200':
+          description: 提示中の段階への応答を保存し次の段階を返す
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrialStep' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Failure' }
+components:
+  securitySchemes:
+    Reader:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 通常閲覧。個人別の履歴を保存しない。
+    Review:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 復習専用クライアント、pjt03/reviewスコープ、有効な架空プロフィールへの許可が必要。
+    Monitor:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 機械間認証。一覧と詳細の確認専用。回答用操作IDを発行せず集計もしない。
+    Trial:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 試読専用の発行者・クライアント。割り付けと日程はサーバーで照合する。
+  responses:
+    Unauthorized: { description: 認証が必要。画面からログインを案内する。 }
+    Forbidden: { description: 用途・権限の不一致。別の用途へ切り替えない。 }
+    Failure: { description: 処理失敗。内部のエラーや入力値は返さない。 }
+    Invalid:
+      description: 入力不正
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [INVALID_INPUT] }
+    Unavailable:
+      description: 掲載なし・非公開・権限外
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [UNAVAILABLE] }
+    Conflict:
+      description: 版の変更または操作期限切れ
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [STALE_QUESTION, OPERATION_EXPIRED, STALE_PRESENTATION] }
+  schemas:
+    Id:
+      type: string
+      pattern: '^[A-Za-z0-9_-]+$'
+      minLength: 1
+      maxLength: 128
+    Lecture: { type: integer, minimum: 1, maximum: 13 }
+    Topic: { type: string, pattern: '^K(0[1-9]|1[0-5])$' }
+    Index: { type: integer, enum: [0, 1, 2] }
+    Triple:
+      type: array
+      minItems: 3
+      maxItems: 3
+      items: { type: string, minLength: 1 }
+    Card:
+      type: object
+      additionalProperties: false
+      required: [entry_id, entry_version, date, title, summary, primary, related]
+      properties:
+        entry_id: { $ref: '#/components/schemas/Id' }
+        entry_version: { $ref: '#/components/schemas/Id' }
+        date: { type: string, format: date, description: 日本時間の配信日 }
+        title: { type: string, minLength: 1 }
+        summary: { type: string, minLength: 1 }
+        primary: { $ref: '#/components/schemas/Lecture' }
+        related:
+          type: array
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/Lecture' }
+    NewsPage:
+      type: object
+      additionalProperties: false
+      required: [status, updated_at, items, next_cursor]
+      properties:
+        status:
+          type: string
+          enum: [PENDING, PUBLISHED, EMPTY, WITHHELD, PARTIAL, FAILED]
+          description: 当日の配信状態。絞り込み後の件数とは独立。
+        updated_at: { type: [string, 'null'], format: date-time }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Card' }
+        next_cursor:
+          oneOf:
+            - { $ref: '#/components/schemas/Id' }
+            - { type: 'null' }
+    Source:
+      type: object
+      additionalProperties: false
+      required: [issuer, url]
+      properties:
+        issuer: { type: string, minLength: 1 }
+        url: { type: string, format: uri, pattern: '^https://' }
+    Commentary:
+      type: object
+      additionalProperties: false
+      required: [relation, explanation, focus, discussion]
+      properties:
+        relation: { type: string, minLength: 1 }
+        explanation: { type: string, minLength: 1 }
+        focus: { type: string, minLength: 1 }
+        discussion: { type: string, minLength: 1 }
+        thread_url: { type: string, format: uri, pattern: '^https://' }
+    Challenge:
+      type: object
+      additionalProperties: false
+      required: [situation, choices, reasons]
+      properties:
+        situation: { type: string, minLength: 1 }
+        choices: { $ref: '#/components/schemas/Triple' }
+        reasons: { $ref: '#/components/schemas/Triple' }
+    Question:
+      type: object
+      additionalProperties: false
+      required: [question_id, question_version, challenge]
+      properties:
+        question_id: { $ref: '#/components/schemas/Id' }
+        question_version: { $ref: '#/components/schemas/Id' }
+        challenge: { $ref: '#/components/schemas/Challenge' }
+    Operation:
+      type: object
+      additionalProperties: false
+      required: [operation_id, operation_expires_at]
+      properties:
+        operation_id: { $ref: '#/components/schemas/Id' }
+        operation_expires_at: { type: string, format: date-time }
+    NewsDetail:
+      description: 設問待ちには設問も解説も含めない。復習と監視には閲覧用IDを発行しない。
+      oneOf:
+        - $ref: '#/components/schemas/ExerciseDetail'
+        - $ref: '#/components/schemas/ReviewExerciseDetail'
+        - $ref: '#/components/schemas/ReadOnlyDetail'
+        - $ref: '#/components/schemas/ArticleDetail'
+        - $ref: '#/components/schemas/QuietArticleDetail'
+        - $ref: '#/components/schemas/PendingDetail'
+        - $ref: '#/components/schemas/QuietPendingDetail'
+    ExerciseDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events, event_token, question, operation]
+      properties:
+        kind: { type: string, const: exercise }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: true }
+        event_token: { $ref: '#/components/schemas/Id' }
+        question: { $ref: '#/components/schemas/Question' }
+        operation: { $ref: '#/components/schemas/Operation' }
+    ReviewExerciseDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events, question, operation]
+      properties:
+        kind: { type: string, const: exercise }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: false }
+        question: { $ref: '#/components/schemas/Question' }
+        operation: { $ref: '#/components/schemas/Operation' }
+    ReadOnlyDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events, question]
+      properties:
+        kind: { type: string, const: read_only }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: false }
+        question: { $ref: '#/components/schemas/Question' }
+    ArticleDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events, event_token, commentary]
+      properties:
+        kind: { type: string, const: article }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: true }
+        event_token: { $ref: '#/components/schemas/Id' }
+        commentary: { $ref: '#/components/schemas/Commentary' }
+    QuietArticleDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events, commentary]
+      properties:
+        kind: { type: string, const: article }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: false }
+        commentary: { $ref: '#/components/schemas/Commentary' }
+    PendingDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events, event_token]
+      properties:
+        kind: { type: string, const: pending }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: true }
+        event_token: { $ref: '#/components/schemas/Id' }
+    QuietPendingDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article, sources, record_events]
+      properties:
+        kind: { type: string, const: pending }
+        article: { $ref: '#/components/schemas/Card' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: false }
+    Submission:
+      type: object
+      additionalProperties: false
+      required: [entry_id, entry_version, question_version, operation_id, choice, reason]
+      properties:
+        entry_id: { $ref: '#/components/schemas/Id' }
+        entry_version: { $ref: '#/components/schemas/Id' }
+        question_version: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+        choice: { $ref: '#/components/schemas/Index' }
+        reason: { $ref: '#/components/schemas/Index' }
+    Solution:
+      type: object
+      additionalProperties: false
+      required: [choice, reason, rationale, conditions]
+      properties:
+        choice: { $ref: '#/components/schemas/Index' }
+        reason: { $ref: '#/components/schemas/Index' }
+        rationale: { type: string, minLength: 1 }
+        conditions: { $ref: '#/components/schemas/Triple' }
+    Feedback:
+      type: object
+      additionalProperties: false
+      required: [entry_id, entry_version, question_version, choice_correct, reason_correct, correct, solution, commentary, already_counted]
+      properties:
+        entry_id: { $ref: '#/components/schemas/Id' }
+        entry_version: { $ref: '#/components/schemas/Id' }
+        question_version: { $ref: '#/components/schemas/Id' }
+        choice_correct: { type: boolean }
+        reason_correct: { type: boolean }
+        correct: { type: boolean }
+        solution: { $ref: '#/components/schemas/Solution' }
+        commentary: { $ref: '#/components/schemas/Commentary' }
+        already_counted: { type: boolean, description: 匿名の再送では今回の選択で再採点し加算しない。 }
+    ReviewPage:
+      type: object
+      additionalProperties: false
+      required: [plans]
+      properties:
+        plans:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [topic, status, due_at]
+            properties:
+              topic: { $ref: '#/components/schemas/Topic' }
+              status: { type: string, enum: [WAITING, READY, NO_MATCH] }
+              due_at: { type: string, format: date-time }
+              entry_id: { $ref: '#/components/schemas/Id' }
+              reason: { type: string, minLength: 1 }
+            if: { properties: { status: { const: READY } } }
+            then: { required: [entry_id, reason] }
+            else: { not: { anyOf: [{ required: [entry_id] }, { required: [reason] }] } }
+    ReaderEvent:
+      type: object
+      additionalProperties: false
+      description: 掲載・有効期限・検証済みの流入元を閲覧用IDに結び付ける。同じIDと区分は一度だけ加算。
+      required: [entry_id, kind, event_token]
+      properties:
+        entry_id: { $ref: '#/components/schemas/Id' }
+        kind: { type: string, enum: [detail, source_click] }
+        event_token: { $ref: '#/components/schemas/Id' }
+    Text: { type: string, minLength: 1 }
+    OptionalText: { type: [string, 'null'], maxLength: 1000 }
+    Preference: { type: [boolean, 'null'] }
+    LookupItems:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [entry_id, title]
+        properties:
+          entry_id: { $ref: '#/components/schemas/Id' }
+          title: { $ref: '#/components/schemas/Text' }
+    Ratings:
+      type: array
+      minItems: 3
+      maxItems: 3
+      items: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+    TrialStep:
+      oneOf:
+        - $ref: '#/components/schemas/SurveyStep'
+        - $ref: '#/components/schemas/SummaryStep'
+        - $ref: '#/components/schemas/ExampleStep'
+        - $ref: '#/components/schemas/ChallengeStep'
+        - $ref: '#/components/schemas/LookupStep'
+        - $ref: '#/components/schemas/ReuseStep'
+        - $ref: '#/components/schemas/PauseStep'
+    SurveyStep:
+      type: object
+      additionalProperties: false
+      required: [kind, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [initial_survey, final_survey] }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    SummaryStep:
+      type: object
+      additionalProperties: false
+      required: [kind, summary, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [summary] }
+        summary: { $ref: '#/components/schemas/Text' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    ExampleStep:
+      type: object
+      additionalProperties: false
+      required: [kind, summary, explanation, challenge, solution, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [example] }
+        summary: { $ref: '#/components/schemas/Text' }
+        explanation: { $ref: '#/components/schemas/Text' }
+        challenge: { $ref: '#/components/schemas/Challenge' }
+        solution: { $ref: '#/components/schemas/Solution' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    ChallengeStep:
+      type: object
+      additionalProperties: false
+      required: [kind, summary, challenge, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [practice, decision, delayed] }
+        summary: { $ref: '#/components/schemas/Text' }
+        challenge: { $ref: '#/components/schemas/Challenge' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    LookupStep:
+      type: object
+      additionalProperties: false
+      required: [kind, target, items, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [lookup] }
+        target: { $ref: '#/components/schemas/Text' }
+        items: { $ref: '#/components/schemas/LookupItems' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    ReuseStep:
+      type: object
+      additionalProperties: false
+      required: [kind, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [reuse] }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    PauseStep:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [waiting, complete] }
+    TrialResponse:
+      oneOf:
+        - $ref: '#/components/schemas/SelectResponse'
+        - $ref: '#/components/schemas/MoveResponse'
+        - $ref: '#/components/schemas/RatingResponse'
+        - $ref: '#/components/schemas/LookupResponse'
+        - $ref: '#/components/schemas/ReuseResponse'
+    SelectResponse:
+      type: object
+      additionalProperties: false
+      required: [kind, choice, reason, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [select] }
+        choice: { $ref: '#/components/schemas/Index' }
+        reason: { $ref: '#/components/schemas/Index' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    MoveResponse:
+      type: object
+      additionalProperties: false
+      required: [kind, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [continue, skip] }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    RatingResponse:
+      type: object
+      additionalProperties: false
+      required: [kind, ratings, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [rate] }
+        ratings: { $ref: '#/components/schemas/Ratings' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    LookupResponse:
+      type: object
+      additionalProperties: false
+      required: [kind, entry_id, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [lookup] }
+        entry_id: { $ref: '#/components/schemas/Id' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
+    ReuseResponse:
+      type: object
+      additionalProperties: false
+      required: [kind, reuse, reason, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [reuse] }
+        reuse: { $ref: '#/components/schemas/Preference' }
+        reason: { $ref: '#/components/schemas/OptionalText' }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }

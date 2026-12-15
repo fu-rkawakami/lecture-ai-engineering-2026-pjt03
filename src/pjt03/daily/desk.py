@@ -4,7 +4,8 @@ from datetime import date, datetime, time
 
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import digest, encoded
-from pjt03.editorial.selection import Hold, fold, index, lecture, plain
+from pjt03.editorial.selection import Hold, fold, lecture, plain
+from pjt03.learning.scoring import feedback
 
 NEWS = "NEWS"
 ISSUE = "ISSUE"
@@ -289,11 +290,9 @@ class Desk:
     def answer(self, id, version, choice, reason):
         item = self.detail(id)
         quiz = item["question"]
-        if item["version"] != version or not quiz:
+        if type(version) is not int or item["version"] != version or not quiz:
             raise Hold("UNAVAILABLE")
-        index(choice, len(quiz["choices"]))
-        index(reason, len(quiz["reasons"]))
-        return item, dict(choice=choice, reason=reason)
+        return item, feedback(quiz, choice, reason)
 
     def listing(self, q="", lecture_no="", since="", through=""):
         try:

@@ -5,6 +5,7 @@ from html import escape
 import pytest
 
 from pjt03.daily import pages
+from pjt03.learning.scoring import feedback
 
 
 def sample(**changes):
@@ -97,8 +98,8 @@ def test_unanswered_quiz_omits_solutions_and_commentary_from_html():
 
 def test_answer_and_no_quiz_paths():
     item = sample()
-    assert "判断も理由も正解です" in pages.detail(item, {"choice": 0, "reason": 1})
-    wrong = pages.detail(item, {"choice": 0, "reason": 2})
+    assert "判断も理由も正解です" in pages.detail(item, feedback(item["question"], 0, 1))
+    wrong = pages.detail(item, feedback(item["question"], 0, 2))
     assert "選んだ判断　A（正解）" in wrong and "選んだ理由　3（不正解）" in wrong
     assert "正答の根拠" in wrong and "条件は" in wrong and "講義の解説" in wrong
     plain = pages.detail(sample(question=None))
@@ -110,7 +111,7 @@ def test_answer_and_no_quiz_paths():
 @pytest.mark.parametrize("state", ["READY", "APPROVED", "HIDDEN", "REJECTED"])
 def test_nonpublic_content_stays_private(state):
     item = sample(state=state)
-    assert item["title"] not in pages.detail(item, {"choice": 0, "reason": 1})
+    assert item["title"] not in pages.detail(item, feedback(item["question"], 0, 1))
 
 
 @pytest.mark.parametrize(

@@ -39,3 +39,9 @@ config/*.local.json
 
 # 架空データで生成した閲覧用HTML
 /preview/
+
+# Web dependencies and static exports
+/web/node_modules/
+/web/.next/
+/web/out/
+/web/*.tsbuildinfo

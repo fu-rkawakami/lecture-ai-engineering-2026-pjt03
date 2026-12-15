@@ -97,10 +97,11 @@ def test_reboot_replay_past_search_answer_and_withdrawal(desk):
     restored, item = _check_demo(desk.store)
     key, version = item["id"], item["version"]
     choice, reason = item["question"]["answer"]
-    assert restored.answer(key, version, choice, reason) == (
-        item,
-        dict(choice=choice, reason=reason),
-    )
+    returned, result = restored.answer(key, version, choice, reason)
+    assert returned == item
+    assert (result.choice, result.reason) == (choice, reason)
+    assert result.grade.correct
+    assert not restored.answer(key, version, (choice + 1) % 3, reason)[1].grade.correct
     with pytest.raises(Hold):
         restored.answer(key, version, 3, reason)
     with pytest.raises(Hold):

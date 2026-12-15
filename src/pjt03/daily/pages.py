@@ -5,6 +5,8 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from pjt03.learning.scoring import Feedback
+
 _STYLE = (Path(__file__).parent / "assets" / "daily.css").read_text(encoding="utf-8")
 CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'"
 _STATES = {
@@ -145,16 +147,16 @@ def _exercise(item: dict) -> str:
     <p class="note">判断と理由を一つずつ選んでください。</p></form></section>"""
 
 
-def _feedback(q: dict, result: dict | None) -> str:
+def _feedback(q: dict, result: Feedback | None) -> str:
     choice, reason = q["answer"]
     title = "正解と根拠"
     picked = ""
     if result is not None:
-        a, b = int(result["choice"]), int(result["reason"])
-        title = "判断も理由も正解です" if (a, b) == (choice, reason) else "解答例と比べてみよう"
+        a, b = result.choice, result.reason
+        title = "判断も理由も正解です" if result.grade.correct else "解答例と比べてみよう"
         picked = (
-            f"<p>選んだ判断　{'ABC'[a]}（{'正解' if a == choice else '不正解'}）<br>"
-            f"選んだ理由　{b + 1}（{'正解' if b == reason else '不正解'}）</p>"
+            f"<p>選んだ判断　{'ABC'[a]}（{'正解' if result.grade.choice else '不正解'}）<br>"
+            f"選んだ理由　{b + 1}（{'正解' if result.grade.reason else '不正解'}）</p>"
         )
     rows = "".join(
         f"<li><b>{_e(text)}</b><p>{_e(condition)}</p></li>"
@@ -180,7 +182,7 @@ def _commentary(item: dict) -> str:
     <div class="idea"><h3>話し合うなら</h3><p>{_e(item["discussion"])}</p></div></section>"""
 
 
-def detail(item: dict, result: dict | None = None) -> str:
+def detail(item: dict, result: Feedback | None = None) -> str:
     if item.get("state") != "PUBLISHED":
         return error("現在この記事は閲覧できません。")
     question = item.get("question")

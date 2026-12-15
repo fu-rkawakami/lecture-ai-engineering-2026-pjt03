@@ -1,0 +1,106 @@
+"""Allowed response fields, in the order seen by the reader."""
+
+from datetime import datetime
+
+from pjt03.common.clock import JST
+from pjt03.common.config import digest, encoded
+from pjt03.delivery.edition import Listing
+from pjt03.learning.practice import Grade, present
+from pjt03.reader.contract import validate
+
+
+def _opaque(kind: str, value: str | None) -> str:
+    return digest(encoded([kind, value]))
+
+
+def versions(item: Listing) -> tuple[str, str]:
+    return _opaque("article", item.article_id), _opaque("question", item.question_id)
+
+
+def question_id(item: Listing) -> str:
+    return _opaque("practice", item.key)
+
+
+def card(item: Listing) -> dict:
+    report = item.review.report
+    return {
+        "entry_id": item.key,
+        "entry_version": _opaque("article", item.article_id),
+        "date": item.published_at.astimezone(JST).date().isoformat(),
+        "title": report.article.title,
+        "summary": report.article.summary,
+        "primary": report.selection.primary,
+        "related": list(report.selection.related),
+    }
+
+
+def _commentary(item: Listing) -> dict:
+    report = item.review.report
+    return {
+        "relation": report.selection.relation,
+        "explanation": report.article.explanation,
+        "focus": report.article.focus,
+        "discussion": report.article.discussion,
+    }
+
+
+def detail(
+    item: Listing, now: datetime, *, event_token: str | None, operation: dict | None
+) -> dict:
+    report = item.review.report
+    data = {
+        "article": card(item),
+        "sources": [
+            {"issuer": story.announcement.issuer, "url": story.url}
+            for story in report.event.stories
+        ],
+        "record_events": event_token is not None,
+    }
+    if event_token is not None:
+        data["event_token"] = event_token
+    if item.can_answer(now):
+        q = present(report.question, item.question_id).quiz
+        data["kind"] = "exercise" if operation else "read_only"
+        data["question"] = {
+            "question_id": question_id(item),
+            "question_version": versions(item)[1],
+            "challenge": {
+                "situation": q.situation,
+                "choices": list(q.choices),
+                "reasons": list(q.reasons),
+            },
+        }
+        if operation:
+            data["operation"] = operation
+    elif item.review.question_id:
+        # The current approved article has a draft or revised question. An explicit
+        # removal leaves only the superseded Listing.question_id, which cannot be used.
+        data["kind"] = "pending"
+    else:
+        data.update(kind="article", commentary=_commentary(item))
+    validate("NewsDetail", data)
+    return data
+
+
+def feedback(item: Listing, result: Grade, *, already_counted: bool) -> dict:
+    view = present(item.review.report.question, item.question_id)
+    a, b = result.answer
+    article_version, quiz_version = versions(item)
+    data = {
+        "entry_id": item.key,
+        "entry_version": article_version,
+        "question_version": quiz_version,
+        "choice_correct": result.choice,
+        "reason_correct": result.reason,
+        "correct": result.correct,
+        "already_counted": already_counted,
+        "solution": {
+            "choice": view.choices.index(a),
+            "reason": view.reasons.index(b),
+            "rationale": result.explanation,
+            "conditions": [result.conditions[i] for i in view.choices],
+        },
+        "commentary": _commentary(item),
+    }
+    validate("Feedback", data)
+    return data

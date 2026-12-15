@@ -40,6 +40,11 @@ verify-sources: preview
 test:
 	$(RUN) python -m pytest -q
 
+.PHONY: check-contract
+check-contract:
+	$(RUN) python -m pytest -q tests/test_openapi.py tests/test_reader.py
+	npm --prefix web run check
+
 test-local:
 	sh scripts/test_local.sh $(RUN) python -m pytest --dynamodb-local -q
 

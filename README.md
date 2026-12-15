@@ -55,7 +55,7 @@ make daily-web
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
-**受講生向けWebは[Next.jsの静的配信とPython API](docs/detailed-design/09-web-admin.md#static-web)で設計済み。実装はこれから。** 上記のデモは引き続きPythonだけで動き、Node.jsは不要。
+**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。一覧・詳細・採点（匿名と架空プロフィール）は架空記事で[Pythonの処理](src/pjt03/reader/service.py)を直接試せる。Next.jsの画面、HTTPでの公開、実認証と永続化は未接続。上記のデモにNode.jsは不要。
 
 受講生への公開・Slack送信は未実施。14日間の稼働率、学習効果、運営の時間短縮も未測定。[要件別の実装状況](docs/detailed-design/README.md#alignment)と[試験手順](docs/detailed-design/11-testing.md)で確認できる。
 
@@ -67,6 +67,7 @@ make daily-web
 | コマンド | 確認する内容 |
 | --- | --- |
 | `make check` | 静的検査、通常試験（`make test`）、収集デモ（`make demo`）。[架空の4項目](docs/detailed-design/04-collection.md#example)から初回2件、再実行時0件を追加する。 |
+| `make check-contract` | [契約試験](docs/detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行する。定義を変更したときは `npm --prefix web run generate` で型を更新する。 |
 | `make daily-test` | 収集・掲載・費用管理を含む[日次処理の結合試験](docs/detailed-design/11-testing.md#daily-test)。 |
 | `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現する。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査する。初回はPlaywrightを取得する。 |
@@ -110,6 +111,8 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 | 区分 | 利用するものと確認先 |
 | --- | --- |
 | Python実行時の直接依存 | [Boto3](https://github.com/boto/boto3) は Apache-2.0、[defusedxml](https://github.com/tiran/defusedxml) は Python Software Foundation License v2。 |
+| APIの入出力検査 | jsonschema・referencing・PyYAML と関連する attrs・jsonschema-specifications・rpds-py は MIT。Pythonの[ロックファイル](uv.lock)に版を記録。 |
+| Webの型生成・検査 | openapi-typescript は MIT、TypeScript は Apache-2.0。[npmのロックファイル](web/package-lock.json)に開発用依存の版とライセンスを記録。 |
 | AWS SDKの間接依存 | botocore・s3transfer は Apache-2.0、jmespath・six・urllib3 は MIT。[python-dateutil](https://github.com/dateutil/dateutil) は同梱のBSD条項と、対象の寄与分に適用されるApache-2.0の記載を参照。 |
 | 開発・試験 | [Moto](https://github.com/getmoto/moto) は Apache-2.0、[pytest](https://github.com/pytest-dev/pytest) と [Ruff](https://github.com/astral-sh/ruff) は MIT。ブラウザ試験の [Playwright](https://github.com/microsoft/playwright-python)、[DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html)、環境構築用の [Terraform](https://github.com/hashicorp/terraform) と [AWS Provider](https://github.com/hashicorp/terraform-provider-aws) は別途取得し、使用版の条件を確認する。 |
 | 外部API・クラウド | 生成・照合等には [OpenAI](https://openai.com/policies/)、[Gemini API](https://ai.google.dev/gemini-api/terms)、[Amazon Bedrockを含むAWS](https://aws.amazon.com/service-terms/) を利用する経路がある。契約、入力データの送信許可、保存条件、費用上限を実行前に確認する。講座のAWS環境は利用できる権限と期間の範囲で使う。 |

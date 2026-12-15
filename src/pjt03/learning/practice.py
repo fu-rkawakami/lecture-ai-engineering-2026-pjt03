@@ -9,6 +9,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.delivery.edition import Book, Listing
 from pjt03.editorial.checks import Question
 from pjt03.editorial.selection import Hold, index
+from pjt03.learning.scoring import Grade, score
 
 
 @dataclass(frozen=True)
@@ -38,19 +39,6 @@ def present(q: Question, question_id: str) -> Presentation:
     return Presentation(displayed, a, b)
 
 
-@dataclass(frozen=True)
-class Grade:
-    choice: bool
-    reason: bool
-    answer: tuple[int, int]
-    explanation: str
-    conditions: tuple[str, ...]
-
-    @property
-    def correct(self) -> bool:
-        return self.choice and self.reason
-
-
 def _require_question(item: Listing, version: str, when: datetime) -> None:
     if not item.can_answer(when) or item.question_id != version:
         raise Hold("STALE_QUESTION")
@@ -59,8 +47,7 @@ def _require_question(item: Listing, version: str, when: datetime) -> None:
 def grade(item: Listing, version: str, when: datetime, choice: int, reason: int) -> Grade:
     _require_question(item, version, when)
     q = item.review.report.question
-    a, b = q.answer
-    return Grade(index(choice, 3) == a, index(reason, 3) == b, q.answer, q.rationale, q.conditions)
+    return score(choice, reason, answer=q.answer, rationale=q.rationale, conditions=q.conditions)
 
 
 @dataclass(frozen=True)
@@ -89,6 +76,14 @@ class Profile:
     def answer(
         self, operation: str, item: Listing, version: str, when: datetime, choice: int, reason: int
     ) -> Grade:
+        attempt = self.prepare_answer(operation, item, version, when, choice, reason)
+        self.history[operation] = attempt
+        return attempt.result
+
+    def prepare_answer(
+        self, operation: str, item: Listing, version: str, when: datetime, choice: int, reason: int
+    ) -> Attempt:
+        """Return the original attempt on replay. Leave history unchanged until commit."""
         if not operation:
             raise Hold("STALE_QUESTION")
         _require_question(item, version, when)
@@ -96,12 +91,11 @@ class Profile:
         if prior:
             if prior.listing != item.key or prior.version != version:
                 raise Hold("STALE_OPERATION")
-            return prior.result
+            return prior
         result = grade(item, version, when, choice, reason)
-        self.history[operation] = Attempt(
+        return Attempt(
             item.key, version, item.event_id, item.review.report.selection.topic, utc(when), result
         )
-        return result
 
     def plan(
         self, topic: str, now: datetime, book: Book, aliases: dict[str, str] | None = None
@@ -161,14 +155,22 @@ class AnonymousCounter:
         choice: int,
         reason: int,
     ) -> Grade | None:
+        result = grade(item, version, when, choice, reason)
+        if self.count_once(operation, expires, item, version, when):
+            return result
+        return None
+
+    def count_once(
+        self, operation: str, expires: datetime, item: Listing, version: str, when: datetime
+    ) -> bool:
+        """Commit an already validated result. The caller serializes the local transaction."""
         current = millis(when)
         self.receipts = {k: v for k, v in self.receipts.items() if v > current}
         if not operation or current >= millis(expires):
             raise Hold("STALE_OPERATION")
         _require_question(item, version, when)
         if operation in self.receipts:
-            return None
-        result = grade(item, version, when, choice, reason)
+            return False
         self.receipts[operation] = millis(expires)
         self.counts[item.review.report.selection.topic] += 1
-        return result
+        return True

@@ -13,6 +13,7 @@ from test_daily_pages import sample
 from pjt03.adapters.dynamo import Conflict
 from pjt03.daily import http
 from pjt03.editorial.selection import Hold
+from pjt03.learning.scoring import feedback
 
 _HOST = "127.0.0.1:8765"
 _AUTH = "Basic " + base64.b64encode(b"admin:test-pass").decode()
@@ -25,7 +26,7 @@ def app(monkeypatch):
     desk.reviews.return_value = []
     desk.listing.return_value = ([sample(version=3)], "配信しました")
     desk.admin.return_value = [sample(version=3, state="READY")]
-    desk.answer.return_value = (sample(version=3), {"choice": 1, "reason": 2})
+    desk.answer.return_value = (sample(version=3), feedback(sample()["question"], 1, 2))
     desk.detail.return_value = sample(version=3)
     monkeypatch.setattr(http._Loopback, "server_bind", lambda self: None)
     monkeypatch.setattr(http._Loopback, "server_activate", lambda self: None)

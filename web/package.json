@@ -1,0 +1,12 @@
+{
+  "name": "pjt03-web",
+  "private": true,
+  "scripts": {
+    "generate": "openapi-typescript ../contracts/openapi.yaml --array-length -o src/generated/api.d.ts",
+    "check": "npm run generate -- --check && tsc --noEmit --strict --target ES2022 tests/contract.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
