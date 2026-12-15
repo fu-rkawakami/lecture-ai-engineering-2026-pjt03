@@ -15,7 +15,6 @@ from pjt03.entrypoints import observation_watch as watch
 FIRST = OBSERVE_START.replace(hour=18)
 SLOT = FIRST + timedelta(days=1)
 SOURCE = "rss_" + "a" * 20
-TOPIC = "arn:aws:sns:us-east-1:000000000000:pjt03-course-observe-alerts"
 CTX = SimpleNamespace(
     invoked_function_arn="arn:aws:lambda:us-east-1:000000000000:function:" + watch.NAME
 )
@@ -91,46 +90,66 @@ def ddb(monkeypatch):
             ),
         )
         monkeypatch.setenv("SOURCE_ID", SOURCE)
-        monkeypatch.delenv("ALERT_TOPIC", raising=False)
         monkeypatch.setattr(watch, "Clock", lambda: FixtureClock(SLOT + timedelta(minutes=15)))
         yield client
 
 
-def test_read_only_default(ddb, monkeypatch, capsys):
+@pytest.mark.parametrize("done", [True, False])
+def test_log_only_monitor_reads_three_summaries(ddb, monkeypatch, capsys, done):
+    key = slot_id(SLOT)
+    if done:
+        ddb.put_item(
+            TableName=watch.TABLE,
+            Item=pack(dict(pk="SRC#" + SOURCE, sk="RUN#" + key, status="DONE", next_item=0)),
+        )
+    calls = []
+    requests = []
+
+    def get_item(**kw):
+        requests.append(kw)
+        return ddb.get_item(**kw)
+
     def factory(name, **kw):
-        assert name == "dynamodb"
-        return ddb
+        calls.append(name)
+        return SimpleNamespace(get_item=get_item)
 
     monkeypatch.setattr(watch.boto3, "client", factory)
     assert "private" not in watch.read(ddb, "SRC#" + SOURCE, "STATE")
-    assert watch.handler({}, CTX) == dict(
-        slot=slot_id(SLOT), status="MISSING", notification="DISABLED"
-    )
-    assert ddb.scan(TableName=watch.TABLE)["Count"] == 1
-    assert watch.handler({"override": "UNTRUSTED"}, CTX)["status"] == "UNVERIFIED"
-    monkeypatch.setenv("ALERT_TOPIC", "UNTRUSTED")
-    assert watch.handler({}, CTX)["status"] == "UNVERIFIED"
+    expected = dict(slot=key, status="OK" if done else "MISSING")
+    assert watch.handler({}, CTX) == expected
+    assert json.loads(capsys.readouterr().out) == expected
+    assert calls == ["dynamodb"]
+    assert [r["Key"]["sk"]["S"] for r in requests] == ["STATE", "RUN#" + key, "GAP#" + key]
+    for request in requests:
+        assert request["TableName"] == watch.TABLE
+        assert request["Key"]["pk"]["S"] == "SRC#" + SOURCE
+        assert request["ConsistentRead"] is True
+        assert set(request["ExpressionAttributeNames"].values()) == set(watch.FIELDS)
+
+
+def test_failed_read_preserves_slot_only(ddb, monkeypatch, capsys):
+    def fail(**kwargs):
+        raise TimeoutError("UNTRUSTED")
+
+    monkeypatch.setattr(ddb, "get_item", fail)
+    monkeypatch.setattr(watch.boto3, "client", lambda *args, **kwargs: ddb)
+    expected = dict(slot=slot_id(SLOT), status="UNVERIFIED")
+    assert watch.handler({}, CTX) == expected
+    assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_invalid_input_or_closed_window_never_opens_client(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(watch.boto3, "client", lambda name, **kwargs: calls.append(name))
+    monkeypatch.setenv("SOURCE_ID", SOURCE)
+    monkeypatch.setattr(watch, "Clock", lambda: FixtureClock(SLOT + timedelta(minutes=15)))
+    assert watch.handler({"override": "UNTRUSTED"}, CTX) == {"status": "UNVERIFIED"}
+    other = SimpleNamespace(invoked_function_arn=CTX.invoked_function_arn + "-other")
+    assert watch.handler({}, other) == {"status": "UNVERIFIED"}
+    monkeypatch.setenv("SOURCE_ID", "UNTRUSTED")
+    assert watch.handler({}, CTX) == {"status": "UNVERIFIED"}
+    monkeypatch.setenv("SOURCE_ID", SOURCE)
+    monkeypatch.setattr(watch, "Clock", lambda: FixtureClock(watch.END))
+    assert watch.handler({}, CTX) == {"status": "OUTSIDE_WINDOW"}
+    assert not calls
     assert "UNTRUSTED" not in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("lost", [False, True])
-def test_no_duplicate_on_lost_response(ddb, monkeypatch, capsys, lost):
-    out = []
-
-    def publish(**kw):
-        out.append(kw)
-        if lost:
-            raise TimeoutError("UNTRUSTED")
-        return {"MessageId": "UNTRUSTED"}
-
-    monkeypatch.setattr(
-        watch.boto3,
-        "client",
-        lambda service, **kw: ddb if service == "dynamodb" else SimpleNamespace(publish=publish),
-    )
-    monkeypatch.setenv("ALERT_TOPIC", TOPIC)
-    assert watch.handler({}, CTX)["notification"] == ("RECONCILE" if lost else "ACCEPTED")
-    assert watch.handler({}, CTX)["notification"] == "ALREADY_RESERVED"
-    assert len(out) == 1 and out[0]["TopicArn"] == TOPIC
-    assert "2026-12-15" in out[0]["Message"] and "F01" in out[0]["Message"]
-    assert "UNTRUSTED" not in json.dumps(out) + capsys.readouterr().out

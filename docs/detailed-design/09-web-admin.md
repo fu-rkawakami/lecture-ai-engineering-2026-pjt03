@@ -1,6 +1,6 @@
 # 09 Webと運営画面
 
-対象 [F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)　｜　実装 `src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
+対象 [F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)・[N05](../requirements.md#n05)　｜　基本設計 [A04 情報源](../basic-design.md#admin-sources)・[監視](../basic-design.md#operations)　｜　実装 `src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
 
 ## 受講生への表示
 
@@ -90,3 +90,14 @@
 ### 端末内の日次Webの確認範囲
 
 [運営画面](../../src/pjt03/daily/pages.py)は原稿に加え、保留・除外・未生成の見出し、日付、理由を表示する。未照合の選定理由は運営画面だけで確認する。記事だけを先に承認した場合、同じ原稿と設問であることを版とハッシュで確認し、締切まで設問を追加承認できる。取り下げは設問にも適用する。審査後に根拠資料を消去しても、公開内容が同じ間は既に開いた回答画面を有効とする。許可が失効・撤回済みなら回答を受け付けない。
+
+<a name="ops-check"></a>
+
+## A05 通常配信の障害確認（実装予定）
+
+運営は配信日と実行IDで監視記録を開く。未起動で実行IDがない場合は、予定時刻と対象処理から確認する。障害の内容、影響、再開手順、運営用Slackへの送信結果を分けて表示する。
+
+- Slack停止時も未対応・要照合の記録を残す。監視記録がない場合は「確認不能」と表示する。
+- 確認時刻、担当区分、対応内容、所要時間を記録する。確認だけで再実行・再送・解決済みへの変更は行わない。
+
+[先行観測](../../infra/observation-watch/README.md)はCloudWatch Logsと日次報告で確認する。

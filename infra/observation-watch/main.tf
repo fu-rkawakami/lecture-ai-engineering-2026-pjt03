@@ -35,15 +35,8 @@ variable "source_id" {
   }
 }
 
-variable "confirmed_sns" {
-  description = "Only after an operator verifies permission and subscription of the dedicated topic."
-  type        = bool
-  default     = false
-}
-
 locals {
   table = "arn:aws:dynamodb:us-east-1:${var.account_id}:table/pjt03-course-observe"
-  topic = "arn:aws:sns:us-east-1:${var.account_id}:pjt03-course-observe-alerts"
   stop  = "2026-12-27T22:29:59Z"
 }
 
@@ -57,11 +50,8 @@ module "watch" {
   timeout    = 45
   end        = local.stop
   schedule   = "cron(0,15,30,45 7,18-23 * * ? *)"
-  settings = {
-    SOURCE_ID   = var.source_id
-    ALERT_TOPIC = var.confirmed_sns ? local.topic : ""
-  }
-  permissions = jsonencode(concat([{
+  settings   = { SOURCE_ID = var.source_id }
+  permissions = jsonencode([{
     Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.table
     Condition = {
       DateLessThan = { "aws:CurrentTime" = local.stop }
@@ -74,18 +64,5 @@ module "watch" {
       }
       Null = { "dynamodb:Attributes" = "false", "dynamodb:LeadingKeys" = "false" }
     }
-    }], [for statement in [
-    {
-      Effect    = "Allow", Action = "sns:Publish", Resource = local.topic
-      Condition = { DateLessThan = { "aws:CurrentTime" = local.stop } }
-    },
-    {
-      Effect = "Allow", Action = "dynamodb:PutItem", Resource = local.table
-      Condition = {
-        DateLessThan                = { "aws:CurrentTime" = local.stop }
-        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["WATCH#F01"] }
-        Null                        = { "dynamodb:LeadingKeys" = "false" }
-      }
-    }
-  ] : statement if var.confirmed_sns]))
+  }])
 }
