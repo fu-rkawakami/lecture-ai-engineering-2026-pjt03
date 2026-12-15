@@ -108,6 +108,12 @@ def dashboard(store, clock):
 
 
 def route(store, clock, path, method, data):
+    if path == "early-report":
+        if method != "GET" or store.settings.purpose != "early" or not store.get("SETUP", "READY"):
+            raise ApiError(403, "FORBIDDEN")
+        from pjt03.operations.early_report import report
+
+        return report(store, clock, active(store, clock.now()))
     if store.settings.purpose == "early" and path not in (
         "desk",
         "decision",

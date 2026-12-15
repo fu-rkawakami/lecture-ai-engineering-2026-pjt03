@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { EarlyReport } from "./early-report";
 import { Performance, Quality, type Insights } from "./insights";
 import { RefreshCw, ExternalLink } from "lucide-react";
 import { ownerHeaders } from "./owner";
@@ -638,7 +639,12 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
                   ? "本人限定・先行運転の準備中です。"
                   : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
           </p>
-          {section === "運転実績" && desk.insights && <Performance data={desk.insights} />}
+          {section === "運転実績" && desk.insights && (
+            <>
+              <Performance data={desk.insights} />
+              {desk.early && <EarlyReport load={() => admin("early-report")} />}
+            </>
+          )}
           {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
           {section === "原稿" && (
             <>

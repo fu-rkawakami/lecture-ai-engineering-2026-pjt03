@@ -134,6 +134,13 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     "/api/admin/pilot/news": dict(empty, status="PENDING"),
                     "/api/admin/pilot/desk": archive,
                     "/api/admin/desk": early_desk if early else archive if preview else DESK,
+                    "/api/admin/early-report": dict(
+                        as_of="2026-12-19T08:30:00+09:00",
+                        due=3,
+                        missing=1,
+                        csv="\ufeff配信日,掲載件数\r\n2026-12-17,0\r\n",
+                        markdown="# 先行運転の実績",
+                    ),
                     "/api/admin/results": dict(version="v1", closed=False),
                     "/api/v1/trial": dict(
                         kind="initial_survey", operation_id="a", presentation_id="b"
@@ -187,6 +194,25 @@ def check(browser, out, role, width, *, early=False, preview=False):
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("$0.095000", exact=True)).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            create = page.get_by_role("button", name="レポートを作成", exact=True)
+            if early:
+                create.click()
+                expect(page.get_by_text("3日", exact=True)).to_be_visible()
+                expect(page.get_by_text("1日", exact=True)).to_be_visible()
+                for label, ext, marker in [
+                    ("CSV", "csv", "\ufeff配信日"),
+                    ("Markdown", "md", "# 先行運転の実績"),
+                ]:
+                    with page.expect_download() as download:
+                        page.get_by_role("button", name=label + "を保存", exact=True).click()
+                    file = download.value
+                    assert file.suggested_filename == "early-report." + ext
+                    assert file.path().read_text().startswith(marker)
+                    file.delete()
+                assert reads.count("/api/admin/early-report") == 1
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            else:
+                expect(create).to_have_count(0)
             page.get_by_role("button", name="AI評価", exact=True).click()
             for score in ("70.0%", "75.0%", "33.3%", "25.0%", "未測定"):
                 expect(page.get_by_text(score, exact=True).first).to_be_visible()

@@ -88,9 +88,20 @@ def _identity(issue: dict) -> str:
     return digest(encoded([issue[k] for k in ("grant", "sk", "at", "ids", "seals")]))
 
 
+def matches_issue(issue: dict | None, check: dict) -> bool:
+    """Do not attach a retry or a receipt to a different publication."""
+    return bool(
+        issue
+        and type(issue.get("at")) is int
+        and isinstance(issue.get("ids"), list)
+        and isinstance(issue.get("seals"), list)
+        and check.get("issue") == _identity(issue)
+    )
+
+
 def confirmed_at(issue: dict, check: dict) -> int | None:
     """No evidence, a different issue or a late response cannot prove on-time delivery."""
-    if not issue or check.get("state") != "OK" or check.get("issue") != _identity(issue):
+    if check.get("state") != "OK" or not matches_issue(issue, check):
         return None
     at = check.get("at")
     day = date.fromisoformat(issue["sk"])

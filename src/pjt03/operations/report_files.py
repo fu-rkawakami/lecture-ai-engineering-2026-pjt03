@@ -1,0 +1,177 @@
+"""Fixed columns only. Markdown never embeds drafts, event IDs or free-form review notes."""
+
+import csv
+from io import StringIO
+
+COLUMNS = dict(
+    day="配信日",
+    status="総合",
+    state="夜間処理",
+    started_at="最終RSS試行開始_JST",
+    fetches="RSS試行数",
+    received="収集",
+    eligible="選定対象",
+    related="関連",
+    drafts="確認原稿",
+    held="保留",
+    approved="現在承認",
+    published="朝の掲載",
+    questions="設問",
+    approved_questions="承認設問",
+    edited="修正原稿",
+    seconds="確認秒数",
+    published_at="掲載枠確定_JST",
+    checked_at="Web確認成功_JST",
+    attempts="Web確認回数",
+    monitor="監視",
+    reason="理由コード",
+    cost="推定費用_マイクロ米ドル",
+    pending="未精算予約数",
+    tp="AI保留_人誤りあり",
+    fp="AI保留_人誤りなし",
+    fn="AI通過_人誤りあり",
+    tn="AI通過_人誤りなし",
+)
+STATUS = dict(
+    PENDING="判定前", MISSING="欠測", CHECK_REQUIRED="要確認", OK="正常", RECOVERED="再確認で復旧"
+)
+
+
+def show(x):
+    return "—" if x is None else str(x)
+
+
+def rate(n, d):
+    return f"{n}/{d}（{100 * n / d:.1f}%）" if d else "未測定"
+
+
+def usd(micros):
+    return "—" if micros is None else f"{micros / 1_000_000:.6f}"
+
+
+def model_table(days) -> list[str]:
+    totals: dict[str, list[int]] = {}
+    for day in days:
+        for model_id, stats in (day.get("models") or {}).items():
+            acc = totals.setdefault(model_id, [0, 0, 0])
+            acc[0] += int(stats.get("calls", 0))
+            acc[1] += int(stats.get("spent", 0))
+            acc[2] += int(stats.get("pending", 0))
+
+    lines = [
+        "| モデル | 予約件数 | 精算分の推定費用 (USD) | 未精算の予約数 |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    if not totals:
+        lines.append("| 記録なし | — | — | — |")
+        return lines
+
+    for model_id, (calls, spent, pending) in sorted(
+        totals.items(), key=lambda x: (-x[1][1], -x[1][0], x[0])
+    ):
+        sign = "-" if spent < 0 else ""
+        usd, micros = divmod(abs(spent), 1_000_000)
+        lines.append(f"| {model_id} | {calls:,} | {sign}${usd:,}.{micros:06d} | {pending:,} |")
+    return lines
+
+
+def export_files(days, quality, as_of):
+    stream = StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(["集計開始_JST", *COLUMNS.values()])
+    for d in days:
+        values = []
+        for key in COLUMNS:
+            value = d[key]
+            if key not in {
+                "day",
+                "status",
+                "state",
+                "started_at",
+                "published_at",
+                "checked_at",
+                "monitor",
+                "reason",
+            }:
+                value = value if type(value) is int and value >= 0 else None
+            values.append(value)
+        writer.writerow([as_of, *values])
+
+    due = [d for d in days if d["status"] != "PENDING"]
+    ok = sum(d["status"] in ("OK", "RECOVERED") for d in due)
+    missing = sum(d["status"] == "MISSING" for d in due)
+    costs = published = unit = None
+    if due and all(d["cost"] is not None for d in due):
+        costs = sum(d["cost"] for d in due)
+    if due and all(d["published"] is not None for d in due):
+        published = sum(d["published"] for d in due)
+        if costs is not None and published:
+            unit = costs / published
+    lines = [
+        "# AIE Journal　先行運転レポート",
+        "",
+        f"arXiv cs.IR　｜　2026年12月17日〜27日　｜　集計開始 {as_of}",
+        "",
+        "本人限定の開発記録。時刻は日本時間。2月の正式評価から除外する。",
+        "",
+        "## 監視期限を迎えた配信日の集計",
+        "",
+        f"Webの正常確認率は{rate(ok, len(due))}。期限到来{len(due)}日、うち欠測{missing}日。"
+        f"掲載は{show(published)}件、推定費用は{usd(costs)}米ドル、掲載1件あたり{usd(unit)}米ドル。",
+        "",
+        "## 全11配信日の記録",
+        "",
+        "| 配信日 | 状態 | 収集 | 選定対象 | 関連 | 原稿 | 保留 | 現在承認 | 朝の掲載 | 確認秒数 | 推定USD | 理由 |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for d in days:
+        values = [
+            show(d[k])
+            for k in (
+                "received",
+                "eligible",
+                "related",
+                "drafts",
+                "held",
+                "approved",
+                "published",
+                "seconds",
+            )
+        ]
+        lines.append(
+            "| "
+            + " | ".join(
+                [d["day"], STATUS[d["status"]], *values, usd(d["cost"]), d["reason"] or "—"]
+            )
+            + " |"
+        )
+    q = quality
+    tp, fn, fp, tn = (q[k] for k in ("tp", "fn", "fp", "tn"))
+    pair = q["paired"]
+    lines.extend(
+        [
+            "",
+            "欠測も正常確認率の分母に含める。掲載0件の日もシステムが正常な場合がある。"
+            "「—」は未測定か未確定。未精算が残る日の費用と、その日を含む合計・単価は算出しない。",
+            "",
+            "## 集計時点までの全記録（判定前の日を含む）",
+            "",
+            f"確認時間は保存した{q['measured']}操作で計{q['seconds']}秒。"
+            if q["measured"]
+            else "確認時間は未測定。",
+            "",
+            f"AIと人の一致率は{rate(tp + tn, tp + fn + fp + tn)}。誤り検出率は{rate(tp, tp + fn)}、"
+            f"見逃し率は{rate(fn, tp + fn)}、誤保留率は{rate(fp, tn + fp)}。",
+            "",
+            f"同じ論文の初稿と最後に判定した修正版がそろった組は{pair['count']}件。"
+            f"誤りの解消{pair['fixed']}件、残存{pair['persistent']}件、新規発生{pair['introduced']}件。",
+            "",
+            "本人がAIの判定を見て出典を確認した原稿が対象。承認だけでは正誤を判定しない。"
+            "同じ内容の版は最後の有効判定を使い、設問だけの変更は別の原稿に数えない。",
+            "",
+            *model_table(days),
+            "",
+            "推論費用は配信日ごとに前夜の処理を含める。予約日の支出上限や請求明細とは別の推定値で、AWS利用料は含まない。",
+        ]
+    )
+    return "\ufeff" + stream.getvalue(), "\n".join(lines) + "\n"

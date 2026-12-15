@@ -1,4 +1,4 @@
-"""Seven delivery dates of operator-only counts. No draft or reason leaves this module."""
+"""Operator-only counts for the seven-day dashboard and the fixed early reporting period."""
 
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -74,22 +74,29 @@ def _measure(rows, quality):
     return sum(durations) if durations else None
 
 
-def _cost(store, day, night, eligible):
+def settled_amount(attempt):
+    actual = attempt.get("actual_micro_usd")
+    if (
+        attempt.get("simulated")
+        or attempt.get("status") != "SETTLED"
+        or type(actual) is not int
+        or actual < 0
+    ):
+        return None
+    return actual
+
+
+def _cost(attempts, night, eligible):
     """Delivery-day spend, including previous-evening calls and charged failures."""
     if not night:
         return None
     total = None
-    for attempt in store.query("PROBE#" + day, "TRY#"):
-        actual = attempt.get("actual_micro_usd")
-        if (
-            attempt.get("simulated")
-            or attempt.get("status") != "SETTLED"
-            or type(actual) is not int
-            or actual < 0
-        ):
+    for attempt in attempts:
+        actual = settled_amount(attempt)
+        if actual is None:
             return None
         total = (total or 0) + actual
-    if total is None and night["state"] == "DONE" and eligible == 0:
+    if total is None and night.get("state") == "DONE" and eligible == 0:
         return 0
     return total
 
@@ -100,6 +107,12 @@ def insights(store: Store, now: datetime, grant: str) -> dict:
     last = local.date() + timedelta(days=int(local.hour >= 18))
     dates = [(last - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
 
+    return aggregate(store, dates, grant)
+
+
+def aggregate(store, dates, grant, *, detail=None):
+    """Use the same labels and issue counts in both views. No client-selected dates."""
+
     def dated(pk):
         return {
             r["sk"]: r for r in store.query(pk, "") if r["sk"] in dates and r.get("grant") == grant
@@ -108,9 +121,7 @@ def insights(store: Store, now: datetime, grant: str) -> dict:
     nights, issues = dated("NIGHT"), dated("ISSUE")
     # MONITOR has no grant of its own. Join only to a run or issue in this grant.
     monitors = {
-        r["sk"]: r["state"]
-        for r in store.query("MONITOR", "")
-        if r["sk"] in nights or r["sk"] in issues
+        r["sk"]: r for r in store.query("MONITOR", "") if r["sk"] in nights or r["sk"] in issues
     }
 
     def by_due(pk):
@@ -139,24 +150,30 @@ def insights(store: Store, now: datetime, grant: str) -> dict:
     for day in dates:
         night, issue = nights.get(day, {}), issues.get(day)
         received = night.get("received")
-        eligible = received - night["skipped"] if received is not None else None
+        skipped = night.get("skipped")
+        eligible = received - skipped if type(received) is int and type(skipped) is int else None
         summary = _summary(drafts[day])
         if not drafts[day] and night.get("state") not in ("DONE", "PARTIAL"):
             summary = dict.fromkeys(summary)
-        days.append(
-            dict(
-                day=day,
-                state=night.get("state"),
-                received=received,
-                eligible=eligible,
-                related=night.get("related"),
-                held=night.get("held"),
-                published=len(issue["ids"]) if issue else None,
-                monitor=monitors.get(day),
-                cost=_cost(store, day, night, eligible),
-                seconds=_measure(drafts[day] + scores[day], quality),
-                **summary,
-            )
+        monitor = monitors.get(day, {})
+        attempts = list(store.query("PROBE#" + day, "TRY#")) if night else []
+        previous = {k: quality[k] for k in zeros}
+        daily = dict(
+            day=day,
+            state=night.get("state"),
+            received=received,
+            eligible=eligible,
+            related=night.get("related"),
+            held=night.get("held"),
+            published=len(issue["ids"]) if issue and isinstance(issue.get("ids"), list) else None,
+            monitor=monitor.get("state"),
+            cost=_cost(attempts, night, eligible),
+            seconds=_measure(drafts[day] + scores[day], quality),
+            **summary,
         )
+        if detail:
+            daily.update({k: quality[k] - previous[k] for k in zeros})
+            detail(daily, night, issue, monitor, attempts)
+        days.append(daily)
     quality["field_counts"] = dict(sorted(quality["field_counts"].items()))
     return dict(days=days, quality=quality)
