@@ -1,0 +1,44 @@
+"""Exercise the preflight on a disposable Git repository."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check_submission.py"
+
+
+def test_submission_index_and_removed_history(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    def check(expected):
+        result = subprocess.run([sys.executable, SCRIPT], cwd=tmp_path, capture_output=True)
+        assert result.returncode == expected
+        assert b"secret_patterns=" in result.stdout and not result.stderr
+        assert b"private.json" not in result.stdout and b"sk-" not in result.stdout
+
+    git("init")
+    readme = tmp_path / "README.md"
+    readme.write_text((SCRIPT.parents[1] / "README.md").read_text())
+    git("add", ".")
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+    check(0)
+    readme.write_text(
+        readme.read_text().replace("## 最終課題での取り組み", "### 最終課題での取り組み")
+    )
+    git("add", ".")
+    check(1)
+    readme.write_text((SCRIPT.parents[1] / "README.md").read_text())
+    item = tmp_path / "labels.private.json"
+    item.write_text("{}")
+    git("add", ".")
+    check(1)
+    item.unlink()
+    item = tmp_path / "note.txt"
+    item.write_text("sk-" + "A" * 56)
+    git("add", "-A")
+    check(1)
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "example")
+    item.unlink()
+    git("add", "-A")
+    check(1)

@@ -66,6 +66,28 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 
 このCLIは隔離・許可済みの記録の抽出と再計算を担当する。取得漏れの判定、利用許可、設定固定時刻、モデル利用歴、閲覧の除外、D03の候補判定などは元の記録と照合する。試読者の募集や実際の運転、外部モデル採点、時間計測の実施を架空例の成功から推定しない。
 
+拡張集計では全行に真偽値 `judge_held`（AIの保留）、`review_prompt`（自動保留せず再確認を促したか）、`operator_held`（人の最終保留）を付ける。AIの保留は機械全体の保留に含める。確認を促しただけの例は検出数に加えず、その後に人が誤りを保留できた数と、正しい例を人が新たに保留した数を別に返す。N02の目標判定には機械全体の結果を使う。
+
+<a id="dev-grade"></a>
+
+## 開発用実論文の人手採点
+
+開発用入力と保存済み応答だけを使う。全ファイルをリポジトリ外の非公開フォルダに置く。以下は `$PRIVATE` をその絶対パスに設定し、各段階のJSONをブラウザから同じ場所に保存する例。HTMLはオフラインで開く。
+
+```sh
+export PYTHONPATH=src
+grade_pilot() {
+  uv run --locked python scripts/grade_pilot.py --papers "$PRIVATE/input.json" --report "$PRIVATE/report.json" "$@"
+}
+grade_pilot --sheet "$PRIVATE/lectures-blind.html"
+# 原題と要旨だけで講義回または対象外を選び、理由とともに保存する
+grade_pilot --lectures "$PRIVATE/pilot-lectures.private.json" --sheet "$PRIVATE/accuracy-blind.html"
+# 出典の文番号に基づいて要約と解説をそれぞれ判定し、結果を保存する
+grade_pilot --answers "$PRIVATE/pilot-lectures.private.json" "$PRIVATE/pilot-accuracy.private.json"
+```
+
+第1段階に原稿やAIの選定結果を含めない。全資料の回答が揃うと第2段階の原稿を出力できる。入力・応答・講義一覧の版と回答ID集合が一致する場合だけ集計する。人が関連ありとした全件を講義一致率の分母とし、AI未判定は正解に含めない。人が対象外とした資料では誤採用と未判定を分ける。要約・解説が両方とも根拠と整合する原稿だけを正解とする。回答未提出時は `human=null`。開発者本人の事前知識や回答ファイルの編集は防げないため、独立した最終評価には流用しない。
+
 ## cs.CL の収集記録を order に渡す
 
 [候補の取り出し](../../src/pjt03/daily/export.py)の `candidate_input(store, permit, now)` は、candidate 用の許可を読み出し前後で確認し、現行の許可または明示的に引き継いだ候補用許可の確定分だけから非公開の入力ひな形を作る。除外対象は版なし出来事IDで全版を除き、除外した版の件数を `excluded_count` に残す。見出し・要旨・照合ハッシュ・許可の内容は出力しない。同じ論文の改訂は共通の版なしURLでまとめ、版は `version_id` で固定する。言語は取得記録から確定できないので `und` とする。

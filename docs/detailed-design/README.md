@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v1.9.0**　2026年12月15日 更新　｜　[版管理](../../README.md#versioning)
+**v1.10.0**　2026年12月15日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -19,9 +19,9 @@
 | [05 編集](05-editorial.md) | F02・F03・F06・F08、D01・D02の生成と検査、承認の単位 | 実論文の試運転まで作成 | 主張別の照合と上位候補の補充を固定応答で検証。講座AWSで[実論文の推論](11-testing.md#paper-results)を確認 |
 | [06 公開と通知](06-delivery.md) | F04・F05・F07、公開・失効、送信直前の確認 | 端末内のHTTP確認まで作成 | 掲載順・締切・許可変更・鮮度・統合、閲覧確認と通知候補を手元で検証。実投稿は未接続 |
 | [07 練習・復習](07-learning.md) | D02・D03の採点と推薦、D04の集計 | 判定部分を作成 | 架空プロフィールの12件と匿名回答の重複を検証 |
-| [08 試読と評価](08-trial-evaluation.md) | 冒頭にX01。続いて記事の抽出・採点、[6群の入力固定と測定の可否](02-database.md#materials)、作業時間比較と事後判定 | 抽出・集計の入出力を作成 | 架空記録で分割・採点を検証。X01画面と実測は未完了 |
+| [08 試読と評価](08-trial-evaluation.md) | 冒頭にX01。続いて記事の抽出・採点、[6群の入力固定と測定の可否](02-database.md#materials)、作業時間比較と事後判定 | 抽出・集計の入出力を作成 | 架空記録で分割・採点を検証。[開発用の二段階採点](08-trial-evaluation.md#dev-grade)を実装。X01画面と実測は未完了 |
 | [09 Webと運営画面](09-web-admin.md) | [案Aの静的配信とAPI](09-web-admin.md#static-web)、本人用デモ、A04の情報源設定、[A05の障害確認](09-web-admin.md#ops-check) | 認証とAPIの契約、運営画面の責務を定義 | 模擬ログインと2画面の遷移、端末内のNext.jsとPythonの接続を確認。X01・A05は未実装 |
-| [10 インフラ](10-infrastructure.md) | 配置方式、IAM、秘密情報、Scheduler、Lambda、ログ | 観測、接続試験、本人用デモ、[受講生用Web](10-infrastructure.md#web-stack)を分離 | 講座AWSで観測の定期起動と、別のLambdaからのモデル情報取得を確認。デモは模擬計画で検証 |
+| [10 インフラ](10-infrastructure.md) | 配置方式、IAM、秘密情報、Scheduler、Lambda、ログ | 観測、接続試験、本人用デモ、[受講生用Web](10-infrastructure.md#web-stack)を分離 | 講座AWSで観測の定期起動と、別のLambdaからのモデル情報取得を確認。本人用デモの[定時記録](../../infra/journal/README.md#timing)を配置 |
 | [11 結合試験](11-testing.md) | 試験環境、結合・再現手順、[T01〜T11](../requirements.md#sec09)の証拠 | [Web移行試験](11-testing.md#web-test)を定義 | 既存画面と案Aの端末内の操作を確認。外部での結合試験は未実施 |
 
 <a name="alignment"></a>

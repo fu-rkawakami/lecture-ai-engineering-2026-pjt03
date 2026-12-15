@@ -89,3 +89,7 @@ verify-daily-reader:
 .PHONY: verify-daily-papers
 verify-daily-papers:
 	$(RUN) --with playwright==1.66.0 python scripts/verify_daily_papers.py --papers "$(PAPERS)" --report "$(REPORT)"
+
+.PHONY: verify-submission
+verify-submission:
+	$(RUN) python scripts/check_submission.py
