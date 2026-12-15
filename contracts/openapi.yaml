@@ -503,7 +503,7 @@ components:
       additionalProperties: false
       required: [kind, summary, challenge, presentation_id, operation_id]
       properties:
-        kind: { type: string, enum: [practice, decision, delayed] }
+        kind: { type: string, enum: [practice, observe, decision, delayed] }
         summary: { $ref: '#/components/schemas/Text' }
         challenge: { $ref: '#/components/schemas/Challenge' }
         presentation_id: { $ref: '#/components/schemas/Id' }

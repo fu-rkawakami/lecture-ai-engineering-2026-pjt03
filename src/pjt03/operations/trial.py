@@ -14,8 +14,8 @@ from pjt03.reader.contract import ApiError, validate
 CONFIG = "TRIAL"
 PROGRESS = "TRIAL_PROGRESS"
 UNKNOWN = "UNAVAILABLE"
-# Survey, practice, A, B, C and its solution. Then 9 cases and 3 closing steps.
-FIRST_STEPS = 6
+# Survey, practice, A, B and C with an identical example after each. Then 9 cases and 3 closing steps.
+FIRST_STEPS = 7
 TOTAL_STEPS = FIRST_STEPS + 9 + 3
 
 
@@ -121,7 +121,9 @@ def _plan(number):
     delayed = []
     for condition, topic in ALLOCATION[number].split():
         offset = list(TOPICS).index(topic)
-        for kind in {"A": ["summary"], "B": ["example"], "C": ["decision", "example"]}[condition]:
+        for kind in {"A": ["summary"], "B": ["observe", "example"], "C": ["decision", "example"]}[
+            condition
+        ]:
             plan.append((kind, 1 + offset))
         delayed.extend(("delayed", 4 + 3 * offset + j) for j in range(3))
     return plan + delayed + [("final_survey", None), ("lookup", None), ("reuse", None)]
@@ -158,7 +160,7 @@ def _accept(material, row, day, body, now):
     kind, index = _plan(row["number"])[row["position"]]
     action = body["kind"]
     record = dict(shown=row["shown"], answered=now)
-    if kind in ("summary", "example") and action == "continue":
+    if kind in ("summary", "observe", "example") and action == "continue":
         pass
     elif kind in ("practice", "decision", "delayed") and action == "select":
         record["answer"] = [body["choice"], body["reason"]]

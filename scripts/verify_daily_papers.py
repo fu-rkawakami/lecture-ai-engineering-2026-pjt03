@@ -10,7 +10,7 @@ from time import perf_counter
 
 from moto import mock_aws
 from playwright.sync_api import expect
-from verify_daily_reader import local_page, with_browser
+from verify_daily_reader import choose, local_page, with_browser
 
 from pjt03.common.clock import JST, FixtureClock, millis
 from pjt03.common.config import Hold
@@ -121,6 +121,30 @@ def exercise(browser, origin, admin_origin, password, desk, drafts, stats, curre
         page.goto(origin)
     expect(page.locator(".story-card")).to_have_count(len(drafts))
     stats["issues"] = len(drafts)
+    title = drafts[-1][2]["article"]["title"]
+    page.get_by_label("記事を検索").fill(title)
+    expect(page.locator(".story-card")).to_have_count(1)
+    page.get_by_role("link", name=title).click()
+    expect(page.locator(".quiz")).to_be_visible()
+    submit = choose(page)
+    link = page.url
+    operator.reload()
+    record = operator.locator(".review").filter(has_text=title)
+    record.locator(":scope > summary").click()
+    record.locator("textarea").fill("隔離環境の自動操作試験・取り下げ")
+    record.get_by_role("button", name="取り下げ").click()
+    expect(record.locator("summary .tag")).to_have_text("取り下げ")
+    with page.expect_response("**/answers") as sent:
+        submit.click()
+    assert sent.value.status == 404
+    expect(page.locator(".quiz, .notes, .outcome")).to_have_count(0)
+    page.goto(link)
+    expect(page.locator("main [role=alert]")).to_contain_text("閲覧できません")
+    page.goto(origin)
+    expect(page.locator(".story-card")).to_have_count(len(drafts) - 1)
+    expect(page.get_by_role("link", name=title)).to_have_count(0)
+    assert verify(desk, issue) == "ISSUE_CHANGED"
+    stats["withdrawal_checked"] = 1
 
 
 def run(batch, report):

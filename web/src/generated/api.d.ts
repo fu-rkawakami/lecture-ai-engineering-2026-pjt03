@@ -360,7 +360,7 @@ export interface components {
         };
         ChallengeStep: {
             /** @enum {string} */
-            kind: "practice" | "decision" | "delayed";
+            kind: "practice" | "observe" | "decision" | "delayed";
             summary: components["schemas"]["Text"];
             challenge: components["schemas"]["Challenge"];
             presentation_id: components["schemas"]["Id"];

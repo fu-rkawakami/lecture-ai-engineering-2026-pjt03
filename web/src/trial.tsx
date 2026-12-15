@@ -28,6 +28,21 @@ function choices(key: string, label: string, options: string[]) {
   );
 }
 
+function list(label: string, options: string[]) {
+  return (
+    <section className="mt-6">
+      <h2>{label}</h2>
+      <ul>
+        {options.map((text, i) => (
+          <li className="p-3 my-2 rounded-md border border-line" key={i}>
+            {text}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function fields(step: Step) {
   switch (step.kind) {
     case "waiting":
@@ -101,6 +116,16 @@ function fields(step: Step) {
       );
     case "summary":
       return <p>{step.summary}</p>;
+    case "observe":
+      return (
+        <>
+          <h1 className="text-xl">判断と理由の候補を確認する</h1>
+          <p className="mt-3">{step.summary}</p>
+          <p className="mt-3">{step.challenge.situation}</p>
+          {list("判断の候補", step.challenge.choices)}
+          {list("理由の候補", step.challenge.reasons)}
+        </>
+      );
     default:
       return (
         <>
@@ -153,7 +178,7 @@ export function TrialPanel() {
                 reuse: data.get("reuse") ? data.get("reuse") === "yes" : null,
                 reason: data.get("reason") || null,
               }
-            : "challenge" in step && step.kind !== "example"
+            : "challenge" in step && step.kind !== "example" && step.kind !== "observe"
               ? {
                   kind: "select",
                   choice: Number(data.get("choice")),

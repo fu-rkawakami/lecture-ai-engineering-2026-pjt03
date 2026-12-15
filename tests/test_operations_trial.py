@@ -105,6 +105,13 @@ def test_allocation_time_and_disclosure(db, config):
             assert view["summary"] == f"summary-{i}"
             if i == 1:
                 assert view["kind"] == "summary" and "challenge" not in view
+            if i == 2:
+                assert view["kind"] == "observe"
+                assert "solution" not in view and "explanation" not in view
+                assert view["challenge"] == config["questions"][i]["challenge"]
+                with pytest.raises(ApiError):
+                    call(submission(view, "select", choice=1, reason=0))
+                view = call(submission(view, "continue"))
             if i == 3:
                 assert view["kind"] == "decision" and "solution" not in view
                 view = call(submission(view, "select", choice=0, reason=1))
