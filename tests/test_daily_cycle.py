@@ -114,6 +114,44 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         )
         (candidate,) = desk.admin()
         assert candidate["state"] == "READY"
+        if purpose == "rehearsal":
+            from pjt03.daily.revision import FIELDS, QUIZ, edit
+            from pjt03.editorial.selection import Hold
+
+            ident = candidate["id"]
+            desk.decide(ident, candidate["version"], "approve_both", "初稿確認")
+            q = {k: candidate["question"][k] for k in QUIZ}
+            q["rationale"] += "比較条件に注意。"
+            edit(desk, ident, desk.admin()[0]["version"], "question", q, "理由を追記")
+            changed = desk.admin()[0]
+            assert changed["state"] == "APPROVED" and not changed["with_question"]
+            values = {k: candidate[k] for k in FIELDS}
+            values["title"] = values["title"].replace("検索", "探索")
+            assert candidate["title"] != values["title"]
+            edit(desk, ident, changed["version"], "article", values, "見出し修正")
+            pending = desk.admin()[0]
+            assert pending["state"] == "RECHECK" and not pending["claims"]
+            with pytest.raises(Hold):
+                desk.decide(ident, pending["version"], "approve", "不可")
+            clock.advance(900)
+            with monkeypatch.context() as m:
+                from pjt03.daily.calls import Calls, Pause
+
+                def wait(*args, **kwargs):
+                    raise Pause("RETRY_BLOCKED")
+
+                m.setattr(Calls, "__call__", wait)
+                tick(store, clock, permit)
+                paused = store.get("NEWS", ident)
+                assert paused["retry_at"] and paused["review_version"] == pending["version"]
+                tick(store, clock, permit)
+                assert store.get("NEWS", ident) == paused
+            clock.advance(900)
+            assert tick(store, clock, permit)["state"] == "READY"
+            candidate = desk.admin()[0]
+            assert candidate["reference"] and candidate["title"] == values["title"]
+            expected.append("check")
+            total = store.get("PROBE_DAY#" + evening.date().isoformat(), "TOTAL")
         assert desk.listing()[0] == []
         clock.advance(15 * 60)
         tick(store, clock, permit)
@@ -131,7 +169,7 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         )
         (article,) = selected
         assert article["id"] == candidate["id"] and article["state"] == "PUBLISHED"
-        assert article["title"] == sample["responses"]["article"]["title"]
+        assert article["title"] == candidate["title"]
         assert article["question"] and "facts" not in article and "original_title" not in article
         assert desk.detail(article["id"]) == article
         assert not desk.listing(q="該当なし")[0]

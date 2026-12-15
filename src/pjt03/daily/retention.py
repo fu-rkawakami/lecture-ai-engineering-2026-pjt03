@@ -93,7 +93,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
                     encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
                 )
                 row["evidence"].update(facts=[], original_title="審査期限終了")
-                if row["state"] == "READY":
+                if row["state"] in ("READY", "RECHECK", "HELD"):
                     row.update(state="REJECTED")
                 store.commit(row)
                 count += 1

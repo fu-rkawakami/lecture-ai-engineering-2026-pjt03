@@ -5,11 +5,15 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from pjt03.daily.revision import FIELDS, QUIZ
+from pjt03.editorial.flags import LABELS
 from pjt03.learning.scoring import Feedback
 
 _STYLE = (Path(__file__).parent / "assets" / "daily.css").read_text(encoding="utf-8")
 CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'"
 _STATES = {
+    "RECHECK": "再照合待ち",
+    "HELD": "再照合で保留",
     "READY": "確認待ち",
     "APPROVED": "承認済み",
     "PUBLISHED": "掲載中",
@@ -219,8 +223,43 @@ def _claim(claim: dict, facts, claims) -> str:
     <span class="tag">{_e(claim["verdict"])}</span></p><p>{_e(claim["reason"])}</p>{support}</li>"""
 
 
+def _editor(item, token, kind, labels, values):
+    title, detail = (
+        ("原稿を編集", "保存すると承認が解除され、次の夜間処理で再照合します。")
+        if kind == "article"
+        else (
+            "設問を編集",
+            "設問の承認を解除します。選択肢と条件は各3行、正解は判断と理由の順に1〜3の番号を各1行で入力します。",
+        )
+    )
+    fields = []
+    for key, label in labels.items():
+        value = values[key]
+        if key == "answer":
+            value = [str(i + 1) for i in value]
+        if isinstance(value, (list, tuple)):
+            value = "\n".join(value)
+        fields.append(
+            f'<label>{label}<textarea name="{key}" rows="3" required>{_e(value)}</textarea></label>'
+        )
+    return f"""<details><summary>{title}</summary><form action="/admin" method="post" class="decision">
+        <p>{detail}</p>{_identity(item)}<input type="hidden" name="token" value="{_e(token)}">
+        {"".join(fields)}<label>変更理由<textarea name="reason" maxlength="2000" required></textarea></label>
+        <button name="action" value="edit_{kind}">変更を保存</button></form></details>"""
+
+
 def _decision(item: dict, token: str) -> str:
-    if item["state"] == "READY":
+    edit = ""
+    confirm = ""
+    if item.get("editable"):
+        edit = _editor(item, token, "article", FIELDS, item)
+        if item.get("question"):
+            edit += _editor(item, token, "question", QUIZ, item["question"])
+    if item["state"] == "HELD":
+        actions = {"reject": "却下"}
+    elif item["state"] == "READY":
+        if item.get("flags"):
+            confirm = '<label><input type="checkbox" name="confirmed" value="yes"> 指摘された主張を根拠と照合した（承認時は必須）</label>'
         actions = {"approve": "記事のみ承認", "reject": "却下"}
         if item.get("question"):
             actions["approve_both"] = "記事と設問を承認"
@@ -234,14 +273,20 @@ def _decision(item: dict, token: str) -> str:
         f'<button name="action" value="{key}" type="submit">{label}</button>'
         for key, label in actions.items()
     )
-    return f"""<form action="/admin" method="post" class="decision">
+    return f"""{edit}<form action="/admin" method="post" class="decision">
     {_identity(item)}<input type="hidden" name="token" value="{_e(token)}">
-    <label>判断の理由（必須）<textarea name="reason" maxlength="2000" rows="2" required></textarea></label>
+    {confirm}<label>判断の理由（必須）<textarea name="reason" maxlength="2000" rows="2" required></textarea></label>
     <div class="actions">{controls}</div></form>"""
 
 
 def _review(item: dict, token: str) -> str:
     facts = "".join(f"<li>{_e(text)}</li>" for text in item["facts"])
+    alerts = "".join(
+        f'<p class="note">主張 {f["claim"]} ｜ {LABELS[f["code"]]}</p>'
+        for f in item.get("flags", [])
+    )
+    if item.get("issue"):
+        alerts += f"<p>保留理由　{_e(item['issue'])}</p>"
     claims = "".join(_claim(c, item["facts"], item["claims"]) for c in item["claims"])
     quiz = _feedback(item["question"], None) if item.get("question") else ""
     return f"""<details class="panel review">
@@ -253,7 +298,7 @@ def _review(item: dict, token: str) -> str:
     <h3>出典の根拠</h3><ol>{facts}</ol>
     <h3>主張の判定</h3>
     <p class="note">誰が行ったか、何と比較したか、因果関係まで言えるかを出典と照らしてください。</p>
-    <ol>{claims}</ol></section>
+    {alerts}<ol>{claims}</ol></section>
     <section><h2>原稿</h2>{_meta(item)}<p>選定理由（運営専用）　{_e(item["why"])}</p>
     <p>関連度　{_e(item["strength"])}　論点　{_e(item.get("topic") or "未設定")}</p>
     <p>{_e(item["summary"])}</p>{_commentary(item)}{quiz}</section></div>

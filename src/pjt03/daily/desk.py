@@ -4,6 +4,7 @@ from datetime import date, datetime, time
 
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
 
@@ -34,13 +35,23 @@ def _view(row, private=False):
         row["item"], version=row["revision"], state=row["state"], date=row.get("listed", row["due"])
     )
     if private:
-        return dict(item, with_question=row["with_question"], **row["evidence"])
+        return dict(
+            item,
+            with_question=row["with_question"],
+            flags=_flags(row),
+            issue=row.get("issue", ""),
+            **row["evidence"],
+        )
     item.pop("why", None)
     # Removing private evidence must not invalidate an unchanged reader form.
     item["version"] = row.get("published_revision", row["revision"])
     if not row["with_question"]:
         item["question"] = None
     return item
+
+
+def _flags(row):
+    return review_flags(row["evidence"]["claims"], row["evidence"]["facts"])
 
 
 def _seal(row):
@@ -131,6 +142,8 @@ class Desk:
                 pk=NEWS,
                 sk=eid,
                 item=item,
+                selection=s,
+                description_hash=getattr(story, "description_hash", ""),
                 evidence=evidence,
                 state="READY",
                 grant=self.permit.grant,
@@ -153,6 +166,12 @@ class Desk:
     def admin(self):
         def current(row):
             view = _view(row, True)
+            view["editable"] = (
+                self.permit.purpose in ("daily", "rehearsal")
+                and row.get("selection")
+                and row["state"] in ("READY", "APPROVED", "HELD")
+                and self.now() < minute(date.fromisoformat(row["due"]), 6, 45)
+            )
             if self.permit.purpose != "demo" and millis(self.now()) // 1000 >= row["review_until"]:
                 view.update(facts=[], original_title="審査期限終了")
             return view
@@ -172,7 +191,7 @@ class Desk:
         self.check(self.now())
         return rows
 
-    def decide(self, id, version, action, reason):
+    def decide(self, id, version, action, reason, *, confirmed=False):
         row = self.store.get(NEWS, id)
         if not row or row["revision"] != version:
             raise Hold("REVISION_MISMATCH")
@@ -194,6 +213,8 @@ class Desk:
                 raise Hold("WINDOW_CLOSED")
             row.update(with_question=True, approved_at=millis(now))
             row["seal"] = _seal(row)
+        elif row["state"] == "HELD" and action == "reject":
+            row.update(state="REJECTED")
         elif row["state"] != "READY":
             raise Hold("REVISION_MISMATCH")
         elif action == "reject":
@@ -201,6 +222,8 @@ class Desk:
         elif action in ("approve", "approve_both"):
             if self.permit.purpose != "demo" and millis(now) // 1000 >= row["review_until"]:
                 raise Hold("WINDOW_CLOSED")
+            if _flags(row) and confirmed is not True:
+                raise Hold("REVIEW_REQUIRED")
             if action == "approve_both" and not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
             row.update(
@@ -214,6 +237,7 @@ class Desk:
             sk=f"V#{version}",
             at=millis(now),
             action=action,
+            confirmed=confirmed is True,
             reason=note,
             grant=row["grant"],
             seal=row.get("seal"),
@@ -244,14 +268,14 @@ class Desk:
                 and (row.get("deadline") or cutoff + 1) > cutoff
             ):
                 candidates += 1
-            if row["due"] > key or row["state"] not in ("APPROVED", "READY"):
+            if row["due"] > key or row["state"] not in ("APPROVED", "READY", "RECHECK", "HELD"):
                 continue
             if (
                 not 0 <= at - row["published_at"] <= MAX_AGE
                 or (row.get("deadline") or at + 1) <= at
             ):
                 stale += 1
-            elif row["state"] == "READY" or row["approved_at"] > cutoff or not _approved(row):
+            elif row["state"] != "APPROVED" or row["approved_at"] > cutoff or not _approved(row):
                 pending += 1
             else:
                 ready.append(row)

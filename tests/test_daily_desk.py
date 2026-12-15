@@ -237,3 +237,18 @@ def test_partial_failure_and_pending_review_preserve_previous_issue(desk):
     assert issue["pending"] == 1 and issue["partial"] and not issue["ids"]
     archive, status = desk.listing()
     assert [i["id"] for i in archive] == ["past"] and "新着なし" not in status
+
+
+def test_flagged_claim_needs_operator_acknowledgement(desk):
+    from pjt03.daily.pages import admin
+
+    queue(desk, "flag")
+    row = desk.store.get("NEWS", "flag")
+    row["evidence"]["claims"][0]["text"] = "どの条件でも旧方式を上回る。"
+    desk.store.commit(row)
+    view = desk.admin()[0]
+    assert "比較条件" in admin([view], "token")
+    with pytest.raises(Hold):
+        desk.decide("flag", view["version"], "approve", "未確認")
+    desk.decide("flag", view["version"], "approve", "出典と比較条件を確認", confirmed=True)
+    assert desk.admin()[0]["state"] == "APPROVED"

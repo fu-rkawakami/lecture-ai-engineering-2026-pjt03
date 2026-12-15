@@ -160,3 +160,21 @@ def test_failed_requests_do_not_disclose_errors_or_appear_in_logs(app, capsys):
 def test_blank_admin_password_not_allowed():
     with pytest.raises(ValueError):
         http.server(Mock(), "  ")
+
+
+def test_edit_is_strictly_scoped_and_requires_token(app, monkeypatch):
+    desk, req = app
+    desk.admin.return_value[0]["editable"] = True
+    _, _, html = req("/admin", auth=True)
+    assert "原稿を編集" in html and "設問を編集" in html
+    token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+    values = {k: sample()[k] for k in http.FIELDS}
+    form = dict(id="abc", version="3", reason="修正", action="edit_article", token=token, **values)
+    edit = Mock()
+    monkeypatch.setattr(http, "edit", edit)
+    assert req("/admin", form)[0] == 401
+    assert req("/admin", form | {"token": "wrong"}, auth=True)[0] == 403
+    assert req("/admin", form | {"state": "APPROVED"}, auth=True)[0] == 400
+    assert req("/admin", form, auth=True)[0] == 303
+    edit.assert_called_once_with(desk, "abc", 3, "article", values, "修正")
+    desk.decide.assert_not_called()

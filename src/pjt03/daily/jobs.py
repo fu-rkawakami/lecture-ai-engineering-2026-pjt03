@@ -13,6 +13,7 @@ from pjt03.daily.desk import MAX_AGE, Desk, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
+from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
 from pjt03.editorial.checks import copied
 from pjt03.editorial.paper_pilot import LIMITS, edit_events
@@ -254,7 +255,8 @@ def _tick(store, clock, permit):
     desk = Desk(store, clock, permit)
     try:
         if now.hour >= 18 or now.time() < time(6, 45):
-            return _night(desk, now.date() + timedelta(days=int(now.hour >= 18)))
+            day = now.date() + timedelta(days=int(now.hour >= 18))
+            return recheck(desk, day) or _night(desk, day)
         if time(7) <= now.time() < time(7, 15):
             issue = desk.publish()
             check = check_delivery(desk, issue)

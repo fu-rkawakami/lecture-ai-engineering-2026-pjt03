@@ -143,6 +143,7 @@ class Budget:
         *,
         route: Route | None = None,
         simulated: bool = True,
+        review_version: int | None = None,
     ) -> Attempt:
         if (
             not all(
@@ -159,7 +160,11 @@ class Budget:
         now_ms = millis(now)
         cost_day = now.astimezone(JST).date().isoformat()
         pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
-        key = digest(encoded([event_id, stage, request_hash if simulated else None]))
+        if review_version is not None and (
+            stage != "check" or simulated or type(review_version) is not int or review_version < 1
+        ):
+            raise Hold("ROUTE_DENIED")
+        key = digest(encoded([event_id, stage, request_hash if simulated else review_version]))
         run = self.store.get(pk, "RUN#" + key) or dict(
             pk=pk, sk="RUN#" + key, attempt_no=0, status="READY"
         )
@@ -197,6 +202,10 @@ class Budget:
         pending = self.store.get(pending_pk, pending_key) or dict(pk=pending_pk, sk=pending_key)
         if pending.get("active"):
             raise Hold("OUTCOME_UNKNOWN")
+        if review_version is not None:
+            if pending.get("rechecks", 0) >= 3:
+                raise Hold("RECHECK_LIMIT")
+            pending.update(rechecks=pending.get("rechecks", 0) + 1)
         pending.update(active=key)
         total_pk = ("DAY#" if simulated else "PROBE_DAY#") + cost_day
         total = self.store.get(total_pk, "TOTAL") or dict(

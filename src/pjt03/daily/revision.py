@@ -1,0 +1,138 @@
+"""Operator edits cannot attest to their own evidence. Only the evening worker can."""
+
+from dataclasses import asdict
+from datetime import date, timedelta
+
+from pjt03.common.clock import EPOCH, JST, millis
+from pjt03.common.config import digest, encoded
+from pjt03.daily.calls import Calls, Pause, check_input
+from pjt03.daily.desk import NEWS, _approved, _seal, minute
+from pjt03.daily.harvest import _source
+from pjt03.daily.window import collection_window
+from pjt03.editorial.checks import article, check_hints, question
+from pjt03.editorial.claims import criteria, reference, sentences, verify_claims
+from pjt03.editorial.events import Announcement, Event, Story
+from pjt03.editorial.selection import Hold, Selection, plain
+
+FIELDS = dict(
+    title="見出し", summary="要約", explanation="解説", focus="着眼点", discussion="議論の問い"
+)
+QUIZ = dict(
+    situation="状況",
+    choices="判断の選択肢",
+    reasons="理由の選択肢",
+    conditions="条件",
+    rationale="解説",
+    answer="正解の番号",
+)
+
+
+def _context(desk, row):
+    now = desk.now()
+    desk.check(now, row["grant"])
+    if desk.permit.purpose not in ("daily", "rehearsal"):
+        raise Hold("PURPOSE_DENIED")
+    if (
+        now >= minute(date.fromisoformat(row["due"]), 6, 45)
+        or millis(now) // 1000 >= row["review_until"]
+    ):
+        raise Hold("WINDOW_CLOSED")
+    w = collection_window(now, desk.permit.purpose, False)
+    source = _source(now, w.start, w.end, desk.permit.purpose)
+    ev = row["evidence"]
+    version = ev["source_version"]
+    day = (EPOCH + timedelta(milliseconds=row["published_at"])).astimezone(JST).date()
+    story = Story(
+        row["item"]["url"],
+        ev["original_title"],
+        row["published_at"],
+        version,
+        tuple(ev["facts"]),
+        Announcement("arXiv", version.rsplit("v", 1)[0], day, version, ""),
+        source,
+        row["description_hash"],
+    )
+    event = Event(row["sk"], (story,))
+    check_input(event, desk.permit, now)
+    return Selection(event, **row["selection"])
+
+
+def _validate(desk, row, sel):
+    item = row["item"]
+    draft = article({k: item[k] for k in FIELDS}, sel, desk.permit.banned)
+    if item.get("question"):
+        check_hints(draft, question(item["question"], sel, desk.permit.banned), sel)
+    return draft
+
+
+def edit(desk, ident, version, kind, values, reason):
+    row = desk.store.get(NEWS, ident)
+    if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
+        raise Hold("REVISION_MISMATCH")
+    sel = _context(desk, row)
+    approved = row["state"] == "APPROVED"
+    if approved and not _approved(row):
+        raise Hold("REVISION_MISMATCH")
+    item = row["item"]
+    before = digest(encoded(item))
+    if kind == "article" and values.keys() == FIELDS.keys():
+        item.update(asdict(article(values, sel, desk.permit.banned)))
+        row.update(state="RECHECK", with_question=False, review_version=version + 1, retry_at=0)
+        row["evidence"].update(reference="", claims=[])
+        for k in ("seal", "approved_at", "issue"):
+            row.pop(k, None)
+    elif kind == "question" and item.get("question") and values.keys() == QUIZ.keys():
+        item["question"] = dict(values, topic=item["topic"])
+        row["with_question"] = False
+        if approved:
+            row["seal"] = _seal(row)
+    else:
+        raise Hold("INVALID_ACTION")
+    _validate(desk, row, sel)
+    after = digest(encoded(item))
+    if before == after:
+        raise Hold("UNCHANGED")
+    log = dict(
+        pk="DECISION#" + ident,
+        sk=f"V#{version}",
+        at=millis(desk.now()),
+        action="edit_" + kind,
+        reason=plain(reason, jp=False),
+        grant=row["grant"],
+        before=before,
+        after=after,
+    )
+    desk._commit(row, log)
+
+
+def recheck(desk, day):
+    for row in desk.rows():
+        if row["state"] != "RECHECK" or row["due"] != day.isoformat():
+            continue
+        if row.get("retry_at", 0) > millis(desk.now()):
+            continue
+        try:
+            sel = _context(desk, row)
+            draft = _validate(desk, row, sel)
+            grants = (row["grant"],)
+            reply = Calls(desk, day)(
+                sel.event,
+                "check",
+                review_version=row["review_version"],
+                reference=reference(sel, draft, grants),
+                sentences=sentences(draft),
+                criteria=criteria(sel),
+            )
+            proof = verify_claims(draft, sel, grants, reply)
+            _context(desk, row)
+            row["evidence"].update(claims=asdict(proof)["claims"], reference=proof.reference)
+            row.update(state="READY", ready_at=millis(desk.now()), issue="")
+        except Pause as exc:
+            row.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason)
+            desk._commit(row)
+            continue
+        except Hold as exc:
+            row.update(state="HELD", issue=exc.reason)
+        desk._commit(row)
+        return dict(state=row["state"])
+    return None

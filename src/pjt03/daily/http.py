@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.daily import pages
+from pjt03.daily.revision import FIELDS, QUIZ, edit
 from pjt03.editorial.selection import Hold
 
 PORT = 8765
@@ -155,7 +156,17 @@ def server(desk, password: str, port: int = PORT):
             if len(body) != int(size):
                 return self.send_error(400)
             keys = ("choice",) if path == "/answer" else ("action", "token")
-            data = _fields(body.decode(), ("id", "version", "reason", *keys))
+            required = ("id", "version", "reason", *keys)
+            if path == "/admin":
+                raw = body.decode()
+                meta = _fields(raw, (*required, *FIELDS, *QUIZ, "confirmed"), optional=True)
+                if meta.get("action") in ("edit_article", "edit_question"):
+                    required += tuple(FIELDS if meta["action"] == "edit_article" else QUIZ)
+                elif "confirmed" in meta:
+                    if meta["confirmed"] != "yes":
+                        raise ValueError
+                    required += ("confirmed",)
+            data = _fields(body.decode(), required)
             if not re.fullmatch(r"[0-9]{1,18}", data["version"]):
                 return self.send_error(400)
             ident, version = data["id"], int(data["version"])
@@ -166,10 +177,21 @@ def server(desk, password: str, port: int = PORT):
                 return self.reply(200, pages.detail(item, result))
             if not secrets.compare_digest(data["token"].encode(), token.encode()):
                 return self.send_error(403)
-            if data["action"] not in _ACTIONS:
-                return self.send_error(400)
             reason = " ".join(data["reason"].strip().splitlines())
-            desk.decide(ident, version, data["action"], reason)
+            action = data["action"]
+            if action in ("edit_article", "edit_question"):
+                values = {k: data[k] for k in (FIELDS if action == "edit_article" else QUIZ)}
+                if action == "edit_question":
+                    for k in ("choices", "conditions", "reasons", "answer"):
+                        values[k] = values[k].splitlines()
+                    values["answer"] = [int(x) - 1 for x in values["answer"]]
+                edit(desk, ident, version, action[5:], values, reason)
+            elif action not in _ACTIONS:
+                return self.send_error(400)
+            elif "confirmed" in data:
+                desk.decide(ident, version, action, reason, confirmed=True)
+            else:
+                desk.decide(ident, version, action, reason)
             self.reply(303, location="/admin")
 
     return _Loopback(("127.0.0.1", port), Handler)

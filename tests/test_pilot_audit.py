@@ -24,6 +24,10 @@ def test_pilot_counts_only_actual_calls_and_does_not_alter_inputs(env):
     stress = result["fixed_verdict"]
     assert stress["summary_number"] == {"tested": 3, "blocked": 3}
     assert stress["summary_actor"] == {"tested": 3, "blocked": 0}
+    for kind in ("actor", "comparison", "cause"):
+        assert result["with_review"]["summary_" + kind] == dict(
+            tested=3, blocked=0, new_prompt=3, missed=0
+        )
     assert len(env.sent) == 19
 
 

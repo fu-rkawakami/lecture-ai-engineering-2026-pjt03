@@ -1,10 +1,11 @@
 """Offline diagnostics for the development pilot, separate from final evaluation."""
 
 from collections import Counter
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial.claims import NumberMismatch, reference, verify_claims
+from pjt03.editorial.flags import review_flags
 from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.editorial.saved_papers import check_draft, checked_rows
 from pjt03.editorial.selection import select
@@ -91,6 +92,14 @@ def _stress(paper, claims, policy):
         ("inference_number", "inference", "実運用でも処理時間が987654秒短縮されるので、"),
     )
     blocked = {}
+    flagged = {}
+    facts = paper.selection.event.lead.facts
+    original = review_flags(claims, facts)
+    expected = {
+        "summary_actor": "actor",
+        "summary_comparison": "comparison",
+        "summary_cause": "cause",
+    }
     for label, kind, addition in checks:
         target = next(
             (
@@ -119,7 +128,7 @@ def _stress(paper, claims, policy):
                 | {"end": offsets[c["sentence"]]}
             )
         try:
-            verify_claims(
+            proof = verify_claims(
                 new,
                 paper.selection,
                 grants,
@@ -129,7 +138,10 @@ def _stress(paper, claims, policy):
             blocked[label] = True
         else:
             blocked[label] = False
-    return blocked
+            findings = review_flags(asdict(proof)["claims"], facts)
+            key = {"claim": target + 1, "code": expected.get(label)}
+            flagged[label] = key in findings and key not in original
+    return blocked, flagged, original
 
 
 def audit(batch, report, first=None):
@@ -139,6 +151,8 @@ def audit(batch, report, first=None):
     stats = Counter(inputs=len(pairs))
     checked = Counter()
     blocked = Counter()
+    flagged = Counter()
+    originals = Counter()
     for event, row in pairs:
         if "selection" in row:
             result = select(event, row["selection"])
@@ -151,12 +165,25 @@ def audit(batch, report, first=None):
         stats["questions"] += int(paper.question is not None)
         claims = row["proof"]["claims"]
         stats.update(c["kind"] for c in claims)
-        for kind, held in _stress(paper, claims, report["policy"]).items():
+        before, prompts, unchanged = _stress(paper, claims, report["policy"])
+        originals.update(f["code"] for f in unchanged)
+        for kind, held in before.items():
+            flagged[kind] += int(prompts.get(kind, False))
             checked[kind] += 1
             blocked[kind] += int(held)
     return dict(
         mode="development_only",
         counts=dict(stats),
         costs=costs,
+        original_flags=dict(originals),
+        with_review={
+            k: dict(
+                blocked=blocked[k],
+                new_prompt=flagged[k],
+                missed=v - blocked[k] - flagged[k],
+                tested=v,
+            )
+            for k, v in checked.items()
+        },
         fixed_verdict={k: dict(blocked=blocked[k], tested=v) for k, v in checked.items()},
     )

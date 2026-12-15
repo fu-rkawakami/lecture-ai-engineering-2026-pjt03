@@ -76,7 +76,7 @@ class Calls:
         check_input(event, self.desk.permit, now)
         return now
 
-    def __call__(self, event, stage, **fields):
+    def __call__(self, event, stage, *, review_version=None, **fields):
         desk = self.desk
         store = desk.store
         permit = desk.permit
@@ -113,7 +113,13 @@ class Calls:
         now = self.guard(event)
         try:
             ticket = budget.reserve(
-                self.day, now, event.event_id, stage, fingerprint, simulated=False
+                self.day,
+                now,
+                event.event_id,
+                stage,
+                fingerprint,
+                simulated=False,
+                review_version=review_version,
             )
         except Hold as exc:
             if exc.reason == "BUDGET_BLOCKED":
@@ -125,6 +131,13 @@ class Calls:
             raise
         try:
             at = self.guard(event)
+            if review_version is not None:
+                current = store.get("NEWS", event.event_id)
+                if (
+                    current.get("review_version") != review_version
+                    or current.get("state") != "RECHECK"
+                ):
+                    raise Hold("REVISION_MISMATCH")
             if at.date() != now.date():
                 raise Pause("RESERVATION_DAY_CHANGED")
         except (Hold, Pause) as exc:
