@@ -4,7 +4,7 @@ import re
 from datetime import date
 
 from pjt03.common.clock import millis
-from pjt03.common.config import DailyLedger, digest, encoded
+from pjt03.common.config import DailyLedger, Settings, digest, encoded
 from pjt03.daily.inbox import PK
 from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.editorial.selection import Hold
@@ -12,13 +12,24 @@ from pjt03.run_control.costs import Attempt, Budget, Usage
 from pjt03.run_control.policy import LEASE_MS
 
 
-def resolve(store, now, receipt):
+def resolve(store, now, receipt, *, course_grant=None):
     binding = store.get("SETUP", "READY")
+    if store.settings == Settings("course", "candidate", None, True):
+        if (
+            not course_grant
+            or binding.get("grant") != course_grant
+            or not isinstance(receipt, dict)
+            or receipt.get("action") != "resume"
+            or receipt.get("target") != "source"
+        ):
+            raise Hold("PURPOSE_DENIED")
+    elif type(store.settings) is not DailyLedger:
+        raise Hold("INVALID_RECEIPT")
     if (
-        type(store.settings) is not DailyLedger
-        or store.table != store.settings.table
+        store.table != store.settings.table
         or binding.get("purpose") != store.settings.purpose
         or not isinstance(receipt, dict)
+        or not isinstance(receipt.get("evidence"), str)
         or not re.fullmatch("[a-f0-9]{64}", str(receipt.get("evidence", "")))
         or type(receipt.get("revision")) is not int
     ):

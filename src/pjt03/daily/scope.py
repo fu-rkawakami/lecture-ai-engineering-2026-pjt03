@@ -100,7 +100,9 @@ def setup(permit, records, now):
 
 
 def renew(store, previous, permit, records, now):
-    """An explicit local in-place rollover, never table replacement or retroactive approval."""
+    """Local-only rollover. The fixed course window requires a separate operator decision."""
+    if store.settings.env != "local":
+        raise Hold("PURPOSE_DENIED")
     replacement = setup(permit, records, now)
     binding = store.get("SETUP", "READY")
     if (

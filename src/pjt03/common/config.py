@@ -21,6 +21,14 @@ def fixture_url(value: str) -> bool:
     return bool(host and host.endswith(".invalid"))
 
 
+class Hold(ValueError):
+    """A fixed reason code without externally supplied text."""
+
+    def __init__(self, reason="INVALID_OUTPUT"):
+        self.reason = reason
+        super().__init__(reason)
+
+
 class ConfigError(ValueError):
     def __init__(self, reason: str = "CONFIG_INVALID"):
         super().__init__(reason)

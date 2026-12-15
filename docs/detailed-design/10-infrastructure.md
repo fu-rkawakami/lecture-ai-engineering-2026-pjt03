@@ -39,6 +39,18 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 **秘密情報**　F01の公開RSSに外部APIキーは使用しない。配置時は講座用の一時認証、実行時はロールを使う。後続機能のトークンは利用権限を確認した [AWS Secrets Manager](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html) に保管し、対象関数には参照名だけを渡す。収集関数には秘密情報の参照・モデル呼び出し・記事投稿の権限を設けない。
 
+<a name="intake-watch"></a>
+
+### 先行観測の監視と評価候補への移行
+
+| 処理 | 権限と判定 |
+| --- | --- |
+| [先行観測の監視](../../infra/observation-watch/README.md) | 別のSchedulerとLambdaで、18時15分以降と翌朝に観測表の状態・件数だけを読む。最終判定は12月28日7時15分。初回の要旨0件は正常。異常時は枠と理由ごとに通知を一度だけ予約し、送信結果不明なら照合する。 |
+| [評価候補の初期化](../../infra/candidate/README.md) | 12月28日0時13分以降、運営が観測終了・停止理由・比較群と除外対象を確認する。候補表の `SETUP / READY` と `INBOX#cs.CL / STATE` を一括で新規作成する。取得元の待機期限を引き継ぎ、観測の要旨と実行履歴は移さない。 |
+| [評価候補の収集](../../src/pjt03/entrypoints/candidate.py) | 候補表の2区画だけを読み、取得と保存の前に許可を再確認する。書き込みは `INBOX#cs.CL` のみ。12月28日〜1月24日分と翌0時台の最終補完を扱う。対象期間の延長・許可更新は講座AWS版に含めない。 |
+
+12月15日、講座AWSで監視を有効にし、初回枠を `OK` と照合した。`sns:CreateTopic` が拒否されたため、購読確認・発行とも未実施。現在は `confirmed_sns=false` とし、監視に発行・予約の権限を付けない。評価候補用の環境は未配置。
+
 <a name="material-cleanup"></a>
 
 ### 比較資料の消去前の確認

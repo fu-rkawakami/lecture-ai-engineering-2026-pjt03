@@ -12,6 +12,7 @@ from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from pjt03.adapters.feed_http import HttpsFeed
+from pjt03.administration.policy import PublicConnection
 from pjt03.collection.feed import (
     ARXIV_ANNOUNCE_TYPE,
     MAX_RSS_BYTES,
@@ -24,9 +25,8 @@ from pjt03.collection.feed import (
 )
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL, extract_arxiv_abstract
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, utc
-from pjt03.common.config import Source, digest, encoded
+from pjt03.common.config import ConfigError, Hold, Source, digest, encoded
 from pjt03.editorial.events import Announcement, Event, Story
-from pjt03.editorial.selection import Hold
 from pjt03.run_control.policy import Failure, http_failure, retry_after_ms
 
 DAILY_START = datetime(2027, 2, 7, tzinfo=JST)
@@ -146,7 +146,12 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     insufficient. A partial issue exposes held counts, a wholly invalid one fails.
     """
     source = _source(now, start, end, purpose)
-    reply = HttpsFeed({source.policy_id: source.fingerprint}).get(source, {})
+    try:
+        reply = HttpsFeed(
+            {source.policy_id: source.fingerprint}, connection_factory=PublicConnection
+        ).get(source, {})
+    except ConfigError:
+        raise HarvestError("FETCH_CONFIG_ERROR", block=True) from None
     if isinstance(reply, Failure):
         raise HarvestError(reply.reason, block=reply.block)
     at = millis(now)

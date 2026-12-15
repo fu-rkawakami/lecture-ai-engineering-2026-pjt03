@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pjt03.common.clock import millis
+from pjt03.common.config import Hold as Hold
 from pjt03.common.config import digest
 from pjt03.editorial.events import Event
 
@@ -20,14 +21,6 @@ LECTURES = json.loads(LECTURE_BYTES)
 TOPIC_HASH = digest(TOPIC_BYTES + b"\x00" + LECTURE_BYTES)
 WEEK_MS = 7 * 86400 * 1000
 RELATIONS = ("実践", "発展", "反例", "更新", "再考")
-
-
-class Hold(ValueError):
-    """An editorial decision, without any externally supplied text in the error."""
-
-    def __init__(self, reason="INVALID_OUTPUT"):
-        self.reason = reason
-        super().__init__(reason)
 
 
 def exact(value: object, keys: str) -> dict:

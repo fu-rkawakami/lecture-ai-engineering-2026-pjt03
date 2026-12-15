@@ -8,6 +8,8 @@ from time import monotonic
 from typing import Never
 from uuid import uuid4
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.collection.feed import normalize
 from pjt03.common.clock import EPOCH, JST, millis
@@ -150,14 +152,25 @@ def _finish_error(store, state, run, attempt, exc, guard) -> Never:
     raise HarvestError(exc.reason, retry_at=run["retry_at"], block=stop) from None
 
 
-def _check_active(store: Store, state: Row, at: int) -> None:
+def _check_active(store: Store, state: Row, at: int, day: str) -> None:
     if not state.get("active"):
         return
     if at < state["lease_until"]:
         raise HarvestError("LEASE_BUSY", retry_at=state["lease_until"])
     # The previous process died after reserving a request. Never blindly resend.
     old = store.get(PK, state["active"])
+    if old.get("status") != "CALLING":
+        # A concurrent final transaction may already have advanced both rows.
+        raise Conflict()
     pending = store.get(PK, old["attempt_key"])
+    if old.get("purpose") == "candidate" and pending.get("status") == "RECEIVED":
+        pending.update(status="SETTLED", reason="STORE_UNAVAILABLE")
+        old.update(status="FAILED", reason="STORE_UNAVAILABLE", retry_at=0)
+        state.update(active="")
+        store.commit(state, old, pending)
+        if old["day"] == day:
+            raise HarvestError("STORE_UNAVAILABLE")
+        return
     pending.update(status="UNKNOWN", reason="OUTCOME_UNKNOWN")
     old.update(status="FAILED", reason="OUTCOME_UNKNOWN")
     state.update(active="", blocked=True, blocked_reason="OUTCOME_UNKNOWN")
@@ -179,10 +192,16 @@ class _Request:
     def current(self) -> int:
         return millis(self.window.local) + int((monotonic() - self.began) * 1000)
 
-    def check_permission(self) -> None:
+    def check_permission(self, *, before_fetch=False) -> None:
         if self.revalidate is not None:
             try:
                 self.revalidate()
+            except HarvestError:
+                raise
+            except BotoCoreError, ClientError:
+                # No unverified writes. Never replay a GET once its response has arrived.
+                reason = "TEMPORARY_FAILURE" if before_fetch else "STORE_UNAVAILABLE"
+                raise HarvestError(reason) from None
             except Exception:
                 raise HarvestError("PERMISSION_CHANGED", block=True) from None
 
@@ -211,7 +230,7 @@ class _Request:
         try:
             if guard()[1] + MIN_INTERVAL_MS >= run["deadline"]:
                 raise HarvestError("WINDOW_CLOSED")
-            self.check_permission()
+            self.check_permission(before_fetch=True)
             events = fetch(window.local, start=window.start, end=window.end, purpose=self.purpose)
             self.check_permission()
             if self.current() >= run["deadline"]:
@@ -219,12 +238,45 @@ class _Request:
         except HarvestError as exc:
             _finish_error(self.store, state, run, attempt, exc, guard())
 
-        self.save(state, run, attempt, events, guard)
-        return events if self.purpose != "candidate" else Harvest([], run["held"])
+        if self.purpose != "candidate":
+            self.save(state, run, attempt, events, guard)
+            return events
+        # The committed receipt distinguishes an interrupted DB write from
+        # an uncertain HTTP request. It contains no RSS data.
+        attempt.update(status="RECEIVED", received_at=self.current())
+        self.store.commit(
+            run,
+            attempt,
+            guard=guard(),
+            active_grant=self.grant if self.revalidate is not None else None,
+        )
+        try:
+            self.save(state, run, attempt, events, guard)
+        except BotoCoreError, ClientError:
+            # Transactions can complete on the service even if the reply is lost.
+            persisted = self.store.get(PK, run["sk"])
+            if persisted.get("status") == "DONE" and persisted.get("grant") == self.grant:
+                return Harvest([], persisted["held"])
+            current = self.store.get(PK, "STATE")
+            if (
+                persisted.get("owner") != owner
+                or persisted.get("status") != "CALLING"
+                or current.get("active") != run["sk"]
+            ):
+                raise Conflict() from None
+            _finish_error(
+                self.store,
+                current,
+                persisted,
+                self.store.get(PK, attempt["sk"]),
+                HarvestError("STORE_UNAVAILABLE"),
+                guard(),
+            )
+        return Harvest([], run["held"])
 
     def reserve(self, state: Row, run: Row) -> Row:
         at = millis(self.window.local)
-        _check_active(self.store, state, at)
+        _check_active(self.store, state, at, self.window.day)
         if self.window.resume_only:
             raise HarvestError("WINDOW_CLOSED")
         if run and run["status"] != "WAITING":
@@ -255,7 +307,9 @@ class _Request:
         state.update(
             active=run["sk"], lease_until=run["lease_until"], next_allowed_at=sent + MIN_INTERVAL_MS
         )
-        self.store.commit(state, run, attempt)
+        self.store.commit(
+            state, run, attempt, active_grant=self.grant if self.revalidate is not None else None
+        )
         return attempt
 
     def save(
@@ -303,7 +357,7 @@ class _Request:
             state,
             attempt,
             guard=guard(),
-            active_grant=active_grant if self.purpose == "rehearsal" else None,
+            active_grant=active_grant,
         )
 
 
