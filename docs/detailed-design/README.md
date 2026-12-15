@@ -1,8 +1,8 @@
 # PJT03 詳細設計書
 
-**v0.1.14**　2026年12月15日　｜　[要件定義書 v0.3.18](../requirements.md)　｜　[基本設計書 v0.1.16](../basic-design.md)
+**v1.0.0**　2026年12月15日 更新　｜　[版管理](../../README.md#versioning)
 
-[A04で情報源を管理](09-web-admin.md#registry)し、許可したRSSから [F01](../requirements.md#f01) で新着を記録する。架空の4項目を渡すと、初回に2件を保存し、同じ入力を再処理したときの追加は0件になる。評価候補からは生成も投稿も起動しない。[入力と期待値](04-collection.md#example)から読める。
+[要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
 ## 設計と実装の状況
 
@@ -49,7 +49,7 @@
 - 02が保存形式、03が状態を変更できる条件を定める。04〜07は03の共通処理を使う。09は04〜07の判定結果を表示する。08の実験集計は07の製品指標と混ぜない。
 - モデルへの指示文の本文は実装時にリポジトリ直下の `prompts/` で管理する。05は型、検査と版の付け方を定める。実行結果にモデルID、指示文の相対パス・内容のSHA-256、設定の版、コードのコミットを結ぶ。
 - 例と公開試験には自作の架空データを使う。試読13問と正解、最終評価の正解集合はリポジトリ外の `pjt03-private/` で管理する。許可された比較資料は[用途別に隔離](02-database.md#materials)し、実データ、アカウント固有値、認証情報は掲載しない。
-- 版と変更履歴はこのREADMEで一括管理する。個別ファイルの冒頭には対象・基本設計・実装先・試験への対応だけを書き、実装先のパスは着手前の予定を含む。
+- 個別ファイルの冒頭には対象・基本設計・実装先・試験への対応だけを書き、実装先のパスは着手前の予定を含む。
 
 ## 次に書く範囲
 
@@ -63,23 +63,3 @@
 | 各機能の実装時 | 個別の試験例を更新し、複数機能をつなぐ時点で11に実行手順を集約する。 |
 
 設計・実装・検証の実作業時間を別々に記録し、週次で[工数と縮小判断](../requirements.md#checkpoints)に反映する。一覧の「予定」は執筆開始時にファイルとリンクを追加する。
-
-## 変更履歴
-
-| 版 | 変更 |
-| --- | --- |
-| v0.1.14 | [許可・予行・照合](10-infrastructure.md#daily-local)、[台帳からの評価](08-trial-evaluation.md#ledger-input)、[日次試験](11-testing.md#daily-test)を更新。 |
-| v0.1.13 | [評価入力](08-trial-evaluation.md)、[通常Web・定期実行](10-infrastructure.md#daily-local)、[試験結果](11-testing.md#daily-test)を追加。 |
-| v0.1.12 | [開発用の実論文](05-editorial.md#paper-input)、[実行記録と支出上限](03-run-control.md#paper-budget)、[独立したAWS構成](10-infrastructure.md#paper-stack)、[集計結果](11-testing.md#paper-results)を追加。 |
-| v0.1.11 | [要旨の閲覧許可](02-database.md#materials)、[終了記録と定期起動の照合](10-infrastructure.md#material-cleanup)、[T11の試験](11-testing.md)を更新。 |
-| v0.1.10 | [本人用プレビュー](09-web-admin.md#owner-preview)、[Cognitoと配信構成](10-infrastructure.md#owner-stack)、[T10の模擬検証](11-testing.md#owner-test)を追加。 |
-| v0.1.9 | [手動の認証確認](10-infrastructure.md#editorial-check)、試験前後のアクセス拒否、[実測結果](11-testing.md#auth-results)を追加。 |
-| v0.1.8 | [架空記事1件の接続試験](05-editorial.md#probe)と、[実費の分離と送信停止](02-database.md#probe-cost)、[実行方法](10-infrastructure.md#model-probe)を追加。 |
-| v0.1.7 | [要旨の保管期限と権限](02-database.md#materials)、[観測件数の確認](04-collection.md#daily-report)、[講座AWSでの初回取得](10-infrastructure.md#deployment)を追記。 |
-| v0.1.6 | [日別の研究速報](04-collection.md#arxiv)の出典・版・告知区分、[保存項目](02-database.md#keys)、休配と欠落の判定、[架空RSSでの試験](11-testing.md)を追加。 |
-| v0.1.5 | 編集の役割分担、主張ごとの照合、許可の版、費用予約・精算、[公開・通知直前の再確認](06-delivery.md)と固定応答による試験を追加。 |
-| v0.1.4 | 情報源の設定と取得、掲載前の再確認、出典別集計、観測枠の境界、ブラウザでの試験、[実装との照合](#alignment)を追加。 |
-| v0.1.3 | 版変更時の取得枠の終了、待機指定と発行日、原稿の保留理由、設問の表示と模擬承認、同時起動の試験を追加。 |
-| v0.1.2 | 観測の切り替え、照合用ハッシュ、起動遅延、記事・設問の検査、別事例の推薦、架空入力による結合試験を追加。 |
-| v0.1.1 | 比較資料の保存条件、ローカルでの観測、毎朝の稼働確認、RSSの再取得と枠の切替、HTTP応答別の動作を定義。 |
-| v0.1.0 | F01を先に試せるように、索引、共通仕様、データ、実行管理、収集、インフラを作成。 |

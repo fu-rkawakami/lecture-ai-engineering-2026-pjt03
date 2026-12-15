@@ -81,7 +81,7 @@ uv run --locked python -m pjt03.entrypoints.cleanup_materials \
 
 比較終了による削除では、運営側で `scheduler:GetSchedule` を使い、グループ `pjt03-course-observe` の `pjt03-course-observe-collect` が無効または観測期限までに終了した定期起動であることを確認する。確認不可の場合、権限・対象・状態を確認して再実行する。手動起動と処理中の書き込みの停止は運営が確認する。収集関数に削除権限は付けない。
 
-撤回・期限到達では `--completion-record` を渡さない。比較終了の記録とスケジュールの追加照合は不要。該当する理由を正確に指定し、利用停止を先送りしない。
+撤回・期限到達では `--completion-record` を渡さず、直ちに利用を止める。撤回による削除では[定期起動と書き込みの停止確認](../../docs/detailed-design/10-infrastructure.md#material-cleanup)が必要。期限到達による削除ではスケジュールの追加照合は行わない。
 
 ## 稼働判定と終了
 
