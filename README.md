@@ -57,7 +57,7 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
-**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。画面は端末内専用。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
+**受講生向けWeb「AIE Journal」**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。画面は端末内専用。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
 
 **日次配信の検証**　[開発用実論文2件の掲載・採点と費用](docs/detailed-design/11-testing.md#pilot-replay)、[講座AWSの障害復旧](docs/detailed-design/11-testing.md#drill-results)を検証した。実論文は手元の一時DBで承認操作を再現し、AWSの復旧試験には架空記事を使った。
 
@@ -90,7 +90,7 @@ make daily-reader
 make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 ```
 
-同じ端末で [研究ダイジェスト](http://127.0.0.1:8766/) を開く。終了は Ctrl+C。別のターミナルで `make verify-reader` を実行すると、起動中の画面をChromeで検証できる。操作IDの有効期間は15分。「あとで読む」はタブを再読み込みすると消える。
+同じ端末で [AIE Journal](http://127.0.0.1:8766/) を開く。終了は Ctrl+C。別のターミナルで `make verify-reader` を実行すると、起動中の画面をChromeで検証できる。操作IDの有効期間は15分。「あとで読む」はタブを再読み込みすると消える。
 
 同じ入力で `make verify-daily-papers PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json` を実行すると、[一時DBでの承認・掲載・採点](docs/detailed-design/11-testing.md#daily-test)も検証できる。モデルを再度呼び出すことはない。
 

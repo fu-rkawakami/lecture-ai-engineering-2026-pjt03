@@ -40,6 +40,8 @@ def inspect(browser, origin, admin_origin, password, desk):
     latest = desk.detail(issue["ids"][0])
     page = local_page(browser, origin, viewport={"width": 390, "height": 844})
     expect(page.locator(".story-card")).to_have_count(4)
+    expect(page.locator(".mast-title")).to_have_text("AIE Journal")
+    expect(page).to_have_title("記事一覧 | AIE Journal")
     expect(page.locator(".result-bar")).to_contain_text("本日配信済み")
     assert not page.get_by_text("端末内・未承認").count()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
@@ -48,6 +50,17 @@ def inspect(browser, origin, admin_origin, password, desk):
     expect(page.locator(".story-card .card-copy p")).to_have_count(4)
     for width in (1185, 961, 960, 320, 390):
         page.set_viewport_size({"width": width, "height": 844})
+        assert page.locator(".bar > *").evaluate_all(
+            """items => {
+                const [label, title, date] = items.map(i => {
+                    const text = document.createRange();
+                    text.selectNodeContents(i);
+                    return text.getBoundingClientRect();
+                });
+                return label.right < date.left && (title.top >= Math.max(label.bottom, date.bottom)
+                    || (title.left > label.right && title.right < date.left));
+            }"""
+        ), width
         assert page.locator(".meta .lecture, .meta time").evaluate_all(
             "(items) => items.length === 8 && items.every(el => el.offsetHeight <= 34)"
         )
@@ -58,6 +71,8 @@ def inspect(browser, origin, admin_origin, password, desk):
     page.locator(".story-card .save").first.click()
     page.get_by_role("navigation").get_by_role("button", name="あとで読む").click()
     expect(page.locator(".story-card")).to_have_count(1)
+    expect(page).to_have_title("あとで読む | AIE Journal")
+    expect(page.get_by_role("heading", level=1)).to_have_text("あとで読む")
     expect(page.locator(".story-card .save")).to_have_attribute("aria-pressed", "true")
     page.locator(".story-card .save").click()
     expect(page.get_by_role("heading", name="保存した記事はありません")).to_be_visible()
@@ -78,13 +93,42 @@ def inspect(browser, origin, admin_origin, password, desk):
     expect(page.get_by_label("記事を検索")).to_have_value("正答率")
     expect(page.get_by_role("button", name="期間指定中")).to_be_visible()
     expect(page.locator(".story-card")).to_have_count(1)
+    expect(page.locator(".applied")).to_contain_text("2026-12-02")
+    dates = page.get_by_role("button", name="期間指定中")
+    dates.click()
+    page.get_by_label("開始日").fill("2026-12-01")
+    page.keyboard.press("Escape")
+    dates.click()
+    expect(page.get_by_label("開始日")).to_have_value("2026-12-02")
+    page.get_by_label("開始日").fill("")
+    page.get_by_role("button", name="適用する").click()
+    expect(page.locator(".applied")).to_contain_text("2026-12-02 以前")
+    dates.click()
+    page.get_by_label("開始日").fill("2026-12-02")
+    page.get_by_label("終了日").fill("")
+    page.get_by_role("button", name="適用する").click()
+    expect(page.locator(".applied")).to_contain_text("2026-12-02 以降")
+    page.get_by_role("button", name="講義の絞り込みを解除").click()
+    expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
+    expect(page.get_by_role("button", name="期間指定中")).to_be_visible()
+    page.get_by_role("button", name="期間の絞り込みを解除").click()
+    expect(page.get_by_label("記事を検索")).to_have_value("正答率")
+    expect(page.get_by_role("button", name="期間を指定")).to_be_visible()
+    page.get_by_role("button", name="検索語を消す").click()
+    expect(page.get_by_label("記事を検索")).to_be_focused()
+    expect(page.locator(".story-card")).to_have_count(4)
+    page.get_by_label("記事を検索").fill("正答率")
+    expect(page.locator(".story-card")).to_have_count(1)
     page.locator(".story-card a").click()
+    expect(page).to_have_title("記事を読む | AIE Journal")
     expect(page.locator(".quiz")).to_be_visible()
     expect(page.locator(".outcome, .notes")).to_have_count(0)
     choose(page).click()
     expect(page.locator(".outcome")).to_be_visible()
     expect(page.locator(".notes")).to_be_visible()
-    page.goto(origin)
+    page.get_by_role("button", name="AIE Journal のトップへ").click()
+    expect(page.get_by_label("記事を検索")).to_have_value("")
+    expect(page.locator(".story-card")).to_have_count(4)
     page.get_by_role("link", name=latest["title"]).click()
     submit = choose(page)
     link = page.url

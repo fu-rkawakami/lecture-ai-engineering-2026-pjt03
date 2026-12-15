@@ -339,7 +339,9 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
           <Save saved={saved} />
         </div>
         <h1 id="article-title" tabIndex={-1}>
-          {c.title}
+          {(c.title.match(/[^。]*。|[^。]+/gu) ?? [c.title]).map((sentence, i) => (
+            <span key={i}>{sentence}</span>
+          ))}
         </h1>
         <p className="abstract">{c.summary}</p>
         <p className="draft-note">

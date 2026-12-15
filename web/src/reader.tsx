@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  Bookmark,
+  BookOpen,
   CalendarDays,
   ChevronDown,
   CircleHelp,
@@ -104,7 +106,7 @@ function LectureIndex({ choose }: { choose: (no: number) => void }) {
   return (
     <>
       <button type="button" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
-        講義一覧
+        <BookOpen size={17} /> 講義一覧
       </button>
       <dialog ref={dialog} aria-labelledby="lectures" className="lecture-index">
         <div className="flex items-center justify-between">
@@ -131,6 +133,12 @@ function LectureIndex({ choose }: { choose: (no: number) => void }) {
   );
 }
 
+function periodLabel({ since, through }: Filter) {
+  if (!since) return through + " 以前";
+  if (!through) return since + " 以降";
+  return since === through ? since : since + " 〜 " + through;
+}
+
 function Tools({
   filters,
   onChange,
@@ -141,31 +149,41 @@ function Tools({
   onChange: (value: Filter) => void;
 }) {
   const dates = useRef<HTMLDialogElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState(filters.q || "");
   const [invalid, setInvalid] = useState(false);
   useEffect(() => {
-    if (query === (filters.q || "")) return;
+    if (composing || query === (filters.q || "")) return;
     const timer = window.setTimeout(() => onChange({ ...filters, q: query }), 260);
     return () => clearTimeout(timer);
-  }, [query, filters, onChange]);
+  }, [composing, query, filters, onChange]);
   return (
     <div className="tools">
-      <label className="search">
-        <Search size={19} />
-        <input
-          aria-label="記事を検索"
-          type="search"
-          value={query}
-          maxLength={120}
-          placeholder="タイトル・要約を検索"
-          onChange={(e) => setQuery(e.target.value)}
-        />
+      <div className="search" role="search">
+        <label>
+          <Search size={19} />
+          <input
+            ref={search}
+            aria-label="記事を検索"
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            type="search"
+            value={query}
+            maxLength={120}
+            placeholder="タイトル・要約を検索"
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
         {query && (
-          <button aria-label="検索語を消す" type="button" onClick={() => setQuery("")}>
+          <button aria-label="検索語を消す" type="button" onClick={() => {
+            setQuery("");
+            search.current?.focus();
+          }}>
             <X size={16} />
           </button>
         )}
-      </label>
+      </div>
       <label className="lecture-select">
         <select
           value={filters.lecture_no ?? ""}
@@ -186,12 +204,15 @@ function Tools({
       <Button
         variant="outline"
         className="date-button"
+        aria-haspopup="dialog"
         data-active={filters.since || filters.through ? "" : undefined}
         onClick={() => {
+          dates.current?.querySelector("form")?.reset();
           setInvalid(false);
           dates.current?.showModal();
         }}
       >
+        <CalendarDays size={17} />
         {filters.since || filters.through ? "期間指定中" : "期間を指定"}
         <ChevronDown size={16} />
       </Button>
@@ -319,11 +340,9 @@ export function Reader() {
 
   useEffect(() => {
     if (view.item) {
-      document.title = "記事を読む | AIE ニュース";
       window.scrollTo(0, 0);
       document.getElementById("article-title")?.focus({ preventScroll: true });
     } else if (view.data) {
-      document.title = "研究ダイジェスト | AIE ニュース";
       const pos = restore.current;
       if (pos) {
         window.scrollTo(0, pos.scroll);
@@ -359,73 +378,98 @@ export function Reader() {
     setFilters({});
     resetTool((v) => v + 1);
   };
+  useEffect(() => {
+    const section = detailView ? "記事を読む" : savedTab ? "あとで読む" : "記事一覧";
+    document.title = section + " | AIE Journal";
+  }, [detailView, savedTab, view]);
+
+  const editionLabel = (
+    <div className="edition">
+      {edition ? captions[edition] : "端末内"}
+      <Help daily={daily} />
+    </div>
+  );
   return (
     <>
       <header className="shell mast">
         <div className="bar">
-          <button className="brand" aria-label="AIE ニュースの先頭へ" onClick={() => {
-            clear();
-            home(false);
-          }}>
-            AIEニュース
-          </button>
-          {detailView ? (
-            <div className="mast-title">研究ダイジェスト</div>
-          ) : (
-            <h1 className="mast-title">{savedTab ? "あとで読む" : "研究ダイジェスト"}</h1>
-          )}
+          <span className="tagline">講義で読むAIニュース</span>
+          <div className="mast-title">
+            <button
+              type="button"
+              aria-label="AIE Journal のトップへ"
+              onClick={() => {
+                clear();
+                home(false);
+              }}
+            >
+              <span lang="en">AIE Journal</span>
+            </button>
+          </div>
           <Today />
         </div>
         <div className="toolbar">
           <nav aria-label="記事の表示">
+            <button aria-current={!savedTab && !detailView ? "page" : undefined} onClick={() => home(false)}>
+              記事一覧
+            </button>
             <LectureIndex choose={(lecture_no) => {
               setFilters((prev) => ({ ...prev, lecture_no }));
               home(false);
             }} />
-            <button aria-current={!savedTab && !detailView ? "page" : undefined} onClick={() => home(false)}>
-              記事一覧
-            </button>
             <button aria-current={savedTab && !detailView ? "page" : undefined} onClick={() => home(true)}>
-              あとで読む{stored.length > 0 && <span>（{stored.length}）</span>}
+              <Bookmark size={17} />
+              あとで読む{stored.length > 0 && <span>{stored.length}</span>}
             </button>
           </nav>
           {!detailView && <Tools daily={daily} filters={filters} onChange={setFilters} key={toolVersion} />}
         </div>
-        <div className="edition">
-          {edition ? captions[edition] : "端末内"}
-          <Help daily={daily} />
-        </div>
       </header>
       <main className="shell">
+        {detailView && editionLabel}
         {!detailView && (
           <>
-            {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
-            {view.data && (
-              <div className="result-bar">
-                <div className="flex items-center gap-2">
-                  {daily && <span>{statusText[view.data.status]}</span>}
-                  {!daily && rows.length > 0 && (
-                    <>
-                      <CalendarDays size={16} />
+            <h1 className="sr-only">{savedTab ? "あとで読む" : "記事一覧"}</h1>
+            <div className="result-bar">
+              <div role="status" className="result-count">
+                {view.data && (
+                  <>
+                    {daily && <span>{statusText[view.data.status]}</span>}
+                    {!daily && rows.length > 0 && (
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
-                    </>
-                  )}
-                  {(filters.since || filters.through) && (
-                    <small>
-                      {filters.since} ～ {filters.through}
-                    </small>
-                  )}
-                </div>
-                <div className="flex items-center gap-4">
-                  {filtered && (
-                    <button className="text-link" onClick={clear}>
-                      条件をクリア
-                    </button>
-                  )}
-                  <span role="status">{rows.length} 件</span>
-                </div>
+                    )}
+                    <strong>{rows.length} 件</strong>
+                  </>
+                )}
+              </div>
+              {editionLabel}
+            </div>
+            {filtered && (
+              <div className="applied">
+                {filters.lecture_no && (
+                  <button
+                    onClick={() => setFilters({ ...filters, lecture_no: undefined })}
+                    title="講義の絞り込みを解除"
+                  >
+                    第{filters.lecture_no}回　{lectures[filters.lecture_no]}
+                    <span className="sr-only">講義の絞り込みを解除</span>
+                    <X size={15} />
+                  </button>
+                )}
+                {(filters.since || filters.through) && (
+                  <button
+                    onClick={() => setFilters({ ...filters, since: "", through: "" })}
+                    title="期間の絞り込みを解除"
+                  >
+                    {periodLabel(filters)}
+                    <span className="sr-only">期間の絞り込みを解除</span>
+                    <X size={15} />
+                  </button>
+                )}
+                <button className="text-link" onClick={clear}>条件をクリア</button>
               </div>
             )}
+            {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
             <div className="stories">
               {rows.map((c) => (
                 <article key={c.entry_id} className="story-card">
@@ -523,7 +567,7 @@ export function Reader() {
         )}
       </main>
       <footer className="shell">
-        <span>AIE ニュース</span>
+        <span lang="en">AIE Journal</span>
         <span>AI Engineering 2026　/　PJT03</span>
       </footer>
     </>

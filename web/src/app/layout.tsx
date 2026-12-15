@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "研究ダイジェスト | AIE ニュース",
+  title: "記事一覧 | AIE Journal",
   robots: { index: false, follow: false },
 };
 
