@@ -12,6 +12,8 @@
 
 **特に評価してほしい点**は、同じ判断を別の事例でも試せること。運営は記事中の事実と考察を出典に照らし、記事と設問を別々に承認できる。[7日後の試読実験](docs/requirements.md#sec08)では、初めて見る事例に判断を応用できたかを測る。
 
+**もう一つ評価してほしい点は、LLM-as-a-Judgeの見逃しを測り、運営の確認手順まで改善したこと。** [開発用の比較試験](docs/detailed-design/11-testing.md#pilot-replay)では、同じ2原稿に誤りを1箇所ずつ加え、AIが全件を見逃す条件を固定した。10例のうち自動保留は改善前後とも4例。残る6例には、新たに「実施主体・比較条件・因果関係」のどこを原文と照らすかを表示し、承認前の確認を必須にした。未知の原稿での検出率と確認負担は[別の評価](docs/requirements.md#sec07)で測る。
+
 <a name="demo"></a>
 
 ### デモを試す
@@ -28,7 +30,7 @@ make preview
 2. **7日後の復習**で時計を「直前」から「7日後」に進める。今度は分類モデルの応答時間を比べる。初回に両方正解した場合は追加練習として表示される。
 3. **選定の記録**で「確認を開始」→「主張ごとの照合を見る」を開く。事実の出典と考察の前提を確認し、承認や修正依頼を試す。
 
-`preview/sources.html` では架空のRSSを追加できる。接続と保存は模擬操作。AWSでの[本人限定プレビュー](infra/preview/README.md)には別途設定が必要。
+`preview/sources.html` では架空のRSSを追加できる。接続と保存は模擬操作。AWSでの[本人限定プレビュー](infra/preview/README.md)は旧静的デモ用。日次版は[本人用AIE Journal](infra/journal/README.md)に分けた。
 
 <details>
 <summary>日次Webで必須要件の検索・配信を試す（手元のPython版）</summary>
@@ -54,10 +56,11 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 | --- | --- |
 | 端末内の模擬運転 | 収集から選定、出典との照合、承認、朝の掲載まで。Python版の日次Webで[一覧・検索・詳細のHTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)を試し、Chromeで検索・採点・取り下げを確認。7日後の復習推薦は架空プロフィールで検証した。 |
 | 講座AWSの先行観測 | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信しない。 |
-| 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
+| 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)に向け、専用環境を停止状態で配置。Scheduler と Lambda の両方で `DISABLED` を確認。 |
+| AWSの本人用日次デモ | [Cognitoで本人1名に限定](infra/journal/README.md)。固定の架空RSSと模擬応答から2日分4件を掲載。実記事・運営画面・試読・Slackは接続しない。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
-**受講生向けWeb「AIE Journal」**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。画面は端末内専用。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
+**受講生向けWeb「AIE Journal」**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。実論文の確認画面は端末内専用。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
 
 **日次配信の検証**　[開発用実論文2件の掲載・採点と費用](docs/detailed-design/11-testing.md#pilot-replay)、[講座AWSの障害復旧](docs/detailed-design/11-testing.md#drill-results)を検証した。実論文は手元の一時DBで承認操作を再現し、AWSの復旧試験には架空記事を使った。
 

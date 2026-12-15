@@ -49,7 +49,7 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | [評価候補の初期化](../../infra/candidate/README.md) | 12月28日0時13分以降、運営が観測終了・停止理由・比較群と除外対象を確認する。候補表の `SETUP / READY` と `INBOX#cs.CL / STATE` を一括で新規作成する。取得元の待機期限を引き継ぎ、観測の要旨と実行履歴は移さない。 |
 | [評価候補の収集](../../src/pjt03/entrypoints/candidate.py) | 候補表の2区画だけを読み、取得と保存の前に許可を再確認する。書き込みは `INBOX#cs.CL` のみ。12月28日〜1月24日分と翌0時台の最終補完を扱う。対象期間の延長・許可更新は講座AWS版に含めない。 |
 
-12月15日、講座AWSで監視を有効にし、初回枠を `OK` と照合した。監視ロールは指定取得元の集計属性の読み取りと専用ログへの書き込みに限定する。監視に外部通知や再取得を任せない。評価候補用の環境は未配置。
+12月15日、講座AWSで監視を有効にし、初回枠を `OK` と照合した。監視ロールは指定取得元の集計属性の読み取りと専用ログへの書き込みに限定する。監視に外部通知や再取得を任せない。評価候補用の環境は別のTerraform状態に分けて停止配置済み。許可ファイルを設定せず、定期起動とLambdaの両方で停止を確認した。
 
 <a name="material-cleanup"></a>
 
@@ -68,6 +68,14 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 `completed` で削除対象がある場合は、削除開始前に運営用の同一セッションで [GetSchedule](https://docs.aws.amazon.com/scheduler/latest/APIReference/API_GetSchedule.html) を実行する。所定のリージョン、アカウント、グループとスケジュールのARNを照合する。`DISABLED` または定期起動の `cron` で `EndDate` が観測終了境界（2026年12月28日0時、日本時間）以前の場合だけ許可する。確認できなければ `COLLECTOR_UNVERIFIED`、停止条件を満たさなければ `SCHEDULE_NOT_STOPPED` で止める。定期起動の確認だけでは手動実行や処理中の書き込みは判別できない。
 
 専用表の各行を許可ID・期限・TTLの一致を条件に削除し、改めて件数を取る。終了記録のパス、アカウントID、資料本文は出力しない。
+
+<a name="owner-journal"></a>
+
+## 本人限定のAIE Journal（日次デモ）
+
+[専用構成と停止手順](../../infra/journal/README.md)に従う。旧静的プレビューと通常配信の構成から独立させる。HTTP APIの既定経路ではログイン画面と静的ファイル、公開クライアント設定を返す。API GatewayからLambdaへの許可は[既定経路のARN](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-troubleshooting-lambda.html)とメソッド付きの経路を分ける。`/api/{proxy+}` はCognitoのJWTと `openid` を必須とし、Lambdaも発行者・クライアント・トークン用途・本人の識別子を照合する。
+
+日次Lambdaは固定の架空RSSを読み、通常と同じ判定関数を固定応答で実行する。模擬承認を行えるのはこの架空データの処理だけ。実行日の区画に模擬時刻で2日分を記録し、両方の掲載を確認してから参照先を切り替える。Web用ロールの書き込みは操作ID用の区画だけ。採点時に操作IDのハッシュで1件を条件付き削除し、日付・期限・版を検査する。別リクエストで同じ操作を使うと409。回答そのものは保存しない。
 
 <a name="web-stack"></a>
 
