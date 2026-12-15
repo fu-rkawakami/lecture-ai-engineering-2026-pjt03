@@ -86,7 +86,10 @@ resource "aws_scheduler_schedule" "job" {
   target {
     arn      = aws_lambda_function.job.arn
     role_arn = aws_iam_role.scheduler.arn
-    input    = jsonencode({ phase = each.key })
+    # Keep angle brackets literal for Scheduler's substitution.
+    input = <<-JSON
+      {"phase":"${each.key}","scheduled_at":"<aws.scheduler.scheduled-time>"}
+    JSON
     retry_policy {
       maximum_event_age_in_seconds = 60
       maximum_retry_attempts       = 0

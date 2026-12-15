@@ -58,7 +58,7 @@ def desk_for(client, day, at):
     )
 
 
-def prepare(desk, day):
+def prepare(desk, day, *, scheduled=False):
     if desk.store.get("NIGHT", day.isoformat()):
         return
     at = desk.now()
@@ -108,17 +108,23 @@ def prepare(desk, day):
             state="DONE",
             grant=desk.permit.grant,
             received=len(stories),
+            scheduled=scheduled,
         )
     )
 
 
-def run(client, day, phase):
+def run(client, day, phase, *, scheduled=False):
     if phase not in ("prepare", "publish", "bootstrap"):
         raise ValueError
+    if not scheduled:
+        # Mark even a partial manual run before its first possible write.
+        edition = EditionStore(client, day)
+        if not edition.get("MANUAL", "TOUCHED"):
+            edition.commit(dict(pk="MANUAL", sk="TOUCHED", manual=True))
     for sample in DAYS:
         desk = desk_for(client, day, minute(sample - timedelta(days=1), 18))
         if phase != "publish":
-            prepare(desk, sample)
+            prepare(desk, sample, scheduled=scheduled)
         if phase != "prepare":
             if not desk.store.get("NIGHT", sample.isoformat()):
                 return {"state": "NOT_READY"}
@@ -133,7 +139,7 @@ def run(client, day, phase):
     pointer = Store(client, Sandbox())
     row = pointer.get("PUBLIC", "LATEST") or dict(pk="PUBLIC", sk="LATEST")
     if row.get("day", "") < day.isoformat():
-        pointer.commit(dict(row, day=day.isoformat()))
+        pointer.commit(dict(row, day=day.isoformat(), scheduled=scheduled))
     return {"state": "PUBLISHED", "count": count}
 
 
@@ -143,6 +149,11 @@ def handler(event, context):
         return {"state": "DISABLED"}
     try:
         phase = event["phase"]
+        if "scheduled_at" in event:
+            from pjt03.common.clock import Clock
+            from pjt03.entrypoints.journal_runs import execute
+
+            return execute(boto3.client("dynamodb"), event, Clock())
         if event != {"phase": phase}:
             raise ValueError
         day = now.date() + timedelta(days=int(phase == "prepare"))

@@ -8,6 +8,20 @@
 2. 「本人専用・架空記事」の表示と、12月2日と9日の計4件を確認する。キーワード、講義回、配信日を指定し、記事と設問を開いて採点する。日付は教材の模擬日。回答履歴は作らない。
 3. 終了時はログアウトする。アクセストークンはタブのメモリ内だけで最長15分間利用する。再読み込み時は入口に戻る。
 
+<a id="timing"></a>
+
+## 定時運転の記録を読む
+
+リポジトリ直下で講座本人の `AWS_PROFILE` と照合先の `TF_VAR_account_id` を設定し、次のコマンドを使う。取得や配信を起動せず、実際の先行観測の直近の集計と本人用デモの日別記録を分けて表示する。
+
+```sh
+PYTHONPATH=src uv run --locked python scripts/journal_status.py --account-id "$TF_VAR_account_id"
+```
+
+[Schedulerの予定時刻](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-schedule-context-attributes.html)を日本時間に変換し、前日18時・18時15分の準備と当日7時・7時5分・7時10分の掲載を照合する。各枠は予定から3分未満の開始を受け付ける。配信日と起動枠をキーとして開始・終了・状態・件数を記録し、重複起動で上書きしない。遅延と所要時間はミリ秒で表示する。
+
+7時15分までは `PENDING`。準備に成功した後、期限までに4件を掲載した定時運転を `OK` とする。手動操作の混在を検出した日は `MIXED`、成功記録が不足した日は `FAILED` とし、どちらも期限到来日数 `due` に含め、成功日数 `completed` から除く。12月16日分は手動準備済み。12月17〜27日分が定時処理だけで検証できる期間。期間外は新しい配信日を作らない。デモの掲載記録だけでは本人の閲覧や通常配信の成功を証明できない。
+
 ## 構成
 
 - `web/` で静的出力を生成する。ログイン画面と静的ファイルに記事や正解を入れない。[認可コードとPKCE](https://docs.aws.amazon.com/cognito/latest/developerguide/authorization-endpoint.html)を用い、HTTP APIのJWT認証とWeb用Lambdaで本人を確認する。認証前のAPIは401。運営用経路は設けない。
