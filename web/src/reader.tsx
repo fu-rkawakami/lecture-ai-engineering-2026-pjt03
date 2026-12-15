@@ -55,7 +55,7 @@ const editionNotice = process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
   ? "回答数は個人を特定せずに集計します。"
   : "回答は採点のみに使い、保存・集計しません。";
 
-function Help({ daily }: { daily: boolean }) {
+function Help({ daily, pilot }: { daily: boolean; pilot: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
@@ -88,7 +88,7 @@ function Help({ daily }: { daily: boolean }) {
           記事を開いて、判断とその理由を一つずつ選んでください。採点すると、講義とのつながりや、他の選択肢が有効になる条件も読めます。
         </p>
         <p>
-          {editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
+          {pilot ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
         </p>
       </dialog>
     </>
@@ -277,9 +277,9 @@ function Tools({
   );
 }
 
-export function Reader({ actions }: { actions?: React.ReactNode }) {
+export function Reader({ actions, pilot = false }: { actions?: React.ReactNode; pilot?: boolean }) {
   const [edition, setEdition] = useState<Edition | null>(null);
-  const daily = edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal";
+  const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, setFilters] = useState<Filter>({});
   const [view, setView] = useState<View>({});
@@ -391,8 +391,8 @@ export function Reader({ actions }: { actions?: React.ReactNode }) {
 
   const editionLabel = (
     <div className="edition">
-      {edition ? captions[edition] : "端末内"}
-      <Help daily={daily} />
+      {pilot ? "本人限定・実論文プレビュー" : edition ? captions[edition] : "端末内"}
+      <Help daily={daily} pilot={pilot} />
     </div>
   );
   return (

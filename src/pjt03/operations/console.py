@@ -73,6 +73,10 @@ def dashboard(store, clock):
         ],
     )
     if not binding:
+        from pjt03.operations.preview import available
+
+        if items := available(store, clock):
+            result.update(preview=True, articles=items)
         return result
     enabled = (
         "paused" not in binding and "revoked" not in binding and millis(now) < binding["until"]

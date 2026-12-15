@@ -55,6 +55,9 @@ class DraftShelf:
         if result["result"] != "FINISHED":
             raise Hold("NOT_READY")
         pairs = checked_rows(batch, result)
+        self._load(pairs, result, current)
+
+    def _load(self, pairs, result, current):
         at = datetime.fromisoformat(result["started_at"])
         if at.tzinfo is None:
             raise Hold("INVALID_DATE")

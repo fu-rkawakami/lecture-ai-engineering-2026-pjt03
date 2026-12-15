@@ -5,17 +5,20 @@ import { Reader } from "./reader";
 import { TrialPanel } from "./trial";
 import { Operations } from "./operations";
 import { login, finish, logout } from "./owner";
-import { request } from "./api";
+import { clearPreview, ownerPreview, request } from "./api";
 import { Button } from "./ui/button";
 
 type Role = "operator" | "reader" | "trial";
 
 export function OperationsGate() {
   const [role, setRole] = useState<Role>();
+  const [pilot, setPilot] = useState(false);
   const [manage, setManage] = useState(false);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
   function end() {
+    clearPreview();
+    setPilot(false);
     setRole(undefined);
     setManage(false);
     setWorking(true);
@@ -36,6 +39,13 @@ export function OperationsGate() {
       .then(async (until) => {
         const { role } = await request<{ role: Role }>("/session", AbortSignal.timeout(15000));
         if (!["operator", "reader", "trial"].includes(role) || Date.now() >= until) throw Error();
+        clearPreview();
+        if (role === "operator") {
+          const stop = await ownerPreview();
+          if (stop) until = Math.min(until, stop);
+          setPilot(Boolean(stop));
+        }
+        if (Date.now() >= until) throw Error();
         setTimeout(end, until - Date.now());
         document.addEventListener("visibilitychange", () => {
           if (Date.now() >= until) end();
@@ -76,6 +86,7 @@ export function OperationsGate() {
         <Button
           variant="ghost"
           onClick={() => {
+            if (manage) history.replaceState(null, "", "/");
             setManage(!manage);
             window.scrollTo(0, 0);
           }}
@@ -96,5 +107,5 @@ export function OperationsGate() {
       </>
     );
   }
-  return <Reader actions={actions} />;
+  return <Reader actions={actions} pilot={pilot} />;
 }

@@ -20,8 +20,28 @@ export class Failure extends Error {
   }
 }
 
+let preview = false;
+
+export function clearPreview() {
+  preview = false;
+}
+
+export async function ownerPreview() {
+  const response = await fetch("/api/admin/pilot/status", {
+    cache: "no-store", credentials: "omit", redirect: "error",
+    signal: AbortSignal.timeout(15000), headers: ownerHeaders(),
+  });
+  if (!response.ok) throw Error();
+  const { until } = await response.json();
+  preview = typeof until === "number" && until > 0;
+  return preview ? until * 1000 : 0;
+}
+
 export async function request<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
-  const response = await fetch("/api/v1" + path, {
+  const base = preview && (path.startsWith("/news") || path.startsWith("/practice/"))
+    ? "/api/admin/pilot"
+    : "/api/v1";
+  const response = await fetch(base + path, {
     cache: "no-store",
     credentials: "omit",
     redirect: "error",

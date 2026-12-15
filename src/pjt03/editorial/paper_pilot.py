@@ -60,6 +60,10 @@ def load_batch(rows: object, expected: str) -> tuple[Event, ...]:
         or digest(encoded(rows)) != expected
     ):
         raise Hold("MANIFEST_MISMATCH")
+    return _events(rows)
+
+
+def _events(rows):
     events = {}
     for row in rows:
         exact(row, "id title abstract published updated category")

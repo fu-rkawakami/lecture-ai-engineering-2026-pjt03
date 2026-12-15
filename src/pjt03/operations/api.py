@@ -157,7 +157,14 @@ def dispatch(store, clock, event, operator=False):
         )
     sid, role = identity(store, ctx)
     if operator:
-        if role != "operator" or query or not path.startswith("/api/admin/"):
+        if sid != os.environ["OWNER_SUB"] or role != "operator":
+            deny()
+        if path.startswith("/api/admin/pilot/"):
+            from pjt03.operations.preview import route
+
+            body = request_body(event, 24000) if method == "POST" else {}
+            return route(store, clock, path.removeprefix("/api/admin/pilot/"), method, query, body)
+        if query or not path.startswith("/api/admin/"):
             deny()
         name = path.removeprefix("/api/admin/")
         limit = {"trial": 300_000, "setup": 3_000_000}.get(name, 24_000)

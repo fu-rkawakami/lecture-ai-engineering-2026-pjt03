@@ -52,11 +52,13 @@ type Draft = {
   }[];
   flags: { claim: number; code: string }[];
   issue?: string;
+  last_reason?: string;
   with_question: boolean;
   question?: Question;
 };
 type Desk = {
   articles: Draft[];
+  preview?: boolean;
   review_count?: number;
   control: Control | null;
   sources: Source[];
@@ -79,6 +81,9 @@ const state: Record<string, string> = {
   HIDDEN: "取り下げ",
   REJECTED: "却下",
   RECHECK: "再照合待ち",
+  PREVIEW: "確認前",
+  VERIFIED: "確認済み",
+  REMOVED: "取り下げ",
 };
 const checks: Record<string, string> = {
   actor: "実施主体と役割",
@@ -206,6 +211,8 @@ function Review({ item, send }: { item: Draft; send: Send }) {
   if (item.state === "APPROVED" && q && !item.with_question)
     actions.push(["approve_question", "設問を追加承認"]);
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
+  if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
+  if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
   return (
     <details className={styles.story}>
       <summary>
@@ -215,6 +222,7 @@ function Review({ item, send }: { item: Draft; send: Send }) {
         </small>
       </summary>
       {item.issue && <p className={styles.note}>保留理由　{item.issue}</p>}
+      {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
       {(item.flags ?? []).map((flag) => (
         <p className={styles.note} key={flag.code + flag.claim}>
           主張 {flag.claim}　{checks[flag.code] ?? flag.code}を確認してください。
@@ -295,10 +303,12 @@ function Review({ item, send }: { item: Draft; send: Send }) {
       {item.editable && q && <Editor item={item} send={send} quiz />}
       {actions.length > 0 && (
         <div className={styles.decision}>
-          {needsCheck && item.state === "READY" && (
+          {(item.state === "PREVIEW" || (needsCheck && item.state === "READY")) && (
             <label>
               <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-              指摘された主張を出典と照合しました
+              {item.state === "PREVIEW"
+                ? "主張と設問を出典に照らして確認しました"
+                : "指摘された主張を出典と照合しました"}
             </label>
           )}
           <label>
@@ -315,16 +325,17 @@ function Review({ item, send }: { item: Draft; send: Send }) {
             {actions.map(([action, label]) => (
               <Button
                 key={action}
-                variant={action.startsWith("approve") ? "default" : "outline"}
+                variant={action.startsWith("approve") || action === "verify" ? "default" : "outline"}
                 disabled={
                   !reason.trim() ||
+                  (action === "verify" && !checked) ||
                   (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
                 }
                 onClick={() =>
                   void send(
-                    "decision",
+                    action === "verify" || action === "remove" ? "pilot/decision" : "decision",
                     { id: item.id, version: item.version, action, reason, confirmed: checked },
-                    "「" + item.title + "」を" + label + "しますか？",
+                    "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
                   )
                 }
               >
@@ -532,18 +543,22 @@ export function Operations() {
             ))}
           </div>
           <p className={styles.note}>
-            {control
-              ? (control.enabled && control.live ? "日次処理が有効" : "停止中") +
-                "　／　" +
-                control.source +
-                (control.live ? "" : "　AWSの定期起動が無効です")
-              : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
+            {desk.preview
+              ? "本人限定の実論文プレビューです。通常配信は停止中です。"
+              : control
+                ? (control.enabled && control.live ? "日次処理が有効" : "停止中") +
+                  "　／　" +
+                  control.source +
+                  (control.live ? "" : "　AWSの定期起動が無効です")
+                : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
           </p>
           {section === "原稿" && (
             <>
               <h2>原稿の確認</h2>
               <Explanation>
-                出典と照合し、判断の理由を残します。朝6時45分までの承認分が7時の掲載候補です。
+                {desk.preview
+                  ? "出典・設問を確認できます。ここでの確認や取り下げは本人のプレビューだけに反映されます。"
+                  : "出典と照合し、判断の理由を残します。朝6時45分までの承認分が7時の掲載候補です。"}
               </Explanation>
               {desk.articles.length === 0 && <p>確認する原稿はありません。</p>}
               {desk.articles.map((item) => (
