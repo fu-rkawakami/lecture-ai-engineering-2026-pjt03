@@ -7,12 +7,14 @@ from uuid import uuid4
 
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
+from pjt03.daily import quality
 from pjt03.daily.desk import Desk
 from pjt03.daily.export import operations_input
 from pjt03.daily.recovery import resolve
 from pjt03.daily.revision import edit
 from pjt03.editorial.selection import Hold, exact
 from pjt03.operations import trial
+from pjt03.operations.insights import insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
 
@@ -96,7 +98,9 @@ def dashboard(store, clock):
     )
     if enabled:
         desk = Desk(store, clock, active(store, now))
-        articles = desk.admin()
+        articles = desk.admin() + quality.samples(desk)
+        result["insights"] = insights(store, now, desk.permit.grant)
+        desk.check(desk.now())
         reviews = sorted(desk.reviews(), key=lambda r: r["day"], reverse=True)
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
         metrics["published"] = sum(r["state"] == "PUBLISHED" for r in articles)
@@ -143,14 +147,27 @@ def route(store, clock, path, method, data):
         desk = Desk(store, clock, active(store, now))
         if type(data.get("version")) is not int or not re.fullmatch("[a-f0-9]{64}", data["id"]):
             raise ValueError
+        review = data.get("review")
+        data = {k: v for k, v in data.items() if k != "review"}
         if path == "decision":
             exact(data, "id version action reason confirmed")
             if type(data["confirmed"]) is not bool:
                 raise ValueError
-            desk.decide(**data)
+            if data["action"] == "assess":
+                quality.assess(desk, data["id"], data["version"], data["reason"], review)
+            else:
+                desk.decide(**data, review=review)
         else:
             exact(data, "id version kind changes reason")
-            edit(desk, data["id"], data["version"], data["kind"], data["changes"], data["reason"])
+            edit(
+                desk,
+                data["id"],
+                data["version"],
+                data["kind"],
+                data["changes"],
+                data["reason"],
+                review=review,
+            )
     else:
         raise ApiError(404, "UNAVAILABLE")
     return {"ok": True}

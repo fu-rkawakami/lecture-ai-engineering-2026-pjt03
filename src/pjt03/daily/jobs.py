@@ -8,7 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
-from pjt03.daily import early
+from pjt03.daily import early, quality
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import MAX_AGE, Desk, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -118,6 +118,10 @@ def _night(desk, day):
                 return
             desk.enqueue(day, event, row)
 
+        def capture(event, draft, selection, reason):
+            if type(store.settings) is OperationsLedger:
+                quality.save_hold(desk, day, event, draft, selection, reason)
+
         rows = edit_events(
             eligible.values(),
             permit.grant,
@@ -125,6 +129,7 @@ def _night(desk, day):
             Calls(desk, day),
             refill=True,
             on_draft=checkpoint,
+            on_hold=capture,
             already=saved,
             banned=permit.banned,
         )
@@ -156,6 +161,9 @@ def _night(desk, day):
         run.update(
             state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
+            related=saved
+            + sum(bool(r.get("selection")) and r["status"] != "EXCLUDED" for r in rows),
+            held=counts["HELD"],
             technical=failures,
             reason="",
         )

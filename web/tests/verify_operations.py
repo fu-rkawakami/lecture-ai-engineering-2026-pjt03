@@ -32,7 +32,43 @@ DRAFT = dict(
     with_question=False,
 )
 DESK = dict(
-    articles=[DRAFT],
+    articles=[dict(DRAFT, judge="pass")],
+    insights=dict(
+        days=[
+            dict(
+                day=f"2027-02-{i + 3:02d}",
+                state="DONE",
+                monitor="OK",
+                received=12 + i,
+                eligible=8,
+                related=4,
+                drafts=3,
+                approved=2,
+                published=2,
+                edited=1,
+                held=1,
+                questions=2,
+                approved_questions=1,
+                seconds=93,
+                cost=None if i == 6 else 95000,
+            )
+            for i in range(7)
+        ],
+        quality=dict(
+            paired=dict(count=0, fixed=0, introduced=0, persistent=0),
+            tp=3,
+            fn=1,
+            fp=2,
+            tn=4,
+            seconds=651,
+            measured=7,
+            edits=3,
+            field_counts=dict(title=2, summary=1),
+            before=dict(tp=3, fn=1, fp=2, tn=4),
+            after=dict(tp=0, fn=0, fp=0, tn=0),
+            profiles={"fixture": dict(tp=3, fn=1, fp=2, tn=4)},
+        ),
+    ),
     reviews=[],
     sources=[],
     metrics=dict(published=1, answers=2, views=5, last_monitor="OK", spent_micro_usd=500),
@@ -58,6 +94,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
     archive = dict(
         DESK,
         preview=True,
+        insights=None,
         articles=[dict(DRAFT, state="PREVIEW", editable=False, title="過去の原稿")],
         control=None,
     )
@@ -143,7 +180,29 @@ def check(browser, out, role, width, *, early=False, preview=False):
             if not preview:
                 expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
             footer.get_by_role("button", name="運営画面へ").click()
+            page.get_by_role("button", name="運転実績", exact=True).click()
+            expect(page.get_by_text("収集から掲載まで")).to_be_visible()
+            page.get_by_role("button", name="推論費用", exact=True).click()
+            expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
+            page.get_by_label("配信日", exact=True).select_option("2027-02-08")
+            expect(page.get_by_text("$0.095000", exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            page.get_by_role("button", name="AI評価", exact=True).click()
+            for score in ("70.0%", "75.0%", "33.3%", "25.0%", "未測定"):
+                expect(page.get_by_text(score, exact=True).first).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            page.get_by_role("button", name="原稿", exact=True).click()
             page.locator("summary").filter(has_text=DRAFT["title"]).click()
+            page.get_by_role("button", name="主張 1", exact=True).click()
+            expect(page.locator('li[data-current="true"]')).to_have_text("A test.")
+            page.get_by_label("修正前の原稿の事実確認").select_option("correct")
+            page.get_by_text("原稿を編集", exact=True).click()
+            page.locator('textarea[name="title"]').fill("架空の新版")
+            expect(page.get_by_text("変更前", exact=True)).to_be_visible()
+            expect(page.get_by_text("変更後", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="記事を承認")).to_be_disabled()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            page.get_by_role("button", name="変更を戻す").click()
             page.get_by_label("判断の理由").fill("確認済み")
             approve = page.get_by_role("button", name="記事を承認")
             expect(approve).to_be_disabled()
@@ -151,6 +210,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
             approve.click()
             expect(page.get_by_text("更新しました。")).to_be_visible()
             path, data = posts[0]
+            review = data.pop("review")
+            assert review["human"] == "correct" and 0 <= review["seconds"] <= 7200
             assert path == "/api/admin/decision" and data == dict(
                 id=DRAFT["id"], version=3, action="approve", confirmed=True, reason="確認済み"
             )
@@ -158,6 +219,51 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("arXiv cs.IR", exact=False)).to_be_visible()
                 for name in ("情報源", "試読"):
                     expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
+                # A saved revision must remount the review, including the clock and human label.
+                page.locator("summary").filter(has_text=DRAFT["title"]).click()
+                human = page.get_by_label("修正前の原稿の事実確認")
+                human.select_option("error")
+                page.get_by_text("原稿を編集", exact=True).click()
+                page.locator('textarea[name="title"]').fill("架空の修正版")
+                page.get_by_label("変更理由").fill("表現を訂正")
+                expect(page.get_by_text("0分00秒", exact=True)).not_to_be_visible()
+                early_desk["articles"] = [
+                    dict(DRAFT, title="架空の修正版", version=4, judge="pass")
+                ]
+                page.get_by_role("button", name="変更を保存", exact=True).click()
+                page.locator("summary").filter(has_text="架空の修正版").click()
+                expect(human).to_have_value("unknown")
+                expect(page.get_by_text("0分00秒", exact=True)).to_be_visible()
+                expect(page.get_by_text("未保存の変更があります", exact=False)).to_have_count(0)
+                assert (
+                    posts[-1][1]["review"]["seconds"] >= 1
+                    and posts[-1][1]["review"]["human"] == "error"
+                )
+                page.get_by_label("判断の理由").fill("再確認")
+                page.get_by_role("checkbox").check()
+                expect(approve).to_be_enabled()
+                early_desk["articles"] = [
+                    dict(
+                        DRAFT,
+                        id="b" * 64,
+                        state="AUDIT",
+                        editable=False,
+                        flags=[],
+                        claims=[],
+                        judge="hold",
+                        title="照合保留分",
+                    )
+                ]
+                page.get_by_role("button", name="更新", exact=True).click()
+                page.locator("summary").filter(has_text="照合保留分").click()
+                expect(approve).to_have_count(0)
+                page.get_by_label("判断の理由").fill("保留の根拠を確認")
+                assess = page.get_by_role("button", name="判定を記録", exact=True)
+                expect(assess).to_be_disabled()
+                human.select_option("error")
+                assess.click()
+                expect(page.get_by_text("更新しました。")).to_be_visible()
+                assert posts[-1][1]["action"] == "assess"
             else:
                 page.get_by_role("button", name="情報源").click()
                 page.get_by_text("情報源を追加").click()

@@ -10,6 +10,7 @@ from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
 from pjt03.editorial.checks import article, check_hints, question
 from pjt03.editorial.claims import (
+    JudgeHold,
     NumberMismatch,
     criteria,
     reference,
@@ -103,11 +104,16 @@ def _events(rows):
     return tuple(events.values())
 
 
-def inputs(event, stage, *, daily=False, **fields):
-    story = event.lead
+def instruction(stage, *, daily=False):
     prompt = (ROOT / "prompts" / f"{stage}.txt").read_text(encoding="utf-8")
     supplement = (ROOT / "prompts" / "paper.txt").read_text(encoding="utf-8")
     prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
+    return prompt
+
+
+def inputs(event, stage, *, daily=False, **fields):
+    story = event.lead
+    prompt = instruction(stage, daily=daily)
     data = encoded(
         dict(
             source_data={"version": story.version, "title": story.title, "facts": story.facts},
@@ -126,7 +132,16 @@ def run(events, grant: str, now: datetime, invoke):
 
 
 def edit_events(
-    events, grant: str, now: datetime, invoke, *, refill: bool, on_draft=None, already=0, banned=()
+    events,
+    grant: str,
+    now: datetime,
+    invoke,
+    *,
+    refill: bool,
+    on_draft=None,
+    on_hold=None,
+    already=0,
+    banned=(),
 ):
     """Finish selection before drafting. The pilot never calls a fourth article."""
     ranked, rows = [], []
@@ -159,7 +174,12 @@ def edit_events(
                 sentences=sentences(draft),
                 criteria=criteria(sel),
             )
-            proof = verify_claims(draft, sel, (grant,), result)
+            try:
+                proof = verify_claims(draft, sel, (grant,), result)
+            except JudgeHold as exc:
+                if on_hold:
+                    on_hold(event, draft, sel, exc.reason)
+                raise
         except Hold as exc:
             row.update(status="HELD", reason=exc.reason)
             if isinstance(exc, NumberMismatch):

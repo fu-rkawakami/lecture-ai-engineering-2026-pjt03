@@ -258,3 +258,9 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 - [多数件](../../tests/test_preflight_volume.py)では1回5秒の架空応答を使う。149件中120件で10分に達し、次の起動で残り29件を選定する。取得1回、選定149回、生成・照合・設問は各3回。現実の応答時間を推定する試験ではない。
 - [送信中断](../../tests/test_preflight_answer.py)と[撤回の競合](../../tests/test_revocation_race.py)で、検査後の時間切れ、費用予約後と送信中の撤回、許可再確認から保存までの競合を再現する。[運営と読者の操作](../../tests/test_desk_interruption.py)は物理削除が終わる前から止める。
 - [収集期間](../../tests/test_candidate_period.py)では28日と最終補完を通し、途中の1日を取得しなかった場合だけその日を欠測とする。比較群の選定は[観測レポート試験](../../tests/test_report.py)、配信日をまたぐ費用と予行の分離は[日次結合試験](../../tests/test_daily_cycle.py)で確認する。
+
+<a name="operator-quality"></a>
+
+## 運営画面とAI評価の確認
+
+[記録試験](../../tests/test_operator_quality.py)と[集計試験](../../tests/test_insights.py)で、保留初稿の隔離、失効、版ごとの判定と修正前後の対、未測定と0の区別を確認する。[ブラウザ試験](../../web/tests/verify_operations.py)は架空応答を使い、先行運転の幅320・390・1180pxで主張の出典、差分、未保存時の承認禁止、新版での計時・人手判定の初期化、保留初稿の判定専用操作、日付と指標の切替を確認する。実際の新着では保存した時間と判定、翌朝の掲載数を照合する。

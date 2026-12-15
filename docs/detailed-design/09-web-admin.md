@@ -31,6 +31,16 @@
 | POST `source` | 候補の名称、公開URL、台帳上の有効状態と版を保存。候補の登録や変更で外部へ通信しない。日次取得は別に許可した arXiv cs.CL に限定。 |
 | POST `trial`・`withdraw`・`trial/close`、GET `results` | 試読の登録・撤回・終了と期間内の集計。回答の個票を運営画面に表示しない。 |
 
+<a name="operator-quality"></a>
+
+## 原稿の確認と運転実績
+
+本人が記事一覧下部の「運営画面へ」から開く。稼働中の `GET desk` が返す `insights.days` と `insights.quality` を「運転実績」「AI評価」に表示する。過去2件のプレビューは対象外。
+
+- 「原稿」で主張を選ぶと、事実には根拠、考察には前提とその根拠を表示し、対応する出典を強調する。編集時は変更前後を示す。未保存の変更があれば承認を含む判断操作を止める。記事修正時は再照合を待つ。
+- `POST decision` と `POST edit` に任意の `review` を添える。`seconds` は0〜7200の整数、`human` は操作前の原稿について `correct / error / unknown` のいずれか。開いた原稿だけを計時し、非表示、フォーカス喪失、60秒の無操作で停止する。保存した秒数だけを合算する。新版では入力と計時を初期化する。画面を閉じただけの時間や外部サイトでの作業は計測できない。
+- `AUDIT` は事実確認専用。理由と明示判定を添えた `action=assess` のみ受け付ける。掲載や編集はできない。[保存と失効](02-database.md#operator-quality)と[集計条件](08-trial-evaluation.md#operator-quality)を参照。
+
 <a name="static-web"></a>
 
 ## 受講生向けWeb（案A）

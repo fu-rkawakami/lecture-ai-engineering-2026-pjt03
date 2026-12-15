@@ -1,0 +1,35 @@
+.report {font-variant-numeric:tabular-nums}
+.heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:22px 0 10px}
+.heading h2 {margin:0}
+.heading select {border:1px solid #a6bace;background:white;padding:10px 12px;border-radius:6px;font-size:15px}
+.note,.matrix small,.flow dt,.matrix th {color:var(--muted);font:500 14px/1.65 sans-serif}
+.flow {display:grid;grid-template-columns:repeat(6,1fr);border-block:1px solid var(--color-line);background:var(--pale);padding:18px 0;row-gap:18px}
+.flow div {text-align:center;border-right:1px solid #c6d7ea}
+.flow div:last-child {border:0}
+.flow dd {font:600 36px/1.18 Newsreader,Georgia,serif;padding-top:8px;color:#123d69}
+.split {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5%;row-gap:22px;margin:24px 0}
+.pairs div {display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;border-bottom:1px solid #dce4ed;padding:9px 0;font-size:15px}
+.pairs dd {font-weight:600}
+.group h3,.matrix caption {text-align:left;font:600 16px/1.5 sans-serif;padding-bottom:10px;border-bottom:2px solid var(--ink)}
+.matrix {width:100%;text-align:center;border-collapse:collapse}
+.matrix th {padding:10px 4px}
+.matrix th,.matrix td {border-bottom:1px solid var(--color-line)}
+.matrix td {font-size:24px;font-weight:600;padding:10px 4px}
+.matrix small {display:block;font-size:12px}
+.matrix tr:first-child td:first-of-type,.matrix tr:last-child td:last-child {background:var(--pale);color:var(--color-accent)}
+.switches {display:flex;flex-wrap:wrap;gap:4px;border-top:2px solid;padding:14px 0}
+.switches button {border-radius:5px;min-height:42px;font-size:14px;font-weight:600;flex:1}
+.switches button[aria-pressed=true] {color:#154f8e;background:var(--highlight)}
+.report ol.plot {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));list-style:none;margin:0;padding:0}
+.plot button {display:grid;text-align:center;width:100%;font-weight:600;gap:6px;font-size:14px}
+.plot time {color:var(--muted);font-weight:400}
+.bar {height:116px;border-bottom:1px solid var(--color-line);display:flex;align-items:flex-end}
+.bar i {width:60%;max-width:56px;margin-inline:auto;border-radius:3px 3px 0 0;background:var(--sky)}
+.plot button[aria-pressed=true] i {background:var(--color-accent)}
+@media(max-width:700px){
+ .split {grid-template-columns:1fr;row-gap:14px}
+ .flow {grid-template-columns:repeat(3,1fr)}
+ .flow div:nth-child(3) {border:0}
+ .plot button {font-size:clamp(10px,3vw,14px);letter-spacing:-.04em}
+ .switches button {font-size:13px}
+}

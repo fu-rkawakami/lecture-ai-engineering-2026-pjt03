@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v1.14.0**　2026年12月15日 更新　｜　[版管理](../../README.md#versioning)
+**v1.15.0**　2026年12月15日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -20,7 +20,7 @@
 | [06 公開と通知](06-delivery.md) | F04・F05・F07、公開と失効 | AWSのAPI照合と端末内のHTTP確認 | 掲載順・締切・取り下げ・監視を模擬試験。Slack投稿は未接続 |
 | [07 練習・復習](07-learning.md) | D02・D03の採点と推薦、D04の集計 | 判定部分を作成 | 架空プロフィールの12件と匿名回答の重複を検証 |
 | [08 試読と評価](08-trial-evaluation.md) | X01の進行と撤回、評価記事の抽出・採点、作業時間比較 | 試読設定と集計の入出力を作成 | 13問の初稿で6割り付け・54回答を模擬。人による試読は未実施 |
-| [09 Webと運営画面](09-web-admin.md) | 読者・運営・試読の認証、情報源候補と運転状態 | [AWS用Web](09-web-admin.md#operations)を実装 | ブラウザの模擬試験済み。実アカウントでの確認前 |
+| [09 Webと運営画面](09-web-admin.md) | 読者・運営・試読の認証、情報源候補と運転状態 | [AWS用Web](09-web-admin.md#operations)と[確認時間・運転実績・AI評価](09-web-admin.md#operator-quality)を実装 | [模擬試験](11-testing.md#operator-quality)済み。新着原稿での計測は先行運転時に確認 |
 | [10 インフラ](10-infrastructure.md) | 配置方式、IAM、秘密情報、Scheduler、Lambda、ログ | 観測、接続試験、本人用デモ、[受講生用Web](10-infrastructure.md#web-stack)を分離 | 講座AWSで観測の定期起動と、別のLambdaからのモデル情報取得を確認。本人用デモの[定時記録](../../infra/journal/README.md#timing)を配置 |
 | [11 結合試験](11-testing.md) | 試験環境、結合・再現手順、[T01〜T11](../requirements.md#sec09)の証拠 | [Web移行試験](11-testing.md#web-test)を定義 | 既存画面と案Aの端末内の操作を確認。外部での結合試験は未実施 |
 

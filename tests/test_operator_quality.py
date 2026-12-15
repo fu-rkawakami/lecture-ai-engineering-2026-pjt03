@@ -1,0 +1,160 @@
+"""Approval and audit never imply one another, even when the model is wrong."""
+
+import json
+
+import pytest
+from test_early_harvest import ir
+from test_early_operations import isolated as isolated
+from test_operations import call, mock_services, wake
+from test_operations import env as env
+
+from pjt03.adapters import models
+from pjt03.daily import early
+from pjt03.daily.revision import FIELDS
+from pjt03.editorial.selection import Hold
+from pjt03.reader.contract import ApiError
+
+
+def desk(env):
+    return call(env, "admin/desk")
+
+
+def save(env, item, action, human="correct", seconds=12):
+    return call(
+        env,
+        "admin/decision",
+        dict(
+            id=item["id"],
+            version=item["version"],
+            action=action,
+            confirmed=True,
+            reason="内容を確認",
+            review=dict(seconds=seconds, human=human),
+        ),
+    )
+
+
+@pytest.mark.parametrize("score", [True, False])
+def test_hold_evidence_is_private_and_temporary(isolated, monkeypatch, score):
+    store, clock = isolated
+    mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    send = models.send_once
+
+    def mismatch(route, instruction, data, *args, **kwargs):
+        reply = send(route, instruction, data, *args, **kwargs)
+        if "reference" in json.loads(data):
+            result = json.loads(reply.body["text"])
+            result["claims"][0]["verdict"] = "矛盾"
+            reply.body["text"] = json.dumps(result)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", mismatch)
+    assert wake(isolated) == "DONE"
+    (item,) = desk(isolated)["articles"]
+    assert item["state"] == "AUDIT" and item["judge"] == "hold" and item["facts"]
+    with pytest.raises(ApiError):
+        call(isolated, "admin/desk", user="reader")
+    with pytest.raises(Hold):
+        save(isolated, item, "approve")
+    with pytest.raises(ValueError):
+        save(isolated, item, "assess", "unknown")
+    if score:
+        save(isolated, item, "assess")
+        with pytest.raises(Hold):
+            save(isolated, item, "assess")
+        assert "sample" not in store.get("QA_HOLD", item["id"])
+        assert desk(isolated)["insights"]["quality"]["fp"] == 1
+    assert not store.get("NEWS", item["id"])
+    clock.at = early.START.replace(day=17, hour=7)
+    assert wake(isolated) == "NO_PUBLICATION"
+    assert not call(isolated, "v1/news")["items"]
+    clock.advance(900)
+    assert wake(isolated) == "OK"
+    assert not store.get("QA_HOLD", item["id"])
+    assert not desk(isolated)["articles"]
+
+
+def test_measure_and_publish(isolated, monkeypatch):
+    _, clock = isolated
+    mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+    (item,) = desk(isolated)["articles"]
+    assert item["judge"] == "pass"
+    for seconds in (-1, 7201, True, "5"):
+        with pytest.raises(ValueError):
+            save(isolated, item, "approve", seconds=seconds)
+    with pytest.raises(ValueError):
+        save(isolated, item, "approve", human="maybe")
+    save(isolated, item, "approve_both")
+    with pytest.raises(Hold):
+        save(isolated, item, "approve_both")
+    result = desk(isolated)
+    quality = result["insights"]["quality"]
+    assert quality["tn"] == quality["before"]["tn"] == 1
+    assert quality["seconds"] == 12
+    assert next(iter(quality["profiles"].values()))["tn"] == 1
+    today = result["insights"]["days"][-1]
+    assert today["approved_questions"] == today["related"] == 1
+    assert today["cost"] > 0
+    clock.at = early.START.replace(day=17, hour=7)
+    assert wake(isolated) == "PUBLISHED"
+    detail = call(isolated, "v1/news/" + item["id"])
+    for k in ("operator_log", "history", "judge_profile", "human", "insights"):
+        assert k not in json.dumps(detail)
+
+
+def test_edit_records_only_field_names(isolated, monkeypatch):
+    mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+    (item,) = desk(isolated)["articles"]
+    changes = {key: item[key] for key in FIELDS}
+    changes["title"] += "の検討"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=item["id"],
+            version=item["version"],
+            kind="article",
+            reason="事実確認",
+            changes=changes,
+            review={"seconds": 29, "human": "error"},
+        ),
+    )
+    result = desk(isolated)
+    (updated,) = result["articles"]
+    assert updated["state"] == "RECHECK" and updated["judge"] == "unknown"
+    (history,) = updated["history"]
+    assert history["fields"] == ["title"] and history["human"] == "error"
+    assert item["title"] not in json.dumps(history, ensure_ascii=False)
+    assert result["insights"]["quality"]["fn"] == 1
+    isolated[1].advance(900)
+    assert wake(isolated) == "READY"
+    (revised,) = desk(isolated)["articles"]
+    assert revised["version"] > updated["version"]
+    save(isolated, revised, "approve", seconds=9)
+    quality = desk(isolated)["insights"]["quality"]
+    assert quality["seconds"] == 38 and quality["measured"] == 2
+    assert quality["paired"] == dict(count=1, fixed=1, introduced=0, persistent=0)
+
+
+@pytest.mark.parametrize("verdict", ["一致", "不足"])
+def test_missing_reference_is_not_by_itself_a_negative_verdict(isolated, monkeypatch, verdict):
+    store, _ = isolated
+    mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    send = models.send_once
+
+    def missing_refs(route, instruction, data, *args, **kwargs):
+        reply = send(route, instruction, data, *args, **kwargs)
+        if "reference" in json.loads(data):
+            result = json.loads(reply.body["text"])
+            result["claims"][0].update(verdict=verdict, evidence=[])
+            reply.body["text"] = json.dumps(result)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", missing_refs)
+    assert wake(isolated) == "DONE"
+    assert not list(store.query("NEWS", ""))
+    assert len(list(store.query("QA_HOLD", ""))) == int(verdict == "不足")
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        save(isolated, dict(id="f" * 64, version=1), "assess")

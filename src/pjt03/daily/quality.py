@@ -1,0 +1,157 @@
+"""Operator measurements, isolated from publication decisions and reader DTOs."""
+
+from dataclasses import asdict
+
+from pjt03.common.clock import millis
+from pjt03.common.config import digest
+from pjt03.editorial.paper_pilot import instruction
+from pjt03.editorial.selection import Hold, exact, plain
+from pjt03.run_control.costs import ROUTES
+
+# A failed decoder, transport or deterministic numeric guard isn't a judge verdict.
+HELD = {
+    "EVIDENCE_REQUIRED": "根拠不足",
+    "CONTRADICTION": "出典との矛盾",
+    "INVALID_INFERENCE": "考察の飛躍",
+    "PREMISE_REQUIRED": "考察の前提不足",
+}
+
+
+def profile():
+    route = ROUTES["check"]
+    return f"{route.model} / {route.effort} / {digest(instruction('check', daily=True).encode())}"
+
+
+def judge(row):
+    if (row.get("judge_hold") or row.get("state") == "AUDIT") and row.get("issue") in HELD:
+        return "hold"
+    if row.get("issue"):
+        return "unknown"
+    if row.get("evidence", {}).get("claims") and row["evidence"].get("reference"):
+        return "pass"
+    return "unknown"
+
+
+def record(row, now, action, review, *, fields=()):
+    seconds, human = None, "unknown"
+    if review is not None:
+        exact(review, "seconds human")
+        seconds, human = review["seconds"], review["human"]
+        if (
+            type(seconds) is not int
+            or not 0 <= seconds <= 7200
+            or human not in ("unknown", "correct", "error")
+            or (
+                human != "unknown"
+                and (
+                    row["state"] not in ("READY", "HELD", "AUDIT")
+                    or millis(now) // 1000 >= row.get("review_until", 0)
+                )
+            )
+        ):
+            raise ValueError
+    history = row.setdefault("operator_log", [])
+    entry = dict(
+        version=row["revision"],
+        action=action,
+        at=now.isoformat(),
+        seconds=seconds,
+        human=human,
+        fields=sorted(fields),
+        judge=judge(row),
+        profile=row.get("judge_profile", ""),
+        round=sum(e["action"] == "edit_article" for e in history),
+    )
+    history.append(entry)
+    return entry
+
+
+def save_hold(desk, day, event, draft, selection, reason):
+    """Only fully validated drafts rejected by the semantic check can reach this queue."""
+    from pjt03.daily.desk import minute
+
+    if reason not in HELD:
+        return
+    until = min(desk.permit.until, millis(minute(day, 7, 15))) // 1000
+    story = event.lead
+    if desk.store.get("QA_HOLD", event.event_id) or desk.store.get("QA_SCORE", event.event_id):
+        return
+    desk._commit(
+        dict(
+            pk="QA_HOLD",
+            sk=event.event_id,
+            due=day.isoformat(),
+            grant=desk.permit.grant,
+            review_until=until,
+            expires_at=until,
+            state="AUDIT",
+            issue=reason,
+            judge_profile=profile(),
+            sample=dict(
+                **asdict(draft),
+                facts=list(story.facts),
+                original_title=story.title,
+                source_version=story.version,
+                url=story.url,
+                primary=selection.primary,
+                topic=selection.topic,
+                why=selection.reason,
+                strength=selection.strength,
+            ),
+        )
+    )
+
+
+def samples(desk):
+    now = desk.now()
+    desk.check(now)
+    result = []
+    for row in desk.store.query("QA_HOLD", ""):
+        if (
+            row["grant"] == desk.permit.grant
+            and row["state"] == "AUDIT"
+            and millis(now) // 1000 < row["review_until"]
+        ):
+            result.append(
+                dict(
+                    **row["sample"],
+                    id=row["sk"],
+                    version=row["revision"],
+                    date=row["due"],
+                    state="AUDIT",
+                    issue=HELD[row["issue"]],
+                    flags=[],
+                    claims=[],
+                    editable=False,
+                    with_question=False,
+                    judge="hold",
+                )
+            )
+    desk.check(desk.now())
+    return result
+
+
+def assess(desk, id, version, reason, review):
+    row = desk.store.get("QA_HOLD", id)
+    now = desk.now()
+    if row.get("state") != "AUDIT" or row["revision"] != version:
+        raise Hold("REVISION_MISMATCH")
+    desk.check(now, row["grant"])
+    if millis(now) // 1000 >= row.get("review_until", 0):
+        raise Hold("WINDOW_CLOSED")
+    entry = record(row, now, "assess", review)
+    if entry["human"] == "unknown":
+        raise ValueError
+    row.update(state="ASSESSED", reason=plain(reason, jp=False))
+    row.pop("sample")
+    desk._commit(
+        row,
+        dict(
+            pk="QA_SCORE",
+            sk=id,
+            due=row["due"],
+            grant=row["grant"],
+            operator_log=[entry],
+            expires_at=desk.permit.until // 1000,
+        ),
+    )

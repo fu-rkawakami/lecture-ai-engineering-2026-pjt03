@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Performance, Quality, type Insights } from "./insights";
 import { RefreshCw, ExternalLink } from "lucide-react";
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
+import { ChangePreview, Claims, History, duration, prompts, sourcesFor, useReviewClock } from "./review";
+import ui from "./review.module.css";
 
 type Control = {
   enabled: boolean;
@@ -23,7 +26,9 @@ type Question = {
   rationale: string;
   answer: [number, number];
 };
-type Draft = {
+export type Draft = {
+  judge?: "pass" | "hold" | "unknown";
+  history?: { version: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
   id: string;
   version: number;
   date: string;
@@ -43,6 +48,7 @@ type Draft = {
   facts: string[];
   source_version: string;
   claims: {
+    field?: string;
     kind: string;
     text: string;
     verdict: string;
@@ -57,6 +63,7 @@ type Draft = {
   question?: Question;
 };
 type Desk = {
+  insights?: Insights;
   articles: Draft[];
   preview?: boolean;
   early?: boolean;
@@ -76,6 +83,7 @@ type Send = (path: string, payload: object, confirmText: string) => Promise<void
 type FieldValues = Record<string, string | string[] | number[]>;
 const state: Record<string, string> = {
   READY: "未承認",
+  AUDIT: "照合保留・評価専用",
   HELD: "保留",
   APPROVED: "承認済み",
   PUBLISHED: "掲載中",
@@ -85,11 +93,6 @@ const state: Record<string, string> = {
   PREVIEW: "確認前",
   VERIFIED: "確認済み",
   REMOVED: "取り下げ",
-};
-const checks: Record<string, string> = {
-  actor: "実施主体と役割",
-  comparison: "比較条件と優劣の範囲",
-  cause: "因果関係と他の要因",
 };
 const articleFields = {
   title: "見出し",
@@ -127,7 +130,13 @@ function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-function Editor({ item, send, quiz = false }: { item: Draft; send: Send; quiz?: boolean }) {
+function Editor({ item, send, quiz = false, setDirty, blocked }: {
+  item: Draft;
+  send: Send;
+  quiz?: boolean;
+  setDirty: (dirty: boolean) => void;
+  blocked: boolean;
+}) {
   const labels = quiz ? questionFields : articleFields;
   const initial: FieldValues = Object.fromEntries(
     Object.keys(labels).map((key) => [
@@ -136,14 +145,22 @@ function Editor({ item, send, quiz = false }: { item: Draft; send: Send; quiz?: 
     ]),
   );
   const [invalid, setInvalid] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const dirty = Object.keys(values).length > 0;
   const title = quiz ? "設問を編集" : "原稿を編集";
   return (
     <details>
-      <summary>{title}</summary>
+      <summary>{title}{dirty && "（未保存）"}</summary>
       <form
         autoComplete="off"
+        onReset={() => {
+          setValues({});
+          setInvalid("");
+          setDirty(false);
+        }}
         onSubmit={(event) => {
           event.preventDefault();
+          if (blocked || !dirty) return;
           const form = new FormData(event.currentTarget);
           const changes: FieldValues = {};
           for (const k of Object.keys(labels)) {
@@ -181,10 +198,29 @@ function Editor({ item, send, quiz = false }: { item: Draft; send: Send; quiz?: 
             ? v.map((n) => (key === "answer" ? Number(n) + 1 : n)).join("\n")
             : v;
           return (
-            <label key={key}>
-              {label}
-              <textarea name={key} rows={3} required defaultValue={value} />
-            </label>
+            <div key={key}>
+              <label>
+                {label}
+                <textarea
+                  name={key}
+                  rows={3}
+                  required
+                  disabled={blocked}
+                  value={values[key] ?? value}
+                  onChange={(event) => {
+                    const next = { ...values, [key]: event.target.value };
+                    if (next[key] === value) delete next[key];
+                    setValues(next);
+                    setDirty(Object.keys(next).length > 0);
+                  }}
+                />
+              </label>
+              {key in values && (
+                <ChangePreview before={value} after={Array.isArray(v)
+                  ? values[key].trim().split(/\r?\n/).map((line) => line.trim()).join("\n")
+                  : values[key].trim()} />
+              )}
+            </div>
           );
         })}
         <label>
@@ -192,7 +228,10 @@ function Editor({ item, send, quiz = false }: { item: Draft; send: Send; quiz?: 
           <textarea name="reason" maxLength={2000} rows={2} required />
         </label>
         {invalid && <p role="alert">{invalid}</p>}
-        <Button type="submit">変更を保存</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={!dirty || blocked}>変更を保存</Button>
+          {dirty && <Button type="reset" variant="outline">変更を戻す</Button>}
+        </div>
       </form>
     </details>
   );
@@ -203,7 +242,16 @@ function Review({ item, send }: { item: Draft; send: Send }) {
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
   const needsCheck = Boolean(item.flags?.length);
+  const [editingArticle, setEditingArticle] = useState(false);
+  const [editingQuestion, setEditingQuestion] = useState(false);
+  const [selected, setSelected] = useState<number | null>(null);
+  const matched = sourcesFor(item, selected);
+  const [human, setHuman] = useState("unknown");
+  const audit = item.state === "AUDIT";
+  const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
+  const canEdit = item.editable && !audit;
   const actions: [string, string][] = [];
+  if (audit) actions.push(["assess", "判定を記録"]);
   if (item.state === "READY") {
     actions.push(["approve", q ? "記事のみ承認" : "記事を承認"]);
     if (q) actions.push(["approve_both", "記事と設問を承認"]);
@@ -214,19 +262,33 @@ function Review({ item, send }: { item: Draft; send: Send }) {
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
   if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
   if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
+  const timed = !!item.judge && (actions.length > 0 || canEdit);
+  const timer = useReviewClock(timed);
+  const submit: Send = (path, payload, prompt) => send(
+    path,
+    timed ? { ...payload, review: { seconds: timer.read(), human: evaluate ? human : "unknown" } } : payload,
+    prompt,
+  );
   return (
-    <details className={styles.story}>
+    <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <summary>
         <span>{state[item.state] ?? item.state}</span> {item.title}
         <small>
           {item.date}　／　第{item.primary}回　／　原稿 v{item.version}
         </small>
       </summary>
+      {timed && (
+        <div className={ui.tools}>
+          <div>確認時間　<b>{duration(timer.elapsed)}</b>{timer.paused && "　停止中"}</div>
+          <small>画面を離れるか、60秒操作しないと一時停止します。判断や変更の保存時に記録します。</small>
+        </div>
+      )}
+      {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
       {item.issue && <p className={styles.note}>保留理由　{item.issue}</p>}
       {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
       {(item.flags ?? []).map((flag) => (
         <p className={styles.note} key={flag.code + flag.claim}>
-          主張 {flag.claim}　{checks[flag.code] ?? flag.code}を確認してください。
+          主張 {flag.claim}　{prompts[flag.code] ?? flag.code}を確認してください。
         </p>
       ))}
       <div className={styles.columns}>
@@ -282,26 +344,37 @@ function Review({ item, send }: { item: Draft; send: Send }) {
           <Explanation>出典版　{item.source_version}</Explanation>
           <ol>
             {item.facts.map((fact, i) => (
-              <li key={i}>{fact}</li>
-            ))}
-          </ol>
-          <h4>主張ごとの判定</h4>
-          <ol>
-            {item.claims.map((claim, i) => (
-              <li key={i}>
-                {claim.text}
-                <Explanation>
-                  {claim.kind === "fact" ? "事実・出典 " : "考察・前提の主張 "}
-                  {(claim.kind === "fact" ? claim.evidence : claim.premise_ids).map((n) => n + 1).join("、")}
-                  　{claim.verdict}　{claim.reason}
-                </Explanation>
-              </li>
+              <li key={i} className={ui.fact} data-current={matched.includes(i)}>{fact}</li>
             ))}
           </ol>
         </section>
       </div>
-      {item.editable && <Editor item={item} send={send} />}
-      {item.editable && q && <Editor item={item} send={send} quiz />}
+      <Claims item={item} active={selected} select={setSelected} fields={articleFields} />
+      <History item={item} fields={{ ...articleFields, ...questionFields, answer: "正解" }} />
+      {evaluate && (
+        <div className={ui.human}>
+          <label>
+            修正前の原稿の事実確認（{audit ? "必須" : "任意"}）
+            <select value={human} onChange={(e) => setHuman(e.target.value)}>
+              <option value="unknown">未判定</option>
+              <option value="correct">誤りなし</option>
+              <option value="error">誤りあり</option>
+            </select>
+          </label>
+          <Explanation>この版の事実を出典と照合し、結果を選んでください。{audit
+            ? "下の「判定を記録」で保存します。"
+            : "承認・却下や編集とは別に集計します。"}</Explanation>
+        </div>
+      )}
+      {canEdit && (
+        <Editor item={item} send={submit} setDirty={setEditingArticle} blocked={editingQuestion} />
+      )}
+      {canEdit && q && (
+        <Editor item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
+      )}
+      {(editingArticle || editingQuestion) && (
+        <p className={styles.note}>未保存の変更があります。先に変更を保存するか、元に戻してください。</p>
+      )}
       {actions.length > 0 && (
         <div className={styles.decision}>
           {(item.state === "PREVIEW" || (needsCheck && item.state === "READY")) && (
@@ -326,17 +399,19 @@ function Review({ item, send }: { item: Draft; send: Send }) {
             {actions.map(([action, label]) => (
               <Button
                 key={action}
-                variant={action.startsWith("approve") || action === "verify" ? "default" : "outline"}
+                variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
                 disabled={
-                  !reason.trim() ||
+                  editingArticle || editingQuestion || !reason.trim() ||
                   (action === "verify" && !checked) ||
+                  (audit && human === "unknown") ||
                   (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
                 }
                 onClick={() =>
-                  void send(
+                  void submit(
                     action === "verify" || action === "remove" ? "pilot/decision" : "decision",
                     { id: item.id, version: item.version, action, reason, confirmed: checked },
-                    "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
+                    (action.startsWith("approve") && human === "error" ? "事実確認は「誤りあり」です。\n" : "") +
+                      "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
                   )
                 }
               >
@@ -434,7 +509,7 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
-const tabs = ["原稿", "情報源", "試読", "設定"] as const;
+const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
 export function Operations({ early, pilot }: { early: boolean; pilot: boolean }) {
@@ -475,7 +550,9 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
     perform(async () => {
       setResults(undefined);
       setReport("");
-      setDesk(await admin<Desk>(endpoint));
+      const latest = await admin<Desk>(endpoint);
+      if (!latest.insights && (section==="運転実績" || section==="AI評価")) setSection("原稿");
+      setDesk(latest);
       return "";
     });
 
@@ -500,7 +577,8 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
 
   const control = desk?.control;
   const limited = early || desk?.early;
-  const sections = tabs.filter((t) => !limited || t === "原稿" || (t === "設定" && !archive));
+  const sections = tabs.filter((t) => t==="運転実績" || t==="AI評価"
+    ? Boolean(desk?.insights) : !limited || t === "原稿" || (t === "設定" && !archive));
   return (
     <main className={"shell " + styles.page}>
       <div className={styles.heading}>
@@ -560,6 +638,8 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
                   ? "本人限定・先行運転の準備中です。"
                   : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
           </p>
+          {section === "運転実績" && desk.insights && <Performance data={desk.insights} />}
+          {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
           {section === "原稿" && (
             <>
               <h2>原稿の確認</h2>

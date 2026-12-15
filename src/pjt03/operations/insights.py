@@ -1,0 +1,162 @@
+"""Seven delivery dates of operator-only counts. No draft or reason leaves this module."""
+
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+
+from pjt03.adapters.dynamo import Store
+from pjt03.common.clock import JST, utc
+from pjt03.daily.revision import FIELDS, QUIZ
+
+# A positive is a factual error. Neither an approval nor an edit is a human label.
+_OUTCOMES = {
+    ("hold", "error"): "tp",
+    ("hold", "correct"): "fp",
+    ("pass", "error"): "fn",
+    ("pass", "correct"): "tn",
+}
+_EDITS = {"edit_article", "edit_question"}
+_FIELDS = FIELDS.keys() | QUIZ.keys()
+
+
+def _summary(rows):
+    approved = approved_questions = questions = edited = 0
+    for row in rows:
+        accepted = row["state"] in ("APPROVED", "PUBLISHED")
+        quiz = bool(row["item"].get("question"))
+        approved += int(accepted)
+        questions += int(quiz)
+        approved_questions += int(accepted and quiz and row["with_question"])
+        edited += int(any(entry["action"] in _EDITS for entry in row.get("operator_log", ())))
+    return dict(
+        drafts=len(rows),
+        approved=approved,
+        questions=questions,
+        approved_questions=approved_questions,
+        edited=edited,
+    )
+
+
+def _measure(rows, quality):
+    """One decision per paper and draft round, but time every recorded action."""
+    durations = []
+    for row in rows:
+        labels = {}
+        for log in row.get("operator_log", ()):
+            seconds = log.get("seconds")
+            if type(seconds) is int and seconds >= 0:
+                durations.append(seconds)
+            if log["action"] in _EDITS:
+                quality["edits"] += 1
+                quality["field_counts"].update(_FIELDS.intersection(log["fields"]))
+            outcome = _OUTCOMES.get((log["judge"], log["human"]))
+            if outcome:
+                # Logs append in committed version order. A later abstention is not a label.
+                labels[log["round"]] = outcome, log.get("profile")
+        if 0 in labels and len(labels) > 1:
+            # Compare the same paper once, using the most recent assessed rewrite.
+            pair = quality["paired"]
+            first = labels[0][0] in ("tp", "fn")
+            last = labels[max(labels)][0] in ("tp", "fn")
+            pair["count"] += 1
+            pair["fixed"] += int(first and not last)
+            pair["introduced"] += int(last and not first)
+            pair["persistent"] += int(first and last)
+        for revision, (outcome, profile) in labels.items():
+            if isinstance(profile, str) and profile:
+                matrix = quality["profiles"].setdefault(
+                    profile, dict.fromkeys(_OUTCOMES.values(), 0)
+                )
+                matrix[outcome] += 1
+            quality["before" if revision == 0 else "after"][outcome] += 1
+            quality[outcome] += 1
+    quality["measured"] += len(durations)
+    quality["seconds"] += sum(durations)
+    return sum(durations) if durations else None
+
+
+def _cost(store, day, night, eligible):
+    """Delivery-day spend, including previous-evening calls and charged failures."""
+    if not night:
+        return None
+    total = None
+    for attempt in store.query("PROBE#" + day, "TRY#"):
+        actual = attempt.get("actual_micro_usd")
+        if (
+            attempt.get("simulated")
+            or attempt.get("status") != "SETTLED"
+            or type(actual) is not int
+            or actual < 0
+        ):
+            return None
+        total = (total or 0) + actual
+    if total is None and night["state"] == "DONE" and eligible == 0:
+        return 0
+    return total
+
+
+def insights(store: Store, now: datetime, grant: str) -> dict:
+    """Attribute drafts to their scheduled issue and published counts to the actual issue."""
+    local = utc(now).astimezone(JST)
+    last = local.date() + timedelta(days=int(local.hour >= 18))
+    dates = [(last - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+
+    def dated(pk):
+        return {
+            r["sk"]: r for r in store.query(pk, "") if r["sk"] in dates and r.get("grant") == grant
+        }
+
+    nights, issues = dated("NIGHT"), dated("ISSUE")
+    # MONITOR has no grant of its own. Join only to a run or issue in this grant.
+    monitors = {
+        r["sk"]: r["state"]
+        for r in store.query("MONITOR", "")
+        if r["sk"] in nights or r["sk"] in issues
+    }
+
+    def by_due(pk):
+        result = defaultdict(list)
+        for row in store.query(pk, ""):
+            if row.get("grant") == grant and row["due"] in dates:
+                result[row["due"]].append(row)
+        return result
+
+    # Held first drafts can be scored but never approved. Keep both populations distinct.
+    drafts, scores = by_due("NEWS"), by_due("QA_SCORE")
+
+    zeros = dict.fromkeys(_OUTCOMES.values(), 0)
+    quality = dict(
+        **zeros,
+        before=zeros.copy(),
+        after=zeros.copy(),
+        profiles={},
+        paired=dict(count=0, fixed=0, introduced=0, persistent=0),
+        measured=0,
+        seconds=0,
+        edits=0,
+        field_counts=Counter(),
+    )
+    days = []
+    for day in dates:
+        night, issue = nights.get(day, {}), issues.get(day)
+        received = night.get("received")
+        eligible = received - night["skipped"] if received is not None else None
+        summary = _summary(drafts[day])
+        if not drafts[day] and night.get("state") not in ("DONE", "PARTIAL"):
+            summary = dict.fromkeys(summary)
+        days.append(
+            dict(
+                day=day,
+                state=night.get("state"),
+                received=received,
+                eligible=eligible,
+                related=night.get("related"),
+                held=night.get("held"),
+                published=len(issue["ids"]) if issue else None,
+                monitor=monitors.get(day),
+                cost=_cost(store, day, night, eligible),
+                seconds=_measure(drafts[day] + scores[day], quality),
+                **summary,
+            )
+        )
+    quality["field_counts"] = dict(sorted(quality["field_counts"].items()))
+    return dict(days=days, quality=quality)

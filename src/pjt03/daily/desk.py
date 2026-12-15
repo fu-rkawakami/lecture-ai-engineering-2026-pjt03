@@ -4,6 +4,7 @@ from datetime import date, datetime, time
 
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.daily import quality
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
@@ -146,6 +147,9 @@ class Desk:
                 selection=s,
                 description_hash=getattr(story, "description_hash", ""),
                 evidence=evidence,
+                judge_profile=quality.profile()
+                if self.permit.purpose in ("early", "daily")
+                else "",
                 state="READY",
                 grant=self.permit.grant,
                 review_until=min(self.permit.until, millis(minute(day, 7, 15))) // 1000,
@@ -167,6 +171,17 @@ class Desk:
     def admin(self):
         def current(row):
             view = _view(row, True)
+            if self.permit.purpose in ("early", "daily"):
+                view.update(
+                    judge=quality.judge(row),
+                    history=[
+                        {
+                            k: entry[k]
+                            for k in ("version", "action", "seconds", "human", "fields", "at")
+                        }
+                        for entry in row.get("operator_log", [])
+                    ],
+                )
             view["editable"] = (
                 self.permit.purpose in ("daily", "rehearsal", "early")
                 and row.get("selection")
@@ -192,13 +207,15 @@ class Desk:
         self.check(self.now())
         return rows
 
-    def decide(self, id, version, action, reason, *, confirmed=False):
+    def decide(self, id, version, action, reason, *, confirmed=False, review=None):
         row = self.store.get(NEWS, id)
         if not row or row["revision"] != version:
             raise Hold("REVISION_MISMATCH")
         now = self.now()
         self.check(now, row["grant"])
         note = plain(reason, jp=False)
+        if self.permit.purpose in ("daily", "early"):
+            quality.record(row, now, action, review)
         if action == "hide" and row["state"] in ("PUBLISHED", "APPROVED"):
             row.update(state="HIDDEN", hidden_at=millis(now))
         elif (

@@ -5,12 +5,13 @@ from datetime import date, timedelta
 
 from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.daily import quality
 from pjt03.daily.calls import Calls, Pause, check_input
 from pjt03.daily.desk import NEWS, _approved, _seal, minute
 from pjt03.daily.harvest import _source
 from pjt03.daily.window import collection_window
 from pjt03.editorial.checks import article, check_hints, question
-from pjt03.editorial.claims import criteria, reference, sentences, verify_claims
+from pjt03.editorial.claims import JudgeHold, criteria, reference, sentences, verify_claims
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.selection import Hold, Selection, plain
 
@@ -65,7 +66,7 @@ def _validate(desk, row, sel):
     return draft
 
 
-def edit(desk, ident, version, kind, values, reason):
+def edit(desk, ident, version, kind, values, reason, *, review=None):
     row = desk.store.get(NEWS, ident)
     if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
         raise Hold("REVISION_MISMATCH")
@@ -75,10 +76,15 @@ def edit(desk, ident, version, kind, values, reason):
         raise Hold("REVISION_MISMATCH")
     item = row["item"]
     before = digest(encoded(item))
+    original = item.get("question") if kind == "question" else item
+    if desk.permit.purpose in ("daily", "early") and isinstance(values, dict) and original:
+        fields = [k for k, v in values.items() if encoded(original.get(k)) != encoded(v)]
+        quality.record(row, desk.now(), "edit_" + kind, review, fields=fields)
     if kind == "article" and values.keys() == FIELDS.keys():
         item.update(asdict(article(values, sel, desk.permit.banned)))
         row.update(state="RECHECK", with_question=False, review_version=version + 1, retry_at=0)
         row["evidence"].update(reference="", claims=[])
+        row.pop("judge_hold", None)
         for k in ("seal", "approved_at", "issue"):
             row.pop(k, None)
     elif kind == "question" and item.get("question") and values.keys() == QUIZ.keys():
@@ -123,6 +129,7 @@ def recheck(desk, day):
                 sentences=sentences(draft),
                 criteria=criteria(sel),
             )
+            row["judge_profile"] = quality.profile()
             proof = verify_claims(draft, sel, grants, reply)
             _context(desk, row)
             row["evidence"].update(claims=asdict(proof)["claims"], reference=proof.reference)
@@ -132,7 +139,7 @@ def recheck(desk, day):
             desk._commit(row)
             continue
         except Hold as exc:
-            row.update(state="HELD", issue=exc.reason)
+            row.update(state="HELD", issue=exc.reason, judge_hold=isinstance(exc, JudgeHold))
         desk._commit(row)
         return dict(state=row["state"])
     return None

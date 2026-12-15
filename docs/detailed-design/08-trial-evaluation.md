@@ -159,3 +159,13 @@ grade_pilot --answers "$PRIVATE/pilot-lectures.private.json" "$PRIVATE/pilot-acc
 uv run --locked python -m pjt03.daily export daily --policy "$PRIVATE/daily.json" --out "$PRIVATE/operations.json"
 uv run --locked python -m pjt03.evaluation report "$PRIVATE/operations.json" "$PRIVATE/metrics.json"
 ```
+
+<a name="operator-quality"></a>
+
+## 先行運転での確認時間とAI評価
+
+[集計処理](../../src/pjt03/operations/insights.py)は日本時間18時以降は翌日、それ以前は当日を末日とする7配信日を対象とする。前夜の処理を配信日に帰属させる。承認済みは現在の状態、掲載は朝の掲載記録、監視の正常率は結果がある日を分母とする。確認時間は保存された操作の合計。推論費用は失敗を含む精算済み試行の推定額で、精算待ちや記録不足は未確定。支出上限は従来どおり予約日で管理する。
+
+- 人が明示的に正誤を選び、AIの通過・内容上の保留が確定した原稿を数える。通信障害、形式不備や判定不明は除く。設問だけの変更は同じ原稿とし、同一の論文・記事修正回数では最後の有効な判定を使う。
+- 一致率は全判定、検出率と見逃し率は人が誤りありとした件数、誤保留率は誤りなしとした件数を分母とする。分母0は未測定。保留理由と人が見つけた誤りが同一かまでは判定しない。
+- 初稿全体と修正版全体は母集団が異なる。同じ論文の初稿と最後に判定した修正版がそろった組について、誤りの解消・残存・新規発生を別に数える。人がAI判定を見てから評価するため、指示文別の差だけで改善効果を断定しない。

@@ -75,6 +75,10 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
     at = millis(now) // 1000
     count = 0
     targets = [(pk_for(store.settings.purpose), "ITEM#"), ("CACHE", "")]
+    if type(store.settings) is OperationsLedger:
+        targets.append(("QA_HOLD", ""))
+        if revoke:
+            targets.append(("QA_SCORE", ""))
     if revoke:
         targets.extend([("NEWS", ""), ("REVIEW", "")])
     for pk, prefix in targets:
