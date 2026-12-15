@@ -21,6 +21,37 @@ def budget(make_run):
     return Budget(make_run(purpose="dev").store, 10_000, 1000, 200)
 
 
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        ("invalid_request_error", "UNKNOWN"),
+        ("unsupported_parameter", "UNKNOWN"),
+        ("billing_disabled", "STOPPED"),
+        ("invalid_api_key", "STOPPED"),
+        ("", "UNKNOWN"),
+    ],
+)
+def test_http_400_diagnostics_keep_reservation_policy(budget, code, outcome):
+    decision = classify_failure("openai", 400, code, "", NOW)
+    assert decision.outcome == outcome and decision.retry_at == 0
+    t = budget.reserve(DAY, NOW, "fixture", "select", "digest", simulated=False)
+    settlement = budget.settle(
+        t,
+        NOW,
+        decision.outcome,
+        reason=decision.reason,
+        stop_route=decision.stop,
+        bad_request={"category": code, "parameter": "private", "message": "never-store"},
+    )
+    row = budget.store.get(t.pk, t.sk)
+    assert row["http_400"]["parameter"] == "UNKNOWN" and "never-store" not in str(row)
+    assert (settlement is None) == (outcome == "UNKNOWN")
+    if outcome == "UNKNOWN":
+        assert row["status"] == "UNKNOWN" and row["reserved_micro_usd"] > 0
+        with pytest.raises(Hold):
+            budget.reserve(DAY, NOW, "fixture", "select", "digest", simulated=False)
+
+
 def test_nova_lite_pricing_and_usage():
     assert NOVA_LITE == Route("bedrock", "amazon.nova-lite-v1:0", "none", 60, 240)
     assert NOVA_LITE.micros(1000, 1000) == 300

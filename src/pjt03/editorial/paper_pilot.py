@@ -9,7 +9,14 @@ from pjt03.collection.feed import normalize
 from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
 from pjt03.editorial.checks import article, check_hints, question
-from pjt03.editorial.claims import criteria, reference, selection_data, sentences, verify_claims
+from pjt03.editorial.claims import (
+    NumberMismatch,
+    criteria,
+    reference,
+    selection_data,
+    sentences,
+    verify_claims,
+)
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.selection import LECTURES, ROOT, TOPICS, Hold, exact, priority, select
 from pjt03.run_control.costs import ROUTES
@@ -151,6 +158,8 @@ def edit_events(
             proof = verify_claims(draft, sel, (grant,), result)
         except Hold as exc:
             row.update(status="HELD", reason=exc.reason)
+            if isinstance(exc, NumberMismatch):
+                row["number_check"] = exc.detail
             continue
         drafted += 1
         row.update(

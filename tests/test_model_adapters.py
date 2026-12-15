@@ -453,6 +453,29 @@ def test_http_rejections_return_status_and_code_only_no_redirects_or_retries(
 
 
 @pytest.mark.parametrize(
+    ("code", "param", "category", "field"),
+    [
+        ("invalid_value", "input", "invalid_value", "input"),
+        ("unsupported_parameter", "text.format", "unsupported_parameter", "text.format"),
+        (None, "private.key", "invalid_request_error", "UNKNOWN"),
+        ("private_code", ["private"], "UNCLASSIFIED", "UNKNOWN"),
+    ],
+)
+def test_only_fixed_request_diagnostics_survive(code, param, category, field):
+    payload = {
+        "error": dict(type="invalid_request_error", code=code, param=param, message="private_body")
+    }
+    fake = FakeHTTP(FakeResponse(400, payload))
+    reply = send_once(
+        OPENAI_SELECT, "Return JSON.", SYNTHETIC_DATA, 64, api_key="k", connection_factory=fake
+    )
+    assert reply.bad_request() == dict(category=category, parameter=field)
+    assert reply.body == {} and "private" not in repr(reply)
+    assert len(fake.calls) == 1
+    assert WireReply(429, {}, code or "").bad_request() is None
+
+
+@pytest.mark.parametrize(
     "outcome",
     [
         TimeoutError("secret timeout"),

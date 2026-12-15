@@ -148,6 +148,7 @@ class Calls:
                 reason=decision.reason,
                 stop_route=decision.stop,
                 retry_at=decision.retry_at,
+                bad_request=reply.bad_request(),
             )
             if decision.outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
                 raise Pause(decision.reason, decision.retry_at)

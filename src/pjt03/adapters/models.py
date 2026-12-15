@@ -20,6 +20,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from pjt03.common.config import ConfigError
 from pjt03.run_control.costs import HYDROGEN, NOVA_LITE, ROUTES, Route, Usage
+from pjt03.run_control.model_policy import REQUEST_FIELDS, request_issue
 
 CONNECT_TIMEOUT, RESPONSE_SECONDS, MAX_REPLY_BYTES = 10, 120, 1_048_576
 BEDROCK_REGION, NOVA_MODEL = "us-east-1", NOVA_LITE.model
@@ -47,6 +48,10 @@ class WireReply:
     body: dict[str, Any] = field(repr=False)
     code: str = field(default="", repr=False)
     retry_after: str = field(default="", repr=False)
+    parameter: str = field(default="", repr=False)
+
+    def bad_request(self):
+        return request_issue(self.code, self.parameter) if self.status == 400 else None
 
 
 def bedrock_runtime_client(session: boto3.session.Session):
@@ -252,7 +257,12 @@ def _send_http(route: Route, headers: dict[str, str], payload: bytes, factory: A
             body = _parse_json(raw)
             return WireReply(200, body, "", ra) if body is not None else WireReply(0, {})
         err = _parse_json(raw) if len(raw) <= MAX_REPLY_BYTES else None
-        return WireReply(status, {}, _error_code(route.provider, err) if err else "", ra)
+        error = (err or {}).get("error")
+        param = error.get("param") if status == 400 and isinstance(error, dict) else None
+        field_name = param if isinstance(param, str) and param in REQUEST_FIELDS else ""
+        return WireReply(
+            status, {}, _error_code(route.provider, err) if err else "", ra, field_name
+        )
     except OSError, HTTPException:
         return WireReply(0, {})
     finally:

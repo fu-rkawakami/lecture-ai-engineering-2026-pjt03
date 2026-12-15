@@ -213,6 +213,30 @@ def test_error_stops_every_subsequent_request(env, monkeypatch, fail):
     assert env.invoke()["result"] == "ALREADY_STARTED"
 
 
+@pytest.mark.parametrize(
+    ("change", "category"),
+    [("value", "VALUE_UNMATCHED"), ("unit", "UNIT_DIFFERENCE"), ("reference", "OUTSIDE_EVIDENCE")],
+)
+def test_number_hold_is_explainable_without_the_text(env, monkeypatch, change, category):
+    def altered(*args, **kwargs):
+        reply = env.send(*args, **kwargs)
+        body = json.loads(reply.body["text"])
+        if env.sent[-1] == "article" and change != "reference":
+            body["summary"] = body["summary"].replace(
+                "84%", "999%" if change == "value" else "84件"
+            )
+        if env.sent[-1] == "check" and change == "reference":
+            body["claims"][2]["evidence"] = [1]
+        reply.body["text"] = json.dumps(body)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", altered)
+    row = env.invoke()["rows"][0]
+    assert row["status"] == "HELD" and row["reason"] == "NUMBER_MISMATCH"
+    assert row["number_check"] == dict(field="summary", sentence=2, kind="fact", category=category)
+    assert not {"article", "question", "proof"}.intersection(row)
+
+
 def test_wrong_proof_and_bad_question_never_escape(env, monkeypatch):
     def altered(*a, **kw):
         reply = env.send(*a, **kw)

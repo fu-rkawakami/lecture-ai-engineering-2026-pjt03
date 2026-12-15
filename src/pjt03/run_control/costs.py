@@ -7,6 +7,7 @@ from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import ConfigError, DailyLedger, PilotLedger, digest, encoded
 from pjt03.editorial.selection import Hold
+from pjt03.run_control.model_policy import request_issue
 
 
 @dataclass(frozen=True)
@@ -258,6 +259,7 @@ class Budget:
         reason: str = "",
         failed_check: str = "",
         resolution: dict | None = None,
+        bad_request: dict | None = None,
     ) -> int | None:
         """UNKNOWN keeps the reservation. Only a confirmed no-charge failure may retry."""
         if (
@@ -283,6 +285,12 @@ class Budget:
         pending = self.store.get(ticket.pk if row["simulated"] else "PROBE_PENDING", pending_key)
         if pending.get("active") != ticket.key:
             raise Hold("RESERVATION_CONFLICT")
+        if bad_request is not None:
+            if outcome not in ("UNKNOWN", "STOPPED") or type(bad_request) is not dict:
+                raise Hold("INVALID_OUTCOME")
+            row["http_400"] = request_issue(
+                bad_request.get("category"), bad_request.get("parameter")
+            )
         if outcome == "UNKNOWN":
             if usage is not None or stop_route:
                 raise Hold("INVALID_OUTCOME")

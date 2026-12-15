@@ -55,6 +55,46 @@ _TEMP_429 = {
     "bedrock": frozenset({"throttlingexception", "toomanyrequestsexception"}),
 }
 
+REQUEST_CODES = frozenset(
+    {
+        "invalid_request_error",
+        "unsupported_parameter",
+        "invalid_value",
+        "unsupported_value",
+        "invalid_json_schema",
+        "model_not_found",
+        "context_length_exceeded",
+        "missing_required_parameter",
+        "invalid_argument",
+    }
+)
+REQUEST_FIELDS = frozenset(
+    {
+        "input",
+        "messages",
+        "instructions",
+        "model",
+        "text",
+        "text.format",
+        "text.format.schema",
+        "reasoning.effort",
+        "max_output_tokens",
+        "store",
+        "prompt_cache_options",
+        "response_format",
+        "generation_config",
+        "system_instruction",
+    }
+)
+
+
+def request_issue(code, param):
+    """Reduce HTTP 400 to fixed identifiers before any ledger, report or log boundary."""
+    return {
+        "category": code if isinstance(code, str) and code in REQUEST_CODES else "UNCLASSIFIED",
+        "parameter": param if isinstance(param, str) and param in REQUEST_FIELDS else "UNKNOWN",
+    }
+
 
 @dataclass(frozen=True)
 class Decision:

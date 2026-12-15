@@ -108,16 +108,9 @@ class PaidCalls:
             )
             self.stop = decision.reason
             call.update(reason=self.stop, http=reply.status)
-            if reply.code in (
-                "invalid_request_error",
-                "unsupported_parameter",
-                "invalid_value",
-                "unsupported_value",
-                "invalid_json_schema",
-                "model_not_found",
-                "context_length_exceeded",
-            ):
-                call["category"] = reply.code
+            issue = reply.bad_request()
+            if issue:
+                call.update(issue)
             # Even a confirmed transient error ends this one-shot experiment.
             call["actual_micro_usd"] = budget.settle(
                 ticket,
@@ -125,6 +118,7 @@ class PaidCalls:
                 "UNKNOWN" if decision.outcome == "UNKNOWN" else "STOPPED",
                 reason=self.stop,
                 stop_route=decision.stop,
+                bad_request=issue,
             )
             raise Hold(self.stop)
         out_hash = digest(text.encode("utf-8", "surrogatepass")) if text else ""

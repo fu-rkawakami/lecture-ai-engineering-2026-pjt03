@@ -78,6 +78,24 @@ def _links(value, length: int) -> tuple[int, ...]:
     return values
 
 
+class NumberMismatch(Hold):
+    """Trace the failed comparison without retaining any claim, amount or source text."""
+
+    def __init__(self, part, kind, missing, basis, facts):
+        super().__init__("NUMBER_MISMATCH")
+        source = quantities("\n".join(facts))
+        values = {value for value, _ in basis}
+        if missing <= source:
+            category = "OUTSIDE_PREMISES" if kind == "inference" else "OUTSIDE_EVIDENCE"
+        elif all(value in values for value, _ in missing):
+            category = "UNIT_DIFFERENCE"
+        else:
+            category = "VALUE_UNMATCHED"
+        self.detail = dict(
+            field=part["field"], sentence=part["sentence"], kind=kind, category=category
+        )
+
+
 def verify_claims(
     draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
 ) -> Proof:
@@ -142,10 +160,12 @@ def verify_claims(
             basis = "\n".join(checked[i].text for i in premises)
         else:
             raise Hold()
-        if not quantities(text, measured_only=part["field"] not in ("title", "summary")).issubset(
-            quantities(basis)
-        ):
-            raise Hold("NUMBER_MISMATCH")
+        basis_values = quantities(basis)
+        missing = (
+            quantities(text, measured_only=part["field"] not in ("title", "summary")) - basis_values
+        )
+        if missing:
+            raise NumberMismatch(part, c["kind"], missing, basis_values, lead.facts)
         checked.append(
             Claim(pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"]))
         )
