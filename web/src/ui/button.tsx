@@ -4,13 +4,13 @@ import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 
 const styles = cva(
-  "inline-flex items-center justify-center gap-2 rounded-lg font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
+  "inline-flex items-center justify-center gap-2 rounded-md font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
   {
     variants: {
       variant: {
-        default: "bg-forest text-white hover:bg-[#0c4036] px-5 min-h-12",
-        outline: "bg-white border border-line hover:bg-[#f0f5f1] px-4 min-h-11",
-        ghost: "text-forest hover:bg-[#e8f2eb] px-2 min-h-10",
+        default: "bg-accent text-white hover:bg-[#133d79] px-5 min-h-12",
+        outline: "bg-white border border-line hover:bg-[#f0f6ff] px-4 min-h-11",
+        ghost: "text-accent hover:bg-[#e5f1ff] px-2 min-h-10",
       },
     },
     defaultVariants: { variant: "default" },

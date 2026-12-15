@@ -43,7 +43,7 @@ def verify(browser, origin, width, height, pictures):
     page.locator("nav button").last.click()
     expect(cards).to_have_count(1)
     expect(cards.first.locator(".save")).to_have_attribute("aria-pressed", "true")
-    page.locator("nav button").first.click()
+    page.get_by_role("button", name="記事一覧", exact=True).click()
     expect(cards).to_have_count(n)
     search = page.get_by_role("searchbox")
     search.fill("Zxy987___no_matches")

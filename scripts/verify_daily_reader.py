@@ -1,5 +1,6 @@
 """Exercise the daily Next.js UI against the live approval queue, on loopback only."""
 
+import re
 from secrets import token_hex
 from threading import Thread
 from unittest.mock import patch
@@ -48,12 +49,33 @@ def inspect(browser, origin, admin_origin, password, desk):
             "(items) => items.length === 8 && items.every(el => el.offsetHeight <= 34)"
         )
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert page.locator(".search input, .lecture-select select").evaluate_all(
+        "(nodes) => nodes.length === 2 && nodes.every(n => parseFloat(getComputedStyle(n).fontSize) >= 16)"
+    )
+    expect(page.locator(".cover")).to_have_count(1)
+    assert page.locator(".cover").evaluate("(img) => img.decode().then(() => img.naturalWidth > 0)")
+    page.locator(".story-card .save").first.click()
+    page.get_by_role("navigation").get_by_role("button", name="あとで読む").click()
+    expect(page.locator(".story-card")).to_have_count(1)
+    expect(page.locator(".story-card .save")).to_have_attribute("aria-pressed", "true")
+    page.locator(".story-card .save").click()
+    expect(page.get_by_role("heading", name="保存した記事はありません")).to_be_visible()
+    page.get_by_role("button", name="講義一覧").click()
+    page.get_by_role("dialog").get_by_role("button", name=re.compile(r"^第4回\s*評価$")).click()
+    expect(page.get_by_label("講義回で絞り込む")).to_have_value("4")
+    # Two primary matches and one related lecture.
+    expect(page.locator(".story-card")).to_have_count(3)
     page.get_by_label("記事を検索").fill("正答率")
     page.get_by_label("講義回で絞り込む").select_option("4")
     page.get_by_role("button", name="期間を指定").click()
     page.get_by_label("開始日").fill("2026-12-02")
     page.get_by_label("終了日").fill("2026-12-02")
     page.get_by_role("button", name="適用する").click()
+    expect(page.locator(".story-card")).to_have_count(1)
+    page.get_by_role("button", name="講義一覧").click()
+    page.get_by_role("dialog").get_by_role("button", name=re.compile(r"^第4回\s*評価$")).click()
+    expect(page.get_by_label("記事を検索")).to_have_value("正答率")
+    expect(page.get_by_role("button", name="期間指定中")).to_be_visible()
     expect(page.locator(".story-card")).to_have_count(1)
     page.locator(".story-card a").click()
     expect(page.locator(".quiz")).to_be_visible()

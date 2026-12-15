@@ -1,4 +1,4 @@
-import { Bookmark, GraduationCap } from "lucide-react";
+import { Bookmark } from "lucide-react";
 import type { Card } from "./api";
 
 export const lectures = [
@@ -21,7 +21,7 @@ export const lectures = [
 export function Lecture({ card }: { card: Card }) {
   return (
     <span className="lecture">
-      <GraduationCap size={16} aria-hidden />第{card.primary}回
+      第{card.primary}回
       <span className="lecture-divider" />
       {lectures[card.primary]}
     </span>
@@ -39,7 +39,7 @@ export function Save({ saved }: { saved: Saved }) {
       title={saved.active ? "あとで読むから外す" : "あとで読むに追加"}
       onClick={saved.onToggle}
     >
-      <Bookmark size={20} fill={saved.active ? "currentColor" : "none"} />
+      <Bookmark size={24} strokeWidth={1.7} fill={saved.active ? "currentColor" : "none"} />
     </button>
   );
 }

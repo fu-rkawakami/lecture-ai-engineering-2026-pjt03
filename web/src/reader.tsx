@@ -1,15 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
-  Bookmark,
-  BookOpen,
   CalendarDays,
   ChevronDown,
   CircleHelp,
-  FileText,
-  Laptop,
   RefreshCw,
   Search,
   SearchX,
@@ -19,7 +16,7 @@ import {
 import { dateLabel, detail, list, message, type Detail, type Filter, type PageData } from "./api";
 import { Article } from "./article";
 import { Lecture, lectures, Save, type Saved } from "./meta";
-import { Cover } from "./cover";
+import cradle from "./cradle.webp";
 import { Button } from "./ui/button";
 
 type Edition = "daily" | "rehearsal" | "draft";
@@ -92,6 +89,50 @@ function Help({ daily }: { daily: boolean }) {
   );
 }
 
+function Today() {
+  const [date, setDate] = useState("");
+  useEffect(() => {
+    const formatter = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" });
+    const update = () => setDate(formatter.format(new Date()));
+    update();
+    const timer = window.setInterval(update, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return date ? <time dateTime={date}>{dateLabel(date)}</time> : null;
+}
+
+function LectureIndex({ choose }: { choose: (no: number) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button type="button" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+        講義一覧
+      </button>
+      <dialog ref={dialog} aria-labelledby="lectures" className="lecture-index">
+        <div className="flex items-center justify-between">
+          <h2 id="lectures">講義一覧</h2>
+          <button type="button" aria-label="閉じる" className="help" onClick={() => dialog.current?.close()}>
+            <X size={20} />
+          </button>
+        </div>
+        <p>講義を選ぶと、検索語と期間を保ったまま、関連する記事を表示します。</p>
+        <ol>
+          {lectures.slice(1).map((name, i) => (
+            <li key={name}>
+              <button type="button" onClick={() => {
+                dialog.current?.close();
+                choose(i + 1);
+              }}>
+                <span>第{i + 1}回</span>{name}<ArrowRight size={16} />
+              </button>
+            </li>
+          ))}
+        </ol>
+      </dialog>
+    </>
+  );
+}
+
 function Tools({
   filters,
   onChange,
@@ -128,7 +169,6 @@ function Tools({
         )}
       </label>
       <label className="lecture-select">
-        <BookOpen size={17} />
         <select
           value={filters.lecture_no ?? ""}
           aria-label="講義回で絞り込む"
@@ -148,12 +188,12 @@ function Tools({
       <Button
         variant="outline"
         className="date-button"
+        data-active={filters.since || filters.through ? "" : undefined}
         onClick={() => {
           setInvalid(false);
           dates.current?.showModal();
         }}
       >
-        <CalendarDays size={17} />
         {filters.since || filters.through ? "期間指定中" : "期間を指定"}
         <ChevronDown size={16} />
       </Button>
@@ -323,67 +363,45 @@ export function Reader() {
   };
   return (
     <>
-      <header className="mast">
-        <div className="bar shell">
-          <button
-            className="brand"
-            aria-label="AIE ニュースの先頭へ"
-            onClick={() => {
-              clear();
-              home(false);
-            }}
-          >
-            <svg viewBox="0 0 40 40" width="37" height="37" aria-hidden>
-              <rect x="1" y="1" width="38" height="38" rx="11" fill="#104e41" />
-              <path d="M9 12c6 0 8 1 11 4v14c-3-3-6-4-11-4z" fill="#fff" />
-              <path d="M22 16c3-3 6-4 10-4v14c-5 0-7 1-10 4z" fill="#bfe6a2" />
-              <circle cx="21" cy="10" r="2" fill="#bfe6a2" />
-            </svg>
-            <span>AIE ニュース</span>
+      <header className="shell mast">
+        <div className="bar">
+          <button className="brand" aria-label="AIE ニュースの先頭へ" onClick={() => {
+            clear();
+            home(false);
+          }}>
+            AIEニュース
           </button>
+          {detailView ? (
+            <div className="mast-title">研究ダイジェスト</div>
+          ) : (
+            <h1 className="mast-title">{savedTab ? "あとで読む" : "研究ダイジェスト"}</h1>
+          )}
+          <Today />
+        </div>
+        <div className="toolbar">
           <nav aria-label="記事の表示">
-            <button
-              aria-current={!savedTab && !detailView ? "page" : undefined}
-              onClick={() => home(false)}
-            >
-              <FileText />
+            <LectureIndex choose={(lecture_no) => {
+              setFilters((prev) => ({ ...prev, lecture_no }));
+              home(false);
+            }} />
+            <button aria-current={!savedTab && !detailView ? "page" : undefined} onClick={() => home(false)}>
               記事一覧
             </button>
-            <button
-              aria-current={savedTab && !detailView ? "page" : undefined}
-              onClick={() => home(true)}
-            >
-              <Bookmark />
-              あとで読む{stored.length > 0 && <span>{stored.length}</span>}
+            <button aria-current={savedTab && !detailView ? "page" : undefined} onClick={() => home(true)}>
+              あとで読む{stored.length > 0 && <span>（{stored.length}）</span>}
             </button>
           </nav>
-          <div className="private">
-            <span>
-              <Laptop size={16} />
-              {edition ? captions[edition] : "端末内"}
-            </span>
-            <Help daily={daily} />
-          </div>
+          {!detailView && <Tools daily={daily} filters={filters} onChange={setFilters} key={toolVersion} />}
+        </div>
+        <div className="edition">
+          {edition ? captions[edition] : "端末内"}
+          <Help daily={daily} />
         </div>
       </header>
       <main className="shell">
         {!detailView && (
           <>
-            <div className="intro">
-              <div className="kicker">
-                <i />
-                AI ENGINEERING 2026
-              </div>
-              <h1>{savedTab ? "あとで読む" : "研究ダイジェスト"}</h1>
-              <p>
-                {savedTab
-                  ? "このタブで保存した記事です。再読み込みすると解除されます。"
-                  : daily
-                    ? "講義とつながるニュースを読み、別の事例で判断を試してみましょう。"
-                    : "講義に関連する論文を読み、別の事例で判断を試してみましょう。"}
-              </p>
-            </div>
-            <Tools daily={daily} filters={filters} onChange={setFilters} key={toolVersion} />
+            {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
             {view.data && (
               <div className="result-bar">
                 <div className="flex items-center gap-2">
@@ -410,42 +428,46 @@ export function Reader() {
                 </div>
               </div>
             )}
-            {rows.map((c) => (
-              <article key={c.entry_id} className="story-card">
-                <div className="art">
-                  <Cover lecture={c.primary} />
-                </div>
-                <div className="card-copy">
-                  <div className="meta">
-                    <Lecture card={c} />
-                    {daily ? (
-                      <time dateTime={c.date}>{dateLabel(c.date)} 配信</time>
-                    ) : (
-                      <span className="source-name">arXiv</span>
-                    )}
+            <div className="stories">
+              {rows.map((c, index) => (
+                <article key={c.entry_id} className="story-card">
+                  {index === 0 && (
+                    <div className="art">
+                      <Image src={cradle} alt="" className="cover" unoptimized loading="eager" />
+                    </div>
+                  )}
+                  <div className="card-copy">
+                    <div className="meta">
+                      <Lecture card={c} />
+                      {daily ? (
+                        <time dateTime={c.date}>{dateLabel(c.date)} 配信</time>
+                      ) : (
+                        <span className="source-name">arXiv</span>
+                      )}
+                    </div>
+                    <h2>
+                      <a
+                        id={"link-" + c.entry_id}
+                        href={"/?entry=" + c.entry_id}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            go(c.entry_id);
+                          }
+                        }}
+                      >
+                        {c.title}
+                      </a>
+                    </h2>
+                    <p>{c.summary}</p>
+                    <span className="read-link">
+                      記事を読む <ArrowRight size={26} aria-hidden />
+                    </span>
+                    <Save saved={saveProps(c.entry_id)} />
                   </div>
-                  <h2>
-                    <a
-                      id={"link-" + c.entry_id}
-                      href={"/?entry=" + c.entry_id}
-                      onClick={(e) => {
-                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                          e.preventDefault();
-                          go(c.entry_id);
-                        }
-                      }}
-                    >
-                      {c.title}
-                    </a>
-                  </h2>
-                  <p>{c.summary}</p>
-                  <span className="read-link">
-                    記事を読む <ArrowRight size={17} />
-                  </span>
-                </div>
-                <Save saved={saveProps(c.entry_id)} />
-              </article>
-            ))}
+                </article>
+              ))}
+            </div>
             {view.data && !rows.length && (
               <section className="empty">
                 <SearchX />
