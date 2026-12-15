@@ -38,6 +38,7 @@ def bundle(deps, out, web, *, operations=False):
     for f in (web / "_next/static").rglob("*"):
         if f.is_file() and not f.is_symlink() and f.suffix in (".js", ".css", ".woff2"):
             files["public/" + f.relative_to(web).as_posix()] = f.resolve()
+    files["public/newsreader-OFL.txt"] = (web / "newsreader-OFL.txt").resolve()
     files["public/icon.svg"] = (web / "icon.svg").resolve()
     build(
         deps,

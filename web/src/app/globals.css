@@ -1,4 +1,11 @@
 @import "tailwindcss" source("../");
+@font-face {
+  font-family: "Newsreader";
+  src: url("./newsreader-latin.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
 @theme {
   --color-accent: #18569e;
   --color-line: #cbd2da;
@@ -41,6 +48,15 @@ svg { flex-shrink: 0; }
   letter-spacing: -.022em; word-spacing: .04em; text-align: center;
 }
 .mast-title button { display: block; margin: auto; padding-bottom: .05em; word-spacing: inherit; }
+.mast-title button span {
+  display: block;
+  font-family: "Newsreader", var(--display);
+  font-weight: 620;
+  font-variation-settings: "opsz" 48;
+  letter-spacing: -.021em;
+  word-spacing: .05em;
+  transform: translateY(.098em);
+}
 .bar > time { justify-self: end; }
 .bar time { font-size: clamp(13px,1.12vw,15px); font-variant-numeric: tabular-nums; }
 .toolbar,nav,nav > button,.tools,.search,.search label,.tools .date-button,.result-bar,.result-count,.edition,.applied,

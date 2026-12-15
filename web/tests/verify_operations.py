@@ -111,7 +111,19 @@ def check(browser, out, role, width):
         assert reads == ["/api/v1/session"]
     else:
         expect(page.get_by_text("本日の新着なし")).to_be_visible()
+        logo = page.locator(".mast-title button span")
+        expect(logo).to_have_css("font-weight", "620")
+        assert logo.evaluate("""async el => {
+            const style = getComputedStyle(el);
+            const faces = await document.fonts.load(
+                style.fontWeight + " " + style.fontSize + " " + style.fontFamily, el.textContent
+            );
+            return faces.some(face => face.family === "Newsreader" && face.status === "loaded");
+        }""")
         footer = page.locator("footer")
+        assert "Newsreader" not in footer.locator("span").first.evaluate(
+            "el => getComputedStyle(el).fontFamily"
+        )
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
         if role == "operator":
