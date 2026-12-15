@@ -11,6 +11,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.daily import pages
 from pjt03.editorial.selection import Hold
 
+PORT = 8765
 _MAX_FORM = 16 * 1024
 _FILTERS = ("q", "lecture", "since", "through")
 _ACTIONS = {"approve", "approve_both", "approve_question", "reject", "hide"}
@@ -51,7 +52,7 @@ class _Loopback(ThreadingHTTPServer):
         pass
 
 
-def server(desk, password: str, port: int = 8765):
+def server(desk, password: str, port: int = PORT):
     if not isinstance(password, str) or not password.strip():
         raise ValueError("MISSING_PASSWORD")
     auth = b"Basic " + base64.b64encode(("admin:" + password).encode())

@@ -292,7 +292,7 @@ uv run --locked python -m pjt03.daily serve daily --policy "$PRIVATE/daily.json"
 uv run --locked python -m pjt03.daily status daily --policy "$PRIVATE/daily.json"
 ```
 
-- 端末の時刻を日本時間に変換する。18時から翌6時台まで15分ごとに起動し、6時45分以降の新規生成は禁止。7時・5分後・10分後に承認済み版を最大3件確定。7時15分にDBと一覧処理を照合する。画面を閉じても定期処理は継続する。端末のスリープやプロセス停止中は実行されない。外部からのHTTP監視・Slack通知はこの経路に含まない。
+- 端末の時刻を日本時間に変換する。18時から翌6時台まで15分ごとに起動し、6時45分以降の新規生成は禁止。朝7時までに `serve daily` を起動し、7時15分の再確認が終わるまで動かしておく。ブラウザを閉じてもよい。7時・5分後・10分後に未完了の掲載と[HTTP照合](06-delivery.md#local-check)を進める。`status daily` の `web_checks` と `monitoring` で配信確認と再確認を区別する。端末のスリープやプロセス停止中は実行されない。外部からのHTTP監視・Slack通知はこの経路に含まない。
 - `tick` は現在時刻の処理を1回だけ実行する。再起動後も保存した枠と版を使う。モデルの応答不明は予約を残して保留し、請求上限・認証エラーは該当経路を停止する。取得失敗、処理保留、鮮度超過、承認待ち、掲載済みを別に判定する。
 - `pjt03-local-news-{purpose}` の `SETUP/READY` で許可版を固定。`INBOX#cs.CL` の RUN・ITEM は取得枠と確定済み資料、NIGHT は配信日別進捗、CACHE は要求別の再開用応答、REVIEW は保留・除外等、NEWS は出来事ID別の審査・公開状態、DECISION は版別操作、ISSUE は配信日別の掲載順、MONITOR は照合結果を保持する。費用は PROBE_DAY で呼出日別に管理する。
 - 要旨は許可期限と翌7時15分の早い方まで。審査終了後は要旨を除き、照合ハッシュと確認済みの版を使う。DynamoDB Local の消去は次の起動時に走る。許可を撤回するときは定期処理とWebを停止し、対象用途を指定して `uv run --locked python -m pjt03.daily revoke daily --confirm-delete` を実行する。候補は daily を candidate に変更。対象表の資料と記事・応答を削除し、監査行の自由記述を除く。再実行時の処理数0を確認し、書き出し済みの資料も別途消去する。停止・費用の記録は残す。

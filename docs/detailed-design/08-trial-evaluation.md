@@ -86,7 +86,9 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 
 **候補収集**　`coverage.slots` に対象日と最終補完を時刻順で記録する。ZERO は正常0件、MISSING は起動記録なし、FUTURE は未到来、INCOMPLETE は解析保留あり。失敗、復旧、試行数も記録する。延長時の旧補完と同日夕方の枠は別のキーを使う。抽出前に `coverage.complete` と取得元の掲載範囲を確認する。全枠成功でもRSSから消えた論文の存在は検出できない。抽出順序の記録に実施状況とハッシュを引き継ぐ。
 
-**通常配信**　`export daily` は日別のISSUE・MONITOR・NIGHTと有料要求のTRY、予約日ごとのTOTALを照合する。掲載前の失敗も費用に含め、配信日と予約日を別に保持する。6時45分の検査済み候補数、掲載時刻、承認版のハッシュ、掲載数と重複、監視の成否を記録する。候補数不明なら承認込み配信率を未測定とする。14日分の記録、精算、費用照合がそろうまで費用目標を判定しない。端末内のみの結果は `web_only=true` で、通知の送達確認には使わない。人手による誤り判定とインフラ費は未入力のまま区別する。
+**通常配信**　`export daily` は日別のISSUE・WEB_CHECK・MONITOR・NIGHTと有料要求のTRY、予約日ごとのTOTALを照合する。掲載前の失敗も費用に含め、配信日と予約日を別に保持する。6時45分の検査済み候補数、掲載時刻、承認版のハッシュ、掲載数と重複、監視の成否を記録する。候補数不明なら承認込み配信率を未測定とする。14日分の記録、精算、費用照合がそろうまで費用目標を判定しない。人手による誤り判定とインフラ費は未入力のまま区別する。
+
+**端末内のWeb単独運転**　`web_only=true` のとき、`listed_at` はDB確定時刻、`completed_at` は[同一版のHTTP照合](06-delivery.md#local-check)が期限内に成功した時刻とする。成功記録がなければ後者は `null`。旧形式を含め、`web_confirmed=true` と定刻内の確認時刻がそろわない日は配信率の分子、実配信日数、システム成功日数に算入しない。配信確認後に7時15分の再確認でWeb停止を検知した日は配信済みかつシステム失敗とし、ローカルWebに起因する障害は `internal` に含める。Slack送達、人の閲覧、学習効果はこの記録から推定しない。
 
 ```sh
 uv run --locked python -m pjt03.daily export daily --policy "$PRIVATE/daily.json" --out "$PRIVATE/operations.json"

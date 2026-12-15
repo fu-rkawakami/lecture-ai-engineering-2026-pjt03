@@ -87,10 +87,13 @@ def job(tmp_path, monkeypatch):
         (503, "", "OUTCOME_UNKNOWN"),
     ],
 )
-def test_no_unconfirmed_replay_and_no_normal_zero(job, status, code, expected):
+def test_no_unconfirmed_replay_and_no_normal_zero(job, status, code, expected, local_reader):
+    from pjt03.daily.desk import Desk
+
     initialized(job[0])
     args, attempts, responses, _ = job
     store, clock, _ = args
+    local_reader(Desk(*args))
     responses.append(models.WireReply(status, {}, code))
     assert tick(*args)["state"] == "PARTIAL"
     (review,) = store.query("REVIEW", "")

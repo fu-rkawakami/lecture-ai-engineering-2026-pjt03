@@ -65,7 +65,10 @@ check: lint test demo
 
 check-local: lint test-local demo
 
-.PHONY: daily-demo daily-web daily-test
+.PHONY: daily-demo daily-web daily-test verify-daily-web
+
+verify-daily-web:
+	$(RUN) --with playwright==1.66.0 python scripts/verify_daily_web.py
 
 daily-test:
 	$(RUN) python -m pytest -q tests/test_daily*.py tests/test_preflight*.py tests/test_candidate_period.py tests/test_revocation_race.py tests/test_desk_interruption.py

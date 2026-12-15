@@ -13,6 +13,7 @@ from pjt03.daily.desk import MAX_AGE, Desk, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
+from pjt03.daily.web_check import check_delivery, confirmed_at, verify
 from pjt03.editorial.checks import copied
 from pjt03.editorial.paper_pilot import LIMITS, edit_events
 from pjt03.editorial.selection import Hold
@@ -176,22 +177,27 @@ def _monitor(desk):
     if row:
         return row
     issue = desk.store.get("ISSUE", key)
+    check = desk.store.get("WEB_CHECK", key)
     items, _ = desk.listing()
     ids = [item["id"] for item in items if item["date"] == key]
-    ok = bool(
-        issue
-        and not issue["partial"]
-        and ids == issue["ids"]
-        and issue["at"] <= millis(minute(now.date(), 7, 15))
-    )
+    if (now.hour, now.minute) != (7, 15):
+        reason = "MONITOR_LATE"
+    elif not issue:
+        reason = "MISSING_ISSUE"
+    elif confirmed_at(issue, check) is None:
+        reason = check.get("reason") or "WEB_UNCONFIRMED"
+    else:
+        reason = verify(desk, issue) or ("PARTIAL" if issue["partial"] else "")
+    desk.check(desk.now())
     row = dict(
         pk="MONITOR",
         sk=key,
-        state="OK" if ok else "CHECK_REQUIRED",
+        state="CHECK_REQUIRED" if reason else "OK",
         published=len(ids),
+        reason=reason,
         at=millis(now),
     )
-    desk.store.commit(row)
+    desk.store.commit(row, active_grant=desk.permit.grant)
     return row
 
 
@@ -251,8 +257,11 @@ def _tick(store, clock, permit):
             return _night(desk, now.date() + timedelta(days=int(now.hour >= 18)))
         if time(7) <= now.time() < time(7, 15):
             issue = desk.publish()
+            check = check_delivery(desk, issue)
+            state = "PUBLISHED" if issue["ids"] else "NO_PUBLICATION"
             return dict(
-                state="PUBLISHED" if issue["ids"] else "NO_PUBLICATION",
+                state=state if check["state"] == "OK" else "CHECK_REQUIRED",
+                reason=check["reason"],
                 published=len(issue["ids"]),
                 partial=issue["partial"],
             )

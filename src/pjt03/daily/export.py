@@ -69,12 +69,33 @@ def candidate_input(store: Store, permit: Permit, now: datetime) -> dict:
     )
 
 
+def _failures(issue, monitor, count):
+    """Keep confirmed local faults even when an additional upstream failure is unresolved."""
+    failures = []
+    if issue.get("partial", True):
+        failures.append("unknown")
+    if monitor.get("state") != "OK" or monitor.get("published") != count:
+        if monitor.get("reason") in {
+            "MONITOR_LATE",
+            "WEB_UNREACHABLE",
+            "WEB_LATE",
+            "INDEX_MISMATCH",
+            "SEARCH_MISMATCH",
+            "DETAIL_MISMATCH",
+        }:
+            failures.append("internal")
+        elif not failures:
+            failures.append("unknown")
+    return failures
+
+
 def operations_input(store, permit, now):
     """Reproduce Web-only delivery from the dated ISSUE and individual paid attempts."""
     from datetime import timedelta
 
     from pjt03.common.clock import EPOCH, JST
     from pjt03.daily.inbox import accepted_grants
+    from pjt03.daily.web_check import confirmed_at
     from pjt03.evaluation import OPERATION
 
     if store.settings.purpose != "daily" or permit.purpose != "daily":
@@ -86,6 +107,8 @@ def operations_input(store, permit, now):
     totals = {}
     for day in OPERATION:
         issue = store.get("ISSUE", day)
+        check = store.get("WEB_CHECK", day)
+        confirmed = confirmed_at(issue, check)
         monitor = store.get("MONITOR", day)
         attempts = list(store.query("PROBE#" + day, "TRY#"))
         if not issue and not attempts and not monitor and not store.get("NIGHT", day):
@@ -95,9 +118,15 @@ def operations_input(store, permit, now):
         ids = issue.get("ids", [])
         duplicate = bool(seen.intersection(ids)) or len(ids) != len(set(ids))
         seen.update(ids)
-        ok = monitor.get("state") == "OK" and monitor.get("published") == len(ids)
         days[day] = dict(
-            completed_at=(EPOCH + timedelta(milliseconds=issue["at"])).astimezone(JST).isoformat()
+            completed_at=(EPOCH + timedelta(milliseconds=confirmed)).astimezone(JST).isoformat()
+            if confirmed is not None
+            else None,
+            web_confirmed=confirmed is not None,
+            web_check_reason=check.get("reason", "MISSING"),
+            web_attempts=check.get("attempts", 0),
+            last_web_failure=check.get("last_failure"),
+            listed_at=(EPOCH + timedelta(milliseconds=issue["at"])).astimezone(JST).isoformat()
             if issue
             else None,
             candidates=issue.get("candidates", len(ids)),
@@ -105,11 +134,12 @@ def operations_input(store, permit, now):
             notified=False,
             duplicate=duplicate,
             errors=None,
-            failures=[] if ok and not issue.get("partial", True) else ["unknown"],
+            failures=_failures(issue, monitor, len(ids)),
             cutoff=issue.get("cutoff"),
             candidate_count_known="candidates" in issue,
             publication_seals=issue.get("seals", []),
             monitor=monitor.get("state", "MISSING"),
+            monitor_reason=monitor.get("reason", "MISSING"),
         )
         for a in attempts:
             if a["simulated"]:

@@ -25,7 +25,7 @@ MORNING = datetime(2027, 2, 8, 7, tzinfo=JST)
 
 
 @pytest.mark.parametrize("purpose", ["daily", "rehearsal"])
-def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose):
+def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose, local_reader):
     from pjt03.daily.scope import exclusions, setup
 
     records = {
@@ -103,6 +103,7 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose)
         store.commit(setup(permit, records, evening))
         clock = FixtureClock(evening)
         desk = Desk(store, clock, permit)
+        paths = local_reader(desk)
         tick(store, clock, permit)
         expected = ["feed", "select", "article", "check", "question"]
         assert calls == expected
@@ -121,7 +122,10 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose)
         desk.decide(candidate["id"], desk.admin()[0]["version"], "approve_question", "設問を確認")
         assert desk.listing()[0] == []
         clock.at = morning
-        tick(store, clock, permit)
+        assert tick(store, clock, permit)["state"] == "PUBLISHED"
+        key = morning.date().isoformat()
+        expected_paths = ["/", f"/?since={key}&through={key}", "/news/" + candidate["id"]]
+        assert paths == expected_paths
         selected, status = desk.listing(
             q="正答率", lecture_no="4", since=morning.date().isoformat()
         )
@@ -134,12 +138,14 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose)
         clock.advance(5 * 60)
         tick(store, clock, permit)
         assert desk.listing() == ([article], status)
+        assert paths == expected_paths
         assert calls == expected
         assert store.get("PROBE_DAY#" + evening.date().isoformat(), "TOTAL") == total
         assert not store.get("PROBE_DAY#" + morning.date().isoformat(), "TOTAL")
 
         clock.advance(10 * 60)
         assert tick(store, clock, permit)["state"] == "OK"
+        assert paths == expected_paths * 2
         assert not list(store.query("CACHE", ""))
         assert not desk.admin()[0]["facts"]
         assert desk.detail(article["id"])["title"] == article["title"]

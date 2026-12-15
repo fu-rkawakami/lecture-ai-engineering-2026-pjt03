@@ -23,7 +23,7 @@ EVENING = datetime(2027, 2, 7, 18, tzinfo=JST)
 MORNING = datetime(2027, 2, 8, 7, tzinfo=JST)
 
 
-def test_149_synthetic_issues(tmp_path, monkeypatch):
+def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
     permission = tmp_path / "fictional.json"
     permission.write_text(
@@ -95,6 +95,7 @@ def test_149_synthetic_issues(tmp_path, monkeypatch):
         create_fixture_table(store.client, store.table)
         clock = FixtureClock(EVENING)
         desk = Desk(store, clock, permit)
+        paths = local_reader(desk)
         store.commit(dict(pk="SETUP", sk="READY", purpose="daily", grant=permit.grant))
         first = tick(store, clock, permit)
         assert first["state"] == "WAITING" and first["reason"] == "TIME_SLICE"
@@ -113,6 +114,7 @@ def test_149_synthetic_issues(tmp_path, monkeypatch):
         assert tick(store, clock, permit)["published"] == 3
         clock.advance(300)
         assert tick(store, clock, permit)["state"] == "OK"
+        assert len([p for p in paths if p.startswith("/news/")]) == 6
         assert len(desk.listing()[0]) == 3
         assert not list(store.query("CACHE", ""))
         assert second["forecast_micro_usd"] == 235672

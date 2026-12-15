@@ -47,6 +47,46 @@ def guard_sockets(monkeypatch, request):
 
 
 @pytest.fixture
+def local_reader(monkeypatch):
+    """Connect the actual delivery probe to the loopback handler via an in-memory socket."""
+    from http.client import HTTPConnection
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    from pjt03.daily import http, web_check
+
+    monkeypatch.setattr(http._Loopback, "server_bind", lambda self: None)
+    monkeypatch.setattr(http._Loopback, "server_activate", lambda self: None)
+
+    def attach(desk):
+        paths = []
+
+        class Connection(HTTPConnection):
+            def connect(self):
+                assert (self.host, self.port) == ("127.0.0.1", 8765)
+                self.sock = Mock()
+
+            def getresponse(self):
+                raw = b"".join(call.args[0] for call in self.sock.sendall.call_args_list)
+                assert raw.startswith(b"GET /") and b"Authorization" not in raw
+                paths.append(raw.split(b" ")[1].decode())
+                sock = Mock()
+                sent = BytesIO()
+                sock.makefile.return_value = BytesIO(raw)
+                sock.sendall.side_effect = sent.write
+                with http.server(desk, "fixture-password") as listener:
+                    listener.server_port = self.port
+                    listener.finish_request(sock, ("127.0.0.1", 50000))
+                self.sock.makefile.return_value = BytesIO(sent.getvalue())
+                return super().getresponse()
+
+        monkeypatch.setattr(web_check, "HTTPConnection", Connection)
+        return paths
+
+    return attach
+
+
+@pytest.fixture
 def source():
     return load_sources((FIXTURES / "sources.json").read_bytes())[0]
 

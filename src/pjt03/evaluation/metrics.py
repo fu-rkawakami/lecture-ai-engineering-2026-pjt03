@@ -206,7 +206,7 @@ def operations(data):
     web_only = flag(data["web_only"])
     successes = eligible = deliveries = published = duplicates = errors = reviewed = 0
     causes = Counter()
-    internal = 0
+    internal = charged_days = 0
     for date, item in days.items():
         if item["completed_at"] is None:
             timely = False
@@ -219,11 +219,14 @@ def operations(data):
         require(count <= 3 and count <= integer(item["candidates"]))
         posted = flag(item["notified"])
         notification_ok = posted == (bool(count) and not web_only)
+        # Older local exports only establish a DB write, never HTTP availability.
+        web_ok = not web_only or (flag(item.get("web_confirmed", False)) and timely)
+        charged_days += bool(count) and (web_ok if web_only else posted)
         if not flag(item.get("candidate_count_known", True)):
             missing_counts.append(date)
         due = item["candidates"] > 0
         eligible += due
-        delivered = bool(count) and timely and notification_ok
+        delivered = bool(count) and timely and web_ok and notification_ok
         deliveries += delivered
         published += count
         if item.get("errors") is not None:
@@ -234,7 +237,7 @@ def operations(data):
         duplicates += repeat
         failures = item["failures"]
         require(type(failures) is list and set(failures) <= {"internal", "external", "unknown"})
-        if timely and not repeat and notification_ok and not failures:
+        if timely and web_ok and not repeat and notification_ok and not failures:
             successes += 1
         else:
             codes = set(failures) or {"unknown"}
@@ -261,7 +264,6 @@ def operations(data):
     infrastructure = data.get("infrastructure_micro_usd")
     if infrastructure is not None:
         integer(infrastructure)
-    charged_days = sum(bool(r["published"]) and (web_only or r["notified"]) for r in days.values())
     return dict(
         missing_days=sorted(set(OPERATION) - days.keys()),
         success=ratio(successes, 14),

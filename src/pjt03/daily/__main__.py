@@ -28,7 +28,7 @@ def _serve(desk):
     if not password.isascii() or not password.isalnum() or len(password) < 16:
         raise Hold("INVALID_PASSWORD")
     with server(desk, password) as httpd:
-        print("http://127.0.0.1:8765/  運営画面は /admin （admin）", flush=True)
+        print(f"http://127.0.0.1:{httpd.server_port}/  運営画面は /admin （admin）", flush=True)
         httpd.serve_forever()
 
 
@@ -244,8 +244,12 @@ def main():
         nights=[dict(day=n["sk"], **_safe(n)) for n in store.query("NIGHT", "")],
         runs=[dict(day=r["day"], status=r["status"]) for r in store.query("INBOX#cs.CL", "RUN#")],
         monitoring=[
-            dict(day=r["sk"], state=r["state"], published=r["published"])
+            dict(day=r["sk"], state=r["state"], published=r["published"], reason=r.get("reason"))
             for r in store.query("MONITOR", "")
+        ],
+        web_checks=[
+            {k: r.get(k) for k in ("sk", "state", "at", "reason", "attempts", "last_failure")}
+            for r in store.query("WEB_CHECK", "")
         ],
         cost=[
             dict(day=r["pk"], spent=r["spent_micro_usd"], reserved=r["reserved_micro_usd"])

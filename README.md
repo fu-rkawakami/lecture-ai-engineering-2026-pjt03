@@ -31,7 +31,7 @@ make preview
 `preview/sources.html` では架空のRSSを追加できる。接続と保存は模擬操作。AWSでの[本人限定プレビュー](infra/preview/README.md)には別途設定が必要。
 
 <details>
-<summary>ローカルWebで過去記事の検索・採点・取り下げを試す</summary>
+<summary>日次Webで必須要件の検索・配信を試す（手元のPython版）</summary>
 
 ```sh
 make daily-demo
@@ -42,6 +42,8 @@ make daily-web
 2. 2行目で一時パスワード（ASCII英数字16文字以上）を入力する。[記事一覧](http://127.0.0.1:8765/)で「正答率」、第4回、2026年12月2日に絞り、判断と理由を選ぶ。サーバーが採点してから正解を返す。架空の出典リンクには接続できない。
 3. [運営画面](http://127.0.0.1:8765/admin) に `admin` と一時パスワードで入り、記事を取り下げる。古い画面からも回答できなくなる。Ctrl+Cで終了するとデモの記録は消える。
 
+Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と取り下げを自動確認できる。初回はPlaywrightを取得する。一時サーバーを自動で起動・停止するので、手動の起動やパスワードの入力は不要。
+
 </details>
 
 <a name="verified"></a>
@@ -50,7 +52,7 @@ make daily-web
 
 | 環境 | 確かめたこと |
 | --- | --- |
-| 端末内の模擬運転 | 収集から選定、出典との照合、承認、朝の掲載、検索、採点、取り下げまで。7日後の復習推薦は架空プロフィールで検証した。 |
+| 端末内の模擬運転 | 収集から選定、出典との照合、承認、朝の掲載まで。Python版の日次Webで[一覧・検索・詳細のHTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)を試し、Chromeで検索・採点・取り下げを確認。7日後の復習推薦は架空プロフィールで検証した。 |
 | 講座AWSの先行観測 | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信しない。 |
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)は模擬試験まで完了し、候補収集環境は未配置。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
@@ -117,7 +119,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
 
-- **端末内の日次配信**　[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝7時に承認済みの記事を最大3件、同じ端末のWebに掲載する。終了は各端末でCtrl+C。
+- **端末内の日次配信**　[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
 - **講座AWSの先行観測**　[Terraformの設定手順](infra/terraform/README.md)に沿って `enable_schedule=false`、`fetch_enabled=false` で配置し、権限と動作を確認後に両方を有効化する。2026年12月14〜27日は15分ごとに起動し、毎日18時の未完了分だけを取得する。同じ取得元を手元で並行稼働させない。
 - **情報源の設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開く。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れない。「接続テスト」は外部へ1回アクセスする。設定はAWSに自動反映されない。[代替観測の条件](docs/detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できる。
 
