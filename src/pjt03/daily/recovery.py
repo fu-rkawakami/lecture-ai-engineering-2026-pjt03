@@ -1,10 +1,10 @@
-"""Operator-confirmed actions on an existing local ledger. No fetch, send or replay."""
+"""Operator-confirmed actions on an existing ledger. No fetch, send or replay."""
 
 import re
 from datetime import date
 
 from pjt03.common.clock import millis
-from pjt03.common.config import DailyLedger, Settings, digest, encoded
+from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest, encoded
 from pjt03.daily.inbox import PK
 from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.editorial.selection import Hold
@@ -23,7 +23,7 @@ def resolve(store, now, receipt, *, course_grant=None):
             or receipt.get("target") != "source"
         ):
             raise Hold("PURPOSE_DENIED")
-    elif type(store.settings) is not DailyLedger:
+    elif type(store.settings) not in (DailyLedger, OperationsLedger):
         raise Hold("INVALID_RECEIPT")
     if (
         store.table != store.settings.table

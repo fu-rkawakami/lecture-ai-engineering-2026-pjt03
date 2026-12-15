@@ -1,0 +1,314 @@
+"""No network, real AWS identities, API keys, or personal material."""
+
+import json
+import re
+from contextlib import closing
+from datetime import timedelta
+
+import pytest
+from moto import mock_aws
+from test_daily_cycle import EVENING, MORNING
+from test_daily_harvest import issue, item
+
+from pjt03.adapters import models
+from pjt03.adapters.dynamo import Conflict, Store
+from pjt03.adapters.dynamo import test_client as fixture_client
+from pjt03.adapters.feed_http import HttpsFeed
+from pjt03.common.clock import FixtureClock
+from pjt03.common.config import OperationsLedger
+from pjt03.daily.scope import exclusions
+from pjt03.editorial.paper_pilot import TERMS
+from pjt03.editorial.selection import ROOT, Hold
+from pjt03.operations import api, probe, runtime, worker
+from pjt03.reader.contract import ApiError
+from pjt03.run_control.costs import ROUTES, Usage
+
+
+@pytest.fixture
+def env(monkeypatch):
+    for k, v in dict(
+        TABLE=OperationsLedger.table,
+        PURPOSE="daily",
+        UNTIL="2027-02-26T00:00:00Z",
+        API_ID="example001",
+        CLIENT_ID="client",
+        OWNER_SUB="owner",
+        ISSUER="issuer",
+        LIVE_ENABLED="true",
+        PROBE_ROLE="job",
+        ACCOUNT_ID="000000000000",
+    ).items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        c = fixture_client()
+        c.create_table(
+            TableName=OperationsLedger.table,
+            KeySchema=[
+                dict(AttributeName="pk", KeyType="HASH"),
+                dict(AttributeName="sk", KeyType="RANGE"),
+            ],
+            AttributeDefinitions=[dict(AttributeName=k, AttributeType="S") for k in ("pk", "sk")],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        yield Store(c, OperationsLedger()), FixtureClock(EVENING)
+
+
+def call(env, path, body=None, user="owner", query="", groups="[readers]"):
+    ctx = dict(
+        apiId="example001",
+        http=dict(method="GET" if body is None else "POST"),
+        authorizer={
+            "jwt": dict(
+                claims=dict(
+                    sub=user,
+                    token_use="access",
+                    client_id="client",
+                    iss="issuer",
+                    scope="openid",
+                    **{"cognito:groups": groups},
+                )
+            )
+        },
+    )
+    if user == "probe":
+        ctx["authorizer"] = dict(
+            iam=dict(userArn="arn:aws:sts::000000000000:assumed-role/job/test")
+        )
+    result = api.dispatch(
+        *env,
+        dict(
+            requestContext=ctx,
+            rawPath="/api/" + path,
+            rawQueryString=query,
+            headers={"content-type": "application/json"},
+            body=json.dumps(body),
+        ),
+        operator=path.startswith("admin/"),
+    )
+    return json.loads(json.dumps(result, ensure_ascii=False))
+
+
+def registration():
+    records = {
+        k: [{"canonical_url": f"https://arxiv.org/abs/2612.{i:05d}"}]
+        for i, k in enumerate(["development", "comparison", "evaluation"], 1)
+    }
+    records["rehearsal"] = []
+    return dict(
+        permit=dict(
+            policy_id="test",
+            purpose="daily",
+            source="arxiv_cs_cl",
+            basis=TERMS,
+            expires_at=(MORNING + timedelta(days=16)).isoformat(),
+            fetch=True,
+            metadata=True,
+            excluded_event_ids=exclusions(records, "daily")["excluded_event_ids"],
+            retain_abstract=True,
+            openai_paid=True,
+            google_paid=True,
+            aws_web=True,
+            limit_micro_usd=1_000_000,
+        ),
+        prior=dict(blocked=False, active=False, next_allowed_at=0, retry_at=0),
+        exclusions=records,
+    )
+
+
+def start(env):
+    call(env, "admin/setup", registration())
+    call(env, "admin/control", dict(revision=1, enabled=True))
+
+
+def wake(env):
+    return worker.execute(*env, dict(scheduled_at=env[1].now().isoformat()))["state"]
+
+
+def test_cloud_cycle(env, monkeypatch):
+    store, clock = env
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    calls = []
+
+    def feed(self, source, headers):
+        calls.append("rss")
+        return issue(
+            item(EVENING, title=sample["title"], abstract=" ".join(sample["facts"])), at=EVENING
+        )
+
+    def send(route, instruction, data, max_outputs, *, api_key):
+        payload = json.loads(data)
+        stage = (
+            next(k for k in ("select", "check") if ROUTES[k] == route)
+            if route in (ROUTES["select"], ROUTES["check"])
+            else ("article" if "selection" in payload else "question")
+        )
+        assert api_key == "fixture-" + route.provider
+        calls.append(stage)
+        result = sample["responses"][stage]
+        if stage == "check":
+            result = dict(result, reference=payload["reference"])
+        return models.WireReply(200, dict(text=json.dumps(result, ensure_ascii=False)))
+
+    monkeypatch.setattr(HttpsFeed, "get", feed)
+    monkeypatch.setattr(models, "send_once", send)
+    monkeypatch.setattr(runtime, "credential", lambda provider: "fixture-" + provider)
+    monkeypatch.setattr(
+        models, "decode_reply", lambda route, reply: (reply.body["text"], Usage(300, 150, 5, 0, 0))
+    )
+
+    def get(*, day=None, entry=None):
+        return call(
+            env,
+            "probe/news" + ("/" + entry if entry else ""),
+            user="probe",
+            query=f"since={day}&through={day}" if day else "",
+        )
+
+    monkeypatch.setattr(probe, "get", get)
+    assert wake(env) == "NOT_CONFIGURED"
+    start(env)
+    assert wake(env) == "DONE"
+    assert wake(env) == "DUPLICATE"
+    assert calls == ["rss", "select", "article", "check", "question"]
+    (draft,) = call(env, "admin/desk")["articles"]
+    key = draft["id"]
+    assert not call(env, "v1/news")["items"]
+    decision = dict(
+        id=key, version=draft["version"], action="approve_both", confirmed=True, reason="照合済み"
+    )
+    call(env, "admin/decision", decision)
+    with pytest.raises(Hold):
+        call(env, "admin/decision", decision)
+    clock.at = MORNING
+    assert wake(env) == "PUBLISHED"
+    assert not list(store.query("OP", ""))
+    # Exercise the reader with the same key restrictions as the deployed role.
+    policy = (ROOT / "infra/operations/runtime.tf").read_text()
+    reads, writes = [
+        json.loads(line) for line in re.findall(r'"dynamodb:LeadingKeys" = (\[.*?\])', policy)
+    ]
+
+    def check_keys(params, model, **kw):
+        op = model.name
+        if op == "Query":
+            pk = params["ExpressionAttributeValues"][":pk"]
+        elif op == "TransactWriteItems":
+            for action in params["TransactItems"]:
+                if "ConditionCheck" in action:
+                    assert action["ConditionCheck"]["Key"]["pk"]["S"] in reads
+                else:
+                    assert action["Put"]["Item"]["pk"]["S"] in writes
+            return
+        else:
+            pk = params["Key"]["pk"]
+        assert pk["S"] in (reads if op in ("GetItem", "Query") else writes)
+
+    events = store.client.meta.events
+    events.register("before-parameter-build.dynamodb.*", check_keys)
+    assert call(env, "v1/news", user="reader")["items"][0]["entry_id"] == key
+    detail = call(env, "v1/news/" + key, user="reader")
+    assert "facts" not in detail and "solution" not in detail
+    sub = dict(
+        entry_id=key,
+        entry_version=detail["article"]["entry_version"],
+        question_version=detail["question"]["question_version"],
+        operation_id=detail["operation"]["operation_id"],
+        choice=0,
+        reason=1,
+    )
+    url = "v1/practice/" + detail["question"]["question_id"] + "/answers"
+    with pytest.raises(ApiError):
+        call(env, url, sub, user="another")
+    assert not call(env, url, sub, user="reader")["already_counted"]
+    assert call(env, url, dict(sub, reason=2), user="reader")["already_counted"]
+    assert len(list(store.query("STATS", MORNING.date().isoformat() + "#ANSWERS#"))) == 1
+    events.unregister("before-parameter-build.dynamodb.*", check_keys)
+    clock.advance(900)
+    with pytest.raises(ApiError) as late:
+        call(env, url, sub, user="reader")
+    assert late.value.code == "OPERATION_EXPIRED"
+    assert wake(env) == "OK"
+    info = call(env, "admin/desk")
+    assert info["metrics"]["answers"] == info["metrics"]["views"] == 1
+    assert info["metrics"]["last_monitor"] == "OK"
+    assert not info["articles"][0]["facts"]
+    assert len(call(env, "admin/report")["operations"]["charges"]) == 4
+    call(
+        env, "admin/decision", dict(decision, version=info["articles"][0]["version"], action="hide")
+    )
+    assert not call(env, "v1/news")["items"]
+    assert len(calls) == 5
+    clock.advance(86400)
+    assert call(env, "admin/desk")["metrics"]["last_monitor"] == "本日未確認"
+    clock.advance(16 * 86400)
+    assert wake(env) == "EXPIRED"
+    assert not store.get("NEWS", key)
+
+
+def test_pause_and_expiry(env, monkeypatch):
+    store, clock = env
+    initial = registration()
+    initial["permit"]["local_web"] = initial["permit"].pop("aws_web")
+    with pytest.raises(Hold):
+        call(env, "admin/setup", initial)
+    initial = registration()
+    initial["prior"]["active"] = True
+    with pytest.raises(Hold):
+        call(env, "admin/setup", initial)
+    call(env, "admin/setup", registration())
+    assert wake(env) == "DISABLED"
+    monkeypatch.setenv("LIVE_ENABLED", "false")
+    with pytest.raises(Hold):
+        call(env, "admin/control", dict(enabled=True, revision=1))
+    monkeypatch.setenv("LIVE_ENABLED", "true")
+    call(env, "admin/control", dict(enabled=True, revision=1))
+    permit = runtime.active(store, clock.now())
+    call(env, "admin/control", dict(enabled=False, revision=2))
+    assert wake(env) == "DISABLED"
+    with pytest.raises(Hold):
+        permit.check(clock.now())
+    with pytest.raises(Conflict):
+        store.commit(dict(pk="NEWS", sk="example"), active_grant=permit.grant)
+    with pytest.raises(Hold):
+        call(env, "admin/control", dict(enabled=True, revision=2))
+    call(env, "admin/control", dict(enabled=True, revision=3))
+    assert store.get("SETUP", "READY")["revision"] == 4
+    assert [r["enabled"] for r in store.query("CONTROL", "AUDIT#")] == [True, False, True]
+
+
+def test_permissions_and_sources(env):
+    for path in ["admin/desk", "admin/report", "probe/news"]:
+        with pytest.raises(ApiError) as err:
+            call(env, path, user="reader")
+        assert err.value.status == 403
+    with pytest.raises(ApiError):
+        call(env, "v1/session", user="unauthorized", groups="nonreaders")
+    assert call(env, "v1/session", user="person") == {"role": "reader"}
+    assert call(env, "v1/session", groups="") == {"role": "operator"}
+    source = dict(id="", revision=0, enabled=True, name="研究速報", url="https://example.org/feed")
+    with pytest.raises(ValueError):
+        call(env, "admin/source", dict(source, url="https://127.0.0.1/news"))
+    call(env, "admin/source", source)
+    (saved,) = call(env, "admin/desk")["sources"]
+    call(env, "admin/source", dict(saved, enabled=False))
+    with pytest.raises(Hold):
+        call(env, "admin/source", saved)
+    assert wake(env) == "NOT_CONFIGURED"
+
+
+def test_secret_provider_and_environment(env, monkeypatch):
+    # Local keys must not be used on Lambda, even if present.
+    monkeypatch.setenv("PJT03_OPENAI_KEY", "unused")
+    monkeypatch.setenv("OPENAI_SECRET_ARN", "test-openai")
+    monkeypatch.setenv("GEMINI_SECRET_ARN", "test-google")
+    with closing(runtime.client("secretsmanager")) as manager:
+        for provider, prefix in (("google", "g-"), ("openai", "sk-")):
+            value = prefix + "a" * 32
+            manager.create_secret(Name="test-" + provider, SecretString=value)
+            assert runtime.credential(provider) == value
+    monkeypatch.setenv("OPENAI_SECRET_ARN", "test-google")
+    with pytest.raises(Hold):
+        runtime.credential("openai")
+    monkeypatch.setenv("LIVE_ENABLED", "false")
+    with pytest.raises(Hold):
+        runtime.credential("google")

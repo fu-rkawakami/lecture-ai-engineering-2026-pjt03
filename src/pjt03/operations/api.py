@@ -1,0 +1,206 @@
+"""Gateway v2 adapters. Verify origin of authorization, then route by workload."""
+
+import json
+import os
+import re
+from contextlib import closing
+from datetime import datetime
+
+from pjt03.adapters.dynamo import Conflict, Store, pack
+from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.config import OperationsLedger, digest, encoded
+from pjt03.daily.desk import Desk
+from pjt03.editorial.selection import Hold
+from pjt03.entrypoints.journal_web import asset, response
+from pjt03.entrypoints.reader import _pairs, _query, list_query
+from pjt03.operations import console, trial
+from pjt03.operations.runtime import active, client, deadline
+from pjt03.reader.contract import ApiError, validate
+from pjt03.reader.daily import DailyShelf
+from pjt03.reader.service import Operation, Reader, Role
+
+
+def deny():
+    raise ApiError(403, "FORBIDDEN")
+
+
+def identity(store, ctx):
+    claims = ctx.get("authorizer", {}).get("jwt", {}).get("claims", {})
+    sid = claims.get("sub")
+    if not (
+        sid
+        and claims.get("token_use") == "access"
+        and claims.get("client_id") == os.environ["CLIENT_ID"]
+        and claims.get("iss") == os.environ["ISSUER"]
+        and "openid" in claims.get("scope", "").split()
+    ):
+        deny()
+    if sid == os.environ["OWNER_SUB"]:
+        return sid, "operator"
+    if trial.enrolled(store, sid):
+        return sid, "trial"
+    groups = claims.get("cognito:groups", [])
+    if isinstance(groups, str):
+        groups = re.split(r'[\s,"\[\]]+', groups)
+    if isinstance(groups, list) and "readers" in groups:
+        return sid, "reader"
+    deny()
+
+
+def request_body(event, limit):
+    body = event["body"]
+    if (
+        event.get("isBase64Encoded")
+        or not isinstance(body, str)
+        or len(body.encode()) > limit
+        or event["headers"].get("content-type", "").split(";")[0].strip() != "application/json"
+    ):
+        raise ValueError
+
+    def invalid(_):
+        raise ValueError
+
+    data = json.loads(body, object_pairs_hook=_pairs, parse_constant=invalid)
+    if type(data) is not dict:
+        raise ValueError
+    return data
+
+
+def count(store, day, article, metric):
+    store.client.update_item(
+        TableName=store.table,
+        Key=pack(dict(pk="STATS", sk=day + "#" + article)),
+        UpdateExpression="ADD #metric :one",
+        ExpressionAttributeNames={"#metric": metric},
+        ExpressionAttributeValues=pack({":one": 1}),
+    )
+
+
+def browse(store, clock, subject, role, method, path, params, event):
+    now = clock.now().astimezone(JST)
+    date = now.date().isoformat()
+    desk = Desk(store, clock, active(store, now))
+    reader = Reader(DailyShelf(desk), clock, lambda: Role.READER)
+    if method == "GET" and path == "news":
+        return reader.news(**list_query(params))
+    detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
+    if method == "GET" and detail:
+        key = detail[1]
+        data = reader.detail(key, **params)
+        if role == "monitor":
+            data.pop("operation", None)
+            return data
+        if op := data.get("operation"):
+            secret = op["operation_id"]
+            issue = reader._issued[secret]
+            store.commit(
+                dict(
+                    pk="OP",
+                    sk=digest(encoded([subject, secret])),
+                    entry=key,
+                    versions=list(issue.versions),
+                    expires_at=int(issue.expires.timestamp()),
+                )
+            )
+        if role == "reader":
+            count(store, date, key, "views")
+        return data
+    question = re.fullmatch(r"practice/([a-f0-9]{64})/answers", path)
+    if method == "POST" and question and not params and role != "monitor":
+        body = request_body(event, 4096)
+        validate("Submission", body, request=True)
+        key = body["operation_id"]
+        receipt = digest(encoded([subject, key]))
+        for _ in range(3):
+            row = store.get("OP", receipt)
+            if not row or int(clock.now().timestamp()) >= row["expires_at"]:
+                raise ApiError(409, "OPERATION_EXPIRED")
+            expires = datetime.fromtimestamp(row["expires_at"], JST)
+            reader._issued[key] = Operation(
+                row["entry"], tuple(row["versions"]), expires, Role.READER
+            )
+            result = reader.answer(question[1], body)
+            if row.get("used"):
+                return dict(result, already_counted=True)
+            row["used"] = True
+            updates = [row]
+            if role == "reader":
+                topic = desk.detail(row["entry"])["topic"]
+                bucket = date + "#ANSWERS#" + topic
+                total = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket, answers=0)
+                total["answers"] += 1
+                updates.append(total)
+            try:
+                # Keep the receipt and its anonymous count together, even on a lost response.
+                store.commit(*updates, active_grant=desk.permit.grant)
+                return result
+            except Conflict:
+                continue
+        raise Conflict
+    raise ApiError(404, "UNAVAILABLE")
+
+
+def dispatch(store, clock, event, operator=False):
+    ctx = event["requestContext"]
+    path = event["rawPath"]
+    method = ctx["http"]["method"]
+    if ctx["apiId"] != os.environ["API_ID"] or millis(clock.now()) >= deadline():
+        deny()
+    query = _query(event.get("rawQueryString", ""))
+    if not operator and path.startswith("/api/probe/"):
+        prefix = f"arn:aws:sts::{os.environ['ACCOUNT_ID']}:assumed-role/{os.environ['PROBE_ROLE']}/"
+        arn = ctx.get("authorizer", {}).get("iam", {}).get("userArn", "")
+        if method != "GET" or not arn.startswith(prefix) or not arn[len(prefix) :]:
+            deny()
+        return browse(
+            store, clock, "", "monitor", method, path.removeprefix("/api/probe/"), query, event
+        )
+    sid, role = identity(store, ctx)
+    if operator:
+        if role != "operator" or query or not path.startswith("/api/admin/"):
+            deny()
+        name = path.removeprefix("/api/admin/")
+        limit = {"trial": 300_000, "setup": 3_000_000}.get(name, 24_000)
+        data = request_body(event, limit) if method == "POST" else {}
+        return console.route(store, clock, name, method, data)
+    if not path.startswith("/api/v1/"):
+        deny()
+    name = path.removeprefix("/api/v1/")
+    if name == "session" and method == "GET" and not query:
+        return dict(role=role)
+    if role == "trial":
+        if not query and (method, name) == ("GET", "trial"):
+            return trial.step(store, clock, sid)
+        if not query and (method, name) == ("POST", "trial/responses"):
+            return trial.step(store, clock, sid, request_body(event, 8192))
+        deny()
+    return browse(store, clock, sid, role, method, name, query, event)
+
+
+def handle(event, operator):
+    try:
+        if (
+            not operator
+            and event["requestContext"]["http"]["method"] == "GET"
+            and not event["rawPath"].startswith("/api/")
+        ):
+            return asset(event["rawPath"])
+        with closing(client("dynamodb")) as db:
+            result = dispatch(Store(db, OperationsLedger()), Clock(), event, operator)
+        return response(200, result)
+    except ApiError as exc:
+        return response(exc.status, dict(code=exc.code))
+    except Hold, Conflict:
+        return response(409, dict(code="CHECK_REQUIRED"))
+    except ValueError, KeyError, TypeError, RecursionError, OverflowError, AttributeError:
+        return response(400, dict(code="INVALID_INPUT"))
+    except Exception:
+        return response(503, dict(code="UNAVAILABLE"))
+
+
+def web(event, context):
+    return handle(event, False)
+
+
+def admin(event, context):
+    return handle(event, True)

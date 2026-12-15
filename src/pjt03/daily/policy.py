@@ -38,7 +38,14 @@ def read_permit(path, purpose):
         path = Path(path).resolve(strict=True)
         if path.is_relative_to(ROOT) or not path.is_file() or path.stat().st_size > 2_000_000:
             raise ValueError
-        row = json.loads(path.read_bytes())
+        return parse_permit(json.loads(path.read_bytes()), purpose, path)
+    except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError:
+        raise Hold("PERMISSION_DENIED") from None
+
+
+def parse_permit(row, purpose, path=None):
+    try:
+        web = "local_web" if path is not None else "aws_web"
         common = "policy_id purpose source basis expires_at fetch metadata excluded_event_ids"
         banned = row.get("banned", [])
         if "banned" in row:
@@ -50,16 +57,14 @@ def read_permit(path, purpose):
                 raise ValueError
             common += " banned"
         if purpose in ("daily", "rehearsal"):
-            exact(
-                row, common + " retain_abstract openai_paid google_paid local_web limit_micro_usd"
-            )
+            exact(row, common + f" retain_abstract openai_paid google_paid {web} limit_micro_usd")
             limit = row["limit_micro_usd"]
             if (
                 type(limit) is not int
                 or limit <= 0
                 or not all(
                     row[key] is True
-                    for key in ("retain_abstract", "openai_paid", "google_paid", "local_web")
+                    for key in ("retain_abstract", "openai_paid", "google_paid", web)
                 )
             ):
                 raise ValueError

@@ -5,7 +5,14 @@ from datetime import date, datetime
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import ConfigError, DailyLedger, PilotLedger, digest, encoded
+from pjt03.common.config import (
+    ConfigError,
+    DailyLedger,
+    OperationsLedger,
+    PilotLedger,
+    digest,
+    encoded,
+)
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.model_policy import request_issue
 
@@ -117,7 +124,7 @@ class Budget:
     def __post_init__(self):
         conf = self.store.settings
         if (
-            type(conf) is DailyLedger
+            type(conf) in (DailyLedger, OperationsLedger)
             and conf.purpose in ("daily", "rehearsal")
             and self.store.table == conf.table
         ):
@@ -358,7 +365,7 @@ class Budget:
         changes = [run, row, total, pending]
         if resolution is not None:
             if (
-                type(self.store.settings) is not DailyLedger
+                type(self.store.settings) not in (DailyLedger, OperationsLedger)
                 or simulated
                 or resolution.get("pk") != "RESOLUTION"
                 or outcome not in ("CANCELLED", "CHARGED_FAILURE")

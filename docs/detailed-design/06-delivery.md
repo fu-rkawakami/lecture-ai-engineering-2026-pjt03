@@ -29,7 +29,13 @@
 
 <a name="web-probe"></a>
 
-## 通知前の表示確認（案A・実装予定）
+## 通常配信の掲載確認
+
+[日次処理](../../src/pjt03/operations/worker.py)は[監視用のHTTPクライアント](../../src/pjt03/operations/probe.py)で `GET /api/probe/news`、同じ日を指定した期間検索、各掲載IDの詳細を取得する。API GatewayでIAM署名を検証し、Web用Lambdaで実行ロールを照合する。読者用と同じ掲載判定・検索処理を通し、監視には回答用操作IDを発行しない。結果を集計に加えない。
+
+一覧、検索結果と順序、記事・設問の詳細を台帳から組み立てた期待値に照らす。終了時に版と当日一覧を再検査し、途中で変わった場合も失敗とする。API到達、ログイン、ブラウザ描画の証拠を区別する。
+
+### Slack通知を追加する場合の表示確認（未実装）
 
 1. 朝の関数から[表示確認専用のLambda](10-infrastructure.md#web-stack)を[同期呼び出し](https://docs.aws.amazon.com/lambda/latest/dg/invocation-sync.html)する。[朝の処理上限](03-run-control.md)90秒のうち、起動を含め最長45秒を仮配分する。残り時間と7時15分の締切を優先する。実行ID、当日の掲載ID・掲載順・記事版・設問版・見出しの照合用ハッシュ、[機械間認証](../basic-design.md#webcheck)の読み取り専用短期トークンだけを渡し、イベントを記録しない。
 2. Pythonから一時ブラウザを起動し、[通信を制御](https://www.selenium.dev/documentation/webdriver/bidi/network/)する。許可するのは設定済みオリジンの画面・静的資産と一覧・詳細のGETだけ。短期トークンは後者だけに付ける。転送・外部通信・書き込みを遮断し、監視権限ではAPIも書き込みを拒否する。録画・画面保存・通信記録を無効にする。

@@ -1,4 +1,4 @@
-"""Explicit expiry on DynamoDB Local. Stop writers before revoking a ledger."""
+"""Explicit expiry on the local or operations ledger. Stop writers before revoking a ledger."""
 
 from datetime import datetime
 
@@ -6,7 +6,7 @@ from botocore.exceptions import ClientError
 
 from pjt03.adapters.dynamo import Store, pack, unpack
 from pjt03.common.clock import millis
-from pjt03.common.config import DailyLedger, digest, encoded
+from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily.inbox import PK
 from pjt03.editorial.selection import Hold
 
@@ -65,9 +65,9 @@ def _purge(store, row, *, redact=False, expiry=None):
 def expire(store: Store, now: datetime, *, revoke=False) -> int:
     """Count deleted and redacted rows. A race leaves the newer revision untouched."""
     if (
-        type(store.settings) is not DailyLedger
+        type(store.settings) not in (DailyLedger, OperationsLedger)
         or store.settings.purpose not in ("daily", "candidate", "rehearsal")
-        or store.settings.env != "local"
+        or (type(store.settings) is DailyLedger and store.settings.env != "local")
         or store.table != store.settings.table
         or type(revoke) is not bool
     ):

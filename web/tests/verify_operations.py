@@ -1,0 +1,163 @@
+"""Offline smoke test of the operations export with synthetic Cognito and API responses."""
+
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+HOME = "https://journal.example.test/"
+AUTH = "https://login.example.test"
+DRAFT = dict(
+    id="a" * 64,
+    version=3,
+    date="2027-02-09",
+    state="READY",
+    editable=True,
+    title="架空の検証記事",
+    summary="要約",
+    explanation="解説",
+    focus="着眼点",
+    discussion="問い",
+    primary=4,
+    topic="K04",
+    why="理由",
+    strength="強",
+    original_title="Test",
+    url=HOME,
+    facts=["A test."],
+    source_version="v1",
+    claims=[dict(kind="fact", text="主張", verdict="一致", reason="出典で確認", evidence=[0])],
+    flags=[dict(claim=1, code="actor")],
+    with_question=False,
+)
+DESK = dict(
+    articles=[DRAFT],
+    reviews=[],
+    sources=[],
+    metrics=dict(published=1, answers=2, views=5, last_monitor="OK", spent_micro_usd=500),
+    control=dict(
+        enabled=True,
+        revision=4,
+        source="arXiv cs.CL",
+        until="2027-03-01",
+        limit_micro_usd=10000,
+        live=True,
+    ),
+)
+
+
+def check(browser, out, role, width):
+    page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
+    page.set_default_timeout(4500)
+    errors, posts, reads = [], [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("dialog", lambda d: d.accept())
+
+    def route(r):
+        req = r.request
+        u = urlsplit(req.url)
+        if req.url.startswith(AUTH + "/oauth2/authorize?"):
+            q = parse_qs(u.query)
+            assert q["redirect_uri"] == [HOME] and q["code_challenge_method"] == ["S256"]
+            back = HOME + "?" + urlencode(dict(state=q["state"][0], code="ok"))
+            return r.fulfill(content_type="text/html", body=f'<a href="{back}">Confirm</a>')
+        if req.url == AUTH + "/oauth2/token":
+            return r.fulfill(
+                headers={"Access-Control-Allow-Origin": HOME.rstrip("/")},
+                json=dict(token_type="Bearer", access_token="synthetic", expires_in=900),
+            )
+        if not req.url.startswith(HOME):
+            return r.abort()
+        path = u.path
+        if path == "/owner.json":
+            return r.fulfill(json=dict(login=AUTH, client="synthetic"))
+        if path.startswith("/api/"):
+            assert req.headers["authorization"] == "Bearer synthetic"
+            if req.method == "POST":
+                posts.append((path, req.post_data_json))
+                if path == "/api/v1/trial/responses":
+                    return r.fulfill(json={"kind": "complete"})
+                return r.fulfill(json={"ok": True})
+            reads.append(path)
+            return r.fulfill(
+                json={
+                    "/api/v1/session": dict(role=role),
+                    "/api/v1/news": dict(
+                        items=[], status="EMPTY", next_cursor=None, updated_at=None
+                    ),
+                    "/api/admin/desk": DESK,
+                    "/api/admin/results": dict(version="v1", closed=False),
+                    "/api/v1/trial": dict(
+                        kind="initial_survey", operation_id="a", presentation_id="b"
+                    ),
+                }[path]
+            )
+        f = out / ("index.html" if path == "/" else path[1:])
+        if f.is_file() and f.resolve().is_relative_to(out):
+            return r.fulfill(path=f)
+        return r.abort()
+
+    page.route("**/*", route)
+    page.goto(HOME)
+    page.get_by_text("ログイン →").click()
+    page.get_by_text("Confirm").click()
+    if role == "trial":
+        page.get_by_text("次へ", exact=True).click()
+        expect(page.get_by_text("試読は終了しました。", exact=False)).to_be_visible()
+        assert posts[0][1]["kind"] == "rate" and reads == ["/api/v1/session", "/api/v1/trial"]
+    elif role == "unknown":
+        expect(page.get_by_text("ログインできませんでした。", exact=False)).to_be_visible()
+        assert reads == ["/api/v1/session"]
+    else:
+        expect(page.get_by_text("本日の新着なし")).to_be_visible()
+        if role == "operator":
+            page.get_by_text("運営画面へ").click()
+            page.locator("summary").filter(has_text=DRAFT["title"]).click()
+            page.get_by_label("判断の理由").fill("確認済み")
+            approve = page.get_by_role("button", name="記事を承認")
+            expect(approve).to_be_disabled()
+            page.get_by_role("checkbox").check()
+            approve.click()
+            expect(page.get_by_text("更新しました。")).to_be_visible()
+            path, data = posts[0]
+            assert path == "/api/admin/decision" and data == dict(
+                id=DRAFT["id"], version=3, action="approve", confirmed=True, reason="確認済み"
+            )
+            page.get_by_role("button", name="情報源").click()
+            page.get_by_text("情報源を追加").click()
+            page.get_by_label("表示名").fill("検証用")
+            page.get_by_label("RSSのURL").fill(HOME + "rss")
+            page.get_by_text("保存", exact=True).click()
+            expect(page.get_by_text("更新しました。")).to_be_visible()
+            assert posts[-1][0] == "/api/admin/source" and posts[-1][1]["enabled"] is False
+            page.get_by_role("button", name="試読", exact=True).click()
+            page.get_by_text("試読の集計を表示").click()
+            page.get_by_text("集計を確定し、教材と回答を削除").click()
+            expect(page.get_by_text("更新しました。")).to_be_visible()
+            assert posts[-1] == ("/api/admin/trial/close", {"version": "v1"})
+            page.get_by_role("button", name="設定", exact=True).click()
+            page.get_by_text("一時停止する").click()
+            expect(page.get_by_text("更新しました。")).to_be_visible()
+            assert posts[-1] == ("/api/admin/control", {"enabled": False, "revision": 4})
+        else:
+            assert reads == ["/api/v1/session", "/api/v1/news"]
+    if role != "operator":
+        assert not page.get_by_text("運営画面へ").count()
+    assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(channel="chrome", headless=True)
+        for role, width in [
+            ("reader", 320),
+            ("operator", 390),
+            ("operator", 1180),
+            ("trial", 320),
+            ("unknown", 390),
+        ]:
+            check(chrome, Path(sys.argv[1]).resolve(), role, width)
+            print(role, width, "OK")
+        chrome.close()

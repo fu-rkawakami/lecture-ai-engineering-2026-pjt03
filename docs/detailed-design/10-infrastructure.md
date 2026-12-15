@@ -1,12 +1,14 @@
 # 10 インフラ
 
-対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)・[N06](../requirements.md#n06)・[N07](../requirements.md#n07)　｜　基本設計 [02 構成](../basic-design.md#architecture)・[09 運用](../basic-design.md#operations)　｜　実装 `infra/terraform/`・`infra/preview/`・`src/pjt03/entrypoints/`　｜　試験 [T05](../requirements.md#t05)・[T10](../requirements.md#t10)
+対象 [F01](../requirements.md#f01)・[F05](../requirements.md#f05)・[N05](../requirements.md#n05)・[N06](../requirements.md#n06)・[N07](../requirements.md#n07)　｜　基本設計 [02 構成](../basic-design.md#architecture)・[09 運用](../basic-design.md#operations)　｜　実装 `infra/operations/`・`infra/terraform/`・`infra/preview/`・`src/pjt03/entrypoints/`　｜　試験 [T05](../requirements.md#t05)・[T10](../requirements.md#t10)
 
 <a name="deployment"></a>
 
 ## デプロイ方式と権限による分岐
 
-**F01はTerraformでAWSの各サービスを直接構成し、収集用LambdaをZIPで配置する。** 第7回の演習と同じ手順で変更計画を確認できる。CloudFormationスタックの作成権限には依存しない。コンソールは設定の照合に使い、手作業の変更を残さない。
+[通常配信](#web-stack)はAWSで実行する。先行観測、評価候補の収集、本人用デモと通常配信はそれぞれ別のTerraform構成とし、状態ファイルを共有しない。
+
+**先行観測のF01**　TerraformでAWSの各サービスを直接構成し、収集用LambdaをZIPで配置する。 第7回の演習と同じ手順で変更計画を確認できる。CloudFormationスタックの作成権限には依存しない。コンソールは設定の照合に使い、手作業の変更を残さない。
 
 **12月14日の確認結果**　講座AWSに [Terraform](../../infra/terraform/README.md) の `managed` 方式で観測専用の表・収集関数・ロール・ログ・定期起動を配置。A04の待機期限後に `cs.CL` の18時枠が18時45分に完了した。HTTP 200、受信・新規とも149件、未解消の欠落0件。初回は要旨を保存していない。日別の継続性・比較用の集合は[12月27日の判断](../requirements.md#checkpoints)で別途確認する。
 
@@ -16,13 +18,13 @@
 | 専用ロールの作成・ポリシー設定・引き渡しが許可される | `role_mode=managed`。下記の2ロールをTerraformで作成する。講座指定の制限を引き継ぐ。 |
 | どちらも確認できない、または必要サービスが使用不可 | AWSへの適用を保留。[代替観測](#observation)の条件を満たす場合はローカルで収集する。満たさなければ架空RSSで試験し、実観測は未確認とする。いずれもO-5の実績に含めない。 |
 
-`role_mode` は必須、`enable_schedule=false` を初期値とする。講座指定のアカウントとリージョンを公開ファイルの外で指定し、実行先が一致しない場合は停止する。Terraformは[S3の状態ロックが正式提供された1.11](https://github.com/hashicorp/terraform/releases/tag/v1.11.0)を下限とし、`>= 1.11, < 2.0` を指定する。プロバイダーの選択を[依存ロックファイル](https://developer.hashicorp.com/terraform/language/files/dependency-lock)に記録する。
+先行観測では `role_mode` は必須、`enable_schedule=false` を初期値とする。講座指定のアカウントとリージョンを公開ファイルの外で指定し、実行先が一致しない場合は停止する。Terraformは[S3の状態ロックが正式提供された1.11](https://github.com/hashicorp/terraform/releases/tag/v1.11.0)を下限とし、`>= 1.11, < 2.0` を指定する。プロバイダーの選択を[依存ロックファイル](https://developer.hashicorp.com/terraform/language/files/dependency-lock)に記録する。
 
 [Terraformの状態と計画](https://developer.hashicorp.com/terraform/language/state/sensitive-data)は非公開で管理する。専用の非公開S3保存先を利用できる場合は[状態のロック](https://developer.hashicorp.com/terraform/language/backend/s3)を `use_lockfile=true` で有効にし、講義演習とは別のキーを使う。利用できない場合は[ローカルの保存先](https://developer.hashicorp.com/terraform/language/backend/local)を同期対象外に明示し、適用者を1人に限る。どちらも認証情報、状態、計画、実環境の変数、ZIP、作業キャッシュはGitに追加しない。
 
 初回の `terraform init` 前に[除外設定](../../.gitignore)を `git check-ignore` で確認する。保存する計画は拡張子を `.tfplan` にそろえ、`.terraform.lock.hcl` は差分を確認してGitで管理する。
 
-## 構成と権限
+## 先行観測の構成と権限
 
 | 対象 | F01で使う設定 |
 | --- | --- |
@@ -79,27 +81,41 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 <a name="web-stack"></a>
 
-## 受講生向けWebの配置（案A・未配置）
+## 通常配信と試読のAWS構成
 
-[受講生用の静的出力](09-web-admin.md#static-web)とPython APIを、本人用プレビューとは別のTerraform構成で管理する。CloudFrontの一つのドメインで次の二つの配信先を使う。HTTPSを必須とする。
+**実装済み・実環境への適用前**　[配置と停止の手順](../../infra/operations/README.md)で `infra/operations` だけを対象とする。Terraformの構文検証とモック試験は、AWS上での稼働実績に含めない。配置後はブラウザから審査・承認できる。定期実行に手元のWebサーバー、常駐処理、ローカル設定ファイルは不要。
 
-| リクエスト | 配信先と設定 |
+用途は通常配信（`daily`）に固定。予行（`rehearsal`）と評価候補（`candidate`）の処理はこの構成で起動しない。12月27日までの[本人用デモ](#owner-journal)は架空記事のまま運転し、停止日を変更しない。既存のデモ・観測・評価向けの表、認証情報、実行記録を転用しない。
+
+### 配置単位と認証
+
+[ビルド](../../scripts/build_operations.py)では `NEXT_PUBLIC_PJT03_OPERATIONS=1` のNext.js静的出力とPythonコードを同じZIPにまとめる。API Gateway HTTP APIの同じオリジンから配信する。Cognitoの自己登録を無効にし、招待された本人の `sub`、試読登録、通常の `readers` グループを順に判定する。[公開経路](../../infra/operations/api.tf)と[実行権限](../../infra/operations/runtime.tf)を分け、APIは `private, no-store` とする。
+
+| Lambda | 入口と権限 |
 | --- | --- |
-| 既定の動作 | 非公開S3のRESTエンドポイントを使う。パブリックアクセスをブロックし、[OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)で対象の配信からの読み取りだけを許可する。[ルートオブジェクト](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DefaultRootObject.html)は `index.html`。クエリ、Cookie、認証ヘッダーをS3に転送しない。入口は毎回再検証し、ファイル名にハッシュを持つ静的資産だけ長期キャッシュする。 |
-| `/api/v1/*` | API Gateway HTTP API の `$default` ステージにパスを保って転送する。CloudFrontでPOSTを許可し、API側は定義したGET・POSTだけを受け付ける。[AllViewerExceptHostHeader](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html) で認証ヘッダーと検索条件を転送する。Cookieには依存しない。 |
-| APIの応答 | [CachingDisabled](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html) と `Cache-Control: private, no-store` を適用し、対象の[エラーキャッシュ最小TTL](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/custom-error-pages-expiration.html)も0秒とする。APIの失敗を `index.html` や200に変換しない。 |
+| `web` | ログイン画面・静的資産・公開クライアント設定だけを認証前に配信する。JWTで保護した閲覧・試読APIは用途を再確認し、操作ID、匿名集計、試読進捗の区画だけに書き込む。 |
+| `admin` | `/api/admin/` 以下の運営APIでJWTと運営者の `sub` を照合。運営者未設定時は管理操作不可。試読者・読者の登録と別に管理する。 |
+| `job` | 専用Schedulerから起動する。指定した2件のシークレットの現行版を有効期間内に取得し、掲載時の照合に署名付きGETを使う。Web・運営APIの実行ロールは鍵を取得できない。 |
 
-**用途別の認証**　通常閲覧と試読には[別のCognitoユーザープールとアプリクライアント](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-client-apps.html)を割り当てる。本人用デモのプールは両方から独立させる。API Gatewayは経路別に発行者・対象・スコープを検証する。[Lambdaの認可](../basic-design.md#web-auth)ではアクセストークンの用途、クライアント、利用者の登録・停止・期限を毎回照合する。通常用と試読用で関数・実行ロール・データを分け、直接APIを呼んでも同じ条件を課す。経路とスコープをOpenAPIとTerraformで照合する。
+3関数は同じ専用表 `pjt03-course-operations` を使う。文字列キーは `pk`・`sk`、TTL属性は `expires_at`。配信・承認、試読、運転記録は別区画に保存する。ログ保持は7日。鍵、原稿、試読の回答、認証情報をログに含めない。実際の復習用プロフィールのオンライン認可、ブラウザを使った自動監視、Slack通知はこの構成の実績に含めない。
 
-**架空プロフィールの認可**　通常用プールに復習検証専用のCognitoクライアントとスコープ `pjt03/review` を設ける。運営が専用に招待した検証アカウントに限り、発行者と `sub` の組を有効期限付きで架空プロフィール1件に対応付ける。実際の受講生・試読者のIDを登録しない。Lambdaはこの許可記録、専用の `client_id`、スコープをすべて確認する。`GET /review` と履歴の書き込みはこの組だけに許可する。共通の詳細・回答APIでも用途が一致しない組は403とし、通常閲覧の処理に切り替えない。利用集計と履歴を同時に更新しない。
+<a name="operations-setup"></a>
 
-**表示確認専用のLambda**　通常用プールの機械間クライアントには一覧・詳細GET専用のスコープだけを与える。利用者の代わりに専用クライアントIDとこのスコープを組で検証する。朝の関数だけが[表示確認](06-delivery.md#web-probe)を起動する。Python・[SeleniumとChromeDriver](https://www.selenium.dev/documentation/webdriver/browsers/chrome/)・Chromiumの版を固定した[コンテナイメージ](https://docs.aws.amazon.com/lambda/latest/dg/images-create.html)を専用に用意し、初期値をメモリ2,048MB、タイムアウト40秒とする。実行ロールはログ出力に限り、Slack・DB・Secrets Managerの権限を与えない。ECR・起動権限、ブラウザの隔離と処理時間を配置前後に確認する。
+### 初期化と有効化
 
-**ログとブラウザの保護**　CloudFrontとS3のアクセスログは無効にし、API・Lambdaは[許可した項目](../basic-design.md#logging)だけを残す。画面に `Referrer-Policy: no-referrer` とCSPを付ける。[スクリプト](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src)は同一オリジンとビルド時に計算したインライン部分のハッシュだけを許可し、接続先は自身と対象のCognitoに絞る。[`frame-ancestors 'none'`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors) で外部の枠内での表示を拒否する。
+1. Terraformは `enabled=false` で配置。運営者を登録して `owner_sub` を設定する。別の取得経路が同時に動かないこと、前回の取得状態、課金・外部送信・掲載の許可と期限を確かめる。
+2. [運営画面](09-web-admin.md)で次の3ファイルを選択する。初期化は1回だけ。受信した [設定](../../src/pjt03/operations/runtime.py) から `SETUP/READY`、`CONTROL/PERMISSION`、`INBOX#cs.CL/STATE` を一括で登録し、一時停止状態にする。
 
-**切替と復旧**　互換性を保つAPIを先に配置し、検査済みの `web/out/` から静的資産、最後に入口を更新する。切替中のCSPでは新旧のスクリプトハッシュをともに許可する。前版の資産を残し、失敗時は入口を前版に戻して再検証する。記事の訂正や停止はAPIで即時に反映し、画面を戻しても公開状態を巻き戻さない。
+| 入力 | 検査 |
+| --- | --- |
+| 利用許可 `permit` | [日次許可の項目](#daily-local)のうち `local_web` を除き、AWS掲載を別途許可した場合のみ `aws_web: true` を指定する。用途は `daily`、取得元は `arxiv_cs_cl`。キー昇順・余分な空白なし・日本語をエスケープしないUTF-8の正規化JSONで340,000バイト以内。 |
+| 前回の取得状態 `prior` | `active` と `blocked` は確認済みの false。`next_allowed_at` と `retry_at` は非負のUnixミリ秒で、遅い方を引き継ぐ。状態が不明なら登録しない。 |
+| 除外記録 `exclusions` | 開発・比較・評価・予行の原記録を入力し、版を除いたURLから再計算した集合を許可の `excluded_event_ids` と照合する。 |
 
-**権限不足時**　検証端末のループバックで同じ静的ファイルとAPIを配信し、用途別のセッションで試す。模擬認証は検証用の構成に限定する。外部閲覧・監視は未検証とし、[表示確認](06-delivery.md#web-probe)を通せない通常配信のSlack投稿は保留する。
+3. 既存の2件の秘密情報のARNと期限を指定し、`enabled=true` で再計画・反映する。運営画面で開始するときにも許可の版・期限と設定の版を再確認する。情報源一覧の変更だけでは実取得先や外部送信先を変更できない。
+4. 日本時間で15分ごとと7時5分・10分に起動。予定時刻から3分未満の起動を受け付け、`SCHEDULED` に同じ枠の記録があれば二重起動を抑止する。非同期再試行は両層とも0回、保持は60秒。[日次処理](../../src/pjt03/daily/jobs.py)で2月7〜20日の18時以降に編集し、翌6時45分に承認を締め、7時から承認済みの記事を掲載する。
+5. [掲載確認](../../src/pjt03/operations/probe.py)では `/api/probe/news` と個別記事をIAM署名付きで照会する。専用ロールを検証し、一覧・当日検索・詳細をDynamoDBから組み立てた期待値と照合する。7時15分の監視と、実端末の画面確認は別々に記録する。
+6. 一時停止とTerraformの `enabled=false` を併用する。利用許可と構成期限のうち早い方で日次データの利用を止める。期限後は[空イベントによる消去手順](../../infra/operations/README.md)で削除件数と再実行時の残件を照合する。試読の記録と日次の資料は別々に終了処理を行う。
 
 <a name="owner-stack"></a>
 
@@ -229,7 +245,9 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 <a name="daily-local"></a>
 
-## ローカル日次運転と評価候補の隔離
+## 端末内での再現試験・代替運転と評価候補の隔離
+
+以下のコマンドは端末内の検証・代替経路に限る。[AWSの通常配信](#web-stack)では、この端末用の `init`・`schedule`・`serve` を実行しない。利用許可・前回状態・除外記録の形式は[初期化の差分](#operations-setup)も参照する。
 
 対象　M-1〜M-8、F01〜F05、N01〜N07　｜　実装　[日次処理](../../src/pjt03/daily/)　｜　試験　[模擬結合](../../tests/test_daily_cycle.py)・[停止条件](../../tests/test_daily_guards.py)
 
@@ -290,7 +308,7 @@ uv run --locked python -m pjt03.daily export candidate --policy "$PRIVATE/candid
 
 出力は[抽出用のひな形](08-trial-evaluation.md)。比較と開発の実績を補い、延長時は下記の `renew` で同じ台帳を引き継ぐ。
 
-通常配信の最初の対象は2027年2月7日18時。定期処理だけに秘密管理機能から環境変数 `PJT03_OPENAI_KEY` と `PJT03_GEMINI_KEY` を渡す。コマンドやファイルにはキーを書かない。運営画面は別のターミナルから鍵なしで起動し、`http://127.0.0.1:8765/admin` で審査する。ユーザー名は admin、起動時のパスワードはASCII英数字16文字以上。事前に[Next.jsをビルド](../../README.md#local-reader)する。`serve daily` と `serve rehearsal` は同時に受講生用の `http://127.0.0.1:8767/` を開設する。静的出力がない場合やポートが使用中の場合は停止する。運営側も受講生側も外部に転送しない。
+端末内で通常配信を再現する場合、最初の対象は2027年2月7日18時。端末内の定期処理だけに秘密管理機能から環境変数 `PJT03_OPENAI_KEY` と `PJT03_GEMINI_KEY` を渡す。コマンドやファイルにはキーを書かない。運営画面は別のターミナルから鍵なしで起動し、`http://127.0.0.1:8765/admin` で審査する。ユーザー名は admin、起動時のパスワードはASCII英数字16文字以上。事前に[Next.jsをビルド](../../README.md#local-reader)する。`serve daily` と `serve rehearsal` は同時に受講生用の `http://127.0.0.1:8767/` を開設する。静的出力がない場合やポートが使用中の場合は停止する。運営側も受講生側も外部に転送しない。
 
 ```sh
 uv run --locked python -m pjt03.daily init daily --records "$PRIVATE/records-daily.json" --policy "$PRIVATE/daily.json" --prior "$PRIVATE/prior-daily.json"

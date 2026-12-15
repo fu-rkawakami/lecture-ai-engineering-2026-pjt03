@@ -7,11 +7,14 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from build_editorial_check import ROOT, build
 
 
-def bundle(deps, out, web):
+def bundle(deps, out, web, *, operations=False):
     if not (web / "index.html").is_file() or not any(
         b"/owner.json" in f.read_bytes() for f in web.rglob("*.js")
     ):
         raise ValueError("Build with NEXT_PUBLIC_PJT03_OWNER=1")
+    marked = b'name="pjt03-operations" content="1"' in (web / "index.html").read_bytes()
+    if operations != marked:
+        raise ValueError("Check NEXT_PUBLIC_PJT03_OPERATIONS for this bundle")
     files = {
         p.relative_to(ROOT).as_posix(): p
         for p in (ROOT / "src/pjt03").rglob("*.py")
@@ -24,6 +27,14 @@ def bundle(deps, out, web):
         "tests/fixtures/news/synthetic.json",
     ):
         files[p] = p
+    if operations:
+        files.pop("tests/fixtures/news/synthetic.json")
+        for stage in ("select", "article", "question", "check", "paper"):
+            path = f"prompts/{stage}.txt"
+            files[path] = path
+        css = "src/pjt03/daily/assets/daily.css"
+        files[css] = css
+        files["public/index.html"] = (web / "index.html").resolve()
     for f in (web / "_next/static").rglob("*"):
         if f.is_file() and not f.is_symlink() and f.suffix in (".js", ".css", ".woff2"):
             files["public/" + f.relative_to(web).as_posix()] = f.resolve()
@@ -43,6 +54,17 @@ def bundle(deps, out, web):
             "yaml",
         ),
     )
+    if operations:
+        with ZipFile(out, "a", compression=ZIP_DEFLATED) as archive:
+            archive.writestr(
+                "bootstrap.py",
+                """import sys
+sys.path.insert(0,"/var/task/src")
+from pjt03.operations.api import web, admin
+from pjt03.operations.worker import job
+""",
+            )
+        return
     index = (
         (web / "index.html")
         .read_bytes()

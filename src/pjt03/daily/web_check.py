@@ -102,6 +102,12 @@ def confirmed_at(issue: dict, check: dict) -> int | None:
 
 def verify(desk: Desk, issue: dict, *, include_reader: bool = True) -> str:
     """Compare the actual responses to the same day's published, reader-safe projections."""
+    from pjt03.common.config import OperationsLedger
+
+    if type(desk.store.settings) is OperationsLedger:
+        from pjt03.operations.probe import verify_remote
+
+        return verify_remote(desk, issue)
     day = issue["sk"]
     all_items, status = desk.listing()
     today = [item for item in all_items if item["date"] == day]

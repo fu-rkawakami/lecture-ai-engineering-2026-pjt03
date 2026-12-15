@@ -9,7 +9,14 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from pjt03.common.config import LOCAL_ENDPOINT, ConfigError, DailyLedger, PilotLedger, Settings
+from pjt03.common.config import (
+    LOCAL_ENDPOINT,
+    ConfigError,
+    DailyLedger,
+    OperationsLedger,
+    PilotLedger,
+    Settings,
+)
 
 type Row = dict[str, Any]
 SER = TypeSerializer()
@@ -87,7 +94,11 @@ def create_fixture_table(client, name: str) -> None:
 
 class Store:
     def __init__(
-        self, client, settings: Settings | PilotLedger | DailyLedger, *, test_id: UUID | None = None
+        self,
+        client,
+        settings: Settings | PilotLedger | DailyLedger | OperationsLedger,
+        *,
+        test_id: UUID | None = None,
     ):
         if (
             settings.env == "local"
@@ -142,7 +153,7 @@ class Store:
                     "ConditionCheck": {
                         "TableName": self.table,
                         "Key": pack({"pk": "SETUP", "sk": "READY"}),
-                        "ConditionExpression": "#g = :g AND #p = :p AND attribute_not_exists(#r)",
+                        "ConditionExpression": "#g = :g AND #p = :p AND attribute_not_exists(#r) AND attribute_not_exists(paused)",
                         "ExpressionAttributeNames": {
                             "#g": "grant",
                             "#p": "purpose",

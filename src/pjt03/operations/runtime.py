@@ -1,0 +1,140 @@
+"""Cloud policy is an explicit grant in the dedicated table, never a local file."""
+
+import os
+import re
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime
+
+import boto3
+from botocore.config import Config
+
+from pjt03.adapters.dynamo import Store
+from pjt03.common.clock import millis
+from pjt03.common.config import OperationsLedger, digest, encoded
+from pjt03.daily.inbox import PK
+from pjt03.daily.policy import Permit, parse_permit
+from pjt03.daily.scope import initial_binding
+from pjt03.editorial.selection import Hold, exact
+
+
+def client(service):
+    return boto3.client(
+        service,
+        region_name="us-east-1",
+        config=Config(
+            retries={"total_max_attempts": 1},
+            proxies={},
+            ignore_configured_endpoint_urls=True,
+            connect_timeout=2,
+            read_timeout=6,
+        ),
+    )
+
+
+def deadline():
+    if os.environ["TABLE"] != OperationsLedger.table or os.environ["PURPOSE"] != "daily":
+        raise Hold("PURPOSE_DENIED")
+    return millis(datetime.fromisoformat(os.environ["UNTIL"]))
+
+
+def live():
+    return os.environ.get("LIVE_ENABLED") == "true"
+
+
+def credential(provider):
+    if not live():
+        raise Hold("PERMISSION_DENIED")
+    arn = os.environ[{"openai": "OPENAI_SECRET_ARN", "google": "GEMINI_SECRET_ARN"}[provider]]
+    with closing(client("secretsmanager")) as sm:
+        value = sm.get_secret_value(SecretId=arn, VersionStage="AWSCURRENT")["SecretString"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{24,512}", value) or value.startswith("sk-") != (
+        provider == "openai"
+    ):
+        raise Hold("MISSING_KEY")
+    return value
+
+
+@dataclass(frozen=True, kw_only=True)
+class CloudPermit(Permit):
+    store: Store
+
+    def check(self, now, expected=None):
+        row = self.store.get("SETUP", "READY")
+        if (
+            millis(now) >= min(self.until, deadline())
+            or expected not in (None, self.grant)
+            or row.get("grant") != self.grant
+            or row.get("purpose") != "daily"
+            or "paused" in row
+            or "revoked" in row
+        ):
+            raise Hold("PERMISSION_CHANGED")
+
+
+def permit_for(store, data):
+    if type(store.settings) is not OperationsLedger or store.table != OperationsLedger.table:
+        raise Hold("PURPOSE_DENIED")
+    if not isinstance(data, dict) or len(encoded(data)) > 340_000:
+        raise Hold("INVALID_PERMISSION")
+    permit = parse_permit(data, "daily")
+    if permit.until > deadline():
+        raise Hold("INVALID_PERMISSION")
+    return CloudPermit(**vars(permit), store=store)
+
+
+def active(store, now):
+    permit = permit_for(store, store.get("CONTROL", "PERMISSION")["data"])
+    permit.check(now)
+    return permit
+
+
+def install(store, now, body):
+    exact(body, "permit prior exclusions")
+    if store.get("SETUP", "READY"):
+        raise Hold("ALREADY_INITIALIZED")
+    data = body["permit"]
+    permit = permit_for(store, data)
+    if millis(now) >= permit.until:
+        raise Hold("INVALID_PERMISSION")
+    prior = exact(body["prior"], "blocked active next_allowed_at retry_at")
+    if (
+        prior["active"] is not False
+        or prior["blocked"] is not False
+        or any(type(prior[k]) is not int or prior[k] < 0 for k in ("next_allowed_at", "retry_at"))
+    ):
+        raise Hold("INVALID_PRIOR")
+    binding = initial_binding(permit, body["exclusions"])
+    binding["paused"] = True
+    store.commit(
+        binding,
+        dict(pk="CONTROL", sk="PERMISSION", data=data),
+        dict(pk=PK, sk="STATE", next_allowed_at=max(prior["next_allowed_at"], prior["retry_at"])),
+    )
+
+
+def toggle(store, now, body):
+    exact(body, "revision enabled")
+    row = store.get("SETUP", "READY")
+    if (
+        type(body["revision"]) is not int
+        or body["revision"] != row.get("revision")
+        or type(body["enabled"]) is not bool
+        or "revoked" in row
+    ):
+        raise Hold("REVISION_MISMATCH")
+    if body["enabled"]:
+        data = store.get("CONTROL", "PERMISSION")["data"]
+        if (
+            not live()
+            or millis(now) >= min(deadline(), row["until"])
+            or digest(encoded(data)) != row["grant"]
+        ):
+            raise Hold("PERMISSION_DENIED")
+        row.pop("paused", None)
+    else:
+        row["paused"] = True
+    store.commit(
+        row,
+        dict(pk="CONTROL", sk=f"AUDIT#{row['revision']}", enabled=body["enabled"], at=millis(now)),
+    )

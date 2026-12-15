@@ -54,7 +54,8 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 
 | 環境 | 確かめたこと |
 | --- | --- |
-| 端末内の模擬運転 | 収集から選定、出典との照合、承認、朝の掲載まで。Python版の日次Webで[一覧・検索・詳細のHTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)を試し、Chromeで検索・採点・取り下げを確認。7日後の復習推薦は架空プロフィールで検証した。 |
+| 通常配信用AWS（未配置） | [運営・閲覧・試読と日次処理](infra/operations/README.md)を専用の構成に分離。模擬AWSで承認から翌朝の掲載まで確認。認証・操作のブラウザ試験は架空の利用者と応答を使用。 |
+| 端末内の模擬運転 | 収集・選定・照合・承認・掲載、[HTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)、検索・採点・取り下げを確認。7日後の推薦は架空プロフィールで検証。 |
 | 講座AWSの先行観測 | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信しない。 |
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日の切り替え](infra/candidate/README.md)に向け、専用環境を停止状態で配置。Scheduler と Lambda の両方で `DISABLED` を確認。 |
 | AWSの本人用日次デモ | [Cognitoで本人1名に限定](infra/journal/README.md)。固定の架空RSSと模擬応答から2日分4件を掲載。実記事・運営画面・試読・Slackは接続しない。 |
@@ -135,11 +136,13 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 ### 定期実行の設定
 
-以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
+日常の運営はブラウザだけで行えるようにする。開発端末を停止しても収集・掲載・監視が続くことを、配置後に実測する。以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
 
-- **端末内の日次配信**　[Next.jsをビルド](#local-reader)してから、[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
+- **通常配信**　[専用AWSの準備と停止](infra/operations/README.md)に従う。初期状態は停止。運営者がスマートフォンやPCから根拠と原稿を照合し、翌朝6時45分までに承認する。未承認の版は掲載しない。既存の本人用デモとは別に配置する。
+
+- **端末内での再現試験・代替運転**　[Next.jsをビルド](#local-reader)してから、[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
 - **講座AWSの先行観測**　[Terraformの設定手順](infra/terraform/README.md)に沿って `enable_schedule=false`、`fetch_enabled=false` で配置し、権限と動作を確認後に両方を有効化する。2026年12月14〜27日は15分ごとに起動し、毎日18時の未完了分だけを取得する。同じ取得元を手元で並行稼働させない。
-- **情報源の設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開く。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れない。「接続テスト」は外部へ1回アクセスする。設定はAWSに自動反映されない。[代替観測の条件](docs/detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できる。
+- **端末内の情報源設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開く。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れない。「接続テスト」は外部へ1回アクセスする。設定はAWSに自動反映されない。[代替観測の条件](docs/detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できる。
 
 <a name="licenses"></a>
 

@@ -2,6 +2,29 @@
 
 対象 F04・F07・D02〜D04・X01・[F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)・[N05](../requirements.md#n05)　｜　基本設計 [案A](../basic-design.md#static-web)・[A04 情報源](../basic-design.md#admin-sources)・[監視](../basic-design.md#operations)　｜　実装 `web/`・`contracts/openapi.yaml`・`src/pjt03/reader/`・`src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [Web受入](11-testing.md#web-test)・[T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
 
+<a name="operations"></a>
+
+## 通常配信の入口
+
+[通常配信のビルド](../../scripts/build_operations.py)は `NEXT_PUBLIC_PJT03_OPERATIONS=1` の静的出力を要求する。本人用デモとは別のURLと認証を使う。Cognitoの認可コードとPKCEを使い、[入口](../../web/src/operations-gate.tsx)は `GET /api/v1/session` が返す役割に応じて表示を切り替える。[Python側](../../src/pjt03/operations/api.py)でも毎回API識別子、発行元、クライアント、トークン用途、スコープと役割を検査する。未登録者は拒否する。
+
+| 役割 | 利用範囲 |
+| --- | --- |
+| 運営者本人 | 設定済みの `sub` と一致した場合だけ[運営画面](../../web/src/operations.tsx)と運営APIを許可。読者としてのプレビューは集計対象外。 |
+| 試読者 | 登録された試読専用ID。通常記事を見せず、[X01の2操作](08-trial-evaluation.md#trial-ui)に限定する。撤回後も読者に自動移行しない。 |
+| 読者 | `readers` グループ。公開済み一覧・検索・詳細・回答。操作IDは本人と組み合わせてハッシュ化し、対象版・期限を記録。操作IDの使用済み記録と論点別の件数を同時に確定する。[再送](07-learning.md#grading)では採点だけを行う。 |
+| 監視 | [日次処理からの照合](06-delivery.md#web-probe)だけ。利用者用JWTで代用しない。 |
+
+[運営API](../../src/pjt03/operations/console.py)は `/api/admin/` の下で次を扱う。更新時はJSONを送り、古い版や二重操作で失敗したら再取得する。
+
+| 操作 | 対象 |
+| --- | --- |
+| GET `desk`・`report` | 出典、原稿、設問、直近100件までの保留等、閲覧・回答件数と運転状況。日次記録は別途出力。 |
+| POST `decision`・`edit` | 原稿IDと版、操作または変更内容、理由を検査。承認時は出典確認を求める。編集時は承認を無効にする。 |
+| POST `setup`・`control`・`resolve` | [初期設定](10-infrastructure.md#operations-setup)、版を指定した停止・再開、成否不明の呼び出しの照合。 |
+| POST `source` | 候補の名称、公開URL、台帳上の有効状態と版を保存。候補の登録や変更で外部へ通信しない。日次取得は別に許可した arXiv cs.CL に限定。 |
+| POST `trial`・`withdraw`・`trial/close`、GET `results` | 試読の登録・撤回・終了と期間内の集計。回答の個票を運営画面に表示しない。 |
+
 <a name="static-web"></a>
 
 ## 受講生向けWeb（案A）
@@ -116,7 +139,7 @@
 
 <a name="registry"></a>
 
-## A04 運営端末での登録
+## A04 端末内での再現試験・代替観測用の登録
 
 `make sources` は `127.0.0.1:8765` で待ち受ける。管理用の単一ユーザー端末を前提とし、外部に転送しない。画面を開くときにRSSは取得しない。
 
@@ -185,7 +208,9 @@
 
 <a name="ops-check"></a>
 
-## A05 通常配信の障害確認（実装予定）
+## A05 通常配信の障害確認
+
+[運営画面](#operations)は日本時間の当日分だけを表示し、記録がなければ「本日未確認」とする。前日の成功を引き継がない。以下の障害対応履歴とSlack連携は今後の追加範囲。
 
 運営は配信日と実行IDで監視記録を開く。未起動で実行IDがない場合は、予定時刻と対象処理から確認する。障害の内容、影響、再開手順、運営用Slackへの送信結果を分けて表示する。
 

@@ -1,0 +1,705 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { RefreshCw, ExternalLink } from "lucide-react";
+import { ownerHeaders } from "./owner";
+import { Button } from "./ui/button";
+import styles from "./operations.module.css";
+
+type Control = {
+  enabled: boolean;
+  revision: number;
+  source: string;
+  until: string;
+  limit_micro_usd: number;
+  live: boolean;
+};
+type Source = { id: string; name: string; url: string; enabled: boolean; revision: number };
+type Question = {
+  situation: string;
+  choices: string[];
+  reasons: string[];
+  conditions: string[];
+  rationale: string;
+  answer: [number, number];
+};
+type Draft = {
+  id: string;
+  version: number;
+  date: string;
+  state: string;
+  editable: boolean;
+  title: string;
+  summary: string;
+  explanation: string;
+  focus: string;
+  discussion: string;
+  primary: number;
+  topic?: string;
+  why: string;
+  strength: string;
+  original_title: string;
+  url: string;
+  facts: string[];
+  source_version: string;
+  claims: {
+    kind: string;
+    text: string;
+    verdict: string;
+    reason: string;
+    evidence: number[];
+    premise_ids: number[];
+  }[];
+  flags: { claim: number; code: string }[];
+  issue?: string;
+  with_question: boolean;
+  question?: Question;
+};
+type Desk = {
+  articles: Draft[];
+  review_count?: number;
+  control: Control | null;
+  sources: Source[];
+  reviews: { day: string; title: string; state: string; reason: string }[];
+  metrics: {
+    published: number;
+    views: number;
+    answers: number;
+    last_monitor: string;
+    spent_micro_usd: number;
+  };
+};
+type Send = (path: string, payload: object, confirmText: string) => Promise<void>;
+type FieldValues = Record<string, string | string[] | number[]>;
+const state: Record<string, string> = {
+  READY: "未承認",
+  HELD: "保留",
+  APPROVED: "承認済み",
+  PUBLISHED: "掲載中",
+  HIDDEN: "取り下げ",
+  REJECTED: "却下",
+  RECHECK: "再照合待ち",
+};
+const checks: Record<string, string> = {
+  actor: "実施主体と役割",
+  comparison: "比較条件と優劣の範囲",
+  cause: "因果関係と他の要因",
+};
+const articleFields = {
+  title: "見出し",
+  summary: "要約",
+  explanation: "解説",
+  focus: "着眼点",
+  discussion: "議論の問い",
+};
+const questionFields = {
+  situation: "状況",
+  choices: "判断の選択肢",
+  reasons: "理由の選択肢",
+  conditions: "各案の条件",
+  answer: "正解の番号（判断・理由の順に各1行、1〜3）",
+  rationale: "解説",
+};
+
+const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
+
+async function admin<T>(path: string, body?: object): Promise<T> {
+  const r = await fetch("/api/admin/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { ...ownerHeaders(), ...(body && { "Content-Type": "application/json" }) },
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(30000),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw r.status;
+  return r.json();
+}
+
+function Explanation({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-slate-600">{children}</p>;
+}
+
+function Editor({ item, send, quiz = false }: { item: Draft; send: Send; quiz?: boolean }) {
+  const labels = quiz ? questionFields : articleFields;
+  const initial: FieldValues = Object.fromEntries(
+    Object.keys(labels).map((key) => [
+      key,
+      quiz ? item.question![key as keyof typeof questionFields] : item[key as keyof typeof articleFields],
+    ]),
+  );
+  const [invalid, setInvalid] = useState("");
+  const title = quiz ? "設問を編集" : "原稿を編集";
+  return (
+    <details>
+      <summary>{title}</summary>
+      <form
+        autoComplete="off"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const changes: FieldValues = {};
+          for (const k of Object.keys(labels)) {
+            const text = String(form.get(k)).trim();
+            const lines = text.split(/\r?\n/).map((s) => s.trim());
+            if (
+              !text ||
+              (k === "answer" && (lines.length !== 2 || !lines.every((v) => /^[123]$/.test(v)))) ||
+              (k !== "answer" && Array.isArray(initial[k]) && (lines.length !== 3 || lines.some((v) => !v)))
+            ) {
+              setInvalid("本文、選択肢の行数、正解の番号を確認してください。");
+              return;
+            }
+            changes[k] =
+              k === "answer" ? lines.map((v) => Number(v) - 1) : Array.isArray(initial[k]) ? lines : text;
+          }
+          setInvalid("");
+          void send(
+            "edit",
+            {
+              id: item.id,
+              version: item.version,
+              changes,
+              reason: form.get("reason"),
+              kind: quiz ? "question" : "article",
+            },
+            quiz ? "設問の承認を解除して保存しますか？" : "承認を解除し、次の夜間処理で再照合しますか？",
+          );
+        }}
+      >
+        {quiz && <Explanation>各選択肢と条件は3行ずつ入力してください。</Explanation>}
+        {Object.entries(labels).map(([key, label]) => {
+          const v = initial[key];
+          const value = Array.isArray(v)
+            ? v.map((n) => (key === "answer" ? Number(n) + 1 : n)).join("\n")
+            : v;
+          return (
+            <label key={key}>
+              {label}
+              <textarea name={key} rows={3} required defaultValue={value} />
+            </label>
+          );
+        })}
+        <label>
+          変更理由
+          <textarea name="reason" maxLength={2000} rows={2} required />
+        </label>
+        {invalid && <p role="alert">{invalid}</p>}
+        <Button type="submit">変更を保存</Button>
+      </form>
+    </details>
+  );
+}
+
+function Review({ item, send }: { item: Draft; send: Send }) {
+  const q = item.question;
+  const [checked, setChecked] = useState(false);
+  const [reason, setReason] = useState("");
+  const needsCheck = Boolean(item.flags?.length);
+  const actions: [string, string][] = [];
+  if (item.state === "READY") {
+    actions.push(["approve", q ? "記事のみ承認" : "記事を承認"]);
+    if (q) actions.push(["approve_both", "記事と設問を承認"]);
+  }
+  if (item.state === "READY" || item.state === "HELD") actions.push(["reject", "却下"]);
+  if (item.state === "APPROVED" && q && !item.with_question)
+    actions.push(["approve_question", "設問を追加承認"]);
+  if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
+  return (
+    <details className={styles.story}>
+      <summary>
+        <span>{state[item.state] ?? item.state}</span> {item.title}
+        <small>
+          {item.date}　／　第{item.primary}回　／　原稿 v{item.version}
+        </small>
+      </summary>
+      {item.issue && <p className={styles.note}>保留理由　{item.issue}</p>}
+      {(item.flags ?? []).map((flag) => (
+        <p className={styles.note} key={flag.code + flag.claim}>
+          主張 {flag.claim}　{checks[flag.code] ?? flag.code}を確認してください。
+        </p>
+      ))}
+      <div className={styles.columns}>
+        <section>
+          <h3>原稿</h3>
+          <Explanation>
+            関連度 {item.strength}　{item.topic}　{item.why}
+          </Explanation>
+          <p>{item.summary}</p>
+          <h4>解説</h4>
+          <p>{item.explanation}</p>
+          <h4>着眼点</h4>
+          <p>{item.focus}</p>
+          <h4>議論の問い</h4>
+          <p>{item.discussion}</p>
+          {q && (
+            <details>
+              <summary>設問と解答</summary>
+              <p>{q.situation}</p>
+              <h4>判断（正解 {q.answer[0] + 1}）</h4>
+              <ol>
+                {q.choices.map((choice, i) => (
+                  <li key={i}>
+                    {choice}
+                    <br />
+                    {q.conditions[i]}
+                  </li>
+                ))}
+              </ol>
+              <h4>理由（正解 {q.answer[1] + 1}）</h4>
+              <ol>
+                {q.reasons.map((reason, i) => (
+                  <li key={i}>{reason}</li>
+                ))}
+              </ol>
+              <p>{q.rationale}</p>
+            </details>
+          )}
+        </section>
+        <section>
+          <h3>出典と照合</h3>
+          <p>{item.original_title}</p>
+          {/^https:\/\//.test(item.url) && (
+            <a
+              href={item.url}
+              rel="noreferrer"
+              target="_blank"
+              className="inline-flex gap-2 items-center text-accent underline"
+            >
+              出典を開く <ExternalLink size={16} />
+            </a>
+          )}
+          <Explanation>出典版　{item.source_version}</Explanation>
+          <ol>
+            {item.facts.map((fact, i) => (
+              <li key={i}>{fact}</li>
+            ))}
+          </ol>
+          <h4>主張ごとの判定</h4>
+          <ol>
+            {item.claims.map((claim, i) => (
+              <li key={i}>
+                {claim.text}
+                <Explanation>
+                  {claim.kind === "fact" ? "事実・出典 " : "考察・前提の主張 "}
+                  {(claim.kind === "fact" ? claim.evidence : claim.premise_ids).map((n) => n + 1).join("、")}
+                  　{claim.verdict}　{claim.reason}
+                </Explanation>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
+      {item.editable && <Editor item={item} send={send} />}
+      {item.editable && q && <Editor item={item} send={send} quiz />}
+      {actions.length > 0 && (
+        <div className={styles.decision}>
+          {needsCheck && item.state === "READY" && (
+            <label>
+              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+              指摘された主張を出典と照合しました
+            </label>
+          )}
+          <label>
+            判断の理由
+            <textarea
+              autoComplete="off"
+              maxLength={2000}
+              rows={2}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {actions.map(([action, label]) => (
+              <Button
+                key={action}
+                variant={action.startsWith("approve") ? "default" : "outline"}
+                disabled={
+                  !reason.trim() ||
+                  (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
+                }
+                onClick={() =>
+                  void send(
+                    "decision",
+                    { id: item.id, version: item.version, action, reason, confirmed: checked },
+                    "「" + item.title + "」を" + label + "しますか？",
+                  )
+                }
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+    </details>
+  );
+}
+
+function Files({ path, send }: { path: "setup" | "trial" | "resolve"; send: Send }) {
+  const [error, setError] = useState(false);
+  const names =
+    path === "resolve"
+      ? { receipt: "照合記録" }
+      : path === "setup"
+        ? { permit: "利用許可", prior: "前回の取得状態", exclusions: "除外記録" }
+        : { config: "試読設定" };
+  return (
+    <form
+      autoComplete="off"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const data = new FormData(e.currentTarget);
+        const payload: Record<string, unknown> = {};
+        setError(false);
+        try {
+          for (const k of Object.keys(names)) {
+            const file = data.get(k);
+            if (!(file instanceof File) || !file.size || file.size > 3_000_000) throw Error();
+            payload[k] = JSON.parse(await file.text());
+          }
+          const limit = { setup: 3_000_000, trial: 300_000, resolve: 24_000 }[path];
+          if (new TextEncoder().encode(JSON.stringify(payload)).length > limit) throw Error();
+        } catch {
+          setError(true);
+          return;
+        }
+        await send(path, payload, "選択したJSONをAWSに登録しますか？");
+      }}
+    >
+      <Explanation>非公開のJSONを選びます。認証情報やAPIキーを含めないでください。</Explanation>
+      {Object.entries(names).map(([k, v]) => (
+        <label key={k}>
+          {v}
+          <input type="file" name={k} accept=".json" required />
+        </label>
+      ))}
+      {error && <p role="alert">JSONの形式と容量を確認してください。</p>}
+      <Button>登録する</Button>
+    </form>
+  );
+}
+
+function SourceEditor({ source, send }: { source?: Source; send: Send }) {
+  return (
+    <details>
+      <summary>{source ? (source.enabled ? "有効　" : "停止　") + source.name : "情報源を追加"}</summary>
+      <form
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          void send(
+            "source",
+            {
+              id: source?.id ?? "",
+              revision: source?.revision ?? 0,
+              name: data.get("name"),
+              url: data.get("url"),
+              enabled: data.has("enabled"),
+            },
+            "情報源の台帳を更新しますか？",
+          );
+        }}
+      >
+        <label>
+          表示名
+          <input name="name" required maxLength={60} defaultValue={source?.name} />
+        </label>
+        <label>
+          RSSのURL
+          <input type="url" name="url" required pattern="https://.+" defaultValue={source?.url} />
+        </label>
+        <label>
+          <input type="checkbox" name="enabled" defaultChecked={source?.enabled} />
+          台帳で有効にする
+        </label>
+        <Button>保存</Button>
+      </form>
+    </details>
+  );
+}
+
+const tabs = ["原稿", "情報源", "試読", "設定"] as const;
+type Section = (typeof tabs)[number];
+
+export function Operations() {
+  const [section, setSection] = useState<Section>("原稿");
+  const [desk, setDesk] = useState<Desk>();
+  const [notice, setNotice] = useState("");
+  const [results, setResults] = useState<{ version: string; closed: boolean }>();
+  const [report, setReport] = useState("");
+  const [busy, setBusy] = useState(false);
+  const locked = useRef(false);
+
+  async function perform(task: () => Promise<string>) {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      setNotice(await task());
+    } catch (e) {
+      setNotice(
+        e === 409
+          ? "状態が変わりました。最新の情報に更新してから操作してください。"
+          : e === 400
+            ? "入力内容を確認してください。"
+            : e === 401 || e === 403
+              ? "操作権限を確認できません。ログインし直してください。"
+              : "処理結果を確認できません。再送せず、最新の情報に更新してください。",
+      );
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+
+  const refresh = () =>
+    perform(async () => {
+      setResults(undefined);
+      setReport("");
+      setDesk(await admin<Desk>("desk"));
+      return "";
+    });
+
+  const send: Send = async (path, payload, confirmText) => {
+    if (!window.confirm(confirmText)) return;
+    await perform(async () => {
+      const r = await admin<{ ok: boolean }>(path, payload);
+      if (!r.ok) throw Error();
+      setResults(undefined);
+      setReport("");
+      setDesk(undefined);
+      setDesk(await admin<Desk>("desk"));
+      return "更新しました。";
+    });
+    window.scrollTo(0, 0);
+  };
+
+  useEffect(() => {
+    document.title = "運営画面 | AIE Journal";
+    void refresh();
+  }, []);
+
+  const control = desk?.control;
+  return (
+    <main className={"shell " + styles.page}>
+      <div className={styles.heading}>
+        <h1>
+          <span lang="en">AIE Journal</span> 運営
+        </h1>
+        <Button variant="ghost" disabled={busy} onClick={refresh}>
+          <RefreshCw size={16} />
+          更新
+        </Button>
+      </div>
+      <div role="status" aria-live="polite">
+        {busy ? "確認しています…" : notice}
+      </div>
+      {desk && (
+        <fieldset disabled={busy}>
+          <legend className="sr-only">日次配信の管理</legend>
+          <dl className={styles.stats}>
+            <div>
+              <dt>掲載</dt>
+              <dd>{desk.metrics.published} 件</dd>
+            </div>
+            <div>
+              <dt>閲覧累計</dt>
+              <dd>{desk.metrics.views} 件</dd>
+            </div>
+            <div>
+              <dt>回答累計</dt>
+              <dd>{desk.metrics.answers} 件</dd>
+            </div>
+            <div>
+              <dt>監視</dt>
+              <dd>{desk.metrics.last_monitor || "記録なし"}</dd>
+            </div>
+            <div>
+              <dt>本日の推論費用</dt>
+              <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
+            </div>
+          </dl>
+          <div className={styles.tabs} role="group" aria-label="運営メニュー">
+            {tabs.map((t) => (
+              <button key={t} aria-pressed={section === t} onClick={() => setSection(t)}>
+                {t}
+              </button>
+            ))}
+          </div>
+          <p className={styles.note}>
+            {control
+              ? (control.enabled && control.live ? "日次処理が有効" : "停止中") +
+                "　／　" +
+                control.source +
+                (control.live ? "" : "　AWSの定期起動が無効です")
+              : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
+          </p>
+          {section === "原稿" && (
+            <>
+              <h2>原稿の確認</h2>
+              <Explanation>
+                出典と照合し、判断の理由を残します。朝6時45分までの承認分が7時の掲載候補です。
+              </Explanation>
+              {desk.articles.length === 0 && <p>確認する原稿はありません。</p>}
+              {desk.articles.map((item) => (
+                <Review key={item.id + ":" + item.version} item={item} send={send} />
+              ))}
+              {desk.reviews.length > 0 && (
+                <details>
+                  <summary>
+                    除外・保留の記録（最新{desk.reviews.length}件 / 全
+                    {desk.review_count ?? desk.reviews.length}件）
+                  </summary>
+                  {desk.reviews.map((r, i) => (
+                    <p key={i}>
+                      {r.day}　{r.title}　{r.state}　{r.reason}
+                    </p>
+                  ))}
+                </details>
+              )}
+            </>
+          )}
+          {section === "情報源" && (
+            <>
+              <h2>情報源の審査台帳</h2>
+              <Explanation>
+                有効にしただけでは取得やAIへの送信は始まりません。日次配信は設定で許可されたarXiv
+                cs.CLを使います。
+              </Explanation>
+              {(desk.sources ?? []).map((s) => (
+                <SourceEditor key={s.id + ":" + s.revision} source={s} send={send} />
+              ))}
+              <SourceEditor send={send} />
+            </>
+          )}
+          {section === "試読" && (
+            <>
+              <h2>試読の管理</h2>
+              <details>
+                <summary>試読設定を登録</summary>
+                <Files path="trial" send={send} />
+              </details>
+              <details>
+                <summary>参加の撤回</summary>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void send(
+                      "withdraw",
+                      { subject: new FormData(e.currentTarget).get("subject") },
+                      "この参加者の試読を停止しますか？",
+                    );
+                  }}
+                >
+                  <label>
+                    対象者の識別子（sub）
+                    <input name="subject" required autoComplete="off" />
+                  </label>
+                  <Button variant="outline">参加を撤回する</Button>
+                </form>
+              </details>
+              <Button
+                className="mt-5"
+                variant="outline"
+                onClick={() =>
+                  void perform(async () => {
+                    setResults(undefined);
+                    setReport("");
+                    setResults(await admin<{ version: string; closed: boolean }>("results"));
+                    return "";
+                  })
+                }
+              >
+                試読の集計を表示
+              </Button>
+              <Explanation>最終試読日の翌日から、利用期限までに集計してください。</Explanation>
+              {results && (
+                <>
+                  <pre className="my-4 bg-slate-50 p-4 whitespace-pre-wrap text-sm">
+                    {JSON.stringify(results, null, 2)}
+                  </pre>
+                  {results.closed ? (
+                    <p>教材・回答は削除済みです。</p>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        void send(
+                          "trial/close",
+                          { version: results.version },
+                          "表示中の集計だけを残し、教材と参加者全員の回答を削除しますか？ この操作は元に戻せません。",
+                        )
+                      }
+                    >
+                      集計を確定し、教材と回答を削除
+                    </Button>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {section === "設定" && (
+            <>
+              <h2>日次配信</h2>
+              {control ? (
+                <>
+                  <p>利用期限　{control.until}</p>
+                  <p>1日の上限　{dollars(control.limit_micro_usd)}</p>
+                  <Button
+                    variant="outline"
+                    disabled={!control.enabled && !control.live}
+                    onClick={() =>
+                      void send(
+                        "control",
+                        {
+                          revision: control.revision,
+                          enabled: !control.enabled,
+                        },
+                        control.enabled
+                          ? "日次配信を停止しますか？"
+                          : "日次配信を再開しますか？ 推論費用が発生する場合があります。",
+                      )
+                    }
+                  >
+                    {control.enabled ? "一時停止する" : "再開する"}
+                  </Button>
+                  {control.enabled && (
+                    <details className="mt-5">
+                      <summary>運転と費用の記録</summary>
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          void perform(async () => {
+                            setReport("");
+                            setReport(JSON.stringify(await admin("report"), null, 2));
+                            return "";
+                          })
+                        }
+                      >
+                        日次報告を表示
+                      </Button>
+                      {report && (
+                        <pre className="my-4 bg-slate-50 p-4 whitespace-pre-wrap text-sm">{report}</pre>
+                      )}
+                    </details>
+                  )}
+                  <details className="mt-5">
+                    <summary>要照合の記録を反映</summary>
+                    <Files path="resolve" send={send} />
+                  </details>
+                </>
+              ) : (
+                <Files path="setup" send={send} />
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
+    </main>
+  );
+}

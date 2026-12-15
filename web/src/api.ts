@@ -20,7 +20,7 @@ export class Failure extends Error {
   }
 }
 
-async function request<T>(path: string, signal: AbortSignal, body?: Submission): Promise<T> {
+export async function request<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
   const response = await fetch("/api/v1" + path, {
     cache: "no-store",
     credentials: "omit",

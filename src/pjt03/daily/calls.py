@@ -9,7 +9,7 @@ from pjt03.adapters import models
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import millis
-from pjt03.common.config import DailyLedger, digest, encoded
+from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.paper_pilot import LIMITS, inputs
@@ -57,7 +57,10 @@ def check_input(event, permit, now):
 
 class Calls:
     def __init__(self, desk, day):
-        if type(desk.store.settings) is not DailyLedger or desk.store.settings.purpose not in (
+        if type(desk.store.settings) not in (
+            DailyLedger,
+            OperationsLedger,
+        ) or desk.store.settings.purpose not in (
             "daily",
             "rehearsal",
         ):
@@ -104,9 +107,14 @@ class Calls:
             if digest(cached["text"].encode()) != cached["hash"]:
                 raise Hold("REVISION_MISMATCH")
             return parse_response(cached["text"], stage)
-        key = os.environ.get(
-            {"openai": "PJT03_OPENAI_KEY", "google": "PJT03_GEMINI_KEY"}[route.provider]
-        )
+        if type(store.settings) is OperationsLedger:
+            from pjt03.operations.runtime import credential
+
+            key = credential(route.provider)
+        else:
+            key = os.environ.get(
+                {"openai": "PJT03_OPENAI_KEY", "google": "PJT03_GEMINI_KEY"}[route.provider]
+            )
         if not key:
             raise Pause("MISSING_KEY")
         budget = Budget(store, permit.limit, *limits)

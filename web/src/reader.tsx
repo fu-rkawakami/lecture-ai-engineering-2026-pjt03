@@ -19,8 +19,9 @@ import { Article } from "./article";
 import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Button } from "./ui/button";
 
-type Edition = "owner" | "daily" | "rehearsal" | "draft";
+type Edition = "operations" | "owner" | "daily" | "rehearsal" | "draft";
 const captions = {
+  operations: "日次配信",
   owner: "本人専用・架空記事",
   daily: "端末内・日次配信",
   rehearsal: "端末内・配信テスト",
@@ -49,6 +50,10 @@ function route(): Location {
   }
   return { entry: p.get("entry") ?? undefined, via: p.get("via") ?? undefined };
 }
+
+const editionNotice = process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
+  ? "回答数は個人を特定せずに集計します。"
+  : "回答は採点のみに使い、保存・集計しません。";
 
 function Help({ daily }: { daily: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -83,7 +88,7 @@ function Help({ daily }: { daily: boolean }) {
           記事を開いて、判断とその理由を一つずつ選んでください。採点すると、講義とのつながりや、他の選択肢が有効になる条件も読めます。
         </p>
         <p>
-          回答は採点のみに使い、保存・集計しません。「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
+          {editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
         </p>
       </dialog>
     </>
@@ -274,7 +279,7 @@ function Tools({
 
 export function Reader() {
   const [edition, setEdition] = useState<Edition | null>(null);
-  const daily = edition === "owner" || edition === "daily" || edition === "rehearsal";
+  const daily = edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal";
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, setFilters] = useState<Filter>({});
   const [view, setView] = useState<View>({});
@@ -290,7 +295,7 @@ export function Reader() {
 
   useEffect(() => {
     const mode = document.querySelector<HTMLMetaElement>('meta[name="pjt03-edition"]')?.content;
-    setEdition(mode === "owner" || mode === "daily" || mode === "rehearsal" ? mode : "draft");
+    setEdition(process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1" ? "operations" : mode === "owner" || mode === "daily" || mode === "rehearsal" ? mode : "draft");
     const restorePage = () => {
       setView({});
       setLocation(route());

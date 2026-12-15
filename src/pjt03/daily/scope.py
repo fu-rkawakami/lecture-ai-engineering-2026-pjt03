@@ -1,4 +1,4 @@
-"""Local-only preparation of the purpose and exclusion boundary."""
+"""Preparation of the purpose and exclusion boundary."""
 
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
@@ -71,6 +71,10 @@ def exclusions(records, purpose):
 
 def setup(permit, records, now):
     permit.check(now)
+    return initial_binding(permit, records)
+
+
+def initial_binding(permit, records):
     if permit.purpose == "candidate":
         # Allow the final hour of catch-up and a full day for an operator export.
         minimum = (EXTENDED_END if permit.extended else CANDIDATE_END) + timedelta(hours=25)

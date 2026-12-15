@@ -3,6 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "記事一覧 | AIE Journal",
+  other: process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1" ? { "pjt03-operations": "1" } : undefined,
   robots: { index: false, follow: false },
 };
 

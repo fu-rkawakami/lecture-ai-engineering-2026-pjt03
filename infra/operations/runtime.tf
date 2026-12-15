@@ -1,0 +1,110 @@
+resource "aws_cloudwatch_log_group" "runtime" {
+  for_each          = local.roles
+  name              = "/aws/lambda/${local.name}-${each.key}"
+  retention_in_days = 7
+}
+
+resource "aws_iam_role" "runtime" {
+  for_each = local.roles
+  name     = "${local.name}-${each.key}"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole", Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+}
+
+locals {
+  deadline = { DateLessThan = { "aws:CurrentTime" = var.until } }
+  database = aws_dynamodb_table.operations.arn
+  web_access = [
+    {
+      Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], Resource = local.database
+      Condition = merge(local.deadline, {
+        Null                        = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SETUP", "CONTROL", "NEWS", "ISSUE", "TRIAL", "TRIAL_PROGRESS", "OP", "STATS"] }
+      })
+    },
+    {
+      Effect = "Allow", Action = ["dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:UpdateItem"], Resource = local.database
+      Condition = merge(local.deadline, {
+        Null                        = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["OP", "STATS", "TRIAL_PROGRESS"] }
+      })
+    }
+  ]
+  mutable = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"]
+  runtime_access = {
+    web   = local.web_access
+    admin = [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.deadline }]
+    # Allow the explicit cleanup path after the end date, without granting secret access.
+    job = concat([
+      { Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database },
+      {
+        Effect   = "Allow", Action = "execute-api:Invoke", Condition = local.deadline
+        Resource = [for suffix in ["news", "news/*"] : "${aws_apigatewayv2_api.operations.execution_arn}/$default/GET/api/probe/${suffix}"]
+      }
+      ], var.enabled ? [{
+        Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.openai_secret_arn, var.gemini_secret_arn]
+        Condition = merge(local.deadline, {
+          ArnEquals    = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${local.region}:${var.account_id}:function:${local.name}-job" }
+          StringEquals = { "secretsmanager:VersionStage" = "AWSCURRENT" }
+        })
+    }] : [])
+  }
+}
+
+resource "aws_iam_role_policy" "runtime" {
+  for_each = local.roles
+  role     = aws_iam_role.runtime[each.key].name
+  name     = "operations-${each.key}"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([{
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "${aws_cloudwatch_log_group.runtime[each.key].arn}:log-stream:*"
+    }], local.runtime_access[each.key])
+  })
+}
+
+locals {
+  http_environment = {
+    CLIENT_ID = aws_cognito_user_pool_client.browser.id
+    LOGIN     = local.login
+    ISSUER    = local.issuer
+    OWNER_SUB = var.owner_sub
+  }
+  runtime_environment = {
+    admin = merge(local.http_environment, { LIVE_ENABLED = tostring(var.enabled) })
+    web   = merge(local.http_environment, { PROBE_ROLE = aws_iam_role.runtime["job"].name, ACCOUNT_ID = var.account_id })
+    job = {
+      LIVE_ENABLED      = tostring(var.enabled)
+      OPENAI_SECRET_ARN = var.enabled ? var.openai_secret_arn : ""
+      GEMINI_SECRET_ARN = var.enabled ? var.gemini_secret_arn : ""
+    }
+  }
+}
+
+resource "aws_lambda_function" "runtime" {
+  for_each         = local.roles
+  function_name    = "${local.name}-${each.key}"
+  role             = aws_iam_role.runtime[each.key].arn
+  runtime          = "python3.14"
+  architectures    = ["x86_64"]
+  handler          = "bootstrap.${each.key}"
+  filename         = var.zip_path
+  source_code_hash = filebase64sha256(var.zip_path)
+  memory_size      = 512
+  timeout          = each.key == "job" ? 720 : 25
+  environment {
+    variables = merge({
+      TABLE   = aws_dynamodb_table.operations.name
+      UNTIL   = var.until
+      PURPOSE = "daily"
+      API_ID  = aws_apigatewayv2_api.operations.id
+    }, local.runtime_environment[each.key])
+  }
+  depends_on = [aws_iam_role_policy.runtime]
+}

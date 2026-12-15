@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
-from pjt03.common.config import DailyLedger
+from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import MAX_AGE, Desk, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -211,8 +211,16 @@ def tick(store, clock, permit):
 
 def _tick(store, clock, permit):
     now = clock.now().astimezone(JST)
-    if type(store.settings) is not DailyLedger or store.settings.purpose != permit.purpose:
+    if (
+        type(store.settings) not in (DailyLedger, OperationsLedger)
+        or store.settings.purpose != permit.purpose
+    ):
         raise Hold("PURPOSE_DENIED")
+    if type(store.settings) is OperationsLedger:
+        from pjt03.operations.runtime import CloudPermit
+
+        if type(permit) is not CloudPermit or permit.store is not store:
+            raise Hold("PURPOSE_DENIED")
     binding = store.get("SETUP", "READY")
     if (
         not binding

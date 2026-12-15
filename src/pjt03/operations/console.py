@@ -1,0 +1,139 @@
+"""Authenticated operator actions. Never fetch a URL supplied in an HTTP request."""
+
+import os
+import re
+from datetime import datetime
+from uuid import uuid4
+
+from pjt03.administration.policy import public_url
+from pjt03.common.clock import JST, millis
+from pjt03.daily.desk import Desk
+from pjt03.daily.export import operations_input
+from pjt03.daily.recovery import resolve
+from pjt03.daily.revision import edit
+from pjt03.editorial.selection import Hold, exact
+from pjt03.operations import trial
+from pjt03.operations.runtime import active, install, live, toggle
+from pjt03.reader.contract import ApiError
+
+
+def save_source(store, body):
+    exact(body, "id revision name url enabled")
+    key, rev = body["id"], body["revision"]
+    url = public_url(body["url"])
+    name = body["name"]
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not name.isprintable()
+        or len(name) > 60
+        or type(rev) is not int
+        or type(body["enabled"]) is not bool
+        or "?" in url
+    ):
+        raise ValueError
+    if key == "" and rev == 0:
+        key = uuid4().hex
+    elif not re.fullmatch("[a-f0-9]{32}", key) or store.get("SOURCES", key).get("revision") != rev:
+        raise Hold("REVISION_MISMATCH")
+    store.commit(
+        dict(
+            pk="SOURCES", sk=key, name=name.strip(), url=url, enabled=body["enabled"], revision=rev
+        )
+    )
+
+
+def dashboard(store, clock):
+    now = clock.now().astimezone(JST)
+    binding = store.get("SETUP", "READY")
+    stats = list(store.query("STATS", ""))
+    last = store.get("MONITOR", now.date().isoformat())
+    total = store.get("PROBE_DAY#" + now.date().isoformat(), "TOTAL")
+    metrics = dict(
+        answers=sum(s.get("answers", 0) for s in stats),
+        views=sum(s.get("views", 0) for s in stats),
+        published=0,
+        last_monitor=last.get("state", "本日未確認"),
+        spent_micro_usd=total.get("spent_micro_usd", 0),
+    )
+    result = dict(
+        articles=[],
+        reviews=[],
+        metrics=metrics,
+        control=None,
+        sources=[
+            dict(
+                id=r["sk"],
+                name=r["name"],
+                url=r["url"],
+                enabled=r["enabled"],
+                revision=r["revision"],
+            )
+            for r in store.query("SOURCES", "")
+        ],
+    )
+    if not binding:
+        return result
+    enabled = (
+        "paused" not in binding and "revoked" not in binding and millis(now) < binding["until"]
+    )
+    result["control"] = dict(
+        enabled=enabled,
+        revision=binding["revision"],
+        source="arXiv cs.CL",
+        until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
+        limit_micro_usd=binding["limit"],
+        live=live(),
+    )
+    if enabled:
+        desk = Desk(store, clock, active(store, now))
+        articles = desk.admin()
+        reviews = sorted(desk.reviews(), key=lambda r: r["day"], reverse=True)
+        result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
+        metrics["published"] = sum(r["state"] == "PUBLISHED" for r in articles)
+    return result
+
+
+def route(store, clock, path, method, data):
+    if method == "GET":
+        if path == "desk":
+            return dashboard(store, clock)
+        if path == "results":
+            return trial.results(store, clock)
+        if path == "report":
+            return operations_input(store, active(store, clock.now()), clock.now())
+    if method != "POST":
+        raise ApiError(404, "UNAVAILABLE")
+    now = clock.now()
+    if path == "setup":
+        install(store, now, data)
+    elif path == "control":
+        toggle(store, now, data)
+    elif path == "source":
+        save_source(store, data)
+    elif path == "trial":
+        cfg = exact(data, "config")["config"]
+        if os.environ["OWNER_SUB"] in cfg["subjects"]:
+            raise ValueError
+        trial.install(store, clock, cfg)
+    elif path == "withdraw":
+        trial.withdraw(store, clock, exact(data, "subject")["subject"])
+    elif path == "trial/close":
+        trial.close(store, clock, exact(data, "version")["version"])
+    elif path == "resolve":
+        resolve(store, now, exact(data, "receipt")["receipt"])
+    elif path in ("decision", "edit"):
+        desk = Desk(store, clock, active(store, now))
+        if type(data.get("version")) is not int or not re.fullmatch("[a-f0-9]{64}", data["id"]):
+            raise ValueError
+        if path == "decision":
+            exact(data, "id version action reason confirmed")
+            if type(data["confirmed"]) is not bool:
+                raise ValueError
+            desk.decide(**data)
+        else:
+            exact(data, "id version kind changes reason")
+            edit(desk, data["id"], data["version"], data["kind"], data["changes"], data["reason"])
+    else:
+        raise ApiError(404, "UNAVAILABLE")
+    return {"ok": True}

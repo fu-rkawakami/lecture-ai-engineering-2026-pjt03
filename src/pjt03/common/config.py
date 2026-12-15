@@ -110,6 +110,16 @@ class DailyLedger:
 
 
 @dataclass(frozen=True)
+class OperationsLedger:
+    """The operations stack cannot select a pilot, observation or local table."""
+
+    purpose = "daily"
+    env = "course"
+    fetch_enabled = True
+    table = "pjt03-course-operations"
+
+
+@dataclass(frozen=True)
 class PilotLedger:
     """Fixed ledger only. This cannot be selected via the feed environment."""
 

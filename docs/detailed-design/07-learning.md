@@ -2,7 +2,7 @@
 
 対象 [D02](../requirements.md#d02)・[D03](../requirements.md#d03)・[D04](../requirements.md#d04)　｜　基本設計 [07 判断練習と復習](../basic-design.md#review)　｜　実装 `src/pjt03/learning/`　｜　試験 [T06](../requirements.md#t06)
 
-現行の試験は架空プロフィールと端末内での匿名回答を対象とする。移行後の採点と再送の規則も本章で定める。[試読画面X01](08-trial-evaluation.md#trial-ui)、[外部認証](10-infrastructure.md#web-stack)、DynamoDBの推薦索引は未実装。
+[通常配信](09-web-admin.md#operations)の回答と再送、[試読画面X01](08-trial-evaluation.md#trial-ui)は架空入力と模擬認証で検証する。実アカウントでの認証は配置後に確認する。復習は架空プロフィールに限り、DynamoDBの推薦索引は未実装。
 
 <a name="grading"></a>
 
