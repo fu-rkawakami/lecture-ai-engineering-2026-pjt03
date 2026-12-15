@@ -277,7 +277,7 @@ function Tools({
   );
 }
 
-export function Reader() {
+export function Reader({ actions }: { actions?: React.ReactNode }) {
   const [edition, setEdition] = useState<Edition | null>(null);
   const daily = edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal";
   const [location, setLocation] = useState<Location | null>(null);
@@ -575,6 +575,7 @@ export function Reader() {
       <footer className="shell">
         <span lang="en">AIE Journal</span>
         <span>AI Engineering 2026　/　PJT03</span>
+        {actions && <div className="account-actions">{actions}</div>}
       </footer>
     </>
   );

@@ -111,8 +111,11 @@ def check(browser, out, role, width):
         assert reads == ["/api/v1/session"]
     else:
         expect(page.get_by_text("本日の新着なし")).to_be_visible()
+        footer = page.locator("footer")
+        expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
+        expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
         if role == "operator":
-            page.get_by_text("運営画面へ").click()
+            footer.get_by_role("button", name="運営画面へ").click()
             page.locator("summary").filter(has_text=DRAFT["title"]).click()
             page.get_by_label("判断の理由").fill("確認済み")
             approve = page.get_by_role("button", name="記事を承認")

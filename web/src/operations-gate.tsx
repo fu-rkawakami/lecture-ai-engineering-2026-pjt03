@@ -70,25 +70,31 @@ export function OperationsGate() {
       </main>
     );
 
-  return (
+  const actions = (
     <>
-      <div className="shell flex items-center gap-3 pt-2 text-sm">
-        {role === "operator" && (
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setManage(!manage);
-              window.scrollTo(0, 0);
-            }}
-          >
-            {manage ? "← 記事一覧へ" : "運営画面へ"}
-          </Button>
-        )}
-        <Button className="ml-auto" variant="ghost" onClick={end}>
-          ログアウト
+      {role === "operator" && (
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setManage(!manage);
+            window.scrollTo(0, 0);
+          }}
+        >
+          {manage ? "← 記事一覧へ" : "運営画面へ"}
         </Button>
-      </div>
-      {role === "trial" ? <TrialPanel /> : role === "operator" && manage ? <Operations /> : <Reader />}
+      )}
+      <Button className="ml-auto" variant="ghost" onClick={end}>
+        ログアウト
+      </Button>
     </>
   );
+  if (role === "trial" || (role === "operator" && manage)) {
+    return (
+      <>
+        <div className="shell flex items-center gap-3 pt-2 text-sm">{actions}</div>
+        {role === "trial" ? <TrialPanel /> : <Operations />}
+      </>
+    );
+  }
+  return <Reader actions={actions} />;
 }
