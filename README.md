@@ -220,7 +220,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新たに公開されたモデルや注目を集めているモデルを見つける | 新着・人気の各20件の取り込みと重複処理を模擬試験 |
 | [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文から研究の動向を読む | 実装済み。本人用のcs.IRは運転中、通常配信のcs.CLは停止中 |
 
-同じ製品発表を検索とモデルの公開記録で見つけた場合、運営者が公式発表との対応を確認すると、候補一覧で1件にまとまります。[模擬試験](tests/test_operations_discovery.py)では、発表元の資料を取得し、編集用の入力を作るところまで確認しました。製品ニュースの原稿生成・掲載はまだ行っていません。AWSでは[検証用の2関数](infra/discovery-check/)を停止状態で配置し、本人用の先行運転はarXivのみで継続しています。
+同じ製品発表を検索とモデルの公開記録で見つけた場合、運営者が公式発表との対応を確認すると、候補一覧で1件にまとまります。公式資料の利用条件を確認した製品ニュースは、原稿と設問の作成、承認、朝の掲載、撤回まで[模擬試験](tests/test_operations_discovery.py)で確認しました。製品ニュースの実配信はまだ行っていません。AWSでは[検証用の2関数](infra/discovery-check/)を停止状態で配置し、本人用の先行運転はarXivのみで継続しています。
 
 <details>
 <summary>外部ライブラリ・APIのライセンスと利用条件</summary>

@@ -8,7 +8,7 @@ from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, Clock, millis, slot_id
 from pjt03.daily import early
 from pjt03.daily.jobs import tick
-from pjt03.daily.retention import expire
+from pjt03.daily.retention import expire, expire_news
 from pjt03.operations.runtime import active, client, deadline, ledger, live
 
 
@@ -24,6 +24,12 @@ def execute(store, clock, event, *, lane=None):
     binding = store.get("SETUP", "READY")
     if not binding:
         return {"state": "NOT_CONFIGURED"}
+    if lane == "morning" and (now.hour, now.minute) >= (7, 15):
+        try:
+            expire_news(store, now)
+        except Conflict:
+            # A concurrent withdrawal may have already cleared the evidence.
+            expire_news(store, now)
     if millis(now) >= min(end, binding["until"]) or "revoked" in binding:
         if lane == "morning":
             return dict(state="EXPIRED")

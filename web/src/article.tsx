@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { sourceUrl } from "./source-url";
 import * as Radio from "@radix-ui/react-radio-group";
 import {
   ArrowLeft,
@@ -354,11 +355,15 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
             const arxiv = /^https:\/\/arxiv\.org\/abs\/[0-9]{4}\.[0-9]{5}v[1-9][0-9]{0,2}$/.test(
               s.url,
             );
-            if (!arxiv) return daily ? <span key={s.url}>出典　{s.issuer}</span> : null;
+            if (!arxiv && !daily) return null;
+            const source = sourceUrl(s.url);
+            if (!source) return <span key={s.url}>出典　{s.issuer}</span>;
             return (
-              <a key={s.url} target="_blank" href={s.url} rel="noopener noreferrer">
-                arXiv で原文を読む
-                <ExternalLink size={15} />
+              <a key={s.url} target="_blank" href={source.href} rel="noopener noreferrer" referrerPolicy="no-referrer">
+                <span className="wrap-anywhere">
+                  {arxiv ? "arXiv で原文を読む" : <><bdi>{s.issuer}</bdi> の公式発表を読む（{source.hostname}）</>}
+                </span>
+                <ExternalLink size={15} className="shrink-0" aria-hidden />
               </a>
             );
           })}

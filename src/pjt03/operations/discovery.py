@@ -221,7 +221,14 @@ def _approval(data, refs):
 
 
 def _validate(data, day, refs):
-    exact(data, "day ids official feed issuer product release change date basis interval confirmed")
+    opt_in = "draft" in data
+    exact(
+        data,
+        "day ids official feed issuer product release change date basis interval confirmed"
+        + (" draft draft_basis" if opt_in else ""),
+    )
+    if opt_in and data["draft"] is not True:
+        raise Hold("INVALID_PERMISSION")
     ids = data["ids"]
     if (
         data["day"] != day.isoformat()
@@ -242,7 +249,7 @@ def _validate(data, day, refs):
         announced = date.fromisoformat(data["date"])
         if not day - timedelta(days=4) <= announced <= day or announced.isoformat() != data["date"]:
             raise ValueError
-        for k in ("official", "feed", "basis"):
+        for k in ("official", "feed", "basis") + (("draft_basis",) if opt_in else ()):
             if k == "feed" and data[k] == "":
                 continue
             url = public_url(data[k])
@@ -272,6 +279,10 @@ def register(store, clock, data):
         for r in row["requests"]
     ):
         raise Hold("PURPOSE_DENIED")
+    if data.get("draft"):
+        from pjt03.operations.releases import grant_draft
+
+        grant_draft(binding, req, a, plan, day, permit)
     binding["primary_approvals"].append(a.fingerprint)
     row["requests"].append(dict(req, status="PENDING"))
     for item in row["view"]["items"]:
@@ -311,6 +322,11 @@ def verify_pending(desk, day):
     except (Hold, Invalid, OSError) as exc:
         reason = exc.reason if isinstance(exc, Hold) else "INVALID_PRIMARY"
         event = None
+    draft_status = ""
+    if event and request.get("draft"):
+        from pjt03.operations.releases import draft_release
+
+        draft_status = draft_release(desk, day, journal, event, a, request)
     # Merge any other registrations made during the fetch. Only retry the database write.
     for _ in range(3):
         desk.permit.check(desk.now())
@@ -320,7 +336,7 @@ def verify_pending(desk, day):
         current = next((r for r in row["requests"] if r == request), None)
         if current is None:
             return
-        _finish(row["view"], current, event, reason, a)
+        _finish(row["view"], current, event, reason, a, draft_status)
         try:
             store.commit(row, active_grant=desk.permit.grant)
             return
@@ -329,14 +345,14 @@ def verify_pending(desk, day):
     raise Conflict()
 
 
-def _finish(view, request, event, reason, a):
+def _finish(view, request, event, reason, a, draft_status):
     matches = [i for i in view["items"] if i["id"] in request["ids"]]
     if reason:
         request["status"] = "PENDING" if reason == "INTERVAL" else "HELD"
         for item in matches:
             item["reason"] = reason
     else:
-        request["status"] = "VERIFIED"
+        request["status"] = draft_status or "VERIFIED"
         for route in view["routes"]:
             route["held"] -= sum(route["id"] in m["routes"] for m in matches)
         view["items"] = [
@@ -348,7 +364,7 @@ def _finish(view, request, event, reason, a):
                 attribution=" / ".join(
                     sorted({m["attribution"] for m in matches if m["attribution"]})
                 ),
-                reason="",
+                reason=draft_status,
                 reviewable=False,
                 verified=True,
             )

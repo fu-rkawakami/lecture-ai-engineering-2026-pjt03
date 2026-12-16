@@ -62,6 +62,7 @@ def _seal(row):
     return digest(
         encoded(
             [row[k] for k in ("sk", "grant", "item", "published_at", "due", "with_question")]
+            + ([row["release"]] if "release" in row else [])
             + [
                 row.get("approved_at"),
                 row.get("deadline"),
@@ -107,15 +108,49 @@ class Desk:
             ):
                 raise Hold("PERMISSION_CHANGED")
 
+    def _usable(self, row, binding=None):
+        if "release" not in row:
+            return True
+        from pjt03.operations.releases import allowed
+
+        release = row["release"]
+        rights = release["rights"]
+        return (
+            self.permit.purpose == "daily"
+            and rights["event"] == row["sk"]
+            and rights["day"] == row["due"]
+            and rights["review_until"] == row["review_until"]
+            and release["version"] == row["evidence"]["source_version"]
+            and rights["grant"] == self.permit.grant
+            and allowed(
+                binding if binding is not None else self.store.get("SETUP", "READY"),
+                rights,
+                self.now(),
+            )
+        )
+
     def _commit(self, *rows):
         self.check(self.now())
         grant = self.permit.grant if self.permit.purpose != "demo" else None
-        self.store.commit(*rows, active_grant=grant)
+        protected = [
+            r for r in rows if "release" in r and r["state"] in ("READY", "APPROVED", "PUBLISHED")
+        ]
+        if protected:
+            binding = self.store.get("SETUP", "READY")
+            if not all(self._usable(r, binding) for r in protected):
+                raise Hold("PERMISSION_CHANGED")
+            self.store.commit(*rows, active_grant=grant, setup_revision=binding["revision"])
+        else:
+            self.store.commit(*rows, active_grant=grant)
 
-    def enqueue(self, day, event, record):
+    def enqueue(self, day, event, record, *, release=None):
         self.check(self.now())
         story = event.lead
         eid = event.event_id
+        if self.permit.purpose == "daily" and bool(release) != (
+            story.source.source_id == "official"
+        ):
+            raise Hold("PURPOSE_DENIED")
         if eid in self.permit.excluded or record["status"] != "DRAFT" or record["event_id"] != eid:
             raise Hold("PURPOSE_DENIED")
         if self.store.get(NEWS, eid):
@@ -145,6 +180,7 @@ class Desk:
             dict(
                 pk=NEWS,
                 sk=eid,
+                **({"release": release} if release else {}),
                 item=item,
                 selection=s,
                 description_hash=getattr(story, "description_hash", ""),
@@ -174,6 +210,8 @@ class Desk:
     def admin(self):
         def current(row):
             view = _view(row, True)
+            if "release" in row:
+                view["release_granted"] = True
             if self.permit.purpose in ("early", "daily"):
                 view.update(
                     judge=quality.judge(row),
@@ -187,6 +225,7 @@ class Desk:
                 )
             view["editable"] = (
                 self.permit.purpose in ("daily", "rehearsal", "early")
+                and "release" not in row
                 and row.get("selection")
                 and row["state"] in ("READY", "APPROVED", "HELD")
                 and self.now() < minute(date.fromisoformat(row["due"]), 6, 45)
@@ -198,6 +237,7 @@ class Desk:
         return [
             current(r)
             for r in sorted(self.rows(), key=lambda r: (r["state"] != "READY", -r["published_at"]))
+            if self._usable(r)
         ]
 
     def reviews(self):
@@ -216,6 +256,11 @@ class Desk:
             raise Hold("REVISION_MISMATCH")
         now = self.now()
         self.check(now, row["grant"])
+        if "release" in row and action.startswith("approve"):
+            if now >= minute(date.fromisoformat(row["due"]), 6, 45):
+                raise Hold("WINDOW_CLOSED")
+            if not self._usable(row):
+                raise Hold("PERMISSION_CHANGED")
         note = plain(reason, jp=False)
         if self.permit.purpose in ("daily", "early"):
             quality.record(row, now, action, review)
@@ -285,6 +330,8 @@ class Desk:
         ready = []
         pending = stale = candidates = 0
         for row in self.rows():
+            if not self._usable(row):
+                continue
             if (
                 (row["due"] == key or row["due"] < key and row["state"] in ("APPROVED", "READY"))
                 and row.get("ready_at", 0) <= cutoff
@@ -331,7 +378,7 @@ class Desk:
 
     def detail(self, id):
         row = self.store.get(NEWS, id)
-        if not row or row["state"] != "PUBLISHED" or not _approved(row):
+        if not row or row["state"] != "PUBLISHED" or not _approved(row) or not self._usable(row):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
         return _view(row)
@@ -356,7 +403,7 @@ class Desk:
         today = self.now().date().isoformat()
         visible = 0
         for row in self.rows():
-            if row["state"] != "PUBLISHED" or not _approved(row):
+            if row["state"] != "PUBLISHED" or not _approved(row) or not self._usable(row):
                 continue
             item = _view(row)
             visible += int(item["date"] == today)

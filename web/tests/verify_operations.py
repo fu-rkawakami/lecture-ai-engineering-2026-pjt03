@@ -91,7 +91,7 @@ MATCH = dict(
     url=HOME + "release",
     verified=True,
     reviewable=False,
-    reason="",
+    reason="DRAFT_REVIEW",
     attribution="Example Chart 2027",
 )
 CANDIDATES = dict(
@@ -170,8 +170,25 @@ def check_registration(panel, posts):
     for key, value in expected.items():
         form.locator(f'input[name="{key}"]').fill(str(value))
     assert form.evaluate("form=>!form.checkValidity()")
-    form.get_by_role("checkbox").check()
+    form.locator('input[name="confirmed"]').check()
+    draft = form.locator('input[name="draft"]')
+    licence = form.locator('input[name="draft_basis"]')
+    expect(draft).not_to_be_checked()
+    expect(licence).to_have_count(0)
     assert form.evaluate("form=>form.checkValidity()")
+    expect(form).to_contain_text("午前7時15分")
+    expect(form).to_contain_text("OpenAI・Gemini")
+    draft.check()
+    assert form.evaluate("form=>!form.checkValidity()")
+    licence.fill("http://journal.example.test/licence")
+    assert form.evaluate("form=>!form.checkValidity()")
+    licence.fill(HOME + "licence")
+    assert form.evaluate("form=>form.checkValidity()")
+    if panel.page.viewport_size["width"] == 1180:
+        expected.update(draft=True, draft_basis=HOME + "licence")
+    else:
+        draft.uncheck()
+        expect(licence).to_have_count(0)
     expect(form).to_contain_text("2027-02-09 の午前6時45分")
     assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     form.get_by_role("button", name="公式発表を登録する").click()
@@ -192,6 +209,7 @@ def check_discovery(page, reads, posts):
     expect(panel).to_contain_text("一部取得")
     expect(panel).to_contain_text("基準日 2027-02-07")
     expect(panel).to_contain_text("Example Chart 2027")
+    expect(panel).to_contain_text("原稿を作成しました。")
     expect(panel).to_contain_text("一次資料の確認が必要です。")
     links = panel.get_by_role("list").get_by_role("link")
     expect(links).to_have_count(1)
@@ -271,7 +289,13 @@ def check(browser, out, role, width, *, early=False, preview=False):
     page.set_default_timeout(4500)
     errors, posts, reads = [], [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("dialog", lambda d: d.accept())
+    confirmations = []
+
+    def accept(dialog):
+        confirmations.append(dialog.message)
+        dialog.accept()
+
+    page.on("dialog", accept)
 
     early_desk = dict(DESK, early=True, control=dict(DESK["control"], source="arXiv cs.IR"))
     inspection = dict(
@@ -299,6 +323,20 @@ def check(browser, out, role, width, *, early=False, preview=False):
         control=None,
     )
     empty = dict(items=[], status="EMPTY", next_cursor=None, updated_at=None)
+    product = dict(
+        DRAFT,
+        id="b" * 64,
+        title="架空の製品記事",
+        source="架空の研究所",
+        url=MATCH["url"],
+        original_title="Sky 1.0 Release",
+        editable=False,
+        state={320: "READY", 390: "REJECTED", 1180: "PUBLISHED"}[width],
+        release_granted=True,
+        judge="pass",
+        flags=[],
+    )
+    daily_desk = dict(DESK, articles=[*DESK["articles"], product])
 
     def route(r):
         req = r.request
@@ -322,6 +360,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             assert req.headers["authorization"] == "Bearer synthetic"
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
+                if path == "/api/admin/release/revoke":
+                    product.pop("release_granted")
+                    product.update(version=4, original_title="審査期限終了", facts=[])
                 if path == "/api/admin/inspection":
                     seconds = req.post_data_json["seconds"]
                     inspection.update(
@@ -349,10 +390,31 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 json={
                     "/api/v1/session": dict(role=role, early=True) if early else dict(role=role),
                     "/api/v1/news": empty,
+                    "/api/v1/news/product": dict(
+                        kind="article",
+                        article=dict(
+                            entry_id="product",
+                            entry_version="v1",
+                            date=DRAFT["date"],
+                            title=product["title"],
+                            summary=DRAFT["summary"],
+                            primary=4,
+                            related=[],
+                        ),
+                        sources=[
+                            dict(issuer=product["source"], url=product["url"]),
+                            dict(issuer="不正なURL", url="https://user@localhost/"),
+                            dict(issuer="未確認", url="http://example.test/"),
+                        ],
+                        commentary=dict(
+                            relation="関連", explanation="解説", focus="要点", discussion="問い"
+                        ),
+                        record_events=False,
+                    ),
                     "/api/admin/pilot/status": dict(until=4102444800 if preview else None),
                     "/api/admin/pilot/news": dict(empty, status="PENDING"),
                     "/api/admin/pilot/desk": archive,
-                    "/api/admin/desk": early_desk if early else archive if preview else DESK,
+                    "/api/admin/desk": early_desk if early else archive if preview else daily_desk,
                     "/api/admin/early-report": dict(
                         as_of="2026-12-19T08:30:00+09:00",
                         due=3,
@@ -438,10 +500,33 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text(score, exact=True).first).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.get_by_role("button", name="原稿", exact=True).click()
+            if not early:
+                row = page.locator('details[name="active-draft"]').filter(has_text=product["title"])
+                row.locator("summary").first.click()
+                expect(row.get_by_text(product["source"])).to_be_visible()
+                expect(row.get_by_text(product["original_title"])).to_be_visible()
+                expect(row.get_by_role("link")).to_have_attribute("href", product["url"])
+                expect(row.get_by_text("原稿を編集", exact=True)).to_have_count(0)
+                if product["state"] == "READY":
+                    expect(row.get_by_role("button", name="記事を承認")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                revoke = row.get_by_role("button", name="原稿作成・掲載の許可を撤回")
+                revoke.click()
+                expect(page.get_by_text("更新しました。")).to_be_visible()
+                assert (
+                    "掲載と閲覧を停止し、審査用の資料を消去します。元に戻せません。"
+                    in confirmations[-1]
+                )
+                assert posts == [("/api/admin/release/revoke", dict(id=product["id"], version=3))]
+                row.locator("summary").first.click()
+                expect(row.get_by_text("審査期限終了")).to_be_visible()
+                expect(revoke).to_have_count(0)
+                row.locator("summary").first.click()
             page.locator("summary").filter(has_text=DRAFT["title"]).click()
+            expect(page.get_by_text("原稿作成・掲載の許可を撤回", exact=True)).to_have_count(0)
             page.get_by_role("button", name="主張 1", exact=True).click()
             expect(page.locator('li[data-current="true"]')).to_have_text("A test.")
-            page.get_by_label("修正前の原稿の事実確認").select_option("correct")
+            page.get_by_role("combobox", name="修正前の原稿の事実確認").select_option("correct")
             page.get_by_text("原稿を編集", exact=True).click()
             page.locator('textarea[name="title"]').fill("架空の新版")
             expect(page.get_by_text("変更前", exact=True)).to_be_visible()
@@ -449,13 +534,13 @@ def check(browser, out, role, width, *, early=False, preview=False):
             expect(page.get_by_role("button", name="記事を承認")).to_be_disabled()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.get_by_role("button", name="変更を戻す").click()
-            page.get_by_label("判断の理由").fill("確認済み")
+            page.get_by_role("textbox", name="判断の理由").fill("確認済み")
             approve = page.get_by_role("button", name="記事を承認")
             expect(approve).to_be_disabled()
             page.get_by_role("checkbox").check()
             approve.click()
             expect(page.get_by_text("更新しました。")).to_be_visible()
-            path, data = posts[0]
+            path, data = posts[-1]
             review = data.pop("review")
             assert review["human"] == "correct" and 0 <= review["seconds"] <= 7200
             assert path == "/api/admin/decision" and data == dict(
@@ -570,6 +655,15 @@ def check(browser, out, role, width, *, early=False, preview=False):
         else:
             assert reads == ["/api/v1/session", "/api/v1/news"]
             check_filters(page)
+            page.evaluate("""() => {
+                history.pushState({}, "", "/?entry=product");
+                dispatchEvent(new PopStateEvent("popstate"));
+            }""")
+            link = page.locator(".source a")
+            expect(link).to_have_count(1)
+            expect(link).to_contain_text(product["source"])
+            expect(link).to_have_attribute("href", product["url"])
+            expect(link).to_have_attribute("rel", "noopener noreferrer")
     if early or preview or role != "operator":
         assert DISCOVERY not in reads
     if role != "operator":

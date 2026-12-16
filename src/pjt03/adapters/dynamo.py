@@ -140,7 +140,11 @@ class Store:
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
     def commit(
-        self, *rows: Row, guard: tuple[str, int] | None = None, active_grant: str | None = None
+        self,
+        *rows: Row,
+        guard: tuple[str, int] | None = None,
+        active_grant: str | None = None,
+        setup_revision: int | None = None,
     ) -> None:
         """Use the previous revision of every changed row as a compare-and-swap.
         For an owned operation the first item is RUN. It also checks owner and expiry
@@ -165,6 +169,13 @@ class Store:
                     }
                 }
             )
+        if setup_revision is not None:
+            if not active_grant or type(setup_revision) is not int:
+                raise ValueError("missing grant revision")
+            check = actions[0]["ConditionCheck"]
+            check["ConditionExpression"] += " AND #setup_rev = :setup_rev"
+            check["ExpressionAttributeNames"]["#setup_rev"] = "revision"
+            check["ExpressionAttributeValues"].update(pack({":setup_rev": setup_revision}))
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
             if self.settings.purpose == "early" and (

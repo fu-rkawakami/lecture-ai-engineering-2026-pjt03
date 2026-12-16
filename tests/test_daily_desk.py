@@ -39,6 +39,7 @@ def queue(desk, key, *, age=24, strength="強"):
     item = sample()
     lead = SimpleNamespace(
         title=item["original_title"],
+        source=SimpleNamespace(source_id="fixture"),
         announcement=SimpleNamespace(issuer=item["source"]),
         published_at=millis(MORNING - timedelta(hours=age)),
         facts=item["facts"],

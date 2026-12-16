@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
 
@@ -12,6 +13,7 @@ export function PrimaryRegistration({ day, selected, register }: {
   selected: { id: string; title: string }[];
   register: Register;
 }) {
+  const [draft, setDraft] = useState(false);
   const earliest = new Date(day);
   earliest.setUTCDate(earliest.getUTCDate() - 4);
   return (
@@ -19,12 +21,13 @@ export function PrimaryRegistration({ day, selected, register }: {
       className={styles.registration}
       aria-label="公式発表の登録"
       autoComplete="off"
-      key={selected.map((item) => item.id).join(":")}
       onSubmit={(event) => {
         event.preventDefault();
         if (selected.length < 1 || selected.length > 5) return;
         const form = new FormData(event.currentTarget);
         const read = (key: string) => String(form.get(key) ?? "").trim();
+        const allowDraft = draft && form.has("draft");
+        const scope = allowDraft ? "原稿作成も許可します。" : "原稿作成は許可しません。";
         void register({
           day,
           ids: selected.map((item) => item.id),
@@ -38,7 +41,8 @@ export function PrimaryRegistration({ day, selected, register }: {
           basis: read("basis"),
           interval: Number(read("interval")),
           confirmed: form.has("confirmed"),
-        }, "選択した" + selected.length + "件を、同じ公式発表に紐付けて登録しますか？ 登録時に外部への通信は行いません。");
+          ...(allowDraft ? { draft: true, draft_basis: read("draft_basis") } : {}),
+        }, "選択した" + selected.length + "件を、同じ公式発表に紐付けて登録しますか？ " + scope + "登録時に外部への通信は行いません。");
       }}
     >
       <h3>公式発表を登録</h3>
@@ -67,8 +71,28 @@ export function PrimaryRegistration({ day, selected, register }: {
         資料の取得、メタデータと照合用ハッシュの保存、外部AIへの入力が許可されていることを確認しました。
       </label>
       <p className={styles.muted}>
-        利用期限は配信日 {day} の午前6時45分（日本時間）です。登録時には取得もAIへの送信も行いません。
+        資料の照合・原稿の承認は配信日 {day} の午前6時45分（日本時間）までです。
+        登録時には取得もAIへの送信も行いません。
       </p>
+      <div className={styles.permission}>
+        <label className={styles.confirm}>
+          <input type="checkbox" name="draft" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
+          <strong>原稿作成も許可する（任意）</strong>
+        </label>
+        <p className={styles.muted}>
+          未選択の場合は資料の照合までです。次のすべてが許可されている場合のみ選択してください。
+        </p>
+        <ul>
+          <li>公式資料をOpenAI・Geminiに送り、記事を作成する。</li>
+          <li>照合用の資料を非公開で保管し、配信日の午前7時15分（日本時間）に削除する。</li>
+          <li>運営が承認した記事を、通常配信と追加経路の許可期限のうち早い方まで掲載する。</li>
+        </ul>
+        {draft && (
+          <label>原稿作成・保管・掲載を許可するライセンスのURL
+            <input name="draft_basis" {...https} required placeholder="https://" />
+          </label>
+        )}
+      </div>
       <Button type="submit">公式発表を登録する</Button>
     </form>
   );

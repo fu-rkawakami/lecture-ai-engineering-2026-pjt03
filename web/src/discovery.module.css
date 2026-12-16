@@ -73,3 +73,15 @@
   .pair { grid-template-columns:minmax(0,1fr); }
   .panel .registration { padding:14px; }
 }
+
+.registration .permission {
+  padding: 16px;
+  margin: 16px 0;
+  background: white;
+  border-left: 3px solid #c6d7ea;
+}
+.permission:has(:checked) { border-color: var(--color-accent); }
+.permission .confirm { cursor: pointer; margin-bottom: 4px; }
+.permission ul { margin: 10px 0 0; font-size: 14px; }
+.permission li + li { margin-top: 4px; }
+.permission label:not(.confirm) { margin: 16px 0 0; }

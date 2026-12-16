@@ -89,18 +89,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
             elif type(expiry) is int and expiry <= at:
                 count += _purge(store, row, expiry=expiry)
     if not revoke and store.settings.purpose != "candidate":
-        # The viewer only needs the signed, reviewed output. Clear the evidence at
-        # the end of review, even if an unapproved article never got a listing.
-        for row in store.query("NEWS", ""):
-            if row.get("review_until", at + 1) <= at and row["evidence"].get("facts"):
-                row["retired_hash"] = digest(
-                    encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
-                )
-                row["evidence"].update(facts=[], original_title="審査期限終了")
-                if row["state"] in ("READY", "RECHECK", "HELD"):
-                    row.update(state="REJECTED")
-                store.commit(row)
-                count += 1
+        count += _clear_news(store, at)
     if revoke:
         if store.settings.purpose == "rehearsal":
             for row in store.query(pk_for(store.settings.purpose), "RUN#"):
@@ -110,4 +99,32 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
                     count += 1
         for row in _decisions(store):
             count += _purge(store, row, redact=True)
+    return count
+
+
+def expire_news(store, now):
+    """Only query and redact NEWS. Morning role has no permission to scan or delete."""
+    if (
+        type(store.settings) is not OperationsLedger
+        or store.settings.purpose != "daily"
+        or store.table != store.settings.table
+    ):
+        raise Hold("PURPOSE_DENIED")
+    return _clear_news(store, millis(now) // 1000)
+
+
+def _clear_news(store, at):
+    count = 0
+    # The viewer only needs the signed, reviewed output. Clear the evidence at
+    # the end of review, even if an unapproved article never got a listing.
+    for row in store.query("NEWS", ""):
+        if row.get("review_until", at + 1) <= at and row["evidence"].get("facts"):
+            row["retired_hash"] = digest(
+                encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
+            )
+            row["evidence"].update(facts=[], original_title="審査期限終了")
+            if row["state"] in ("READY", "RECHECK", "HELD"):
+                row.update(state="REJECTED")
+            store.commit(row)
+            count += 1
     return count

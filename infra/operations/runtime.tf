@@ -52,7 +52,7 @@ locals {
     Effect   = "Allow", Action = "execute-api:Invoke", Condition = local.deadline
     Resource = [for suffix in ["news", "news/*"] : "${aws_apigatewayv2_api.operations.execution_arn}/$default/GET/api/probe/${suffix}"]
   }
-  # Morning may publish and record outcomes. Only the job can run cleanup.
+  # Morning may also redact expired NEWS evidence. Only the job can delete records.
   morning_keys = {
     GetItem            = ["SETUP", "CONTROL", "SCHEDULED", "NEWS", "NIGHT", "ISSUE", "WEB_CHECK", "MONITOR"]
     Query              = ["NEWS"]

@@ -68,6 +68,8 @@ def _validate(desk, row, sel):
 
 def edit(desk, ident, version, kind, values, reason, *, review=None):
     row = desk.store.get(NEWS, ident)
+    if "release" in row:
+        raise Hold("PURPOSE_DENIED")
     if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
         raise Hold("REVISION_MISMATCH")
     sel = _context(desk, row)

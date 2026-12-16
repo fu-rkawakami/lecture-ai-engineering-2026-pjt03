@@ -6,7 +6,7 @@
 
 ## 通常配信の4経路に追加する試験
 
-`python -m pytest -q tests/test_discovery*.py tests/test_operations_discovery.py` で、入力の正規化、検索費用と再送防止、取得の拒否・待機、公式資料の変更検出、用途分離と同順位の判定を確認する。[結合試験](../../tests/test_discovery_pipeline.py)は同じ発表を3経路から受け取り、論文と分けて編集入力まで検証する。[運営者向けの試験](../../tests/test_operations_discovery.py)では日英検索、同じ発表への紐付け、別件の同時登録、再集計時の課金防止、時間外・停止時の拒否、朝夜の誤起動を検査する。[画面の試験](../../web/tests/verify_operations.py)は模擬APIを使用する。[停止検証](../../infra/discovery-check/)ではAWSの設定を読み戻す。通常用の実際のIAMと検索専用キーを使う通信、製品ニュースの原稿生成から承認・朝の公開までの通し試験は未実施。
+`python -m pytest -q tests/test_discovery*.py tests/test_operations_discovery.py` で、入力の正規化、検索費用と再送防止、取得の拒否・待機、公式資料の変更検出、用途分離と同順位の判定を確認する。[結合試験](../../tests/test_discovery_pipeline.py)は同じ発表を3経路から受け取り、論文と分けて編集入力まで検証する。[運営者向けの試験](../../tests/test_operations_discovery.py)では日英検索、同じ発表への紐付け、別件の同時登録、再集計時の課金防止、時間外・停止時の拒否、朝夜の誤起動を検査する。[画面の試験](../../web/tests/verify_operations.py)は模擬APIを使用する。[停止検証](../../infra/discovery-check/)ではAWSの設定を読み戻す。模擬応答を使い、追加許可、製品ニュースの原稿と設問の生成、承認・朝の公開、撤回・期限切れを確認する。実サービスを通した掲載は未検証。[単発の検索試験](../../tests/test_search_once.py)では残額不足、重複呼び出し、キー取得失敗と成否不明を検査する。実検索の成否と掲載試験の結果は別々に記録する。
 
 [取得仕様](04-collection.md#discovery)と[判定仕様](05-editorial.md#attention)を対象に、通信しない固定応答と差し替え時計で実行する。以下で明示しない条件はすべて許可済み・期限内とする。
 

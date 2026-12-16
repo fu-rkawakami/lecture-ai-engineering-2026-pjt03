@@ -141,6 +141,13 @@ def route(store, clock, path, method, data):
         from pjt03.operations.discovery import register
 
         register(store, clock, data)
+    elif path == "release/revoke":
+        from pjt03.operations.releases import revoke
+
+        exact(data, "id version")
+        if type(data["version"]) is not int or not re.fullmatch("[a-f0-9]{64}", data["id"]):
+            raise ValueError
+        revoke(Desk(store, clock, active(store, now)), data["id"], data["version"])
     elif path == "setup":
         install(store, now, data)
     elif path == "control":

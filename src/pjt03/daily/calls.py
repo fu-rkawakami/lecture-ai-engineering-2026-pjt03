@@ -86,6 +86,12 @@ class Calls:
         self.day = day
         self.start = desk.clock.monotonic()
 
+    def validate(self, event, now):
+        check_input(event, self.desk.permit, now)
+
+    def request(self, event, stage, fields):
+        return inputs(event, stage, daily=True, **fields)
+
     def guard(self, event):
         now = self.desk.now()
         opening = early.opening(self.desk.permit.purpose)
@@ -95,7 +101,7 @@ class Calls:
         if self.desk.clock.monotonic() - self.start >= 600:
             raise Pause("TIME_SLICE")
         self.desk.check(now)
-        check_input(event, self.desk.permit, now)
+        self.validate(event, now)
         return now
 
     def __call__(self, event, stage, *, review_version=None, **fields):
@@ -103,8 +109,8 @@ class Calls:
         store = desk.store
         permit = desk.permit
         desk.check(desk.now())
-        check_input(event, permit, desk.now())
-        prompt, data = inputs(event, stage, daily=True, **fields)
+        self.validate(event, desk.now())
+        prompt, data = self.request(event, stage, fields)
         route, limits = ROUTES[stage], LIMITS[stage]
         fingerprint = digest(
             encoded(
@@ -203,6 +209,7 @@ class Calls:
         if cost > route.micros(*limits):
             raise Hold("COST_OVERRUN")
         desk.check(at)
+        self.validate(event, at)
         result = parse_response(text, stage)
         if millis(at) < millis(minute(self.day, 7, 15)):
             store.commit(

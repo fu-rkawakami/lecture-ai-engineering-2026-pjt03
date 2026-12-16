@@ -35,6 +35,21 @@ class SearchPolicy:
         return digest(encoded([asdict(self), asdict(ROUTE), QUERIES, TOOL_MICROS, OUTPUT_LIMIT]))
 
 
+def search_body(query):
+    return dict(
+        model=ROUTE.model,
+        input=query,
+        tools=[{"type": "web_search"}],
+        max_tool_calls=1,
+        parallel_tool_calls=False,
+        tool_choice="required",
+        reasoning={"effort": ROUTE.effort},
+        max_output_tokens=OUTPUT_LIMIT,
+        store=False,
+        prompt_cache_options={"mode": "explicit"},
+    )
+
+
 def send_search(body: dict, key: str) -> models.WireReply:
     """Reuse the pinned Responses transport with its timeout and no automatic retries."""
     headers = {
@@ -213,18 +228,7 @@ class Search:
     def __call__(self, language: str) -> dict:
         if type(language) is not str or language not in QUERIES:
             raise Hold("ROUTE_DENIED")
-        body = dict(
-            model=ROUTE.model,
-            input=QUERIES[language],
-            tools=[{"type": "web_search"}],
-            max_tool_calls=1,
-            parallel_tool_calls=False,
-            tool_choice="required",
-            reasoning={"effort": ROUTE.effort},
-            max_output_tokens=OUTPUT_LIMIT,
-            store=False,
-            prompt_cache_options={"mode": "explicit"},
-        )
+        body = search_body(QUERIES[language])
         try:
             row = self._reserve(language, body)
         except Conflict:

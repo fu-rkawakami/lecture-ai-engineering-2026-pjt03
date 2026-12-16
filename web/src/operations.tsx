@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { sourceUrl } from "./source-url";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, type Insights } from "./insights";
@@ -37,6 +38,7 @@ export type Draft = {
   date: string;
   state: string;
   editable: boolean;
+  release_granted?: boolean;
   title: string;
   summary: string;
   explanation: string;
@@ -47,6 +49,7 @@ export type Draft = {
   why: string;
   strength: string;
   original_title: string;
+  source?: string;
   url: string;
   facts: string[];
   source_version: string;
@@ -243,7 +246,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
   );
 }
 
-function Review({ item, send }: { item: Draft; send: Send }) {
+function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean }) {
   const q = item.question;
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
@@ -255,7 +258,8 @@ function Review({ item, send }: { item: Draft; send: Send }) {
   const [human, setHuman] = useState("unknown");
   const audit = item.state === "AUDIT";
   const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
-  const canEdit = item.editable && !audit;
+  const source = sourceUrl(item.url);
+  const canEdit = item.editable === true && !audit;
   const actions: [string, string][] = [];
   if (audit) actions.push(["assess", "判定を記録"]);
   if (item.state === "READY") {
@@ -336,15 +340,18 @@ function Review({ item, send }: { item: Draft; send: Send }) {
         </section>
         <section>
           <h3>出典と照合</h3>
-          <p>{item.original_title}</p>
-          {/^https:\/\//.test(item.url) && (
+          {item.source && <strong><bdi>{item.source}</bdi></strong>}
+          <p><bdi>{item.original_title}</bdi></p>
+          {source && (
             <a
-              href={item.url}
-              rel="noreferrer"
+              href={source.href}
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
               target="_blank"
-              className="inline-flex gap-2 items-center text-accent underline"
+              className="inline-flex max-w-full gap-2 items-center text-accent underline"
             >
-              出典を開く <ExternalLink size={16} />
+              <span className="wrap-anywhere">出典を開く　{source.hostname}</span>
+              <ExternalLink size={16} aria-hidden className="shrink-0" />
             </a>
           )}
           <Explanation>出典版　{item.source_version}</Explanation>
@@ -425,6 +432,24 @@ function Review({ item, send }: { item: Draft; send: Send }) {
               </Button>
             ))}
           </div>
+        </div>
+      )}
+      {daily && item.release_granted === true && (
+        <div className="my-5 border-t border-line pt-4">
+          <Button
+            type="button"
+            variant="outline"
+            className="text-[#8c270e] hover:bg-[#fff7f3]"
+            onClick={() =>
+              void send(
+                "release/revoke",
+                { id: item.id, version: item.version },
+                "「" + item.title + "」の原稿作成・掲載の許可を撤回しますか？\n掲載と閲覧を停止し、審査用の資料を消去します。元に戻せません。",
+              )
+            }
+          >
+            原稿作成・掲載の許可を撤回
+          </Button>
         </div>
       )}
     </details>
@@ -684,7 +709,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
               </Explanation>
               {desk.articles.length === 0 && <p>確認する原稿はありません。</p>}
               {desk.articles.map((item) => (
-                <Review key={item.id + ":" + item.version} item={item} send={send} />
+                <Review key={item.id + ":" + item.version} item={item} send={send} daily={!limited && !desk.preview} />
               ))}
               {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
               {desk.reviews.length > 0 && (

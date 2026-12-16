@@ -222,3 +222,179 @@ def test_repeated_inventory_does_not_repeat_paid_search(env, monkeypatch):
     clock.at += timedelta(minutes=30)
     discovery.discover(desk, MORNING.date(), lambda: ())
     assert get.call_count == 3 and search.call_count == 2
+
+
+def test_draft_proposal_validation(env, monkeypatch):
+    from pjt03.adapters import models
+
+    setup(env, monkeypatch)
+    sent = []
+    orig_send = models.send_once
+
+    def spy_send(route, instruction, data, max_outputs, *, api_key):
+        sent.append(data)
+        return orig_send(route, instruction, data, max_outputs, api_key=api_key)
+
+    monkeypatch.setattr(models, "send_once", spy_send)
+    assert run(env) == "DONE"
+    view = call(env, "admin/discovery")
+    data = proposal(view)
+    for patch in [
+        dict(draft=True),
+        dict(draft=True, draft_basis=""),
+        dict(draft=True, draft_basis="not-a-url"),
+        dict(draft=True, draft_basis="http://localhost/"),
+        dict(draft=True, draft_basis=None),
+        dict(draft=True, draft_basis=True),
+        dict(draft=False, draft_basis="https://lab.example.org/license"),
+        dict(draft="true", draft_basis="https://lab.example.org/license"),
+        dict(draft="false", draft_basis="https://lab.example.org/license"),
+        dict(draft=True, draft_basis="https://lab.example.org/license", confirmed=False),
+    ]:
+        with pytest.raises(Hold):
+            call(env, "admin/discovery/primary", dict(data, **patch))
+    assert not any(
+        i["reason"] == "AWAITING_VERIFICATION" for i in call(env, "admin/discovery")["items"]
+    )
+    assert len(sent) == 4
+
+
+def test_preapproved_draft_blocked_when_primary_approvals_removed(env, monkeypatch):
+    from pjt03.adapters import models
+
+    store, clock = env
+    setup(env, monkeypatch)
+    sent = []
+    orig_send = models.send_once
+
+    def spy_send(route, instruction, data, max_outputs, *, api_key):
+        sent.append(data)
+        return orig_send(route, instruction, data, max_outputs, api_key=api_key)
+
+    monkeypatch.setattr(models, "send_once", spy_send)
+    assert run(env) == "DONE"
+    view = call(env, "admin/discovery")
+    call(
+        env,
+        "admin/discovery/primary",
+        dict(proposal(view), draft=True, draft_basis="https://lab.example.org/license"),
+    )
+    ready = store.get("SETUP", "READY")
+    assert "primary_approvals" in ready
+    ready.pop("primary_approvals")
+    store.commit(ready)
+    clock.at += timedelta(minutes=15)
+    run(env)
+    assert len(sent) == 4
+    assert all("release" not in item for item in store.query("NEWS", ""))
+
+
+def prepare_release(env, monkeypatch):
+    import json
+
+    from pjt03.editorial.selection import ROOT
+
+    store, clock = env
+    get, search = setup(env, monkeypatch)
+    assert run(env) == "DONE"
+    view = call(env, "admin/discovery")
+    data = dict(proposal(view), feed="", draft=True, draft_basis="https://lab.example.org/terms")
+    call(env, "admin/discovery/primary", data)
+    assert get.call_count == 3
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    facts = sample["facts"]
+    get.side_effect = None
+    get.return_value = (
+        '<article><h1>Rain 1.0</h1><time datetime="2027-02-07T05:00:00Z"></time>'
+        + "".join(f"<p>{line}</p>" for line in facts)
+        + "</article>"
+    ).encode()
+    clock.at += timedelta(minutes=15)
+    assert run(env) == "DONE"
+    assert search.call_count == 2 and get.call_count == 4
+    item = next(i for i in call(env, "admin/discovery")["items"] if i["url"] == URL)
+    assert item["reason"] == "DRAFT_REVIEW", item
+    draft = next(i for i in call(env, "admin/desk")["articles"] if i["id"] == item["id"])
+    assert not draft["editable"] and draft["facts"] == facts
+    assert not call(env, "v1/news")["items"]
+    return dict(
+        id=draft["id"],
+        version=draft["version"],
+        action="approve_both",
+        confirmed=True,
+        reason="照合済み",
+    )
+
+
+def revoke_product(env):
+    store, _ = env
+    binding = store.get("SETUP", "READY")
+    binding["release_grants"] = {}
+    store.commit(binding)
+
+
+def test_product_end_to_end(env, monkeypatch):
+    store, clock = env
+    decision = prepare_release(env, monkeypatch)
+    call(env, "admin/decision", decision)
+    clock.at = MORNING
+    assert run(env, "morning") == "PUBLISHED"
+    path = "v1/news/" + decision["id"]
+    detail = call(env, path, user="reader")
+    assert URL.encode() in encoded(detail)
+    assert "facts" not in detail and "solution" not in detail
+    assert detail["question"]
+    clock.at += timedelta(minutes=15)
+    assert run(env, "morning") == "OK"
+    assert not store.get("NEWS", decision["id"])["evidence"]["facts"]
+    assert call(env, path, user="reader")["article"] == detail["article"]
+    revoke_product(env)
+    assert not call(env, "v1/news")["items"]
+    with pytest.raises((Hold, ApiError)):
+        call(env, path, user="reader")
+
+
+@pytest.mark.parametrize("when", ["approval", "publication", "late"])
+def test_product_permission_fence(env, monkeypatch, when):
+    decision = prepare_release(env, monkeypatch)
+    if when == "publication":
+        call(env, "admin/decision", decision)
+        revoke_product(env)
+    else:
+        if when == "late":
+            env[1].at = MORNING - timedelta(minutes=15)
+        else:
+            revoke_product(env)
+        with pytest.raises(Hold):
+            call(env, "admin/decision", decision)
+    env[1].at = MORNING
+    assert run(env, "morning") == "NO_PUBLICATION"
+
+
+def test_withdrawal_is_atomic_and_clears_evidence(env, monkeypatch):
+    store, clock = env
+    decision = prepare_release(env, monkeypatch)
+    data = dict(id=decision["id"], version=decision["version"])
+    with pytest.raises(ApiError):
+        call(env, "admin/release/revoke", data, user="reader")
+    with pytest.raises(Hold):
+        call(env, "admin/release/revoke", dict(data, version=8))
+    call(env, "admin/decision", decision)
+    clock.at = MORNING
+    assert run(env, "morning") == "PUBLISHED"
+    article = next(a for a in call(env, "admin/desk")["articles"] if a.get("release_granted"))
+    assert article["id"] == data["id"]
+    withdrawal = dict(data, version=article["version"])
+    call(env, "admin/release/revoke", withdrawal)
+    with pytest.raises(Hold):
+        call(env, "admin/release/revoke", withdrawal)
+    with pytest.raises(Hold):
+        call(
+            env,
+            "admin/release/revoke",
+            dict(data, version=store.get("NEWS", data["id"])["revision"]),
+        )
+    assert not store.get("NEWS", data["id"])["evidence"]["facts"]
+    assert not store.get("SETUP", "READY")["release_grants"]
+    assert not call(env, "v1/news")["items"]
+    assert all(a["id"] != data["id"] for a in call(env, "admin/desk")["articles"])

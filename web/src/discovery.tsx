@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { PrimaryRegistration, type Register } from "./discovery-primary";
+import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
 
@@ -54,6 +55,11 @@ const states = new Map([
 
 const reasons = new Map([
   ["AWAITING_VERIFICATION", "公式発表を登録しました。資料の照合を待っています。"],
+  ["VERIFIED_DRAFT", "出典を確認しました。原稿作成が許可されています。"],
+  ["DRAFT_HELD", "原稿の作成を保留しました。"],
+  ["DRAFT_EXCLUDED", "記事の作成対象から外れました。"],
+  ["DRAFT_LIMIT", "今回の原稿作成数の上限に達しました。"],
+  ["DRAFT_REVIEW", "原稿を作成しました。「原稿」で内容を確認してください。"],
   ["EVIDENCE_REQUIRED", "一次資料の確認が必要です。"],
   ["EVIDENCE_CHANGED", "確認時から資料が変わりました。"],
   ["INVALID_PRIMARY", "公式資料から根拠を読み取れませんでした。"],
@@ -86,18 +92,13 @@ function reason(code: string) {
 
 function SourceLink({ item }: { item: Candidate }) {
   if (!item.url) return null;
-  if (item.verified === true && /^https:\/\/[^\s\\]+$/i.test(item.url)) {
-    try {
-      const url = new URL(item.url);
-      if (!url.username && !url.password && !url.port)
-        return (
-          <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-            {url.hostname} <ExternalLink size={14} aria-hidden />
-          </a>
-        );
-    } catch {
-      // Never turn a malformed URL into a relative link.
-    }
+  const url = item.verified === true && sourceUrl(item.url);
+  if (url) {
+    return (
+      <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+        {url.hostname} <ExternalLink size={14} aria-hidden />
+      </a>
+    );
   }
   return <span className={styles.raw}>未確認のURL　<bdi>{item.url}</bdi></span>;
 }
@@ -192,7 +193,12 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
         </>
       )}
       {selected.length > 0 && report.can_register === true && (
-        <PrimaryRegistration day={report.day} selected={selected} register={register} />
+        <PrimaryRegistration
+          key={selected.map((item) => item.id).join(":")}
+          day={report.day}
+          selected={selected}
+          register={register}
+        />
       )}
       {curve?.data_through && (
         <p className={styles.muted}>
