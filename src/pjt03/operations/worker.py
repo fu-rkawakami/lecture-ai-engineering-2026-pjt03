@@ -34,14 +34,7 @@ def execute(store, clock, event):
         raise ValueError
     at = at.astimezone(JST)
     if store.settings.purpose == "early":
-        valid_slot = early.START.replace(hour=18, minute=18) <= at < early.STOP and (
-            (at.hour == 7 and at.minute in (0, 5, 10, 15))
-            or (
-                (at.hour < 7 or at.hour >= 18)
-                and at.minute % 15 == 3
-                and (at.hour, at.minute) != (18, 3)
-            )
-        )
+        valid_slot = early.scheduled(at)
     else:
         valid_slot = at.minute % 15 == 0 or (at.hour, at.minute) in ((7, 5), (7, 10))
     if (

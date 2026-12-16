@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, utc
+from pjt03.daily import early
 from pjt03.daily.revision import FIELDS, QUIZ
 
 # A positive is a factual error. Neither an approval nor an edit is a human label.
@@ -104,7 +105,7 @@ def _cost(attempts, night, eligible):
 def insights(store: Store, now: datetime, grant: str) -> dict:
     """Attribute drafts to their scheduled issue and published counts to the actual issue."""
     local = utc(now).astimezone(JST)
-    last = local.date() + timedelta(days=int(local.hour >= 18))
+    last = early.issue_date(local, store.settings.purpose)
     dates = [(last - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
 
     return aggregate(store, dates, grant)

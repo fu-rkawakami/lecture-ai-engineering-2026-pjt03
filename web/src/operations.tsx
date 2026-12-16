@@ -683,7 +683,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
               {desk.articles.map((item) => (
                 <Review key={item.id + ":" + item.version} item={item} send={send} />
               ))}
-              {desk.inspection && !desk.preview && <ExclusionCheck data={desk.inspection} send={send} busy={busy} />}
+              {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
               {desk.reviews.length > 0 && (
                 <details>
                   <summary>

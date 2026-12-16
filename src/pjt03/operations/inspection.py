@@ -1,7 +1,6 @@
 """One operator-only spot check per delivery day, independent of publication and scoring."""
 
 from collections import Counter
-from datetime import timedelta
 
 from pjt03.collection.feed import ARXIV_ABS_PATH
 from pjt03.common.clock import JST, millis
@@ -10,9 +9,8 @@ from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold, exact, exclusion_key
 
 
-def delivery_day(now):
-    local = now.astimezone(JST)
-    return (local.date() + timedelta(days=int(local.hour >= 18))).isoformat()
+def delivery_day(now, purpose):
+    return early.issue_date(now.astimezone(JST), purpose).isoformat()
 
 
 def _eligible(row):
@@ -54,7 +52,7 @@ def _item(row):
 def _read(desk: Desk):
     now = desk.now()
     desk.check(now)
-    day = delivery_day(now)
+    day = delivery_day(now, desk.permit.purpose)
     grant = desk.permit.grant
     closed = desk.permit.purpose == "early" and day > early.LAST.date().isoformat()
     if closed:
@@ -151,7 +149,7 @@ def record(desk, data):
     if (
         summary["status"] != "pending"
         or data["day"] != summary["day"]
-        or delivery_day(now) != data["day"]
+        or delivery_day(now, desk.permit.purpose) != data["day"]
         or target["sk"] != data["id"]
         or target["revision"] != data["version"]
     ):

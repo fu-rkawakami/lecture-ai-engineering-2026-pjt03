@@ -1,9 +1,9 @@
 locals {
   job = "${local.name}-daily"
-  # Offset acquisition from the cs.CL feed and its quarter-hour retries.
+  # Keep the evening resource address. Offset later retries from cs.CL at 18:00.
   schedules = var.early ? tomap({
-    ticks   = "cron(3,18,33,48 0-6,19-23 * * ? *)"
-    evening = "cron(18,33,48 18 * * ? *)"
+    ticks   = "cron(3,18,33,48 0-6,15-23 * * ? *)"
+    evening = "cron(30,45 14 * * ? *)"
     catchup = "cron(0,5,10,15 7 * * ? *)"
     }) : tomap({
     ticks   = "cron(0,15,30,45 * * * ? *)"

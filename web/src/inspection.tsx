@@ -30,6 +30,7 @@ export type Inspection = {
 };
 
 type Props = {
+  early: boolean;
   data: Inspection;
   send: (path: string, payload: object, confirmText: string) => Promise<void>;
   busy: boolean;
@@ -97,7 +98,7 @@ function PendingInspection({ day, item, send, busy }: PendingProps) {
   );
 }
 
-export function ExclusionCheck({ data, send, busy }: Props) {
+export function ExclusionCheck({ data, send, busy, early }: Props) {
   const { day, status, item, totals, result } = data;
   return (
     <section aria-label="除外点検">
@@ -115,7 +116,7 @@ export function ExclusionCheck({ data, send, busy }: Props) {
       )}
       {status === "empty" && <p>点検対象はありません。</p>}
       {status === "pending" && item && <>
-        <p>配信日の18時（日本時間）までに点検してください。</p>
+        <p>配信日の{early ? "14:30" : "18:00"}（日本時間）になる前に点検してください。</p>
         <PendingInspection key={day + item.id + item.version} day={day} item={item} send={send} busy={busy} />
       </>}
       {status === "done" && result && (

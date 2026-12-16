@@ -149,7 +149,7 @@ def _finish_error(store, state, run, attempt, exc, guard) -> Never:
     )
     retry = next_tick(at, state["next_allowed_at"])
     again = (
-        exc.reason == "TEMPORARY_FAILURE"
+        exc.reason in ("TEMPORARY_FAILURE", "STALE_ISSUE")
         and not stop
         and run["attempt_no"] < MAX_ATTEMPTS
         and retry < run["deadline"]

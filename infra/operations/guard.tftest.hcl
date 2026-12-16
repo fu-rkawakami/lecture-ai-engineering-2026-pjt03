@@ -83,7 +83,7 @@ run "isolated_early" {
       toset(local.runtime_access.admin[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["DEV_PREVIEW"]) &&
       local.runtime_access.admin[1].Condition.Null["dynamodb:LeadingKeys"] == "false" &&
       local.runtime_access.admin[1].Condition.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
-      local.secret_window.DateGreaterThanEquals["aws:CurrentTime"] == "2026-12-16T09:18:00Z" &&
+      local.secret_window.DateGreaterThanEquals["aws:CurrentTime"] == "2026-12-16T05:30:00Z" &&
       local.secret_window.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
       length(local.runtime_access.job) == 2
     )
@@ -92,12 +92,12 @@ run "isolated_early" {
   assert {
     condition = (
       length(aws_scheduler_schedule.job) == 3 &&
-      aws_scheduler_schedule.job["ticks"].schedule_expression == "cron(3,18,33,48 0-6,19-23 * * ? *)" &&
-      aws_scheduler_schedule.job["evening"].schedule_expression == "cron(18,33,48 18 * * ? *)" &&
+      aws_scheduler_schedule.job["ticks"].schedule_expression == "cron(3,18,33,48 0-6,15-23 * * ? *)" &&
+      aws_scheduler_schedule.job["evening"].schedule_expression == "cron(30,45 14 * * ? *)" &&
       aws_scheduler_schedule.job["catchup"].schedule_expression == "cron(0,5,10,15 7 * * ? *)" &&
       alltrue([for job in aws_scheduler_schedule.job : (
         job.state == "DISABLED" &&
-        job.start_date == "2026-12-16T09:17:00Z" &&
+        job.start_date == "2026-12-16T05:29:00Z" &&
         job.end_date == "2026-12-27T15:00:00Z" &&
         job.schedule_expression_timezone == "Asia/Tokyo" &&
         job.target[0].retry_policy[0].maximum_retry_attempts == 0

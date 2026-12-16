@@ -30,7 +30,7 @@ def isolated(env, monkeypatch):
         AttributeDefinitions=table["AttributeDefinitions"],
         BillingMode="PAY_PER_REQUEST",
     )
-    clock.at = early.START.replace(hour=18, minute=18)
+    clock.at = early.START.replace(hour=14, minute=30)
     store = Store(c, settings)
     data = registration()
     records = {"development": data["exclusions"]["development"]}
@@ -57,7 +57,7 @@ def test_private_cycle(isolated, monkeypatch, approve):
     assert call(isolated, "v1/session") == dict(role="operator", early=True)
     with pytest.raises(ApiError):
         call(isolated, "v1/session", user="reader")
-    clock.at = clock.at.replace(minute=3)
+    clock.at = clock.at.replace(minute=15)
     with pytest.raises(ValueError):
         wake(isolated)
     clock.advance(900)
@@ -101,7 +101,7 @@ def test_private_cycle(isolated, monkeypatch, approve):
     clock.advance(900)
     assert wake(isolated) == "OK"
     assert not call(isolated, "admin/desk")["articles"][0]["facts"]
-    clock.at = early.LAST.replace(hour=18, minute=18)
+    clock.at = early.LAST.replace(hour=14, minute=30)
     wake(isolated)
     clock.at = early.STOP
     with pytest.raises(ApiError):
@@ -141,3 +141,34 @@ def test_shorter_ttl_and_unresolved_reservation(isolated):
     b.settle(request("b"), clock.at, "UNKNOWN")
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         request("c")
+
+
+def test_afternoon_day_rollover_and_replay(isolated, monkeypatch):
+    _, clock = isolated
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    for hour, minute, second, day in [(14, 29, 59, "2026-12-16"), (14, 30, 0, "2026-12-17")]:
+        clock.at = early.START.replace(hour=hour, minute=minute, second=second)
+        desk = call(isolated, "admin/desk")
+        assert desk["inspection"]["day"] == desk["insights"]["days"][-1]["day"] == day
+        if second:
+            with pytest.raises(ValueError):
+                wake(isolated)
+            assert not calls
+    for hour, minute in [(14, 30), (14, 45), (15, 3), (18, 18)]:
+        clock.at = early.START.replace(hour=hour, minute=minute)
+        assert wake(isolated) == "DONE"
+    assert calls == ["rss", "select", "article", "check", "question"]
+
+
+def test_early_schedule_slots():
+    day = early.START.replace(day=17)
+    for hour in range(24):
+        for minute in range(60):
+            expected = (
+                (hour == 14 and minute in (30, 45))
+                or ((hour < 7 or hour >= 15) and minute in (3, 18, 33, 48))
+                or (hour == 7 and minute in (0, 5, 10, 15))
+            )
+            assert early.scheduled(day.replace(hour=hour, minute=minute)) == expected
+    assert not early.scheduled(early.START.replace(hour=7))
+    assert not early.scheduled(early.STOP.replace(minute=3))

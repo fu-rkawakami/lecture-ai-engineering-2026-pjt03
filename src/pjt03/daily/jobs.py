@@ -275,17 +275,14 @@ def _tick(store, clock, permit):
     if permit.purpose == "rehearsal" and now >= DAILY_START.replace(hour=18):
         return dict(state="IDLE")
     if permit.purpose == "early":
-        if not early.START.replace(hour=18, minute=15) <= now < early.LAST.replace(hour=18):
+        if not early.FIRST_RUN <= now < early.END_RUN:
             return dict(state="IDLE")
-        if now.hour == 18 and now.minute < 15:
-            return dict(state="IDLE")
-        start = early.START
-    if now < start.replace(hour=18):
+    elif now < start.replace(hour=18):
         return dict(state="IDLE")
     desk = Desk(store, clock, permit)
     try:
-        if now.hour >= 18 or now.time() < time(6, 45):
-            day = now.date() + timedelta(days=int(now.hour >= 18))
+        if now.time() >= early.opening(permit.purpose) or now.time() < time(6, 45):
+            day = early.issue_date(now, permit.purpose)
             return recheck(desk, day) or _night(desk, day)
         if time(7) <= now.time() < time(7, 15):
             issue = desk.publish()

@@ -370,6 +370,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("更新しました。")).to_be_visible()
                 assert posts[-1][1]["action"] == "assess"
                 panel = page.get_by_role("region", name="除外点検")
+                expect(panel).to_contain_text("14:30")
                 panel.locator("summary").click()
                 expect(panel.get_by_role("link")).to_have_attribute(
                     "href", inspection["item"]["url"]

@@ -24,6 +24,7 @@ from pjt03.collection.feed import (
     normalize,
 )
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL, extract_arxiv_abstract
+from pjt03.collection.snapshot import missing_issue
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, utc
 from pjt03.common.config import ConfigError, Hold, Source, digest, encoded
 from pjt03.daily import early
@@ -32,7 +33,6 @@ from pjt03.run_control.policy import Failure, http_failure, retry_after_ms
 
 DAILY_START = datetime(2027, 2, 7, tzinfo=JST)
 EXTENDED_END = CANDIDATE_END + timedelta(days=7)
-EARLY_OPEN = time(18, 15)
 EARLY_CUTOFF = time(6, 45)
 
 
@@ -66,7 +66,7 @@ def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Sour
                 and early.START <= first < last <= early.LAST
                 and last.astimezone(JST).time() == time.min
                 and datetime.combine(
-                    last.astimezone(JST).date() - timedelta(days=1), EARLY_OPEN, JST
+                    last.astimezone(JST).date() - timedelta(days=1), early.OPEN, JST
                 )
                 <= at
                 < datetime.combine(last.astimezone(JST).date(), EARLY_CUTOFF, JST)
@@ -108,7 +108,7 @@ def _issue(payload: bytes, now_ms: int):
                 continue
             if instant(_singleton_text(channel, tag)) > now_ms or len(channel.find(tag)):
                 raise ValueError
-        return channel.findall("item")
+        return instant(_singleton_text(channel, "pubDate")), channel.findall("item")
     except DefusedXmlException, ParseError, ValueError, LookupError:
         raise HarvestError("INVALID_FEED") from None
 
@@ -205,7 +205,13 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     conflicts = set()
     held = 0
     excluded = set()
-    for item in _issue(reply.payload, at):
+    channel_at, items = _issue(reply.payload, at)
+    if purpose == "early" and missing_issue(
+        None, channel_at, now, source.issue_weekdays, received=len(items)
+    ):
+        # A cached issue at the afternoon cutover must not finalize an empty day.
+        raise HarvestError("STALE_ISSUE")
+    for item in items:
         base = None
         try:
             published = instant(_singleton_text(item, "pubDate"))

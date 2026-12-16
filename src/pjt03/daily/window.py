@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis, utc
 from pjt03.daily import early
-from pjt03.daily.harvest import DAILY_START, EARLY_CUTOFF, EARLY_OPEN, EXTENDED_END, HarvestError
+from pjt03.daily.harvest import DAILY_START, EARLY_CUTOFF, EXTENDED_END, HarvestError
 
 DAY = timedelta(days=1)
 
@@ -32,11 +32,11 @@ def collection_window(now: datetime, purpose: str, extended: bool) -> Collection
     except ValueError, AttributeError, TypeError:
         raise HarvestError("PURPOSE_DENIED", block=True) from None
 
-    slot = local.replace(hour=18, minute=0, second=0, microsecond=0)
+    slot = datetime.combine(local.date(), early.opening(purpose), JST)
     overnight = local < slot
     if overnight:
         slot -= DAY
-    midnight = slot.replace(hour=0) + DAY
+    midnight = slot.replace(hour=0, minute=0) + DAY
     if purpose == "candidate":
         end = EXTENDED_END if extended else CANDIDATE_END
         # Closing retries keep the publication range half-open at the original cutoff.
@@ -58,10 +58,7 @@ def collection_window(now: datetime, purpose: str, extended: bool) -> Collection
         # Never issue a new GET after midnight. A finished snapshot can still
         # supply the remaining model stages until the operator cutoff.
         expiry = datetime.combine(midnight.date(), EARLY_CUTOFF, JST)
-        if not (
-            early.START <= slot < early.LAST
-            and datetime.combine(slot.date(), EARLY_OPEN, JST) <= local < expiry
-        ):
+        if not (early.START <= slot < early.LAST and slot <= local < expiry):
             raise HarvestError("WINDOW_CLOSED")
         start, end = max(early.START, slot - 7 * DAY), midnight
         expires_ms = millis(expiry)

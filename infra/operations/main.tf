@@ -88,7 +88,7 @@ variable "gemini_secret_arn" {
 }
 
 locals {
-  early_start = "2026-12-16T09:18:00Z"
+  early_start = "2026-12-16T05:30:00Z"
   early_stop  = "2026-12-27T15:00:00Z"
   stop        = var.early && timecmp(var.until, local.early_stop) > 0 ? local.early_stop : var.until
   name        = "pjt03-course-operations"

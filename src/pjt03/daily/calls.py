@@ -40,9 +40,7 @@ def check_input(event, permit, now):
             and story.source.policy_id == early.POLICY_ID
             and story.version.endswith("v1")
             and millis(early.START) <= story.published_at < millis(early.LAST)
-            and early.START.replace(hour=18, minute=15)
-            <= now
-            < early.LAST.replace(hour=6, minute=45)
+            and early.FIRST_RUN <= now < early.LAST.replace(hour=6, minute=45)
         )
     else:
         allowed = (
@@ -90,7 +88,9 @@ class Calls:
 
     def guard(self, event):
         now = self.desk.now()
-        if now >= minute(self.day, 6, 45) or now < minute(self.day - timedelta(days=1), 18):
+        opening = early.opening(self.desk.permit.purpose)
+        start = minute(self.day - timedelta(days=1), opening.hour, opening.minute)
+        if not start <= now < minute(self.day, 6, 45):
             raise Pause("WINDOW_CLOSED")
         if self.desk.clock.monotonic() - self.start >= 600:
             raise Pause("TIME_SLICE")

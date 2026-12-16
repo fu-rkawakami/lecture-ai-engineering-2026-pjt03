@@ -16,7 +16,7 @@ from pjt03.daily.harvest import HarvestError, fetch
 from pjt03.daily.inbox import PK, collect, pk_for
 from pjt03.daily.window import collection_window
 
-OPEN = early.START.replace(hour=18, minute=15)
+OPEN = early.START.replace(hour=14, minute=30)
 NEXT = early.START + timedelta(days=1)
 GRANT = "b" * 64
 ID = "2612.90001"
@@ -87,7 +87,7 @@ def test_schedule_and_fetch_deadlines(replies):
         OPEN - timedelta(seconds=1),
         OPEN - timedelta(days=1),
         early.LAST.replace(hour=6, minute=45),
-        early.LAST.replace(hour=18, minute=15),
+        early.LAST.replace(hour=14, minute=30),
         early.STOP,
     ):
         with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
@@ -134,3 +134,51 @@ def test_ir_partition_retry_and_resume(replies):
     (saved,) = store.query(pk, "ITEM#")
     assert saved["expires_at"] == millis(cutoff) // 1000
     assert "2612.90002" not in str(saved)
+
+
+def test_opening_minute_does_not_shift_midnight_or_the_daily_feed():
+    assert collection_window(OPEN, "early", False).deadline_ms == millis(NEXT)
+    overnight = collection_window(NEXT, "early", False)
+    assert overnight.resume_only and overnight.day == OPEN.date().isoformat()
+    with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
+        collection_window(NEXT.replace(hour=14, minute=29, second=59), "early", False)
+    daily = OPEN.replace(year=2027, month=2, day=7)
+    with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
+        collection_window(daily, "daily", False)
+    assert not collection_window(daily.replace(hour=18, minute=0), "daily", False).resume_only
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+@mock_aws
+def test_delayed_issue_never_finalizes_as_empty(replies, fresh):
+    db = fixture_client()
+    settings = SimpleNamespace(
+        purpose="early", env="local", fetch_enabled=False, table="pjt03-local-early"
+    )
+    store = Store(db, settings)
+    create_fixture_table(db, store.table)
+    stale = issue(at=OPEN - timedelta(days=1))
+    replies.extend([stale, stale, issue(ir(), at=OPEN) if fresh else stale])
+
+    def run(minutes):
+        return collect(store, OPEN + timedelta(minutes=minutes), purpose="early", grant=GRANT)
+
+    for delay in (0, 15):
+        with pytest.raises(HarvestError, match="STALE_ISSUE") as error:
+            run(delay)
+        assert error.value.retry_at
+    if fresh:
+        assert len(run(33)) == 1
+    else:
+        for delay in (33, 48):
+            with pytest.raises(HarvestError, match="STALE_ISSUE") as error:
+                run(delay)
+            assert not error.value.retry_at
+        assert store.get(pk_for("early"), "RUN#2026-12-16")["status"] == "FAILED"
+    assert not replies
+
+
+def test_empty_current_issue_is_valid(replies):
+    replies.append(issue(at=OPEN.replace(hour=14, minute=0)))
+    assert not fetch_early()
+    assert not replies
