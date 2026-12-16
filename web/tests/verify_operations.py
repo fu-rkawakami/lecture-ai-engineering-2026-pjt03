@@ -145,6 +145,23 @@ def check(browser, out, role, width, *, early=False, preview=False):
     page.on("dialog", lambda d: d.accept())
 
     early_desk = dict(DESK, early=True, control=dict(DESK["control"], source="arXiv cs.IR"))
+    inspection = dict(
+        day="2026-12-17",
+        status="pending",
+        excluded=5,
+        deferred=2,
+        item=dict(
+            id="f" * 64,
+            version=2,
+            priority=True,
+            title="架空の情報検索研究",
+            reason="講義で扱う評価条件との接点が弱い",
+            url="https://arxiv.org/abs/2612.90001v1",
+        ),
+        result=None,
+        totals=dict(targets=1, checked=0, mistaken=0, seconds=0),
+    )
+    early_desk["inspection"] = inspection
     archive = dict(
         DESK,
         preview=True,
@@ -176,6 +193,13 @@ def check(browser, out, role, width, *, early=False, preview=False):
             assert req.headers["authorization"] == "Bearer synthetic"
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
+                if path == "/api/admin/inspection":
+                    seconds = req.post_data_json["seconds"]
+                    inspection.update(
+                        status="done",
+                        result=dict(mistaken=True, seconds=seconds),
+                        totals=dict(targets=1, checked=1, mistaken=1, seconds=seconds),
+                    )
                 if path == "/api/v1/trial/responses":
                     return r.fulfill(json={"kind": "complete"})
                 return r.fulfill(json={"ok": True})
@@ -345,6 +369,23 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 assess.click()
                 expect(page.get_by_text("更新しました。")).to_be_visible()
                 assert posts[-1][1]["action"] == "assess"
+                panel = page.get_by_role("region", name="除外点検")
+                panel.locator("summary").click()
+                expect(panel.get_by_role("link")).to_have_attribute(
+                    "href", inspection["item"]["url"]
+                )
+                expect(panel).to_contain_text(inspection["item"]["reason"])
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                panel.get_by_role("button", name="誤除外").click()
+                expect(panel).to_contain_text("誤除外 1件")
+                expect(panel.get_by_role("button")).to_have_count(0)
+                path, payload = posts[-1]
+                assert path == "/api/admin/inspection"
+                assert 0 <= payload.pop("seconds") <= 7200
+                assert payload == dict(day="2026-12-17", id="f" * 64, version=2, mistaken=True)
+                inspection.update(status="closed", item=None)
+                page.get_by_role("button", name="更新", exact=True).click()
+                expect(panel).to_contain_text("先行運転の除外点検は終了しました")
             else:
                 page.get_by_role("button", name="情報源").click()
                 page.get_by_text("情報源を追加").click()

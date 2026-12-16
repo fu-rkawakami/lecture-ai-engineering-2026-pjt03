@@ -10,6 +10,7 @@ from pjt03.daily.jobs import TECHNICAL
 from pjt03.daily.web_check import confirmed_at, matches_issue
 from pjt03.editorial.selection import Hold
 from pjt03.operations.insights import aggregate, settled_amount
+from pjt03.operations.inspection import report_metrics
 from pjt03.operations.report_files import export_files
 from pjt03.run_control.costs import ROUTES
 
@@ -97,6 +98,8 @@ def report(store, clock, permit):
     runs = {r["day"]: r for r in store.query(pk, "RUN#") if r["grant"] == permit.grant}
     checks = {r["sk"]: r for r in store.query("WEB_CHECK", "")}
 
+    inspection = report_metrics(store, permit.grant)
+
     def detail(row, night, issue, monitor, attempts):
         day = date.fromisoformat(row["day"])
         run = runs.get((day - timedelta(days=1)).isoformat(), {})
@@ -117,6 +120,7 @@ def report(store, clock, permit):
             published_at=stamp(issue.get("at")) if issue else None,
             checked_at=stamp(confirmed_at(issue, check)),
             models=models,
+            **inspection(row["day"], state),
             pending=sum(m["pending"] for m in models.values()) if night else None,
         )
 

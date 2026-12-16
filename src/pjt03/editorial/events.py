@@ -31,6 +31,7 @@ class Story:
     announcement: Announcement
     source: Source
     description_hash: str
+    ai_category: bool = False
 
     def verify(self, now: datetime) -> None:
         if not (

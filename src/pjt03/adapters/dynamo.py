@@ -168,7 +168,7 @@ class Store:
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
             if self.settings.purpose == "early" and (
-                row["pk"] in ("NEWS", "REVIEW") or row["pk"].startswith("DECISION#")
+                row["pk"] in ("NEWS", "REVIEW", "INSPECTION") or row["pk"].startswith("DECISION#")
             ):
                 from pjt03.daily.early import STOP
 

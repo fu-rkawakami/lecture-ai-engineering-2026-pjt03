@@ -186,6 +186,11 @@ def priority(item: Selection, delivery_at: datetime) -> tuple:
     )
 
 
+def exclusion_key(day: str, eid: str, ai_related: bool, proximity: str | None):
+    """Rank within one delivery date, independent of feed and database order."""
+    return (not ai_related and proximity != "中", digest(f"{day}|{eid}".encode()))
+
+
 def sample_exclusion(
     items: list[Selection], delivery_at: datetime, ai_related: set[str], inspected: set[str]
 ) -> Selection | None:
@@ -196,7 +201,7 @@ def sample_exclusion(
 
     def key(item: Selection):
         eid = item.event.event_id
-        return (eid not in ai_related and item.proximity != "中", digest(f"{day}|{eid}".encode()))
+        return exclusion_key(day, eid, eid in ai_related, item.proximity)
 
     return min(
         (x for x in items if not x.included and x.event.event_id not in inspected),

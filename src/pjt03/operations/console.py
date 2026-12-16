@@ -13,7 +13,7 @@ from pjt03.daily.export import operations_input
 from pjt03.daily.recovery import resolve
 from pjt03.daily.revision import edit
 from pjt03.editorial.selection import Hold, exact
-from pjt03.operations import trial
+from pjt03.operations import inspection, trial
 from pjt03.operations.insights import insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
@@ -101,7 +101,7 @@ def dashboard(store, clock):
         articles = desk.admin() + quality.samples(desk)
         result["insights"] = insights(store, now, desk.permit.grant)
         desk.check(desk.now())
-        reviews = sorted(desk.reviews(), key=lambda r: r["day"], reverse=True)
+        result["inspection"], reviews = inspection.dashboard(desk)
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
         metrics["published"] = sum(r["state"] == "PUBLISHED" for r in articles)
     return result
@@ -117,6 +117,7 @@ def route(store, clock, path, method, data):
     if store.settings.purpose == "early" and path not in (
         "desk",
         "decision",
+        "inspection",
         "edit",
         "resolve",
         "control",
@@ -149,6 +150,8 @@ def route(store, clock, path, method, data):
         trial.close(store, clock, exact(data, "version")["version"])
     elif path == "resolve":
         resolve(store, now, exact(data, "receipt")["receipt"])
+    elif path == "inspection":
+        inspection.record(Desk(store, clock, active(store, now)), data)
     elif path in ("decision", "edit"):
         desk = Desk(store, clock, active(store, now))
         if type(data.get("version")) is not int or not re.fullmatch("[a-f0-9]{64}", data["id"]):

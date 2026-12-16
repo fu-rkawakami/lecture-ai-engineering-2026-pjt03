@@ -63,7 +63,9 @@ PJT03 · AIE受講生向けニュース共有ツール
 <details>
 <summary>運営画面、AWSで利用できるAPI、日次配信の試験</summary>
 
-**本人限定の運営画面**　記事一覧の下部から「運営画面へ」を開く。「原稿」で主張と出典を照合し、必要なら修正する。「運転実績」から先行運転11日分の日別CSVと要約Markdownを保存できる。直近7配信日の件数・推論費用・確認時間は「運転実績」で、「AI評価」で[照合AIと人の判定、修正前後の比較](docs/detailed-design/08-trial-evaluation.md#operator-quality)を確認できる。
+**本人限定の運営画面**　記事一覧の下部から「運営画面へ」を開く。「原稿」で主張と出典を照合し、必要なら修正する。同じタブの[除外点検](docs/detailed-design/09-web-admin.md#exclusion-check)で、AIが対象外とした論文を配信日ごとに最大1件確認する。結果は掲載に影響しない。
+
+「運転実績」から先行運転11日分の日別CSVと要約Markdownを保存できる。直近7配信日の件数・推論費用・確認時間は「運転実績」で、「AI評価」で[照合AIと人の判定、修正前後の比較](docs/detailed-design/08-trial-evaluation.md#operator-quality)を確認できる。
 
 **受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)から[TypeScript型](web/src/generated/api.d.ts)を生成する。定義した7操作のうち、[AWSのPython API](src/pjt03/operations/api.py)は記事一覧・詳細・回答と試読2操作の計5操作に対応する。12月の先行運転では本人だけが一覧・詳細・回答の3操作を使える。試読2操作は無効。[復習推薦とイベント登録](docs/detailed-design/09-web-admin.md#api-contract)はAWSに未接続。通常配信の詳細閲覧数には再取得も含む。
 

@@ -140,6 +140,12 @@ def _night(desk, day):
                 raise Pause("TIME_SLICE")
             desk.check(desk.now())
             event = eligible[row["event_id"]]
+            if row["status"] == "EXCLUDED":
+                reason = (row.get("selection") or {}).get("reason")
+                if not reason:
+                    row.update(status="HELD", reason="INVALID_OUTPUT", selection=None)
+                elif copied("\n".join(event.lead.facts), reason):
+                    row.update(status="HELD", reason="COPY_REVIEW", selection=None)
             counts[row["status"]] += 1
             if row.get("reason") in TECHNICAL or row.get("question_issue") in TECHNICAL:
                 failures += 1
@@ -154,6 +160,7 @@ def _night(desk, day):
                     title=event.lead.title,
                     version=event.lead.version,
                     selection=row.get("selection"),
+                    ai_category=event.lead.ai_category,
                     state=row["status"],
                     reason=row["reason"],
                 )

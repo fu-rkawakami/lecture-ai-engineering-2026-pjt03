@@ -166,6 +166,9 @@ def _event(item, source: Source, published: int, base, info) -> Event:
         Announcement("arXiv", paper, day, version, ""),
         source,
         digest(normalize("\n".join(facts)).encode()),
+        ai_category=any(
+            normalize(c.text or "") in {"cs.AI", "cs.LG"} for c in item.findall("category")
+        ),
     )
     return Event(digest(encoded(("source", base))), (story,))
 

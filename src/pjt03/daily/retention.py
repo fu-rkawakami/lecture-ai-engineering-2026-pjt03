@@ -78,7 +78,7 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
     if type(store.settings) is OperationsLedger:
         targets.append(("QA_HOLD", ""))
         if revoke:
-            targets.append(("QA_SCORE", ""))
+            targets.extend([("QA_SCORE", ""), ("INSPECTION", "")])
     if revoke:
         targets.extend([("NEWS", ""), ("REVIEW", "")])
     for pk, prefix in targets:

@@ -7,6 +7,7 @@ import { RefreshCw, ExternalLink } from "lucide-react";
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
+import { ExclusionCheck, type Inspection } from "./inspection";
 import { ChangePreview, Claims, History, duration, prompts, sourcesFor, useReviewClock } from "./review";
 import ui from "./review.module.css";
 
@@ -69,6 +70,7 @@ type Desk = {
   preview?: boolean;
   early?: boolean;
   review_count?: number;
+  inspection?: Inspection;
   control: Control | null;
   sources: Source[];
   reviews: { day: string; title: string; state: string; reason: string }[];
@@ -681,6 +683,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
               {desk.articles.map((item) => (
                 <Review key={item.id + ":" + item.version} item={item} send={send} />
               ))}
+              {desk.inspection && !desk.preview && <ExclusionCheck data={desk.inspection} send={send} busy={busy} />}
               {desk.reviews.length > 0 && (
                 <details>
                   <summary>

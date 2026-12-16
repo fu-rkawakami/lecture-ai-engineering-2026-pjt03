@@ -14,6 +14,12 @@ COLUMNS = dict(
     related="関連",
     drafts="確認原稿",
     held="保留",
+    excluded="AI対象外",
+    deferred="原稿上限見送り",
+    inspect_targets="除外点検対象",
+    inspect_checked="除外点検済み",
+    inspect_mistaken="誤除外",
+    inspect_seconds="除外点検秒数",
     approved="現在承認",
     published="朝の掲載",
     questions="設問",
@@ -147,6 +153,10 @@ def export_files(days, quality, as_of):
         )
     q = quality
     tp, fn, fp, tn = (q[k] for k in ("tp", "fn", "fp", "tn"))
+    inspected = [d for d in days if d["inspect_checked"]]
+    targets = sum(d["inspect_targets"] or 0 for d in days)
+    mistakes = sum(d["inspect_mistaken"] for d in inspected)
+    seconds = sum(d["inspect_seconds"] for d in inspected)
     pair = q["paired"]
     lines.extend(
         [
@@ -155,6 +165,14 @@ def export_files(days, quality, as_of):
             "「—」は未測定か未確定。未精算が残る日の費用と、その日を含む合計・単価は算出しない。",
             "",
             "## 集計時点までの全記録（判定前の日を含む）",
+            "",
+            f"除外点検は対象{targets}件中{len(inspected)}件を確認。"
+            + (
+                f"誤除外は{mistakes}件、点検時間は計{seconds}秒。"
+                if inspected
+                else "誤除外と点検時間は未測定。"
+            ),
+            "1日最大1件の優先抽出で、全件の誤除外率は推定しない。点検時間は原稿確認と別に集計する。",
             "",
             f"確認時間は保存した{q['measured']}操作で計{q['seconds']}秒。"
             if q["measured"]

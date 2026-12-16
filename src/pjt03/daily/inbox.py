@@ -71,6 +71,8 @@ def _rows(events, purpose, at):
             )
             if purpose != "candidate":
                 row["facts"] = list(story.facts)
+                if story.ai_category:
+                    row["ai_category"] = True
             yield row
 
 
@@ -128,6 +130,7 @@ def _resume(store, run, grant, now, start, end):
             Announcement("arXiv", version.rsplit("v", 1)[0], day, version, ""),
             source,
             row["description_hash"],
+            ai_category=row.get("ai_category") is True,
         )
         grouped.setdefault(row["event_id"], []).append(story)
     return Harvest((Event(k, tuple(v)) for k, v in grouped.items()), run["held"])
