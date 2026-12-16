@@ -55,6 +55,23 @@ def plain(value: object, *, jp=True) -> str:
     return value.strip()
 
 
+# Ignore only metric separators during the operator-only reason check.
+# Keep the model's exact text for the proof and for request fingerprints.
+_RANK_CUTOFF = re.compile(
+    r"(?<![a-z0-9_@.+/-])(?:ndcg|recall|precision|mrr|map|f1|hits?)@[1-9][0-9]{0,3}"
+    r"(?![a-z0-9_@.+/-]|[^\s、。！？]{1,32}[.．][a-z]{2,})",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def selection_reason(value: object) -> str:
+    if not isinstance(value, str):
+        raise Hold()
+    checked = _RANK_CUTOFF.sub(lambda m: m[0].replace("@", ":"), value)
+    plain(checked)
+    return value.strip()
+
+
 def index(value: object, length: int) -> int:
     if type(value) is not int or not 0 <= value < length:
         raise Hold("BAD_REFERENCE")
@@ -94,7 +111,7 @@ def select(event: Event, output: object) -> Selection:
         "primary related topic relation strength reason evidence condition deadline deadline_evidence "
         "nearest_topic proximity",
     )
-    reason = plain(d["reason"])
+    reason = selection_reason(d["reason"])
     strength = d["strength"]
     if strength == "該当なし":
         keys = (

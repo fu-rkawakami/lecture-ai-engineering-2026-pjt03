@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass
 
 from pjt03.common.config import digest, encoded
-from pjt03.editorial.checks import NUMBER, Article, evidence_quantities, quantities
+from pjt03.editorial.checks import NUMBER, Article, evidence_quantities, quantities, unmatched_facts
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
 
 
@@ -182,9 +182,10 @@ def verify_claims(
         else:
             raise Hold()
         basis_values = evidence_quantities(basis) if c["kind"] == "fact" else quantities(basis)
-        missing = (
-            quantities(text, measured_only=part["field"] not in ("title", "summary")) - basis_values
-        )
+        if c["kind"] == "fact" and part["field"] in ("title", "summary"):
+            missing = unmatched_facts(text, basis)
+        else:
+            missing = quantities(text, measured_only=True) - basis_values
         if missing:
             raise NumberMismatch(part, c["kind"], missing, basis_values, lead.facts)
         checked.append(

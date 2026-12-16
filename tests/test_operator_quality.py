@@ -158,3 +158,59 @@ def test_missing_reference_is_not_by_itself_a_negative_verdict(isolated, monkeyp
     assert len(list(store.query("QA_HOLD", ""))) == int(verdict == "不足")
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         save(isolated, dict(id="f" * 64, version=1), "assess")
+
+
+@pytest.mark.parametrize("elapsed,expected", [(0, 4), (450, 1)])
+def test_early_checks_up_to_four_revisions_without_approving(
+    isolated, monkeypatch, elapsed, expected
+):
+    from copy import deepcopy
+    from datetime import date
+
+    from pjt03.common.config import digest, encoded
+    from pjt03.daily.desk import Desk
+    from pjt03.daily.revision import recheck
+    from pjt03.operations.runtime import active
+
+    store, clock = isolated
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+    (item,) = desk(isolated)["articles"]
+    changes = {key: item[key] for key in FIELDS}
+    changes["title"] += "の検討"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=item["id"],
+            version=item["version"],
+            kind="article",
+            reason="根拠の確認",
+            changes=changes,
+        ),
+    )
+    original = store.get("NEWS", item["id"])
+    for i in range(4):
+        row = deepcopy(original)
+        row.pop("revision")
+        base = f"https://arxiv.org/abs/2612.8040{i}"
+        row["sk"] = row["item"]["id"] = digest(encoded(("source", base)))
+        row["item"]["url"] = base + "v1"
+        row["evidence"]["source_version"] = base.split("/")[-1] + "v1"
+        store.commit(row)
+    send = models.send_once
+
+    def timed(*args, **kwargs):
+        result = send(*args, **kwargs)
+        clock.advance(elapsed)
+        return result
+
+    monkeypatch.setattr(models, "send_once", timed)
+    calls.clear()
+    queue = Desk(store, clock, active(store, clock.now()))
+    assert recheck(queue, date.fromisoformat(original["due"])) == {"state": "READY"}
+    assert calls == ["check"] * expected
+    rows = queue.rows()
+    assert sum(row["state"] == "READY" for row in rows) == expected
+    assert sum(row["state"] == "RECHECK" for row in rows) == 5 - expected
+    assert all(not row.get("approved_at") and not row.get("seal") for row in rows)

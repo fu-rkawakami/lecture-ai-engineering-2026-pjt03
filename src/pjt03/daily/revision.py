@@ -112,11 +112,21 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
 
 
 def recheck(desk, day):
+    # The early run can have three main drafts plus one reserve. Share
+    # one clock across their checks and checkpoint each revision separately.
+    limit = 4 if desk.permit.purpose == "early" else 1
+    processed = 0
+    result = None
+    started = desk.clock.monotonic()
     for row in desk.rows():
         if row["state"] != "RECHECK" or row["due"] != day.isoformat():
             continue
         if row.get("retry_at", 0) > millis(desk.now()):
             continue
+        if processed >= limit or desk.clock.monotonic() - started >= 450:
+            break
+        if desk.permit.purpose == "early":
+            processed += 1
         try:
             sel = _context(desk, row)
             draft = _validate(desk, row, sel)
@@ -141,5 +151,7 @@ def recheck(desk, day):
         except Hold as exc:
             row.update(state="HELD", issue=exc.reason, judge_hold=isinstance(exc, JudgeHold))
         desk._commit(row)
-        return dict(state=row["state"])
-    return None
+        result = dict(state=row["state"])
+        if desk.permit.purpose != "early":
+            return result
+    return result

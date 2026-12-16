@@ -94,6 +94,43 @@ def evidence_quantities(text: str) -> set:
     return values
 
 
+# Count words are not a generic supply of numbers. Match both the number
+# and the counted object in this particular claim and its cited source.
+_COUNT_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
+_COUNT_NOUNS = {
+    "データセット": r"dataset",
+    "推薦モデル": r"recommender (?:architecture|model)",
+    "手法": r"method",
+}
+_COUNT_PHRASE = re.compile(
+    r"(?<![a-z0-9.,+/-])([1-9]|1[0-2])(?:つ|種類)の("
+    + "|".join(_COUNT_NOUNS)
+    + r")(?![一-龯々ァ-ヿーa-z0-9])"
+)
+
+
+def unmatched_facts(text: str, basis: str) -> set:
+    missing = quantities(text) - evidence_quantities(basis)
+    if not missing:
+        return missing
+    source = fold(basis)
+    claim = fold(text)
+    for match in _COUNT_PHRASE.finditer(claim):
+        n, noun = match.groups()
+        if (n, "") not in missing or claim.count(n) != 1:
+            continue
+        word = _COUNT_WORDS[int(n)]
+        # A suffix in "twenty five" or "one hundred and five" is not 5.
+        lead = (
+            r"(?:^|\b(?:across|using|compare|compared|with|on|over|tested|in) "
+            r"|\b(?:datasets|architectures|models|methods) and )"
+        )
+        suffix = "" if n == "1" else "s"
+        if re.search(rf"{lead}{word} {_COUNT_NOUNS[noun]}{suffix}(?![\w-])", source):
+            missing.remove((n, ""))
+    return missing
+
+
 @dataclass(frozen=True)
 class Article:
     title: str
