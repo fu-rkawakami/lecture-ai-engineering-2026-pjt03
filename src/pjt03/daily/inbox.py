@@ -365,6 +365,12 @@ class _Request:
         if self.purpose in ("rehearsal", "early"):
             # Retain only the version-free exclusion keys until this purpose is revoked.
             run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
+        if (
+            self.purpose == "early"
+            and isinstance(events, Harvest)
+            and events.feed_counts is not None
+        ):
+            attempt["feed_counts"] = events.feed_counts
         attempt.update(status="SETTLED", reason="DONE")
         state["active"] = ""
         self.store.commit(

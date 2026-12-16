@@ -46,9 +46,10 @@ class HarvestError(Hold):
 
 
 class Harvest(list[Event]):
-    def __init__(self, events, held: int):
+    def __init__(self, events, held: int, *, feed_counts: dict[str, int] | None = None):
         super().__init__(events)
         self.held = held
+        self.feed_counts = feed_counts
 
 
 def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Source:
@@ -123,15 +124,19 @@ def _identity(item, published: int):
     return _parse_arxiv_item(item, canonical_url(url, ()), published, "arxiv.org")
 
 
-def _early_eligible(item, info) -> bool:
+def _early_exclusion(item, info, within: bool) -> str | None:
+    if not within:
+        return "outside_window"
+    if info["announce_type"] != "new" or info["source_version"] != "v1":
+        return "not_new"
     categories = [normalize(c.text or "") for c in item.findall("category")]
-    return (
-        info["announce_type"] == "new"
-        and info["source_version"] == "v1"
-        and categories[:1] == ["cs.IR"]
-        and "cs.cl" not in {c.casefold() for c in categories}
-        and all(re.fullmatch("[A-Za-z0-9.-]+", c) for c in categories)
-    )
+    if categories[:1] != ["cs.IR"]:
+        return "other_primary"
+    if "cs.cl" in {c.casefold() for c in categories}:
+        return "cs_cl"
+    if not all(re.fullmatch("[A-Za-z0-9.-]+", c) for c in categories):
+        return "invalid_category"
+    return None
 
 
 def _event(item, source: Source, published: int, base, info) -> Event:
@@ -211,6 +216,16 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     ):
         # A cached issue at the afternoon cutover must not finalize an empty day.
         raise HarvestError("STALE_ISSUE")
+    counts = None
+    if purpose == "early":
+        counts = dict(
+            received=len(items),
+            outside_window=0,
+            not_new=0,
+            other_primary=0,
+            cs_cl=0,
+            invalid_category=0,
+        )
     for item in items:
         base = None
         try:
@@ -221,7 +236,8 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
             if purpose != "early" and not within:
                 continue
             base, info = _identity(item, published)
-            if purpose == "early" and (not within or not _early_eligible(item, info)):
+            if counts is not None and (reason := _early_exclusion(item, info, within)):
+                counts[reason] += 1
                 # Veto the entire paper even if its eligible copy occurs first.
                 excluded.add(digest(encoded(("source", base))))
                 continue
@@ -248,6 +264,15 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
         events = {key: event for key, event in events.items() if event.event_id not in excluded}
     if held and not events:
         raise HarvestError("INVALID_FEED")
+    if counts is not None:
+        # Each final version consumes one input. The remainder consists of
+        # equivalent duplicates and candidates vetoed by a sibling record.
+        rejected = sum(counts.values()) - counts["received"]
+        counts.update(
+            held=held,
+            accepted=len(events),
+            duplicate_or_vetoed=len(items) - rejected - held - len(events),
+        )
     grouped: dict[str, list[Story]] = {}
     for event in events.values():
         grouped.setdefault(event.event_id, []).append(event.lead)
@@ -262,4 +287,5 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
             for key, stories in grouped.items()
         ),
         held,
+        feed_counts=counts,
     )

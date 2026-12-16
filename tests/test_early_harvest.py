@@ -182,3 +182,78 @@ def test_empty_current_issue_is_valid(replies):
     replies.append(issue(at=OPEN.replace(hour=14, minute=0)))
     assert not fetch_early()
     assert not replies
+
+
+@pytest.mark.parametrize("kind", ["empty", "excluded", "mixed"])
+@mock_aws
+def test_early_receipt_counts_only_and_no_second_get(replies, kind):
+    db = fixture_client()
+    settings = SimpleNamespace(
+        purpose="early", env="local", fetch_enabled=False, table="pjt03-local-early"
+    )
+    store = Store(db, settings)
+    create_fixture_table(db, store.table)
+    items = []
+    rejected = int(kind != "empty")
+    mixed = int(kind == "mixed")
+    if rejected:
+        items.extend(
+            [
+                ir("2612.90101", at=early.START - timedelta(seconds=1), announce_type="cross"),
+                ir("2612.90102", announce_type="cross", categories=("cs.CL", "cs.IR")),
+                ir("2612.90103", categories=("cs.AI", "cs.IR")),
+                ir("2612.90104", categories=("cs.IR", "cs.CL")),
+                ir("2612.90105", categories=("cs.IR", "a!")),
+            ]
+        )
+    if mixed:
+        items.extend([ir(), ir(), ir("2612.90104"), ir("2612.90106", abstract="")])
+    replies.append(issue(*items, at=OPEN))
+    pk = pk_for("early")
+    for at in [OPEN, OPEN + timedelta(minutes=15)]:
+        events = collect(store, at, purpose="early", grant=GRANT)
+        receipt = store.get(pk, "TRY#2026-12-16#1")
+        counts = receipt["feed_counts"]
+        assert counts == dict(
+            received=len(items),
+            outside_window=rejected,
+            not_new=rejected,
+            other_primary=rejected,
+            cs_cl=rejected,
+            invalid_category=rejected,
+            held=mixed,
+            duplicate_or_vetoed=2 * mixed,
+            accepted=mixed,
+        )
+        assert all(type(value) is int for value in counts.values())
+        assert store.get(pk, "RUN#2026-12-16")["count"] == len(events) == mixed
+        assert not store.get(pk, "TRY#2026-12-16#2") and not replies
+
+
+def test_count_conflicting_versions_separately_from_vetoed_and_duplicates(replies):
+    replies.append(
+        issue(
+            ir(),
+            ir(title="Conflicting title"),
+            ir(),
+            ir("2612.90202"),
+            ir("2612.90202", categories=("cs.IR", "cs.CL")),
+            ir("2612.90203"),
+            ir("2612.90203"),
+            at=OPEN,
+        )
+    )
+    result = fetch_early()
+    assert [event.lead.version for event in result] == ["2612.90203v1"]
+    assert result.held == 3
+    assert result.feed_counts == dict(
+        received=7,
+        outside_window=0,
+        not_new=0,
+        other_primary=0,
+        cs_cl=1,
+        invalid_category=0,
+        held=3,
+        duplicate_or_vetoed=2,
+        accepted=1,
+    )

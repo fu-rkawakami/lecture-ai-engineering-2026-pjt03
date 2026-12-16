@@ -60,6 +60,8 @@ def test_daily_snapshot_grant_integrity_ttl_and_overnight(stores, responses):
     responses.append(issue(*(item(AT, paper=f"2702.{n:05d}") for n in range(34)), at=AT))
     events = daily(store)
     assert len(events) == 34
+    (attempt,) = store.query(PK, "TRY#")
+    assert "feed_counts" not in attempt
     assert events == daily(store, AT + 12 * HOUR)
     assert events == daily(store, AT + HOUR)
     expiry = AT + 13 * HOUR + timedelta(minutes=15)
@@ -81,6 +83,8 @@ def test_candidate_is_metadata_only(stores, responses):
     secret = "Fictional description withheld from the inbox."
     responses.append(issue(item(CAND, abstract=secret), at=CAND))
     assert candidate(store) == candidate(store) == []
+    (attempt,) = store.query(PK, "TRY#")
+    assert "feed_counts" not in attempt
     for prefix in ("STATE", "RUN#", "TRY#", "ITEM#"):
         assert secret not in repr(list(store.query(PK, prefix)))
     (meta,) = candidate_metadata(store, GRANT)

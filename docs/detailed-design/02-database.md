@@ -144,6 +144,12 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 | T05-入力の混在 | 初回の2ページ中1ページを保存後に停止。再取得時は別の2ページ | 2回目のページだけで件数とハッシュを照合。初回が全ページ保存済みなら再取得0回。 |
 | T11-比較資料 | 説明文の保存不可、計測開始前、期限ちょうど、同じ見出しで説明文だけ変更 | 順に資料書き込み0件、閲覧拒否、閲覧拒否、別の `material_id`。採用済みの参照は変えない。 |
 
+<a name="early-counts"></a>
+
+## 本人限定のRSS取得件数
+
+本人限定の取得では `INBOX#cs.IR / TRY#{日付}#{試行番号}` の成功時に、取得記録の確定と同時に `feed_counts` を保存する。RSS総数は `received`、[除外理由](04-collection.md#early)は順に `outside_window`、`not_new`、`other_primary`、`cs_cl`、`invalid_category`。解析保留は `held`、重複または同一論文の除外は `duplicate_or_vetoed`、保存対象は `accepted`。値はすべて整数で、除外項目の識別子や文章は含めない。過去の記録でこの属性がない場合は内訳不明とする。
+
 <a name="operator-quality"></a>
 
 ## 運営者の判断と保留初稿
