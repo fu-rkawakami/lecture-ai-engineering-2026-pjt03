@@ -89,6 +89,11 @@ class Event:
     event_id: str
     stories: tuple[Story, ...]
     previous_ids: tuple[str, ...] = ()
+    routes: tuple[str, ...] = ()
+
+    @property
+    def multi_route(self) -> bool:
+        return len(set(self.routes)) > 1
 
     @property
     def lead(self) -> Story:

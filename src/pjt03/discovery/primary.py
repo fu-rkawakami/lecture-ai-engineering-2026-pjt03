@@ -1,0 +1,313 @@
+"""Bounded public GETs and operator-authorized single release evidence (N01)."""
+
+import re
+import socket
+import ssl
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from http.client import HTTPException, HTTPSConnection
+from ipaddress import ip_address
+from threading import Timer
+from time import monotonic
+from urllib.parse import urlsplit
+from xml.etree.ElementTree import ParseError
+
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
+
+from pjt03.adapters.feed_http import RESPONSE_SECONDS, _interrupt
+from pjt03.collection.feed import MAX_RSS_BYTES, normalize
+from pjt03.common.clock import JST, millis
+from pjt03.common.config import Source, digest, encoded
+from pjt03.editorial.events import Announcement, Story
+from pjt03.run_control.policy import http_failure, retry_after_ms
+
+from .types import Invalid, clean_url
+
+_MEDIA = {
+    "json": ("application/json",),
+    "rss": ("application/rss+xml", "application/xml", "text/xml"),
+    "page": ("text/html",),
+}
+
+
+def _public_socket(address, timeout, source_address):
+    """Pin the checked answer to the socket, preserving HTTPS hostname verification."""
+    host, port = address
+    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not answers or source_address is not None or port != 443:
+        raise Invalid()
+    for family, _, _, _, endpoint in answers:
+        ip = ip_address(endpoint[0])
+        if (
+            family not in (socket.AF_INET, socket.AF_INET6)
+            or endpoint[1] != 443
+            or not ip.is_global
+            or ip.is_multicast
+            or ip.is_reserved
+            or (ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.scope_id))
+        ):
+            raise Invalid()
+    family, kind, proto, _, endpoint = answers[0]
+    sock = socket.socket(family, kind, proto)
+    try:
+        sock.settimeout(timeout)
+        sock.connect(endpoint)
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+class Refused(Invalid):
+    """A refusal applies to the provider, including the other listing order."""
+
+    def __init__(self, status, retry):
+        self.failure = http_failure(status)
+        self.retry = retry
+        super().__init__()
+
+    def apply(self, row, at):
+        if self.failure is None or self.failure.block:
+            row["blocked"] = True
+        try:
+            row["next_at"] = max(row.get("next_at", 0), retry_after_ms(self.retry, at))
+        except ValueError:
+            row["blocked"] = True
+
+
+def safe_get(url: str, allowed: tuple[str, ...], *, kind: str = "json") -> bytes:
+    """One GET only. No credentials, redirects, decompression or environment proxies."""
+    if not isinstance(allowed, tuple) or url not in allowed or kind not in _MEDIA:
+        raise Invalid()
+    if clean_url(url) != url or not url.isascii() or "#" in url:
+        raise Invalid()
+    target = urlsplit(url)
+    if target.scheme != "https" or target.port not in (None, 443) or not target.hostname:
+        raise Invalid()
+    conn = HTTPSConnection(target.hostname, timeout=5, context=ssl.create_default_context())
+    conn._create_connection = _public_socket
+    watch = None
+    try:
+        conn.connect()
+        conn.sock.settimeout(RESPONSE_SECONDS)
+        deadline = monotonic() + RESPONSE_SECONDS
+        watch = Timer(RESPONSE_SECONDS, _interrupt, args=(conn.sock,))
+        watch.start()
+        path = (target.path or "/") + ("?" + target.query if target.query else "")
+        headers = {"User-Agent": "PJT03/0.1", "Accept": ", ".join(_MEDIA[kind])}
+        conn.request("GET", path, headers=headers)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise Refused(response.status, response.headers.get("Retry-After"))
+            if (
+                len(response.headers.get_all("Content-Type", [])) != 1
+                or response.headers.get_content_type() not in _MEDIA[kind]
+                or response.headers.get("Content-Encoding", "identity").lower() != "identity"
+                or (response.length or 0) > MAX_RSS_BYTES
+            ):
+                raise Invalid()
+            data = response.read(MAX_RSS_BYTES + 1)
+            if not data or len(data) > MAX_RSS_BYTES or response.length or monotonic() >= deadline:
+                raise Invalid()
+            return data
+    except Refused:
+        raise
+    except OSError, HTTPException, ValueError:
+        raise Invalid() from None
+    finally:
+        if watch:
+            watch.cancel()
+            watch.join()
+        conn.close()
+
+
+@dataclass(frozen=True)
+class Primary:
+    """An operator-approved source and exact single announcement, never a search result."""
+
+    source: Source
+    announcement: Announcement
+    kind: str = "rss"
+
+
+class _Article(HTMLParser):
+    """Narrow HTML profile. Ignore all text outside one explicit article."""
+
+    def __init__(self):
+        super().__init__()
+        self.open = False
+        self.done = False
+        self.tag = ""
+        self.text = []
+        self.titles = []
+        self.times = []
+        self.paragraphs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "style" or (
+            tag == "link" and "stylesheet" in (dict(attrs).get("rel") or "").lower()
+        ):
+            raise Invalid()
+        if any(name in ("style", "hidden", "aria-hidden") for name, _ in attrs):
+            raise Invalid()
+        if tag == "article":
+            if self.open or self.done:
+                raise Invalid()
+            self.open = True
+        if not self.open:
+            return
+        if tag in ("template", "noscript", "form"):
+            raise Invalid()
+        if tag == "time" and dict(attrs).get("datetime"):
+            self.times.append(dict(attrs)["datetime"])
+        if tag in ("h1", "p"):
+            if self.tag:
+                raise Invalid()
+            self.tag = tag
+            self.text = []
+        if self.tag and tag in ("script", "style", "iframe"):
+            raise Invalid()
+
+    def handle_data(self, data):
+        if self.tag:
+            self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "article" and self.open:
+            if self.tag:
+                raise Invalid()
+            self.open, self.done = False, True
+        if self.tag == tag:
+            values = self.titles if tag == "h1" else self.paragraphs
+            values.append("".join(self.text))
+            self.tag = ""
+
+
+def _page(data):
+    doc = _Article()
+    doc.feed(data.decode("utf-8"))
+    doc.close()
+    if not doc.done or len(doc.titles) != 1 or len(doc.times) != 1:
+        raise Invalid()
+    return doc.titles[0], datetime.fromisoformat(doc.times[0]), doc.paragraphs
+
+
+def _field(item, name):
+    fields = item.findall(name)
+    if len(fields) != 1 or len(fields[0]) or not fields[0].text:
+        raise Invalid()
+    return fields[0].text.strip()
+
+
+def _rss(data, url):
+    root = ElementTree.fromstring(data, forbid_dtd=True)
+    if root.tag != "rss" or root.get("version") != "2.0" or len(root.findall("channel")) != 1:
+        raise Invalid()
+    matches = [
+        row for row in root.findall("channel/item") if row.findtext("link", "").strip() == url
+    ]
+    if len(matches) != 1 or _field(matches[0], "link") != url:
+        raise Invalid()
+    item = matches[0]
+    description = _field(item, "description")
+    if re.search(r"<[!/?a-zA-Z]", description):
+        raise Invalid()
+    return _field(item, "title"), parsedate_to_datetime(_field(item, "pubDate")), [description]
+
+
+def resolve(
+    primary: Primary,
+    now: datetime,
+    *,
+    purpose: str,
+    authorize: Callable[[Primary], bool],
+    expected_version: str | None = None,
+    get=safe_get,
+) -> Story:
+    """Re-read under a live grant. authorize reserves the interval before each attempt."""
+    source, event, kind = primary.source, primary.announcement, primary.kind
+    url = event.official
+    if (
+        purpose != "daily"
+        or not source.permitted(millis(now), now.astimezone(JST).date())
+        or source.expires_at is None
+        or (
+            expected_version is not None
+            and (
+                not isinstance(expected_version, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_version)
+            )
+        )
+        or not source.allow_model_input
+        or kind not in ("rss", "page")
+        or not (source.allow_body_hash if kind == "page" else source.allow_description_hash)
+        or not all(
+            isinstance(x, str) and x.strip() for x in (event.issuer, event.product, event.release)
+        )
+        or not url
+        or clean_url(url) != url
+        or clean_url(source.feed_url) != source.feed_url
+        or (kind == "page" and source.feed_url != url)
+    ):
+        raise Invalid()
+    for endpoint in (source.feed_url, url):
+        host = urlsplit(endpoint).hostname.rstrip(".").lower()
+        if any(host == site or host.endswith("." + site) for site in ("x.com", "twitter.com")):
+            raise Invalid()
+    if authorize(primary) is not True:
+        raise Invalid()
+    data = get(source.feed_url, (source.feed_url,), kind=kind)
+    try:
+        title, when, content = _page(data) if kind == "page" else _rss(data, url)
+        published = millis(when)
+    except ValueError, ParseError, DefusedXmlException, OverflowError, LookupError:
+        raise Invalid() from None
+    title = normalize(" ".join(title.split()))
+    facts = tuple(normalize(" ".join(row.split())) for row in content if row.strip())
+    if (
+        not title
+        or len(title.encode()) > 512
+        or not facts
+        or len("\n".join(facts).encode()) > 3200
+        or published > millis(now)
+        or event.day != when.date()
+    ):
+        raise Invalid()
+    for label in (event.product, event.release):
+        pattern = r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9]|\.\d)"
+        if not re.search(pattern, title, re.IGNORECASE):
+            raise Invalid()
+    checksum = evidence_hash(facts)
+    version = evidence_version(primary, title, published, checksum)
+    if expected_version is not None and version != expected_version:
+        raise Invalid()
+    return Story(url, title, published, version, facts, event, source, checksum)
+
+
+def evidence_hash(facts):
+    return digest(normalize("\n".join(facts)).encode())
+
+
+def evidence_version(primary, title, published, checksum):
+    event = primary.announcement
+    return digest(
+        encoded(
+            (
+                "primary-v1",
+                primary.source.fingerprint,
+                event.issuer,
+                event.product,
+                event.change,
+                event.release,
+                event.official,
+                primary.kind,
+                title,
+                published,
+                checksum,
+            )
+        )
+    )

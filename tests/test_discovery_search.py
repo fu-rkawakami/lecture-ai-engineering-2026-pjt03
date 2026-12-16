@@ -1,0 +1,208 @@
+"""Charged search runs only with injected wire replies and an in-memory ledger."""
+
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from unittest.mock import Mock
+
+import pytest
+from moto import mock_aws
+
+from pjt03.adapters.dynamo import Store
+from pjt03.adapters.dynamo import test_client as fixture_client
+from pjt03.adapters.models import WireReply
+from pjt03.common.clock import JST, FixtureClock, millis
+from pjt03.common.config import Hold, OperationsLedger
+from pjt03.discovery.search import QUERIES, ROUTE, Search, SearchPolicy
+
+
+def response():
+    return WireReply(
+        200,
+        dict(
+            status="completed",
+            model=ROUTE.model,
+            usage=dict(
+                input_tokens=100,
+                output_tokens=20,
+                input_tokens_details={"cached_tokens": 0},
+                output_tokens_details={"reasoning_tokens": 10},
+            ),
+            output=[
+                dict(type="web_search_call", status="completed", action={"type": "search"}),
+                dict(
+                    type="message",
+                    role="assistant",
+                    content=[dict(type="output_text", text="private-reply")],
+                ),
+            ],
+        ),
+    )
+
+
+@pytest.fixture
+def search():
+    with mock_aws():
+        client = fixture_client()
+        client.create_table(
+            TableName=OperationsLedger.table,
+            KeySchema=[
+                dict(AttributeName="pk", KeyType="HASH"),
+                dict(AttributeName="sk", KeyType="RANGE"),
+            ],
+            AttributeDefinitions=[dict(AttributeName=k, AttributeType="S") for k in ("pk", "sk")],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        store = Store(client, OperationsLedger())
+        clock = FixtureClock(datetime(2027, 2, 7, 18, tzinfo=JST))
+        policy = SearchPolicy(
+            max_inputs=10000, until=millis(clock.now() + timedelta(days=2)), bounds_verified=True
+        )
+        store.commit(
+            dict(
+                pk="SETUP",
+                sk="READY",
+                purpose="daily",
+                grant="g",
+                limit=24000,
+                until=policy.until,
+                web_search=policy.fingerprint,
+            )
+        )
+        yield Search(
+            store,
+            clock,
+            date(2027, 2, 8),
+            "g",
+            24000,
+            Mock(return_value="private-key"),
+            policy=policy,
+            send=Mock(return_value=response()),
+        )
+
+
+def total(search):
+    return search.store.get("PROBE_DAY#2027-02-07", "TOTAL")
+
+
+def test_one_search_per_language_even_after_midnight(search):
+    for language in ("ja", "en"):
+        assert search(language) == response().body
+        body, key = search.send.call_args.args
+        assert key == "private-key"
+        assert body["input"] == QUERIES[language]
+        assert body["tools"] == [{"type": "web_search"}]
+        assert body["max_tool_calls"] == 1 and body["store"] is False
+        row = search.store.get("PROBE#2027-02-08", "TRY#WEB#" + language)
+        assert row["reserved_micro_usd"] == 12024
+        assert row["actual_micro_usd"] == 10020
+        assert "private-" not in repr(row)
+    assert total(search)["spent_micro_usd"] == 20040
+    assert total(search)["reserved_micro_usd"] == 0
+    search.clock.advance(6 * 3600)
+    for language in ("ja", "en"):
+        with pytest.raises(Hold, match="ALREADY_SETTLED"):
+            search(language)
+    assert search.send.call_count == 2
+
+
+def test_no_grant_no_access(search):
+    for client in (
+        replace(search, policy=None),
+        replace(search, policy=replace(search.policy, bounds_verified=False)),
+        replace(search, grant="other"),
+        replace(search, policy=replace(search.policy, max_inputs=1)),
+        replace(search, limit_micro_usd=3000001),
+    ):
+        with pytest.raises(Hold):
+            client("ja")
+    with pytest.raises(Hold, match="ROUTE_DENIED"):
+        search("untrusted")
+    search.clock.advance(13 * 3600)
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        search("ja")
+    search.key.assert_not_called()
+    search.send.assert_not_called()
+
+
+def test_revoked_while_loading_key(search):
+    def revoke():
+        search.store.commit(dict(search.store.get("SETUP", "READY"), revoked=True))
+        return "key"
+
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        replace(search, key=revoke)("ja")
+    search.send.assert_not_called()
+    assert total(search)["reserved_micro_usd"] == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(402, ""), (429, "api_key_spend_limit_exceeded"), (429, "credit_balance_exhausted")],
+)
+def test_stop_on_billing_error(search, status, code):
+    search.send.return_value = WireReply(status, {}, code)
+    with pytest.raises(Hold, match="BILLING_BLOCKED"):
+        search("en")
+    with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+        search("ja")
+    search.send.assert_called_once()
+    assert total(search)["reserved_micro_usd"] == 0
+
+
+@pytest.mark.parametrize(
+    "failure", [TimeoutError("private-key"), WireReply(503, {}), WireReply(200, {})]
+)
+def test_uncertain_cost_retained_without_retry(search, failure):
+    search.send.side_effect = [failure]
+    with pytest.raises(Hold, match="UNKNOWN"):
+        search("en")
+    with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
+        search("en")
+    assert total(search)["reserved_micro_usd"] == 12024
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        search("ja")
+    search.send.assert_called_once()
+
+
+def test_multiple_actions_charge_all_and_stop(search):
+    output = search.send.return_value.body["output"]
+    output.insert(0, output[0])
+    with pytest.raises(Hold, match="COST_OVERRUN"):
+        search("ja")
+    assert total(search)["spent_micro_usd"] == 20020
+    with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+        search("en")
+
+
+def test_reservation_competes_with_existing_model_spend(search):
+    search.store.commit(
+        dict(
+            pk="PROBE_DAY#2027-02-07",
+            sk="TOTAL",
+            spent_micro_usd=11000,
+            reserved_micro_usd=1000,
+            limit_micro_usd=24000,
+        )
+    )
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        search("ja")
+    search.send.assert_not_called()
+
+
+def test_competing_search_cannot_send_during_key_load(search):
+    def load_key():
+        with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
+            search("ja")
+        return "private-key"
+
+    replace(search, key=load_key)("ja")
+    search.send.assert_called_once()
+
+
+def test_input_limit_violation_stops_route_even_if_total_within_reservation(search):
+    search.send.return_value.body["usage"]["input_tokens"] = search.policy.max_inputs + 1
+    with pytest.raises(Hold, match="COST_OVERRUN"):
+        search("ja")
+    with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+        search("en")
+    assert total(search)["spent_micro_usd"] == 11011

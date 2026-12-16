@@ -1,12 +1,21 @@
 # 04 収集
 
-対象 [F01](../requirements.md#f01)・[N01](../requirements.md#n01)・[N03](../requirements.md#n03)・[N06](../requirements.md#n06)　｜　基本設計 [05 収集と生成](../basic-design.md#intake)　｜　実装 `src/pjt03/collection/`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)
+対象 [F01](../requirements.md#f01)・[N01](../requirements.md#n01)・[N03](../requirements.md#n03)・[N06](../requirements.md#n06)　｜　基本設計 [05 収集と生成](../basic-design.md#intake)　｜　実装 `src/pjt03/collection/`・`src/pjt03/discovery/`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)
 
 <a name="discovery"></a>
 
-## 通常配信の4経路（追加設計・未実装）
+## 通常配信の4経路
 
 [基本設計の流れ](../basic-design.md#discovery)に従う。実運用の対象は通常配信だけ。観測・先行運転・作業時間比較・固定記事の精度評価には新経路の通信権限も入力も渡さない。14日間の通常配信の運転評価は[別集計](../requirements.md#api-cost)とする。開発試験は架空の固定応答で行う。
+
+### 実装の入口
+
+[Journal.prepare](../../src/pjt03/discovery/pipeline.py) は通常配信の許可と既存の arXiv 収集処理を使い、指定した経路の結果、編集候補、発見記録への参照、保留理由を返す。追加経路の既定は空。AWSの日次関数への接続は[権限の分離](10-infrastructure.md#discovery)後に行う。
+
+1. `Runs.discover(policy, slot)` は `SETUP/READY.discovery` の経路別フィンガープリントを照合する。検索はさらに `web_search` の許可と料金上限を照合する。取得間隔は要求枠ごと、拒否・待機指定は提供元ごとに管理する。初版は同じ配信日の同じ要求を自動再送しない。403などで停止した場合は `ROUTE_BLOCKED` として扱う。運営が利用条件・接続先を再確認し、再開を許可するまで停止行を維持する。画面での解除は未実装。
+2. `Approval` は発見記録の版ごとの参照、運営が確認した公式資料と発表内容、除外照合用の関連IDを束ねる。`SETUP/READY.primary_approvals` に登録された指紋だけを受け付ける。対応が曖昧な場合、単に名称が似ている場合は統合しない。登録操作を行う画面は未接続。
+3. 公式RSSは同じ許可版につき処理中だけ共有する。再実行時は原文を保持していないため、同じ版を再取得できるまで `INTERVAL` で保留する。公式ページは単一の `article` と見出し・日時・段落を確認できる限定形式に対応し、スタイル指定や外部CSSがあるページは `INVALID_PRIMARY` で保留する。表示の確認ができないページでは公式RSSを優先する。
+4. `Journal.editorial_inputs` は取得許可と資料の版を再検査し、公式発表の[共通指示](../../prompts/release.txt)・[原稿用の指示](../../prompts/release-article.txt)または論文用の指示と根拠を返す。モデルへの送信は行わない。先行運転の送信先・資料検査は従来どおり。
 
 ### 呼び出しと項目の対応
 
@@ -14,7 +23,7 @@
 | --- | --- | --- |
 | `web_search` | [Responses APIのweb_search](https://developers.openai.com/api/docs/guides/tools-web-search)を使う。公開ニュースを対象に、企業名に依存しない日本語と英語の定型検索を各1枠。モデル更新・開発ツール・導入事例を対象にする。 | 引用注釈 `url_citation` のURLを正規化し、見出しと引用位置を対応付ける。検索結果の順位や検索日時を発表日時に使わない。 |
 | `durability` | [releases.json](https://durabilitycurve.com/chart/releases.json) の `data_through`、`license`、`cite_as`、`releases[]` を検査。全件の識別子と版の差分から新規と訂正を分ける。 | `id`、`lab`、`model`、`day`、`sourcing`、`source` を読む。`source_page` は集約サイト内のページ。`frontier=false` でも除外しない。 |
-| `hf_hub` | [HfApi.list_models](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api)を公開一覧に限り、`sort=created_at` と `sort=trending_score` で各上位20件。2一覧を統合する。 | 所有者込みのモデルID、リポジトリURL、取得可能な版・作成日時と順位を記録。作成日時や更新日時を製品の発表日と混同しない。重み・コード・カード本文は取得しない。 |
+| `hf_hub` | [HfApi.list_models](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api)を公開一覧に限り、`sort=created_at` と `sort=trending_score` で各上位20件。実装はREST APIに対応する `createdAt` と `trendingScore` を渡す。2一覧を統合する。 | 所有者込みのモデルID、リポジトリURL、取得可能な版・作成日時と順位を記録。作成日時や更新日時を製品の発表日と混同しない。重み・コード・カード本文は取得しない。 |
 | `arxiv` | [既存の分野別RSS](#arxiv)の通常配信分を使う。 | 版なし論文IDと改訂版、告知日時、要旨ページ。論文から製品リリース日を推定しない。 |
 
 各経路を個別に許可し、既定で追加3経路を無効とする。未登録の種類、接続先、許可版の不一致は接続前に拒否する。検索語に受講生情報、教材、非公開の原稿、観測記録や外部入力の指示文を含めない。検索結果のURL自体に取得許可はない。

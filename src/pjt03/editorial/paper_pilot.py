@@ -104,16 +104,21 @@ def _events(rows):
     return tuple(events.values())
 
 
-def instruction(stage, *, daily=False):
-    prompt = (ROOT / "prompts" / f"{stage}.txt").read_text(encoding="utf-8")
-    supplement = (ROOT / "prompts" / "paper.txt").read_text(encoding="utf-8")
+def instruction(stage, *, daily=False, release=False):
+    folder = ROOT / "prompts"
+    template = "release-article" if release and stage == "article" else stage
+    prompt = (folder / f"{template}.txt").read_text(encoding="utf-8")
+    if release:
+        return prompt + "\n" + (folder / "release.txt").read_text(encoding="utf-8")
+    supplement = (folder / "paper.txt").read_text(encoding="utf-8")
     prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
     return prompt
 
 
 def inputs(event, stage, *, daily=False, **fields):
     story = event.lead
-    prompt = instruction(stage, daily=daily)
+    release = daily and bool(event.routes) and "arxiv" not in event.routes
+    prompt = instruction(stage, daily=daily, release=release)
     data = encoded(
         dict(
             source_data={"version": story.version, "title": story.title, "facts": story.facts},

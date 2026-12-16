@@ -29,7 +29,15 @@ def bundle(deps, out, web, *, operations=False):
         files[p] = p
     if operations:
         files.pop("tests/fixtures/news/synthetic.json")
-        for stage in ("select", "article", "question", "check", "paper"):
+        for stage in (
+            "select",
+            "article",
+            "question",
+            "check",
+            "paper",
+            "release",
+            "release-article",
+        ):
             path = f"prompts/{stage}.txt"
             files[path] = path
         css = "src/pjt03/daily/assets/daily.css"

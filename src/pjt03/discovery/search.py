@@ -1,0 +1,252 @@
+"""One charged search per delivery language. No raw results or keys in the ledger."""
+
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import date, timedelta
+
+from pjt03.adapters import models
+from pjt03.adapters.dynamo import Conflict, Store
+from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.config import Hold, OperationsLedger, digest, encoded
+from pjt03.daily.desk import minute
+from pjt03.daily.harvest import DAILY_START
+from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.model_policy import Decision, classify_failure
+
+ROUTE = ROUTES["select"]
+TOOL_MICROS = 10_000
+OUTPUT_LIMIT = 2048
+QUERIES = {
+    "ja": "過去24時間の生成AIモデルの更新、開発ツール、企業導入の発表を探し、発表元への引用リンクを添えてください。",
+    "en": "Find AI model updates, developer tools and enterprise deployments announced in the last 24 hours. Cite the original announcements.",
+}
+
+
+@dataclass(frozen=True)
+class SearchPolicy:
+    """Operator attests the worst-case billed input, including retrieved content."""
+
+    max_inputs: int
+    until: int
+    bounds_verified: bool = False
+
+    @property
+    def fingerprint(self):
+        return digest(encoded([asdict(self), asdict(ROUTE), QUERIES, TOOL_MICROS, OUTPUT_LIMIT]))
+
+
+def send_search(body: dict, key: str) -> models.WireReply:
+    """Reuse the pinned Responses transport with its timeout and no automatic retries."""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
+        "Authorization": f"Bearer {key}",
+    }
+    return models._send_http(ROUTE, headers, encoded(body), None)
+
+
+def _outcome(reply, at):
+    if reply.status != 200:
+        if reply.status == 429 and reply.code == "credit_balance_exhausted":
+            return Decision("STOPPED", "BILLING_BLOCKED", stop=True), None, 0
+        return classify_failure("openai", reply.status, reply.code, reply.retry_after, at), None, 0
+    body = reply.body
+    _, usage = models.decode_reply(ROUTE, reply)
+    if (
+        not usage
+        or usage.cache_read
+        or usage.cache_write
+        or not body.get("model")
+        or body.get("status") != "completed"
+        or body.get("error") is not None
+        or body.get("incomplete_details") is not None
+        or not isinstance(body.get("output"), list)
+    ):
+        return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
+    count = 0
+    for item in body["output"]:
+        if item["type"] == "web_search_call":
+            if item.get("status") != "completed" or item["action"]["type"] != "search":
+                return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
+            count += 1
+        elif item["type"] not in ("message", "reasoning"):
+            return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
+    if not count:
+        return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
+    return Decision("DONE", ""), usage, count
+
+
+@dataclass(frozen=True)
+class Search:
+    store: Store
+    clock: Clock
+    day: date
+    grant: str
+    limit_micro_usd: int
+    key: Callable[[], str] = field(repr=False)
+    policy: SearchPolicy | None = None
+    send: Callable[[dict, str], models.WireReply] = field(default=send_search, repr=False)
+
+    def _check(self):
+        policy = self.policy
+        if (
+            self.store.settings != OperationsLedger("daily")
+            or self.store.table != OperationsLedger.table
+            or not self.grant
+            or type(policy) is not SearchPolicy
+            or policy.bounds_verified is not True
+        ):
+            raise Hold("PERMISSION_DENIED")
+        # Daily has one aggregate ledger. Capping all providers together is conservative.
+        if (
+            type(self.limit_micro_usd) is not int
+            or not 0 < self.limit_micro_usd <= 3_000_000
+            or type(policy.max_inputs) is not int
+            or policy.max_inputs <= 0
+        ):
+            raise Hold("BUDGET_BLOCKED")
+        binding = self.store.get("SETUP", "READY")
+        now = self.clock.now().astimezone(JST)
+        if (
+            binding.get("purpose") != "daily"
+            or binding.get("grant") != self.grant
+            or binding.get("limit") != self.limit_micro_usd
+            or "paused" in binding
+            or "revoked" in binding
+            or type(policy.until) is not int
+            or millis(now) >= policy.until
+            or millis(now) >= binding.get("until", 0)
+            or binding.get("web_search") != policy.fingerprint
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        if not (
+            DAILY_START <= now < DAILY_START + timedelta(days=14, hours=18)
+            and self.day > DAILY_START.date()
+            and minute(self.day - timedelta(days=1), 18) <= now < minute(self.day, 6, 45)
+        ):
+            raise Hold("WINDOW_CLOSED")
+        return now
+
+    def _reserve(self, language, body):
+        now = self._check()
+        pk = "PROBE#" + self.day.isoformat()
+        sk = "TRY#WEB#" + language
+        old = self.store.get(pk, sk)
+        if old:
+            raise Hold("ALREADY_SETTLED" if old["status"] == "SETTLED" else "OUTCOME_UNKNOWN")
+        stop = self.store.get("PROBE_STOP", "openai") or dict(pk="PROBE_STOP", sk="openai")
+        if stop.get("stopped") or stop.get("retry_at", 0) > millis(now):
+            raise Hold("ROUTE_BLOCKED")
+        cost_day = now.date().isoformat()
+        total_pk = "PROBE_DAY#" + cost_day
+        total = self.store.get(total_pk, "TOTAL") or dict(
+            pk=total_pk,
+            sk="TOTAL",
+            spent_micro_usd=0,
+            reserved_micro_usd=0,
+            limit_micro_usd=self.limit_micro_usd,
+        )
+        amount = TOOL_MICROS + ROUTE.micros(self.policy.max_inputs, OUTPUT_LIMIT)
+        if (
+            total["limit_micro_usd"] != self.limit_micro_usd
+            or total["spent_micro_usd"] + total["reserved_micro_usd"] + amount
+            > self.limit_micro_usd
+        ):
+            raise Hold("BUDGET_BLOCKED")
+        total["reserved_micro_usd"] += amount
+        row = dict(
+            pk=pk,
+            sk=sk,
+            stage="web_search",
+            event_id=digest(encoded([pk, sk])),
+            route=asdict(ROUTE),
+            cost_day=cost_day,
+            reserved_at=millis(now),
+            request_hash=digest(
+                encoded(["daily", pk, sk, self.grant, self.policy.fingerprint, body])
+            ),
+            reserved_micro_usd=amount,
+            status="RESERVED",
+            simulated=False,
+        )
+        self.store.commit(row, total, stop, active_grant=self.grant)
+        return row
+
+    def _settle(self, row, result, usage=None, count=0):
+        row.update(reason=result.reason, finished_at=millis(self.clock.now()))
+        if result.outcome == "UNKNOWN":
+            row.update(status="UNKNOWN")
+            self.store.commit(row)
+            return
+        total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        actual = 0
+        if usage:
+            actual = ROUTE.micros(usage.inputs, usage.outputs) + count * TOOL_MICROS
+            row.update(usage=asdict(usage), search_actions=count)
+        total["reserved_micro_usd"] -= row["reserved_micro_usd"]
+        total["spent_micro_usd"] += actual
+        row.update(status="SETTLED", outcome=result.outcome, actual_micro_usd=actual)
+        changes = [row, total]
+        if (
+            count > 1
+            or actual > row["reserved_micro_usd"]
+            or (usage and (usage.inputs > self.policy.max_inputs or usage.outputs > OUTPUT_LIMIT))
+        ):
+            row.update(reason="COST_OVERRUN", outcome="CHARGED_FAILURE")
+        if result.stop or result.retry_at or row["reason"] == "COST_OVERRUN":
+            stop = self.store.get("PROBE_STOP", "openai")
+            if result.stop or row["reason"] == "COST_OVERRUN":
+                stop.update(stopped=True, reason=row["reason"], stopped_at=row["finished_at"])
+            else:
+                stop["retry_at"] = max(result.retry_at, stop.get("retry_at", 0))
+            changes.append(stop)
+        self.store.commit(*changes)
+
+    def __call__(self, language: str) -> dict:
+        if type(language) is not str or language not in QUERIES:
+            raise Hold("ROUTE_DENIED")
+        body = dict(
+            model=ROUTE.model,
+            input=QUERIES[language],
+            tools=[{"type": "web_search"}],
+            max_tool_calls=1,
+            parallel_tool_calls=False,
+            tool_choice="required",
+            reasoning={"effort": ROUTE.effort},
+            max_output_tokens=OUTPUT_LIMIT,
+            store=False,
+            prompt_cache_options={"mode": "explicit"},
+        )
+        try:
+            row = self._reserve(language, body)
+        except Conflict:
+            raise Hold("RESERVATION_CONFLICT") from None
+        try:
+            key = self.key()
+            if not isinstance(key, str) or not key or any(not 33 <= ord(c) <= 126 for c in key):
+                raise ValueError
+        except Exception:
+            self._settle(row, Decision("CANCELLED", "MISSING_KEY"))
+            raise Hold("MISSING_KEY") from None
+        try:
+            if self._check().date().isoformat() != row["cost_day"]:
+                raise Hold("RESERVATION_DAY_CHANGED")
+            stop = self.store.get("PROBE_STOP", "openai")
+            if stop.get("stopped") or stop.get("retry_at", 0) > millis(self.clock.now()):
+                raise Hold("ROUTE_BLOCKED")
+        except Hold as exc:
+            self._settle(row, Decision("CANCELLED", exc.reason))
+            raise
+        try:
+            reply = self.send(body, key)
+            outcome = _outcome(reply, self.clock.now())
+        except Exception:
+            outcome = Decision("UNKNOWN", "OUTCOME_UNKNOWN"), None, 0
+        try:
+            self._settle(row, *outcome)
+        except Conflict:
+            raise Hold("RESERVATION_CONFLICT") from None
+        if row["reason"]:
+            raise Hold(row["reason"])
+        self._check()
+        return reply.body

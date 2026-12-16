@@ -26,8 +26,10 @@ def _rank(row, at):
         item["strength"] != "強",
         not soon,
         due if soon else 0,
+        not row.get("multi_route", False),
         -row["published_at"],
         item["url"],
+        row["sk"],
     )
 
 
@@ -154,6 +156,7 @@ class Desk:
                 grant=self.permit.grant,
                 review_until=min(self.permit.until, millis(minute(day, 7, 15))) // 1000,
                 published_at=story.published_at,
+                **({"multi_route": True} if getattr(event, "multi_route", False) else {}),
                 deadline=s["deadline"],
                 due=day.isoformat(),
                 ready_at=millis(self.now()),

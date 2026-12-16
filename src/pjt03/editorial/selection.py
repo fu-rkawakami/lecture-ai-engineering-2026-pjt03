@@ -198,8 +198,10 @@ def priority(item: Selection, delivery_at: datetime) -> tuple:
         item.strength != "強",
         not urgent,
         item.deadline if urgent else 0,
+        not item.event.multi_route,
         -item.event.lead.published_at,
         item.event.lead.url,
+        item.event.event_id,
     )
 
 

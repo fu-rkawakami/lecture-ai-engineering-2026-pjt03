@@ -1,6 +1,6 @@
 # PJT03 AIE受講生向けニュース共有ツール 基本設計書
 
-**v1.13.0**　2026年12月16日 更新　｜　[版管理](../README.md#versioning)
+**v1.13.1**　2026年12月16日 更新　｜　[版管理](../README.md#versioning)
 
 **設計の基準**　[要件定義書](./requirements.md)・PJT03 発注書 第1.0版
 
@@ -71,7 +71,7 @@ flowchart TB
     A <--> DB
 ```
 
-[通常配信用のAWS構成](./detailed-design/10-infrastructure.md#web-stack)に[4経路の設計](#discovery)を加えた図。実装済みの収集経路はarXivのみ。日常の運営に必要なのはブラウザと運営者の認証だけ。現行実装では収集と掲載が同じ日次関数にある。4経路の有効化前に朝の掲載・監視を別関数・別ロールへ分離し、[検索・編集の鍵を朝に取得できない構成](./detailed-design/10-infrastructure.md#discovery)にする。
+[通常配信用のAWS構成](./detailed-design/10-infrastructure.md#web-stack)に[4経路の設計](#discovery)を加えた図。4経路の収集、候補の統合、一次資料から編集用の入力を作る処理までは模擬試験済み。日次関数に接続している収集経路はarXivのみ。日常の運営に必要なのはブラウザと運営者の認証だけ。現行実装では収集と掲載が同じ日次関数にある。4経路の有効化前に朝の掲載・監視を別関数・別ロールへ分離し、[検索・編集の鍵を朝に取得できない構成](./detailed-design/10-infrastructure.md#discovery)にする。
 
 [本人用デモ](./detailed-design/09-web-admin.md#owner-preview)、先行観測、[評価候補の収集と一括採点](#evaluation)は通常配信から分離する。Slack配信と実ブラウザによる自動監視は追加候補。
 

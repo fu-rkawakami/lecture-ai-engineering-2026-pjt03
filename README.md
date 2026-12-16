@@ -215,12 +215,12 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 | 情報源 | 探すもの | 開発状況 |
 | --- | --- | --- |
-| [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 企業を限定せず、製品発表や導入事例、業界の動きを探す | 設計済み |
-| [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や版を調べ、発表元をたどる | 設計済み |
-| [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新たに公開されたモデルや注目を集めているモデルを見つける | 設計済み |
+| [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 企業を限定せず、製品発表や導入事例、業界の動きを探す | 日英の検索・引用抽出・予算管理を模擬試験 |
+| [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や版を調べ、発表元をたどる | 新規と訂正の識別・出典確認を模擬試験 |
+| [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新たに公開されたモデルや注目を集めているモデルを見つける | 新着・人気の各20件の取り込みと重複処理を模擬試験 |
 | [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文から研究の動向を読む | 実装済み。本人用のcs.IRは運転中、通常配信のcs.CLは停止中 |
 
-たとえば、検索とモデルの公開記録で同じ発表を見つけたら、1本の記事にまとめます。発表元の資料で確認できた範囲で、何が変わり、なぜ受講生にとって重要かを解説します。公式発表の取得や要約の許可を確認できない場合は掲載を保留します。[4経路を組み合わせた配信](docs/requirements.md#discovery)は未稼働です。
+たとえば、検索とモデルの公開記録で同じ発表を見つけたら、1本の記事にまとめます。発表元の資料で確認できた範囲で、何が変わり、なぜ受講生にとって重要かを解説します。公式発表の取得や要約の許可を確認できない場合は掲載を保留します。[4経路をまとめる処理](src/pjt03/discovery/pipeline.py)は[架空データ](tests/test_discovery_pipeline.py)で編集用の入力まで確認しました。AWSでの4経路配信は未稼働です。
 
 <details>
 <summary>外部ライブラリ・APIのライセンスと利用条件</summary>

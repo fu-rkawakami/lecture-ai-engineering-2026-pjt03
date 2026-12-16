@@ -1,10 +1,10 @@
 # PJT03 詳細設計書
 
-**v1.20.0**　2026年12月16日 更新　｜　[版管理](../../README.md#versioning)
+**v1.20.1**　2026年12月16日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
-**通常配信の4経路（設計のみ）**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。新しい3経路と横断統合は未実装。下表のarXiv実績には含めない。
+**通常配信の4経路（編集入力まで模擬試験済み）**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。追加3経路は日次関数・運営画面に未接続。外部接続・生成・承認・掲載までの実績は下表のarXiv分に限る。
 
 ## 設計と実装の状況
 
@@ -17,7 +17,7 @@
 | [01 共通仕様](01-common.md) | Python、時刻、設定、理由コード、ログ | F01分を作成 | ローカルの時刻・設定・例外処理を検証 |
 | [02 データと権限](02-database.md) | キー・属性・索引、用途ごとの許可、保存の確定条件 | 収集と編集の試験分を作成 | 用途分離、架空の許可台帳と費用行を検証 |
 | [03 実行管理](03-run-control.md) | 実行権、試行枠、費用予約、要照合、再開 | 共通部分を作成 | RSSの実行権、編集の費用予約・精算・競合・要照合をローカルで検証 |
-| [04 収集](04-collection.md) | 取得先、HTTP・RSSの入力、記事の識別、対象期間、欠落検知 | F01分を作成 | 一般RSSとarXiv形式を架空データで試験。講座AWSで `cs.CL` の初回取得を確認 |
+| [04 収集](04-collection.md) | 取得先、HTTP・RSSの入力、記事の識別、対象期間、欠落検知 | F01分を作成 | 一般RSS、arXiv、Web検索、公開記録、モデル一覧を架空データで試験。講座AWSで `cs.CL` の初回取得を確認 |
 | [05 編集](05-editorial.md) | F02・F03・F06・F08、D01・D02の生成と検査、承認の単位 | 実論文の試運転まで作成 | 主張別の照合と上位候補の補充を固定応答で検証。講座AWSで[実論文の推論](11-testing.md#paper-results)を確認 |
 | [06 公開と通知](06-delivery.md) | F04・F05・F07、公開と失効 | AWSのAPI照合と端末内のHTTP確認 | 掲載順・締切・取り下げ・監視を模擬試験。Slack投稿は未接続 |
 | [07 練習・復習](07-learning.md) | D02・D03の採点と推薦、D04の集計 | 判定部分を作成 | 架空プロフィールの12件と匿名回答の重複を検証 |
