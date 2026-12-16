@@ -25,10 +25,17 @@ AIE Journalは、最新のAIニュースを自動で集め、日本語の要約�
 
 AIニュースを題材に、講義で学んだ考え方を応用する問題を作成する。
 
-### 特に評価してほしい点
+### 工夫した点
 
-- **別の事例でも判断できるか。** [7日後の試読実験](docs/requirements.md#sec08)では、解答例を読んだ場合と、自分で判断と理由を選んでから同じ解答例を読んだ場合を、初見の事例で比較する。学習効果は未測定。復習推薦は端末内で架空プロフィールを使って検証した。
-- **照合AIが見逃した誤りを、運営が確認できるか。** 実施主体・比較条件・因果関係に注意が必要な主張を示し、該当する原稿は確認を記録するまで承認できないようにした。記事と設問は別々に承認する。
+- **自分で考えてから解説を読む。** 受講生は記事を読んで「自分ならどうするか」と「なぜそう考えたか」を選ぶ。回答後に解説を表示し、自分の判断を振り返れるようにした。
+- **AIの見落としを人が確認できるようにする。** AIが出典と照合した原稿でも、実施者や比較条件、因果関係など、運営が確認すべき箇所を画面で示す。運営が確認を記録するまで、その原稿は承認できない。
+
+**[学習効果の検証計画](docs/requirements.md#sec08)**
+
+自分で考えてから解説を読むと、別の場面でも同じ考え方を使えるだろうか。協力者6人に次の手順で試してもらう予定だ。
+
+1. **初日**　異なる題材で「要約だけを読む」「解答例を読む」「自分で答えてから解答例を読む」の3通りを体験する。
+2. **1週間後**　同じ考え方を使う新しい問題を解く。判断と理由の両方を正しく選べた割合を、初日の学び方ごとに比べる。
 
 <a name="screens"></a>
 
@@ -66,10 +73,10 @@ AIニュースを題材に、講義で学んだ考え方を応用する問題を
 | 本人限定の先行運転 | 取得元はarXivの新着論文（cs.IR）に限定。 [講座AWSの3スケジュールを有効化](docs/detailed-design/11-testing.md#early)。初回の取得予定は12月16日18時18分（日本時間）。未認証のAPIアクセスは拒否。[11配信日のレポート](docs/detailed-design/09-web-admin.md#early-report)は全日が判定前。 |
 | 通常配信 | [先行運転と同じAWS構成](infra/operations/README.md)で、用途と保存先を分ける。通常配信は停止中。承認から翌朝の掲載までは[模擬AWSで検証](docs/detailed-design/11-testing.md#operations-test)。 |
 | 開発用の実論文 | [過去の10件](docs/detailed-design/11-testing.md#paper-results)を選定し、関連あり8件、対象外1件、HTTP 400で保留1件。上位3件すべてで原稿を生成。照合で1件を数値の不一致により保留し、通過した2件に設問を作成した。 |
-| 端末内の模擬運転 | 収集・選定・照合・承認・掲載、[HTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)、検索・採点・取り下げを確認。7日後の推薦は架空プロフィールで検証。 |
+| 端末内の模擬運転 | 収集・選定・照合・承認・掲載、[HTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)、検索・採点・取り下げを確認。誤答から7日後に別の事例で復習を勧める機能は、架空のプロフィールで動作を確認。 |
 | 先行観測（cs.CL） | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信せず、原稿生成や掲載にも使わない。 |
 | 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日以降の先行観測から評価候補収集への切り替え](infra/candidate/README.md)に向け、専用環境を停止状態で配置。Scheduler と Lambda の両方で `DISABLED` を確認。 |
-| AWSの本人用日次デモ | [Cognitoで本人1名に限定](infra/journal/README.md)。固定の架空RSSと模擬応答から2日分4件を掲載。実記事・運営画面・試読・Slackは接続しない。 |
+| AWSの本人用日次デモ | [Cognitoで本人1名に限定](infra/journal/README.md)。固定の架空RSSと模擬応答から2日分4件を掲載。実記事・運営画面・学習効果の検証・Slackは接続しない。 |
 
 [M-1〜M-9の実装と残る確認](docs/evaluation/requirements-audit.md)を[受入試験の記録](docs/detailed-design/11-testing.md#must-check)と照合した。本人用デモの[定時運転の記録](infra/journal/README.md#timing)と、開発用の[人手採点](docs/detailed-design/08-trial-evaluation.md#dev-grade)は別々に集計する。提出前は変更をステージして `make verify-submission` を実行し、既知の秘密情報の形式とREADMEの項目を点検する。
 
@@ -80,7 +87,7 @@ AIニュースを題材に、講義で学んだ考え方を応用する問題を
 
 「運転実績」から先行運転11日分の日別CSVと要約Markdownを保存できる。直近7配信日の件数・推論費用・確認時間は「運転実績」で、「AI評価」で[照合AIと人の判定、修正前後の比較](docs/detailed-design/08-trial-evaluation.md#operator-quality)を確認できる。
 
-**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)から[TypeScript型](web/src/generated/api.d.ts)を生成する。定義した7操作のうち、[AWSのPython API](src/pjt03/operations/api.py)は記事一覧・詳細・回答と試読2操作の計5操作に対応する。12月の先行運転では本人だけが一覧・詳細・回答の3操作を使える。試読2操作は無効。[復習推薦とイベント登録](docs/detailed-design/09-web-admin.md#api-contract)はAWSに未接続。通常配信の詳細閲覧数には再取得も含む。
+**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)から[TypeScript型](web/src/generated/api.d.ts)を生成する。定義した7操作のうち、[AWSのPython API](src/pjt03/operations/api.py)は5操作に対応する。12月の先行運転では本人だけが一覧・詳細・回答の3操作を使える。学習効果を検証するための出題と回答の送信は無効。[復習推薦とイベント登録](docs/detailed-design/09-web-admin.md#api-contract)はAWSに未接続。通常配信の詳細閲覧数には再取得も含む。
 
 [Next.jsの画面](web/src/reader.tsx)では掲載済みの記事を表示する。開発用の2原稿は[本人専用のプレビュー](docs/detailed-design/09-web-admin.md#owner-papers)で12月27日まで確認でき、日次の掲載件数に含めない。
 
@@ -100,10 +107,10 @@ Python 3.14、[uv](https://docs.astral.sh/uv/)、make を用意し、リポジ�
 make preview
 ```
 
-静的デモでは、生成された `preview/index.html` をブラウザで開く。架空の記事・プロフィールと固定したモデル応答を使い、再読み込みで回答が消える。例題の正解を含むため、試読実験には使わない。
+静的デモでは、生成された `preview/index.html` をブラウザで開く。架空の記事・プロフィールと固定したモデル応答を使い、再読み込みで回答が消える。例題の正解を含むため、学習効果の検証には使わない。
 
 1. **今日の記事**で判断とその理由を選び、解説を読む。
-2. **7日後の復習**で時計を「直前」から「7日後」に進める。今度は分類モデルの応答時間を比べる。初回に両方正解した場合は追加練習として表示される。
+2. **7日後の復習**で時計を「直前」から「7日後」に進める。判断か理由を間違えた場合、同じ考え方を使う別の問題が復習用に推薦される。両方正解した場合、復習の予定は入らず、デモでは「追加の練習（任意）」を選べる。
 3. **選定の記録**で「確認を開始」→「主張ごとの照合を見る」を開く。事実の出典と考察の前提を確認し、承認や修正依頼を試す。
 
 `preview/sources.html` では架空のRSSを追加できる。接続と保存は模擬操作。AWSでの[本人限定プレビュー](infra/preview/README.md)は旧静的デモ用。[架空記事の日次デモ](infra/journal/README.md)と[新着の先行運転](infra/operations/README.md#early)はそれぞれ別の環境で動く。
@@ -213,7 +220,7 @@ AWSでの運営はブラウザで行う。開発端末を停止した状態で�
 
 ### 情報源・ライセンスと利用条件
 
-自作のソースコードは [Apache License 2.0](LICENSE) で公開する。実際の論文・教材、試読用の問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを含むLambda用ZIPは配布しない。
+自作のソースコードは [Apache License 2.0](LICENSE) で公開する。実際の論文・教材、学習効果の検証用に作成した問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを含むLambda用ZIPは配布しない。
 
 観測・評価候補・通常配信用の [arXiv cs.CL](https://rss.arxiv.org/rss/cs.CL) と先行運転用の [cs.IR](https://rss.arxiv.org/rss/cs.IR) を分けて新着論文の情報を取得する。[arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱う。本文・PDFの権利は個別に扱い、記事には出典と要旨ページへのリンクを添える。取得・保存・モデル入力・再配信の可否は個別に確認する。[取得元別の方針](docs/requirements.md#n01)を参照。
 

@@ -23,12 +23,19 @@ def test_submission_index_and_removed_history(tmp_path):
     git("add", ".")
     git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
     check(0)
-    readme.write_text(
-        readme.read_text().replace("## 最終課題での取り組み", "### 最終課題での取り組み")
-    )
+    base = readme.read_text()
+    for heading, expected in [
+        ("### 特に評価してほしい点", 0),
+        ("工夫した点", 1),
+        ("", 1),
+    ]:
+        readme.write_text(base.replace("### 工夫した点", heading))
+        git("add", ".")
+        check(expected)
+    readme.write_text(base.replace("## 最終課題での取り組み", "### 最終課題での取り組み"))
     git("add", ".")
     check(1)
-    readme.write_text((SCRIPT.parents[1] / "README.md").read_text())
+    readme.write_text(base)
     item = tmp_path / "labels.private.json"
     item.write_text("{}")
     git("add", ".")

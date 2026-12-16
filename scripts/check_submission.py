@@ -18,17 +18,19 @@ def git(*args):
 def readme_gaps(data):
     heading = re.search(r"^## 最終課題での取り組み[ \t]*$", data, re.MULTILINE)
     section = data[heading.end() :].split("\n## ", 1)[0] if heading else ""
-    return [
+    gaps = [
         word
         for word in (
             "デモを試す",
             "実装と検証の範囲",
             "定期実行の設定",
             "情報源・ライセンスと利用条件",
-            "特に評価してほしい点",
         )
         if word not in section
     ]
+    if not re.search(r"^### (?:工夫した点|特に評価してほしい点)[ \t]*$", section, re.MULTILINE):
+        gaps.append("工夫した点")
+    return gaps
 
 
 def audit():
