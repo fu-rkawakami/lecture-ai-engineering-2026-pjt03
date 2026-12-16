@@ -215,16 +215,20 @@ def test_error_stops_every_subsequent_request(env, monkeypatch, fail):
 
 @pytest.mark.parametrize(
     ("change", "category"),
-    [("value", "VALUE_UNMATCHED"), ("unit", "UNIT_DIFFERENCE"), ("reference", "OUTSIDE_EVIDENCE")],
+    [
+        ("value", "VALUE_UNMATCHED"),
+        ("unit", "UNIT_DIFFERENCE"),
+        ("points", "UNIT_DIFFERENCE"),
+        ("reference", "OUTSIDE_EVIDENCE"),
+    ],
 )
 def test_number_hold_is_explainable_without_the_text(env, monkeypatch, change, category):
     def altered(*args, **kwargs):
         reply = env.send(*args, **kwargs)
         body = json.loads(reply.body["text"])
         if env.sent[-1] == "article" and change != "reference":
-            body["summary"] = body["summary"].replace(
-                "84%", "999%" if change == "value" else "84件"
-            )
+            replacement = {"value": "999%", "unit": "84件", "points": "84パーセントポイント"}
+            body["summary"] = body["summary"].replace("84%", replacement[change])
         if env.sent[-1] == "check" and change == "reference":
             body["claims"][2]["evidence"] = [1]
         reply.body["text"] = json.dumps(body)

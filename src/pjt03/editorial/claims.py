@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass
 
 from pjt03.common.config import digest, encoded
-from pjt03.editorial.checks import NUMBER, Article, quantities
+from pjt03.editorial.checks import NUMBER, Article, evidence_quantities, quantities
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
 
 
@@ -101,7 +101,7 @@ class NumberMismatch(Hold):
 
     def __init__(self, part, kind, missing, basis, facts):
         super().__init__("NUMBER_MISMATCH")
-        source = quantities("\n".join(facts))
+        source = evidence_quantities("\n".join(facts))
         values = {value for value, _ in basis}
         if missing <= source:
             category = "OUTSIDE_PREMISES" if kind == "inference" else "OUTSIDE_EVIDENCE"
@@ -181,7 +181,7 @@ def verify_claims(
             basis = "\n".join(checked[i].text for i in premises)
         else:
             raise Hold()
-        basis_values = quantities(basis)
+        basis_values = evidence_quantities(basis) if c["kind"] == "fact" else quantities(basis)
         missing = (
             quantities(text, measured_only=part["field"] not in ("title", "summary")) - basis_values
         )

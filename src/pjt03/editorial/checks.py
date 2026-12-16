@@ -7,8 +7,14 @@ from pjt03.editorial.selection import Hold, Selection, check_exclusions, exact, 
 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
 WORD = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
+# Match the longer unit first. The same span protects claim boundaries in claims.py.
+POINT_UNIT = re.compile(
+    r"(?:%|パーセント)[ \t]*ポイント|(?:percent(?:age)?[ \t]+points?|%[ \t]*(?:pts?|points?))(?![a-z])"
+)
 NUMBER = re.compile(
-    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*(%|percentage\s+points?(?![a-z])|percent(?![a-z])|days?(?![a-z])|hours?(?![a-z])|hrs?(?![a-z])|時間|日|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|ドル|円|ポイント|kg|km|tokens?|トークン|weeks?|週間|months?|か月|tb|kb|kwh|khz|mhz|ghz|hz|fps|flops|watts?|ワット)?"
+    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*("
+    + POINT_UNIT.pattern
+    + r"|パーセント|%|percent(?![a-z])|days?(?![a-z])|hours?(?![a-z])|hrs?(?![a-z])|時間|日|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|ドル|円|ポイント|kg|km|tokens?|トークン|weeks?|週間|months?|か月|tb|kb|kwh|khz|mhz|ghz|hz|fps|flops|watts?|ワット)?"
 )
 UNITS = {
     "week": "週間",
@@ -25,9 +31,8 @@ UNITS = {
     "hrs": "時間",
     "day": "日",
     "days": "日",
-    "percentage point": "ポイント",
-    "percentage points": "ポイント",
     "percent": "%",
+    "パーセント": "%",
     "case": "件",
     "cases": "件",
     "ms": "ミリ秒",
@@ -66,10 +71,27 @@ def quantities(text: str, *, measured_only: bool = False) -> set:
         fold(text),
     )
     return {
-        (n, UNITS.get(" ".join(u.split()), u))
+        (n, "ポイント" if POINT_UNIT.fullmatch(u) else UNITS.get(u, u))
         for n, u in NUMBER.findall(normalized)
         if u or not measured_only
     }
+
+
+# Only add 件 for an explicit count noun in the cited source. Never infer it
+# from a bare number or a measurement. Require a phrase boundary instead of
+# guessing whether a following modifier like "an hour" makes it a rate.
+_COUNTED_ITEMS = re.compile(
+    r"(?<![\w.,+/-])([0-9]+) (?:short |long )?(?:japanese |english )?"
+    r"(?:policy )?(?:questions?|requests?)(?=[ \t]*(?:$|[.,;:!?)]))"
+)
+
+
+def evidence_quantities(text: str) -> set:
+    values = quantities(text)
+    for count in _COUNTED_ITEMS.findall(fold(text)):
+        if (count, "") in values:
+            values.add((count, "件"))
+    return values
 
 
 @dataclass(frozen=True)

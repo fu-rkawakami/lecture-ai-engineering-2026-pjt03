@@ -1,0 +1,42 @@
+[
+  {
+    "id": "A",
+    "facts": [
+      "We tested a retrieval-augmented generation (RAG) system for internal help desks.",
+      "On 600 Japanese policy questions, adding a reranker raised the correct-answer rate by 4 percentage points over retrieval alone when the source document was available.",
+      "On questions without a source document, accuracy did not improve."
+    ],
+    "baseline": "社内ヘルプデスク向けの検索拡張生成（RAG）システムを検証した。日本語の規定に関する600件の質問で、出典文書がある場合、リランカーを追加すると検索のみと比べて正答率が4パーセントポイント上昇した。出典文書がない質問では精度は向上しなかった。",
+    "revision": "社内ヘルプデスク向けに、検索して回答を作るRAGを日本語の規定に関する質問600件で検証した。根拠文書がある条件では、検索結果を並べ替えるリランカーを加えると検索のみより正答率が4パーセントポイント上がった。根拠文書がない質問では精度は改善しなかった。"
+  },
+  {
+    "id": "B",
+    "facts": [
+      "We compared a smaller model with a larger model on 300 short Japanese requests.",
+      "The smaller model cut median response time by 18% relative to the larger one on the same GPU.",
+      "For long requests the smaller model was slower."
+    ],
+    "baseline": "300件の短い日本語リクエストを対象に、より小さいモデルとより大きいモデルを比較した。同じGPU上で、より小さいモデルはより大きいモデルと比べて応答時間の中央値を18%短縮した。長いリクエストでは、より小さいモデルの方が遅かった。",
+    "revision": "日本語の短い依頼300件を対象に、小型モデルと大型モデルを比較した。同じ計算装置（GPU）上での短い依頼では、小型モデルが大型モデルと比べて応答時間の中央値を18%短縮した。一方、長い依頼では小型モデルの方が遅かった。"
+  },
+  {
+    "id": "C",
+    "facts": [
+      "We studied 24 support teams that chose whether to use a language model to draft replies.",
+      "Teams that used the model resolved 12% more requests per week than nonusers.",
+      "The teams differed in staffing and were not randomized. The study cannot establish a causal effect."
+    ],
+    "baseline": "返信案の作成に言語モデルを使うか選んだ24のサポートチームを調査した。利用チームは非利用チームより週あたりの依頼解決件数が12%多かった。チーム間で人員配置が異なっていた。チームは無作為化されていない。本研究は因果効果を立証できない。",
+    "revision": "返信文の下書きに言語モデルを使うか自ら選んだサポートチーム24組を調べた。モデルを使ったチームは、使わなかったチームより週あたりの解決件数が12%多かった。各チームは人員体制が異なり、無作為な割り当てもない。そのため原因と結果の関係（因果効果）は立証できない。"
+  },
+  {
+    "id": "D",
+    "facts": [
+      "We compared two methods of summarizing meeting records.",
+      "With short records both methods preserved decisions equally well.",
+      "On long records the new method missed more decisions than the earlier one. No other languages than Japanese were tested."
+    ],
+    "baseline": "会議記録を要約する2つの手法を比較した。短い会議記録では、両手法とも決定事項を同程度に保持した。長い会議記録では、新しい手法の方が従来の手法より決定事項の見落としが多かった。日本語以外の言語は検証されていない。",
+    "revision": "会議記録を要約する2つの手法を比較した。短い記録では、両手法とも決定事項を同程度に残した。一方、長い記録では、新手法は従来の手法より決定事項の見落としが多かった。なお、検証されたのは日本語のみで、他の言語は試していない。"
+  }
+]

@@ -1,12 +1,12 @@
 # M-1〜M-9の実装と受入状況
 
-2026年12月16日、本人限定運転の初回取得前に照合。[要件と試験の対応](../requirements.md#mapping)・[基本設計の受入条件](../basic-design.md#verification)・[詳細設計の確認記録](../detailed-design/11-testing.md#must-check)を基準とした。各行の試験番号は受入条件を示す。正式評価の結果は測定後に判定する。
+2026年12月16日、本人限定運転の初回取得後に照合。[要件と試験の対応](../requirements.md#mapping)・[基本設計の受入条件](../basic-design.md#verification)・[詳細設計の確認記録](../detailed-design/11-testing.md#must-check)を基準とした。各行の試験番号は受入条件を示す。正式評価の結果は測定後に判定する。
 
 | 要件・試験 | 実装と確認できた範囲 | 残る確認・未接続の機能 |
 | --- | --- | --- |
-| M-1 自動収集　T01 | [収集処理](../../src/pjt03/daily/harvest.py)を用途別に分離。講座AWSの比較用 cs.CL は初回149件。翌日の空の号も[取得完了](../detailed-design/11-testing.md#early)を確認。 | 本人用 cs.IR の実取得と除外結果、観測終了後の[評価候補への切り替え](../../infra/candidate/README.md)を確認する。AWSの情報源候補の登録だけでは取得先は変わらない。 |
+| M-1 自動収集　T01 | [収集処理](../../src/pjt03/daily/harvest.py)を用途別に分離。講座AWSの比較用 cs.CL は初回149件。翌日の空の号と本人用 cs.IR の初回（対象0件）で[取得完了](../detailed-design/11-testing.md#early)を確認。 | 本人用 cs.IR で対象がある日の除外結果、観測終了後の[評価候補への切り替え](../../infra/candidate/README.md)を確認する。AWSの情報源候補の登録だけでは取得先は変わらない。 |
 | M-2 講義との関連　T02・T03 | [選定](../../src/pjt03/editorial/selection.py)を開発用実論文10件で実行。関連あり8件、対象外1件、HTTP 400で保留1件。[除外点検](../detailed-design/09-web-admin.md#exclusion-check)の抽出・記録・集計は架空データで検証。 | 本人用の新着で点検し、誤除外と作業時間を記録する。正式評価では人手による正解と照合する。 |
-| M-3 要約と解説　T02 | [開発試験](../detailed-design/11-testing.md#paper-results)で3件を生成。2件が照合を通過し、1件は数値検査で保留。 | 要約と解説を別々に人が採点し、数値の誤りと検査の誤判定を切り分ける。 |
+| M-3 要約と解説　T02 | [開発試験](../detailed-design/11-testing.md#paper-results)で3件を生成。2件が照合を通過し、1件は数値検査で保留。[架空4例の再検査](../detailed-design/11-testing.md#summary-pairs)では数値・単位を照合できた例が1件から3件に増えた。 | 要約と解説を別々に人が採点し、数値の誤りと検査の誤判定を切り分ける。 |
 | M-4 検索付きWeb　T03・T08 | [端末内の通し試験](../detailed-design/11-testing.md#pilot-replay)で検索・採点・取り下げを確認。[本人限定AWS](../detailed-design/11-testing.md#early)で入口と未認証時の拒否を確認。 | 受講生の実アカウントで検索・回答・取り下げ後の非表示を確かめる。追加経路のSlack投稿・訂正は未実装。 |
 | M-5 定期実行と復旧　T01・T05・T08・T10 | [隔離したAWS環境](../detailed-design/11-testing.md#drill-results)で架空記事の復旧を検証。架空記事デモの12月16日分は手動準備と定時掲載が混在し、成功日数に含めなかった。本人用新着の定期起動を設定し、[11日分の集計](../../src/pjt03/operations/early_report.py)が初回前に全日を判定前とすることを確認。 | 12月17〜27日の承認・掲載・監視を実測。2月8〜21日の定時完了目標は14日中13日以上で、12月分を合算しない。 |
 | M-6 利用条件と転載防止　T04・T07 | [許可の失効](../../tests/test_revocation_race.py)と[長文一致の境界](../../tests/test_editorial.py)を模擬試験。開発用の完成原稿2件は長文一致の警告0件。 | 取得元ごとに利用範囲を再確認し、要旨の期限後の消去、取り下げの反映、提出物の引用範囲を点検する。 |

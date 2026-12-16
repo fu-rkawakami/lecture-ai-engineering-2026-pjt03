@@ -24,7 +24,7 @@ PINNED_SHA256 = {
     _SYNTH: "cb7fc2aae0aae0c2e4cdf0e254930f0b1afeb9b256688b9bcbb9de1a3438ed42",
     _TOPICS: "f0797f4c3ab6c620b71ff8adbcc82aa4164f385ee70ef557c53659d9b88bcd52",
     "prompts/select.txt": "bc63969e2aa9519f77cadc10a89c60b41f6f347cf758937fb1b6f1a0ce1a106e",
-    "prompts/article.txt": "52bc1eda3d07433cced8ee95a235cb9f3657cbc98b2d61f5da4f95f3d500e7cd",
+    "prompts/probe-article-v1.txt": "52bc1eda3d07433cced8ee95a235cb9f3657cbc98b2d61f5da4f95f3d500e7cd",
 }
 _SOURCE = Source(
     "probe_fixture",
@@ -116,7 +116,8 @@ def probe(
     if digest(TOPIC_BYTES) != PINNED_SHA256[_TOPICS]:
         raise ConfigError("MATERIAL_UNAVAILABLE")
     row, topics = json.loads(files[_SYNTH])[0], json.loads(files[_TOPICS])
-    prompt_bytes, facts = files[f"prompts/{stage}.txt"], tuple(row["facts"])
+    prompt = "prompts/probe-article-v1.txt" if stage == "article" else "prompts/select.txt"
+    prompt_bytes, facts = files[prompt], tuple(row["facts"])
     info = {**row["announcement"], "day": date.fromisoformat(row["announcement"]["day"])}
     story = Story(
         row["url"],

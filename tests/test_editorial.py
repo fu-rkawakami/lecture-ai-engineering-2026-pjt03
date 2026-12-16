@@ -732,3 +732,26 @@ def test_split_cannot_hide_unverified_unit(review, story, raw):
     c = next(c for c in claims if c["kind"] == "inference")
     claims.insert(claims.index(c), dict(c, end=a["explanation"].index("%")))
     assert review(story, raw).reason == "UNCHECKED_TEXT"
+
+
+@pytest.mark.parametrize(
+    ("statement", "summary", "ok"),
+    [
+        ("300 requests", "依頼300件を調べた。", True),
+        ("300 requests per second", "依頼300件を調べた。", False),
+        ("4 percentage points", "差は4パーセントポイント。", True),
+        ("4 percent", "差は4%pt。", False),
+        ("4 percent points", "差は4%。", False),
+    ],
+)
+def test_summary_measurements_even_when_judge_passes(review, story, raw, statement, summary, ok):
+    facts = (statement, "A separate control condition was tested.")
+    story = replace(story, facts=facts, description_hash=digest("\n".join(facts).encode()))
+    replies = raw["responses"]
+    replies["article"]["summary"] = summary
+    replies["check"] = unanimous(replies["article"], [0])
+    result = review(story, raw)
+    if ok:
+        assert result.status == "READY"
+    else:
+        assert result.reason == "NUMBER_MISMATCH"
