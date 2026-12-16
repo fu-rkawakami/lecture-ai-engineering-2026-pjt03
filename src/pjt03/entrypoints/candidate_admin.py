@@ -119,6 +119,8 @@ def main(argv=None):
             )
         if args.action == "resume":
             return resolve(store, now, _read(args.receipt), course_grant=permit.grant)
+        if now < candidate.CLOSE:
+            raise Hold("EXPORT_TOO_EARLY")
         data = candidate_input(store, permit, now)
         permit.check(clock.now())
         candidate.active(store, permit.grant, clock.now())

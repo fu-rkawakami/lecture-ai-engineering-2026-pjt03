@@ -58,8 +58,9 @@ resource "aws_dynamodb_table" "candidate" {
 }
 
 locals {
-  start = "2026-12-28T09:00:00Z"
-  stop  = "2027-01-24T16:00:00Z"
+  start         = "2026-12-28T09:00:00Z"
+  stop          = "2027-01-24T16:00:00Z"
+  scheduler_end = timeadd(local.stop, "-1s")
   window = {
     DateGreaterThanEquals = { "aws:CurrentTime" = local.start }
     DateLessThan          = { "aws:CurrentTime" = local.stop }
@@ -77,7 +78,7 @@ module "candidate" {
   timeout    = 720
   # Date boundaries are independently checked by the worker and IAM.
   schedule = "cron(0,15,30,45 0,18-23 * * ? *)"
-  end      = "2027-01-24T15:59:59Z"
+  end      = local.scheduler_end
   settings = {
     COURSE_ACCOUNT  = var.account_id
     FETCH_ENABLED   = tostring(var.enabled)

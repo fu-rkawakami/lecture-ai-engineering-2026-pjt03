@@ -83,6 +83,60 @@ DESK = dict(
 )
 
 
+def check_filters(page):
+    search = page.get_by_role("searchbox", name="記事を検索")
+    search.fill("架空例")
+    expect(page.get_by_role("heading", name="条件に合う記事がありません")).to_be_visible()
+    page.get_by_role("button", name="検索条件をクリア").press("Enter")
+    expect(search).to_be_focused()
+    expect(search).to_have_value("")
+    expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
+
+    lecture = page.get_by_label("講義回で絞り込む")
+    lecture.select_option("4")
+    page.get_by_role("button", name="講義の絞り込みを解除").press("Enter")
+    expect(lecture).to_be_focused()
+    expect(lecture).to_have_value("")
+
+    page.get_by_role("button", name="期間を指定").press("Enter")
+    page.get_by_label("開始日").fill("2026-12-17")
+    end = page.get_by_label("終了日")
+    end.fill("2026-12-16")
+    apply = page.get_by_role("button", name="適用する")
+    apply.press("Enter")
+    expect(end).to_be_focused()
+    expect(end).to_have_attribute("aria-invalid", "true")
+    expect(end).to_have_accessible_description("終了日は開始日以降にしてください。")
+    apply.press("Enter")
+    expect(end).to_be_focused()
+    end.fill("2026-12-18")
+    expect(page.locator("#period-error")).to_have_count(0)
+    apply.press("Enter")
+    page.get_by_role("button", name="期間の絞り込みを解除").press("Enter")
+    expect(page.get_by_role("button", name="期間を指定")).to_be_focused()
+    expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
+
+
+def check_menu(page):
+    expect(page.get_by_role("heading", level=1)).to_be_focused()
+    menu = page.get_by_role("group", name="運営メニュー")
+    draft = menu.get_by_role("button", name="原稿", exact=True)
+    perf = menu.get_by_role("button", name="運転実績", exact=True)
+    settings = menu.get_by_role("button", name="設定", exact=True)
+    draft.press("ArrowLeft")
+    expect(settings).to_be_focused()
+    page.keyboard.press("Home")
+    expect(draft).to_be_focused()
+    page.keyboard.press("End")
+    expect(settings).to_be_focused()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(perf).to_be_focused()
+    expect(draft).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Enter")
+    expect(perf).to_have_attribute("aria-pressed", "true")
+
+
 def check(browser, out, role, width, *, early=False, preview=False):
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
@@ -186,8 +240,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("本人限定・先行運転")).to_be_visible()
             if not preview:
                 expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
-            footer.get_by_role("button", name="運営画面へ").click()
-            page.get_by_role("button", name="運転実績", exact=True).click()
+            check_filters(page)
+            footer.get_by_role("button", name="運営画面へ").press("Enter")
+            check_menu(page)
             expect(page.get_by_text("収集から掲載まで")).to_be_visible()
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
@@ -331,6 +386,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 assert reads[-1] == "/api/v1/news"
         else:
             assert reads == ["/api/v1/session", "/api/v1/news"]
+            check_filters(page)
     if role != "operator":
         assert not page.get_by_text("運営画面へ").count()
     assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")

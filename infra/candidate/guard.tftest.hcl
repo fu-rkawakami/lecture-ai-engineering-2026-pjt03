@@ -20,6 +20,10 @@ run "missing_grant" {
 }
 
 run "with_digest" {
+  assert {
+    condition     = local.scheduler_end == "2027-01-24T15:59:59Z" && local.stop == "2027-01-24T16:00:00Z"
+    error_message = "The scheduler must stop a second before the export boundary at 01:00 JST."
+  }
   command = plan
   variables {
     enabled         = true

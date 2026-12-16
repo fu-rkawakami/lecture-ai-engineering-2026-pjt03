@@ -61,13 +61,13 @@ Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と
 | AWSの本人用日次デモ | [Cognitoで本人1名に限定](infra/journal/README.md)。固定の架空RSSと模擬応答から2日分4件を掲載。実記事・運営画面・試読・Slackは接続しない。 |
 | 開発用の過去の論文 | 観測とは別の10件中9件で選定結果を取得し、1件はHTTP 400で保留。上位3件中2件で日本語の原稿と設問を生成し、1件は数値の不一致で保留した。[実測結果と制約](docs/detailed-design/11-testing.md#paper-results) |
 
-[M-1〜M-9の検証状況と残る確認](docs/detailed-design/11-testing.md#must-check)を記録している。本人用デモの[定時運転の記録](infra/journal/README.md#timing)と、開発用の[人手採点](docs/detailed-design/08-trial-evaluation.md#dev-grade)は別々に集計する。提出前は変更をステージして `make verify-submission` を実行し、既知の秘密情報の形式とREADMEの項目を点検する。
+[M-1〜M-9の実装と残る確認](docs/evaluation/requirements-audit.md)を[受入試験の記録](docs/detailed-design/11-testing.md#must-check)と照合した。本人用デモの[定時運転の記録](infra/journal/README.md#timing)と、開発用の[人手採点](docs/detailed-design/08-trial-evaluation.md#dev-grade)は別々に集計する。提出前は変更をステージして `make verify-submission` を実行し、既知の秘密情報の形式とREADMEの項目を点検する。
 
 **本人限定の運営画面**　記事一覧の下部から「運営画面へ」を開く。「原稿」で主張と出典を照合し、必要なら修正する。「運転実績」で直近7配信日の件数・推論費用・確認時間を、「AI評価」で[照合AIと人の判定、修正前後の比較](docs/detailed-design/08-trial-evaluation.md#operator-quality)を確認できる。
 
 [11配信日のレポート](docs/detailed-design/09-web-admin.md#early-report)は、運転実績から日別CSVと要約Markdownを作成する。[講座AWSでの確認](docs/detailed-design/11-testing.md#early)では、初回収集前の11日すべてが判定前となった。[照合AIの比較結果](docs/evaluation/judge-comparison.md)では、AIが誤りを見逃す条件で、確認を促せなかった誤りが10件中2件から0件に減った。人が見抜いた件数は未測定。
 
-**受講生向けWeb「AIE Journal」**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。開発用の2件は、12月27日まで[講座AWSの本人限定画面](docs/detailed-design/09-web-admin.md#owner-papers)でも確認できる。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
+**受講生向けWeb「AIE Journal」**　[OpenAPI](contracts/openapi.yaml)に7操作を定義し、[TypeScript型](web/src/generated/api.d.ts)を生成した。AWSではこのうち一覧・詳細・回答・試読の計5操作を実装し、12月は本人用の範囲に制限する。[Next.jsの画面](web/src/reader.tsx)を[Python API](src/pjt03/entrypoints/reader.py)につなぎ、実論文から生成した開発用原稿2件で一覧・詳細・判断問題・採点結果を確認した。[日次配信](src/pjt03/reader/daily.py)では同じ画面に承認・掲載済みの記事だけを表示する。開発用の2件は、12月27日まで[講座AWSの本人限定画面](docs/detailed-design/09-web-admin.md#owner-papers)でも確認できる。冒頭の静的デモとPython単独のデモにはNode.jsは不要。
 
 **日次配信の検証**　[開発用実論文2件の掲載・採点と費用](docs/detailed-design/11-testing.md#pilot-replay)、[講座AWSの障害復旧](docs/detailed-design/11-testing.md#drill-results)を検証した。実論文は手元の一時DBで承認操作を再現し、AWSの復旧試験には架空記事を使った。
 

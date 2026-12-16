@@ -159,6 +159,10 @@ function Tools({
   const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState(filters.q || "");
   const [invalid, setInvalid] = useState(false);
+  const throughInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (invalid) throughInput.current?.focus();
+  }, [invalid]);
   useEffect(() => {
     if (composing || query === (filters.q || "")) return;
     const timer = window.setTimeout(() => onChange({ ...filters, q: query }), 260);
@@ -171,6 +175,7 @@ function Tools({
           <Search size={19} />
           <input
             ref={search}
+            id="article-search"
             aria-label="記事を検索"
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={() => setComposing(false)}
@@ -192,6 +197,7 @@ function Tools({
       </div>
       <label className="lecture-select">
         <select
+          id="lecture-filter"
           value={filters.lecture_no ?? ""}
           aria-label="講義回で絞り込む"
           onChange={(e) =>
@@ -209,6 +215,7 @@ function Tools({
       </label>
       <Button
         variant="outline"
+        id="period-filter"
         className="date-button"
         aria-haspopup="dialog"
         data-active={filters.since || filters.through ? "" : undefined}
@@ -225,12 +232,14 @@ function Tools({
       <dialog ref={dates} aria-labelledby="date-title">
         <form
           key={(filters.since || "") + "/" + (filters.through || "")}
+          onInput={() => setInvalid(false)}
           onSubmit={(e) => {
             e.preventDefault();
             const data = new FormData(e.currentTarget);
             const since = String(data.get("since") || "");
             const through = String(data.get("through") || "");
             if (since && through && since > through) {
+              if (invalid) throughInput.current?.focus();
               setInvalid(true);
               return;
             }
@@ -255,9 +264,16 @@ function Tools({
           </label>
           <label>
             終了日
-            <input name="through" type="date" defaultValue={filters.through} />
+            <input
+              ref={throughInput}
+              name="through"
+              type="date"
+              defaultValue={filters.through}
+              aria-invalid={invalid || undefined}
+              aria-describedby={invalid ? "period-error" : undefined}
+            />
           </label>
-          {invalid && <p role="alert">終了日は開始日以降にしてください。</p>}
+          {invalid && <p id="period-error" role="alert">終了日は開始日以降にしてください。</p>}
           <div className="flex items-center justify-between mt-6">
             <Button
               variant="ghost"
@@ -295,6 +311,11 @@ export function Reader({
   const [savedTab, setSavedTab] = useState(false);
   const [revision, refresh] = useState(0);
   const [toolVersion, resetTool] = useState(0);
+  const focusAfterClear = useRef(false);
+  useEffect(() => {
+    if (focusAfterClear.current) document.getElementById("article-search")?.focus();
+    focusAfterClear.current = false;
+  }, [toolVersion]);
   const restore = useRef<{ scroll: number; entry: string } | null>(null);
   const reload = () => {
     setView({});
@@ -388,7 +409,8 @@ export function Reader({
   const rows = view.data?.items.filter((c) => !savedTab || stored.includes(c.entry_id)) ?? [];
   const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
   const detailView = Boolean(location?.entry || location?.invalid);
-  const clear = () => {
+  const clear = (focusSearch = false) => {
+    focusAfterClear.current = focusSearch;
     setFilters({});
     resetTool((v) => v + 1);
   };
@@ -462,7 +484,10 @@ export function Reader({
               <div className="applied">
                 {filters.lecture_no && (
                   <button
-                    onClick={() => setFilters({ ...filters, lecture_no: undefined })}
+                    onClick={() => {
+                      setFilters({ ...filters, lecture_no: undefined });
+                      document.getElementById("lecture-filter")?.focus();
+                    }}
                     title="講義の絞り込みを解除"
                   >
                     第{filters.lecture_no}回　{lectures[filters.lecture_no]}
@@ -472,7 +497,10 @@ export function Reader({
                 )}
                 {(filters.since || filters.through) && (
                   <button
-                    onClick={() => setFilters({ ...filters, since: "", through: "" })}
+                    onClick={() => {
+                      setFilters({ ...filters, since: "", through: "" });
+                      document.getElementById("period-filter")?.focus();
+                    }}
                     title="期間の絞り込みを解除"
                   >
                     {periodLabel(filters)}
@@ -480,7 +508,7 @@ export function Reader({
                     <X size={15} />
                   </button>
                 )}
-                <button className="text-link" onClick={clear}>条件をクリア</button>
+                <button className="text-link" onClick={() => clear(true)}>条件をクリア</button>
               </div>
             )}
             {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
@@ -532,7 +560,7 @@ export function Reader({
                         : "表示できる原稿がありません"}
                 </h2>
                 {filtered ? (
-                  <Button variant="outline" onClick={clear}>
+                  <Button variant="outline" onClick={() => clear(true)}>
                     検索条件をクリア
                   </Button>
                 ) : savedTab ? (

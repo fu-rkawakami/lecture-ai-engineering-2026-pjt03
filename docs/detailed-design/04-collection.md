@@ -8,6 +8,8 @@
 
 [対象期間](10-infrastructure.md#early)は `https://rss.arxiv.org/rss/cs.IR` を使う。先頭カテゴリが `cs.IR`、`announce_type=new`、版が `v1` のものに限る。cs.CL 併記・別分野からの転載・改訂を含む論文は同じIDをまとめて除外する。識別子同士の矛盾で論文を特定できない場合は応答全体を保留する。翌朝7時時点で公開から72時間以内の未処理分を選定に渡す。
 
+[専用の取得処理](../../src/pjt03/daily/harvest.py)は新着、評価候補、通常配信の各号を条件なしで要求する。304では対象の号を解析できず、`INVALID_FEED` とする。以下の条件付き取得の仕様は汎用の収集処理に適用する。
+
 <a name="source"></a>
 
 ## 取得元と呼び出し口
@@ -56,7 +58,7 @@
 | `stage(job, attempt, batch, response, start) -> list[Row]` | URL集合と取得範囲を照合し、欠落の疑い、保存対象とそのハッシュを記録する。 |
 | `publish_progress(job, items, out_of_time) -> Result` | [02の保存手順](02-database.md#commit)で未完了分を保存する。ここでの確定は収集記録だけで、Web掲載は行わない。 |
 
-`Batch.items` は `article_id`、`version_id`、`canonical_url`、`title`、`published_at`（UTCミリ秒）、`categories`（なければ空配列）と許可されたハッシュを持つ。取得範囲、URLのハッシュ集合、項目別の件数、日別の号の時刻はバッチ側に置く。説明文や本文の保存は[隔離先の設計](02-database.md#materials)までで、現段階の出力に文章は含めない。
+`Batch.items` は `article_id`、`version_id`、`canonical_url`、`title`、`published_at`（UTCミリ秒）、`categories`（なければ空配列）と許可されたハッシュを持つ。取得範囲、URLのハッシュ集合、項目別の件数、日別の号の時刻はバッチ側に置く。通常の観測記録には説明文や本文を含めない。許可された比較用要旨は[隔離先](02-database.md#materials)に期限付きで保存する。
 
 `Result` は `slot_id`、`source_id`、`status`、`reason`、`counts`、`attempt_no`、`resume_count`。件数の内訳は `received`（受信）、`outside`（期間外）、`held`（保留）、`duplicate`（同一応答内の重複）、`created`、`updated`、`known`。正常な200応答の確定時に後ろ6項目の和が `received` と一致する。記事や生のXMLを返さない。
 
@@ -71,7 +73,7 @@
 | `observe` | 2026年12月13日18時より後、12月27日18時以下 | [観測日](01-common.md#clock)に集計。初回に取得できなかった時間帯は未確認。 |
 | `candidate` | 2026年12月28日0時以上、2027年1月25日0時未満 | 翌日に取得した前日分を含める。[期間延長](../requirements.md#sampling)が確定した場合だけ上限を2月1日0時に変える。 |
 | `dev` | 架空RSSで12月13日18時以前の入力を試す | 手動接続テストでの見出しの表示範囲もこの上限にそろえる。 |
-| `daily`（通常配信の用途、未実装） | 初回は予定時刻から遡って最大7日。その後は取得済みの版と照合 | 取得期間が短くても空白を0件で埋めない。既知URLの更新と遅着を落とさない。 |
+| `daily`（汎用収集での将来案。現在は上記の専用処理） | 初回は予定時刻から遡って最大7日。その後は取得済みの版と照合 | 取得期間が短くても空白を0件で埋めない。既知URLの更新と遅着を落とさない。 |
 
 用途の `daily` と、RSSの更新形式を示す `feed_kind=daily` は別の項目。12月27日18時を過ぎて同日中に公開された記事は観測にも評価候補にも加えない。開発に移せるかは[02の用途判定](02-database.md#purpose)で確認する。取得日時を公開日時として代用しない。
 

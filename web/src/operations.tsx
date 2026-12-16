@@ -523,6 +523,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
   const [report, setReport] = useState("");
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   async function perform(task: () => Promise<string>) {
     if (locked.current) return;
@@ -573,6 +574,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
 
   useEffect(() => {
     document.title = "運営画面 | AIE Journal";
+    heading.current?.focus({ preventScroll: true });
     void refresh();
   }, []);
 
@@ -583,7 +585,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
   return (
     <main className={"shell " + styles.page}>
       <div className={styles.heading}>
-        <h1>
+        <h1 ref={heading} tabIndex={-1}>
           <span lang="en">AIE Journal</span> 運営
         </h1>
         <Button variant="ghost" disabled={busy} onClick={refresh}>
@@ -619,7 +621,28 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
               <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
             </div>
           </dl>
-          <div className={styles.tabs} role="group" aria-label="運営メニュー">
+          <div
+            className={styles.tabs}
+            role="group"
+            aria-label="運営メニュー"
+            onKeyDown={(event) => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+              const index = buttons.findIndex((button) => button === event.target);
+              if (index < 0) return;
+              // Only explicit activation changes the section and unmounts the current form.
+              let next;
+              switch (event.key) {
+                case "ArrowRight": next = (index + 1) % buttons.length; break;
+                case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+                case "Home": next = 0; break;
+                case "End": next = buttons.length - 1; break;
+                default: return;
+              }
+              event.preventDefault();
+              buttons[next].focus();
+            }}
+          >
             {sections.map((t) => (
               <button key={t} aria-pressed={section === t} onClick={() => setSection(t)}>
                 {t}

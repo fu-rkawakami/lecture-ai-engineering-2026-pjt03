@@ -59,7 +59,7 @@ uv run --locked python -m pjt03.entrypoints.candidate_admin --account-id "$EXPEC
 | --- | --- |
 | `status --policy "$PRIVATE/candidate.json"` | 28日分と最終補完の枠を確認する。未実行、保留あり、0件の正常応答を分ける。先行観測の監視はこの表を読まない。 |
 | `resume --policy "$PRIVATE/candidate.json" --receipt "$PRIVATE/resume.json"` | 取得拒否や成否不明なら、取得許可・試行記録・待機期限を先に照合する。実行権の満了後、`action` は `resume`、`target` は `source`、`revision` は状態の整数版、`evidence` は照合記録のSHA-256（小文字16進64桁）とする。失敗済みの枠は再送しない。 |
-| `export --policy "$PRIVATE/candidate.json" --out "$PRIVATE/candidates.json"` | 最終補完後、許可期限前に新しいファイルへ書き出す。版をまたいで除外し、`complete=false` なら欠けた枠と理由も記録する。評価分割の前にモデルへ渡さない。 |
+| `export --policy "$PRIVATE/candidate.json" --out "$PRIVATE/candidates.json"` | 1月25日1時（日本時間）から許可期限前まで新しいファイルへ書き出せる。それ以前は拒否されるので、進捗は `status` で確認する。版をまたいで除外し、`complete=false` なら欠けた枠と理由も記録する。評価分割の前にモデルへ渡さない。 |
 | `stop` | 許可撤回時は直ちに実行し、定期起動も無効にする。以降の取得と書き出しを禁止する。解除・再初期化はできない。保管記録の消去は別途確認する。 |
 
 受信後の保存障害では `DONE` を読み戻し、未確定のページを集計しない。`RECEIVED` が残れば当日の失敗を記録し、翌日分を続ける。受信の記録も確認できなければ `OUTCOME_UNKNOWN` で停止する。[障害時の試験](../../tests/test_course_candidate.py)を参照。
