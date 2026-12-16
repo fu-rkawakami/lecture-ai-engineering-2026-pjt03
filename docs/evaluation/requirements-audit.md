@@ -2,6 +2,8 @@
 
 2026年12月16日、本人限定運転の初回取得後に照合。[要件と試験の対応](../requirements.md#mapping)・[基本設計の受入条件](../basic-design.md#verification)・[詳細設計の確認記録](../detailed-design/11-testing.md#must-check)を基準とした。各行の試験番号は受入条件を示す。正式評価の結果は測定後に判定する。
 
+[通常配信で採用する4経路](../requirements.md#discovery)のうち、Web Search、The Durability Curve、Hugging Face Hub の収集処理と経路をまたぐ統合は設計段階。[追加試験](../detailed-design/11-testing.md#discovery)は未実施で、以下の実績に含めない。
+
 | 要件・試験 | 実装と確認できた範囲 | 残る確認・未接続の機能 |
 | --- | --- | --- |
 | M-1 自動収集　T01 | [収集処理](../../src/pjt03/daily/harvest.py)を用途別に分離。講座AWSの比較用 cs.CL は初回149件。本人用 cs.IR は初回0件、[手動で再開した後の定時取得](../detailed-design/11-testing.md#early)で33件中11件を保存。 | 初回0件の理由は不明。以後は成功した試行の内訳と、観測終了後の[評価候補への切り替え](../../infra/candidate/README.md)を確認する。AWSの情報源候補の登録だけでは取得先は変わらない。 |

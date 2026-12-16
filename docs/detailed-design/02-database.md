@@ -57,6 +57,14 @@
 
 **期限と消去**　取得可能期間は12月27日まで、保管の上限は2027年2月12日0時（日本時間）。[DynamoDBの保存時暗号化](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/EncryptionAtRest.html)を使用する。[TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)は削除まで数日かかる場合がある。期限に達した行は残っていても利用不可とする。消去担当は収集を停止したうえで、本文を表示せず、対象件数・消去件数・残件・確認時刻を非公開の記録に残す。残件や確認失敗があれば完了としない。 比較終了の消去には[比較・照合の記録と定期起動の確認](10-infrastructure.md#material-cleanup)を必要とする。
 
+<a name="discoveries"></a>
+
+## 通常配信での発見記録（追加設計）
+
+通常配信表で `pk=DISCOVERY#{配信日}#{経路ID}`、`sk=HIT#{外部IDのハッシュ}#{版}` とし、[04の候補項目](04-collection.md#discovery)、取得枠、設定版、許可期限、統合後の出来事IDを保持する。同一枠内の再検出は要求IDの集合に加える。枠をまたぐ既出判定は `pk=SEEN#{経路ID}#{外部IDのハッシュ}`、`sk=VERSION#{版}` の初回記録と照合する。初回は両行を条件付きで同時に確定し、再検出でも新規件数を増やさない。
+
+原稿には発見記録への参照と、別途審査した代表・関連出典の版、許可版、引用位置、帰属表示を結び付ける。発見記録を審査資料に転用しない。応答全文や秘密情報は格納しない。期限・撤回の検査を読取時にも行い、期限後は削除待ちでも使わない。
+
 <a name="keys"></a>
 
 ## F01のキーと属性

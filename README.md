@@ -11,7 +11,7 @@ AIE Journalは、AIニュースを日本語で要約し、講義で学んだ考�
 
 **現在の公開範囲**　架空の記事を使った[デモを手元で試せます](#demo)。開発者本人限定の先行運転では、arXivの情報検索分野（cs.IR）の新着論文だけを扱います。受講生への配信はまだ始めていません。
 
-**今後の構想**　新モデルの発表や企業のAI導入事例を紹介する「注目のAIニュース」欄を検討しています。たとえばモデルの高速化が話題になったら、「自分のアプリでも速くなるだろうか？」という疑問から、第10回で学ぶ応答時間の考え方を振り返れるようにします。
+**次の開発で扱うニュース**　[4つの情報源](#licenses)から、新モデルの発表や企業のAI導入事例、研究成果を幅広く探します。たとえばモデルの高速化が話題になったら、「自分のアプリでも速くなるだろうか？」という疑問から、第10回で学ぶ応答時間の考え方を振り返れるようにします。
 
 [画面を見る](#screens) · [デモを試す](#demo) · [実装と検証の範囲](#verified) · [定期実行](#schedule) · [情報源と利用条件](#licenses) · [設計書と版管理](#versioning)
 
@@ -210,6 +210,17 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 自作のソースコードは [Apache License 2.0](LICENSE) で公開しています。実際の論文・教材、学習効果の検証用に作成した問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを含むLambda用ZIPは配布していません。
 
 観測・評価候補・通常配信用の [arXiv cs.CL](https://rss.arxiv.org/rss/cs.CL) と先行運転用の [cs.IR](https://rss.arxiv.org/rss/cs.IR) を分けて新着論文の情報を取得します。[arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱います。論文本文・PDFの権利は別途確認し、記事には出典と要旨ページへのリンクを添えます。取得・保存・モデル入力・再配信の可否は[情報源ごとに確認](docs/requirements.md#n01)します。
+
+#### ニュースを探す4つの経路
+
+| 情報源 | 探すもの | 開発状況 |
+| --- | --- | --- |
+| [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 企業を限定せず、製品発表や導入事例、業界の動きを探す | 設計済み |
+| [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や版を調べ、発表元をたどる | 設計済み |
+| [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新たに公開されたモデルや注目を集めているモデルを見つける | 設計済み |
+| [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文から研究の動向を読む | 実装済み。本人用のcs.IRは運転中、通常配信のcs.CLは停止中 |
+
+たとえば、検索とモデルの公開記録で同じ発表を見つけたら、1本の記事にまとめます。発表元の資料で確認できた範囲で、何が変わり、なぜ受講生にとって重要かを解説します。公式発表の取得や要約の許可を確認できない場合は掲載を保留します。[4経路を組み合わせた配信](docs/requirements.md#discovery)は未稼働です。
 
 <details>
 <summary>外部ライブラリ・APIのライセンスと利用条件</summary>

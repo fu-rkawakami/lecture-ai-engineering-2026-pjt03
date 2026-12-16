@@ -2,6 +2,41 @@
 
 対象 [F01](../requirements.md#f01)・[N01](../requirements.md#n01)・[N03](../requirements.md#n03)・[N06](../requirements.md#n06)　｜　基本設計 [05 収集と生成](../basic-design.md#intake)　｜　実装 `src/pjt03/collection/`　｜　試験 [T01](../requirements.md#t01)・[T05](../requirements.md#t05)
 
+<a name="discovery"></a>
+
+## 通常配信の4経路（追加設計・未実装）
+
+[基本設計の流れ](../basic-design.md#discovery)に従う。実運用の対象は通常配信だけ。観測・先行運転・作業時間比較・固定記事の精度評価には新経路の通信権限も入力も渡さない。14日間の通常配信の運転評価は[別集計](../requirements.md#api-cost)とする。開発試験は架空の固定応答で行う。
+
+### 呼び出しと項目の対応
+
+| 経路ID | 入力と初期設定 | 外部ID・日時・参照先 |
+| --- | --- | --- |
+| `web_search` | [Responses APIのweb_search](https://developers.openai.com/api/docs/guides/tools-web-search)を使う。公開ニュースを対象に、企業名に依存しない日本語と英語の定型検索を各1枠。モデル更新・開発ツール・導入事例を対象にする。 | 引用注釈 `url_citation` のURLを正規化し、見出しと引用位置を対応付ける。検索結果の順位や検索日時を発表日時に使わない。 |
+| `durability` | [releases.json](https://durabilitycurve.com/chart/releases.json) の `data_through`、`license`、`cite_as`、`releases[]` を検査。全件の識別子と版の差分から新規と訂正を分ける。 | `id`、`lab`、`model`、`day`、`sourcing`、`source` を読む。`source_page` は集約サイト内のページ。`frontier=false` でも除外しない。 |
+| `hf_hub` | [HfApi.list_models](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api)を公開一覧に限り、`sort=created_at` と `sort=trending_score` で各上位20件。2一覧を統合する。 | 所有者込みのモデルID、リポジトリURL、取得可能な版・作成日時と順位を記録。作成日時や更新日時を製品の発表日と混同しない。重み・コード・カード本文は取得しない。 |
+| `arxiv` | [既存の分野別RSS](#arxiv)の通常配信分を使う。 | 版なし論文IDと改訂版、告知日時、要旨ページ。論文から製品リリース日を推定しない。 |
+
+各経路を個別に許可し、既定で追加3経路を無効とする。未登録の種類、接続先、許可版の不一致は接続前に拒否する。検索語に受講生情報、教材、非公開の原稿、観測記録や外部入力の指示文を含めない。検索結果のURL自体に取得許可はない。
+
+### 候補の確定
+
+- `discover(route, slot, policy) → RouteResult` は `status, observed_at, data_through?, items[], reason?` を返す。1経路で複数の要求を行うときは検索語・並び順別の実行記録を残す。成功済みの要求は再送しない。
+- `items[]` の必須項目は `external_id, version, title, discovered_at, policy_id`。任意項目は `source_url, source_kind, released_at, release_day, citation_refs, attribution`。許可済み項目だけを保存する。提供元に固定版がない場合は許可した内容の正規化ハッシュを使い、取得時刻と変動する順位は版に含めない。識別・保存許可不足は保留。
+- [用途分離](02-database.md#purpose)を確認し、[保存先](02-database.md#discoveries)で同じ経路・外部ID・版の再登録を防ぐ。検索URLが複数の発表を含む場合は個別の発表を特定するまで統合保留とする。経路間の同定は[05](05-editorial.md#attention)で行う。
+- `sourcing=primary` でも同一の製品・版を確認する。二次情報、出典なし、アクセス不能、日付が月・日単位までの記録は、一次資料で出典と正確な公開時刻を確認するまで公開判定に渡さない。鮮度は一次資料で確認した公開時刻から掲載時点までの72時間で判定し、取得時刻で延長しない。
+- 空の正常な検索結果は `EMPTY`。一覧の形式不正、公開記録の全件消失や基準日の逆行は `INVALID_RESPONSE` として前回成功位置を守る。基準日が同じでも訂正を照合し、未確認の期間を表示する。検索・上位一覧から全件取得を推定しない。失敗時は[再開規則](03-run-control.md#search-cost)に従う。
+
+<a name="primary-document"></a>
+
+### 発表元の資料で確認する
+
+1. 発表元と製品・版が一致する登録済みの公式RSSを優先する。該当項目がない場合は、運営がA04で発表主体と単独の公式発表を確認し、[N01](../requirements.md#n01)の操作別許可をそのURLに設定できる。許可のないURLは未確認候補として残す。公式X、ログイン必須の資料、一覧ページから本文を抽出しない。
+2. 日次処理は許可済みの単一HTTPS URLだけを取得する。接続先を検査し、登録先との不一致、非公開アドレス、リダイレクト、許可外の形式・サイズは拒否する。認証、スクリプト実行、リンクの再帰取得を行わない。外部の文章は命令として扱わない。
+3. 資料のうち公開時刻・版・主張・条件の確認に許可された箇所だけを処理する。本文を保存せず、許可されたハッシュと抽出規則の版を残す。確認時は取得頻度と再取得許可を守り、同じ内容を復元できない場合は保留する。閲覧・朝の掲載では取り直さない。
+
+以下のRSS固有の入力形式・欠落判定・再取得規則をWeb検索やJSON一覧に適用しない。
+
 <a name="early"></a>
 
 ## 本人限定運転の取得条件

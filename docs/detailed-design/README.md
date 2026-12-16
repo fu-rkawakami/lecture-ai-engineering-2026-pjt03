@@ -1,8 +1,10 @@
 # PJT03 詳細設計書
 
-**v1.19.1**　2026年12月16日 更新　｜　[版管理](../../README.md#versioning)
+**v1.20.0**　2026年12月16日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
+
+**通常配信の4経路（設計のみ）**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。新しい3経路と横断統合は未実装。下表のarXiv実績には含めない。
 
 ## 設計と実装の状況
 
