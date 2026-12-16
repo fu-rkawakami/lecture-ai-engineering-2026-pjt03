@@ -56,11 +56,23 @@ def live():
 def credential(provider):
     if not live():
         raise Hold("PERMISSION_DENIED")
-    arn = os.environ[{"openai": "OPENAI_SECRET_ARN", "google": "GEMINI_SECRET_ARN"}[provider]]
+    if provider == "search":
+        arn = os.environ.get("SEARCH_SECRET_ARN", "")
+        if (
+            ledger().purpose != "daily"
+            or not re.fullmatch(
+                r"arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:pjt03-course-editorial/search-api-key-[a-zA-Z0-9]{6}",
+                arn,
+            )
+            or arn in (os.environ.get("OPENAI_SECRET_ARN"), os.environ.get("GEMINI_SECRET_ARN"))
+        ):
+            raise Hold("MISSING_KEY")
+    else:
+        arn = os.environ[{"openai": "OPENAI_SECRET_ARN", "google": "GEMINI_SECRET_ARN"}[provider]]
     with closing(client("secretsmanager")) as sm:
         value = sm.get_secret_value(SecretId=arn, VersionStage="AWSCURRENT")["SecretString"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]{24,512}", value) or value.startswith("sk-") != (
-        provider == "openai"
+        provider in ("openai", "search")
     ):
         raise Hold("MISSING_KEY")
     return value
@@ -106,7 +118,7 @@ def active(store, now):
 
 
 def install(store, now, body):
-    exact(body, "permit prior exclusions")
+    exact(body, "permit prior exclusions" + (" discovery" if "discovery" in body else ""))
     if store.get("SETUP", "READY"):
         raise Hold("ALREADY_INITIALIZED")
     data = body["permit"]
@@ -121,6 +133,10 @@ def install(store, now, body):
     ):
         raise Hold("INVALID_PRIOR")
     binding = initial_binding(permit, body["exclusions"])
+    if "discovery" in body:
+        from pjt03.operations.discovery import configure
+
+        configure(binding, body["discovery"])
     binding["paused"] = True
     store.commit(
         binding,

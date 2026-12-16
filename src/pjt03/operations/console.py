@@ -124,6 +124,10 @@ def route(store, clock, path, method, data):
     ):
         raise ApiError(403, "FORBIDDEN")
     if method == "GET":
+        if path == "discovery":
+            from pjt03.operations.discovery import dashboard as discovery_board
+
+            return discovery_board(store, clock)
         if path == "desk":
             return dashboard(store, clock)
         if path == "results":
@@ -133,7 +137,11 @@ def route(store, clock, path, method, data):
     if method != "POST":
         raise ApiError(404, "UNAVAILABLE")
     now = clock.now()
-    if path == "setup":
+    if path == "discovery/primary":
+        from pjt03.operations.discovery import register
+
+        register(store, clock, data)
+    elif path == "setup":
         install(store, now, data)
     elif path == "control":
         toggle(store, now, data)

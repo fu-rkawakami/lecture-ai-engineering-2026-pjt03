@@ -1,0 +1,356 @@
+"""Optional daily discovery. Only the night job makes network requests."""
+
+import re
+from datetime import date, timedelta
+from urllib.parse import urlsplit
+
+from pjt03.adapters.dynamo import Conflict
+from pjt03.administration.policy import public_url
+from pjt03.common.clock import JST, millis
+from pjt03.common.config import Hold, Source, digest, encoded
+from pjt03.daily.desk import minute
+from pjt03.daily.early import issue_date
+from pjt03.daily.harvest import HarvestError
+from pjt03.discovery.board import project, token
+from pjt03.discovery.pipeline import Approval, Batch, Journal
+from pjt03.discovery.primary import Primary, safe_get
+from pjt03.discovery.runs import REQUESTS, Policy, Runs
+from pjt03.discovery.search import Search, SearchPolicy, send_search
+from pjt03.discovery.types import Invalid, clean_url
+from pjt03.editorial.events import Announcement
+from pjt03.editorial.selection import exact
+from pjt03.operations import runtime
+
+BOARD = "DISCOVERY_BOARD"
+EMPTY = Batch((), (), {}, {}, 0)
+
+
+def _policies(plan):
+    return tuple(
+        Policy(r, plan["policy_id"], plan["until"], plan["min_interval_s"]) for r in plan["routes"]
+    )
+
+
+def configure(binding, data):
+    exact(data, "routes policy_id until min_interval_s metadata search_bounds_verified")
+    routes = data["routes"]
+    if (
+        binding["purpose"] != "daily"
+        or type(routes) is not list
+        or not routes
+        or any(type(r) is not str or r not in REQUESTS for r in routes)
+        or len(routes) != len(set(routes))
+        or type(data["policy_id"]) is not str
+        or not re.fullmatch(r"[a-z0-9_-]{1,64}", data["policy_id"])
+        or data["metadata"] is not True
+        or data["search_bounds_verified"] is not ("web_search" in routes)
+        or type(data["until"]) is not int
+        or not 0 < data["until"] <= binding["until"]
+        or type(data["min_interval_s"]) is not int
+        or not 1 <= data["min_interval_s"] <= 86400
+    ):
+        raise Hold("INVALID_PERMISSION")
+    binding.update(
+        discovery_plan=data,
+        discovery={p.route: p.fingerprint for p in _policies(data)},
+        primary_approvals=[],
+    )
+    if "web_search" in routes:
+        binding["web_search"] = SearchPolicy(131072, data["until"], True).fingerprint
+
+
+def _window(day, now):
+    return minute(day - timedelta(days=1), 18) <= now < minute(day, 6, 45)
+
+
+def _plan(binding, now):
+    plan = binding.get("discovery_plan")
+    if (
+        not plan
+        or binding.get("purpose") != "daily"
+        or "paused" in binding
+        or "revoked" in binding
+        or millis(now) >= min(binding["until"], plan["until"])
+        or not runtime.live()
+    ):
+        return None
+    return plan
+
+
+def _journal(store, clock, day, permit, plan):
+    search = None
+    if "web_search" in plan["routes"]:
+        search = Search(
+            store,
+            clock,
+            day,
+            permit.grant,
+            permit.limit,
+            lambda: runtime.credential("search"),
+            policy=SearchPolicy(131072, plan["until"], plan["search_bounds_verified"]),
+            send=send_search,
+        )
+    return Journal(
+        Runs(store, clock, day, permit.grant, get=safe_get, search=search), permit, _policies(plan)
+    )
+
+
+def _allowed(url):
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return not any(
+        host == s or host.endswith("." + s) for s in ("arxiv.org", "twitter.com", "x.com")
+    )
+
+
+def _current(row, binding, plan, now):
+    return (
+        row.get("grant") == binding["grant"]
+        and row.get("plan") == digest(encoded(plan))
+        and row["expires_at"] * 1000 > millis(now)
+    )
+
+
+def discover(desk, day, papers):
+    store = desk.store
+    binding = store.get("SETUP", "READY")
+    plan = _plan(binding, desk.now())
+    if not plan:
+        return papers()
+    existing = store.get(BOARD, day.isoformat())
+    if existing and not existing.get("refresh_papers"):
+        return papers()
+    journal = _journal(store, desk.clock, day, desk.permit, plan)
+    error = None
+    try:
+        events = papers()
+    except HarvestError as exc:
+        error = exc
+        events = ()
+
+    def cached(*args, **kwargs):
+        if error:
+            raise error
+        return events
+
+    try:
+        batch = journal.prepare(load_papers=cached)
+    except (Conflict, Hold) as exc:
+        # Never let an optional route consume another RSS attempt or override an RSS failure.
+        desk.permit.check(desk.now())
+        if error:
+            raise error from exc
+        if isinstance(exc, Hold) and exc.reason in ("PURPOSE_DENIED", "WINDOW_CLOSED"):
+            raise
+        return events
+    view = project(batch, day, plan["routes"])
+    refs = {token(ref): list(ref) for ref in batch.held}
+    row = dict(
+        pk=BOARD,
+        sk=day.isoformat(),
+        view=view,
+        refs={},
+        requests=[],
+        grant=desk.permit.grant,
+        plan=digest(encoded(plan)),
+        refresh_papers=bool(error),
+        expires_at=min(plan["until"], millis(minute(day, 6, 45))) // 1000,
+    )
+    if existing:
+        row["revision"] = existing["revision"]
+    for item in view["items"]:
+        item["reviewable"] = item["id"] in refs and _allowed(item["url"])
+        if item["reviewable"]:
+            row["refs"][item["id"]] = refs[item["id"]]
+    while len(encoded(row)) > 245000 and view["items"]:
+        row["refs"].pop(view["items"].pop()["id"], None)
+    desk.permit.check(desk.now())
+    try:
+        store.commit(row, active_grant=desk.permit.grant)
+    except Conflict:
+        desk.permit.check(desk.now())
+    if error:
+        raise error
+    return events
+
+
+def dashboard(store, clock):
+    now = clock.now().astimezone(JST)
+    day = issue_date(now, "daily")
+    binding = store.get("SETUP", "READY")
+    plan = _plan(binding, now)
+    if plan and _window(day, now):
+        runtime.active(store, now)
+        row = store.get(BOARD, day.isoformat())
+        if _current(row, binding, plan, now):
+            return dict(
+                row["view"], can_register=not row["refresh_papers"] and len(row["requests"]) < 10
+            )
+        return dict(project(EMPTY, day, plan["routes"]), can_register=False)
+    return dict(project(EMPTY, day, ()), can_register=False)
+
+
+def _approval(data, refs):
+    official = data["official"]
+    feed = data["feed"]
+    source = Source(
+        "official",
+        feed or official,
+        enabled=True,
+        allow_fetch=True,
+        allow_metadata=True,
+        allow_model_input=True,
+        allow_body_hash=not feed,
+        allow_description_hash=bool(feed),
+        policy_id=digest(encoded(data["basis"])),
+        expires_at=data["expires"],
+        reviewed_on=data["reviewed"],
+        min_interval_s=data["interval"],
+    )
+    announcement = Announcement(
+        data["issuer"],
+        data["product"],
+        date.fromisoformat(data["date"]),
+        data["release"],
+        data["change"],
+        official,
+    )
+    return Approval(
+        Primary(source, announcement, "rss" if feed else "page"),
+        tuple(tuple(refs[i]) for i in data["ids"]),
+    )
+
+
+def _validate(data, day, refs):
+    exact(data, "day ids official feed issuer product release change date basis interval confirmed")
+    ids = data["ids"]
+    if (
+        data["day"] != day.isoformat()
+        or data["confirmed"] is not True
+        or type(ids) is not list
+        or not 1 <= len(ids) <= 5
+        or any(type(i) is not str or i not in refs for i in ids)
+        or len(ids) != len(set(ids))
+        or type(data["interval"]) is not int
+        or not 1 <= data["interval"] <= 86400
+    ):
+        raise Hold("INVALID_PERMISSION")
+    for k in ("issuer", "product", "release", "change"):
+        s = data[k]
+        if type(s) is not str or not 1 <= len(s) <= 120 or not s.strip() or not s.isprintable():
+            raise Hold("INVALID_PERMISSION")
+    try:
+        announced = date.fromisoformat(data["date"])
+        if not day - timedelta(days=4) <= announced <= day or announced.isoformat() != data["date"]:
+            raise ValueError
+        for k in ("official", "feed", "basis"):
+            if k == "feed" and data[k] == "":
+                continue
+            url = public_url(data[k])
+            if len(url) > 1024 or clean_url(url) != url or not _allowed(url):
+                raise ValueError
+            data[k] = url
+    except TypeError, ValueError:
+        raise Hold("INVALID_PERMISSION") from None
+
+
+def register(store, clock, data):
+    now = clock.now().astimezone(JST)
+    day = issue_date(now, "daily")
+    binding = store.get("SETUP", "READY")
+    plan = _plan(binding, now)
+    if not plan or not _window(day, now):
+        raise Hold("WINDOW_CLOSED")
+    permit = runtime.active(store, now)
+    row = store.get(BOARD, day.isoformat())
+    if not _current(row, binding, plan, now) or row["refresh_papers"] or len(row["requests"]) >= 10:
+        raise Hold("PERMISSION_CHANGED")
+    _validate(data, day, row["refs"])
+    req = dict(data, reviewed=now.date().isoformat(), expires=row["expires_at"] * 1000)
+    a = _approval(req, row["refs"])
+    if a.event_id in permit.excluded or any(
+        r["official"] == data["official"] or set(r["ids"]).intersection(data["ids"])
+        for r in row["requests"]
+    ):
+        raise Hold("PURPOSE_DENIED")
+    binding["primary_approvals"].append(a.fingerprint)
+    row["requests"].append(dict(req, status="PENDING"))
+    for item in row["view"]["items"]:
+        if item["id"] in data["ids"]:
+            item.update(reason="AWAITING_VERIFICATION", reviewable=False)
+    if len(encoded(row)) > 330000:
+        raise Hold("INVALID_PERMISSION")
+    permit.check(clock.now())
+    store.commit(binding, row)
+
+
+def verify_pending(desk, day):
+    store = desk.store
+    binding = store.get("SETUP", "READY")
+    plan = _plan(binding, desk.now())
+    if not plan:
+        return
+    row = store.get(BOARD, day.isoformat())
+    if not _current(row, binding, plan, desk.now()):
+        return
+    request = next((r for r in row["requests"] if r["status"] == "PENDING"), None)
+    if not request:
+        return
+    journal = _journal(store, desk.clock, day, desk.permit, plan)
+    a = _approval(request, row["refs"])
+    # Claim the request before I/O. An interrupted call is never silently replayed.
+    request["status"] = "STARTED"
+    view = row["view"]
+    matches = [i for i in view["items"] if i["id"] in request["ids"]]
+    for item in matches:
+        item["reason"] = "OUTCOME_UNKNOWN"
+    store.commit(row, active_grant=desk.permit.grant)
+    try:
+        event = journal.resolve_evidence(a)
+        journal.editorial_inputs(event, "select", approval=a)
+        reason = ""
+    except (Hold, Invalid, OSError) as exc:
+        reason = exc.reason if isinstance(exc, Hold) else "INVALID_PRIMARY"
+        event = None
+    # Merge any other registrations made during the fetch. Only retry the database write.
+    for _ in range(3):
+        desk.permit.check(desk.now())
+        row = store.get(BOARD, day.isoformat())
+        if not _current(row, binding, plan, desk.now()):
+            return
+        current = next((r for r in row["requests"] if r == request), None)
+        if current is None:
+            return
+        _finish(row["view"], current, event, reason, a)
+        try:
+            store.commit(row, active_grant=desk.permit.grant)
+            return
+        except Conflict:
+            continue
+    raise Conflict()
+
+
+def _finish(view, request, event, reason, a):
+    matches = [i for i in view["items"] if i["id"] in request["ids"]]
+    if reason:
+        request["status"] = "PENDING" if reason == "INTERVAL" else "HELD"
+        for item in matches:
+            item["reason"] = reason
+    else:
+        request["status"] = "VERIFIED"
+        for route in view["routes"]:
+            route["held"] -= sum(route["id"] in m["routes"] for m in matches)
+        view["items"] = [
+            dict(
+                id=a.event_id,
+                title=event.lead.title,
+                url=event.lead.url,
+                routes=list(event.routes),
+                attribution=" / ".join(
+                    sorted({m["attribution"] for m in matches if m["attribution"]})
+                ),
+                reason="",
+                reviewable=False,
+                verified=True,
+            )
+        ] + [i for i in view["items"] if i not in matches]
+        view["total"] -= len(matches) - 1

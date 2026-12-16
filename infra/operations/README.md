@@ -15,7 +15,11 @@
 | --- | --- |
 | 静的画面・読者API | `web` がログイン用の画面・設定と静的資産を提供。記事と設問はJWT認証後にAPIから取得する。書き込みは操作・集計・試読進捗の区画に限定。 |
 | 運営API | `/api/admin/` 以下はJWT検証と本人の `sub` 照合を経て `admin` で処理する。 |
-| 日次処理 | `job` だけが有効期間中に指定した2件のシークレットの現行版を取得できる。定時処理の掲載照合はIAM署名付きの `GET /api/probe/news` と個別記事に限定する。 |
+| 先行運転 | `job` が収集・編集・掲載・監視を担当する。有効期間中に編集用の2件のシークレットの現行版を取得できる。検索は無効。 |
+| 通常配信の収集・編集 | `job` が編集用の2件と、別途有効化した場合のみ検索用1件のシークレットの現行版を参照する。 |
+| 通常配信の掲載・監視 | `morning` が承認済みの記事を掲載し、IAM署名付きの `GET /api/probe/news` と個別記事を照合する。DynamoDB の書き込み先は `SCHEDULED`、`NEWS`、`ISSUE`、`WEB_CHECK`、`MONITOR` に限定し、`Query` は `NEWS` のみ許可する。全件走査と費用台帳へのアクセスは許可せず、シークレットの取得とLambdaの直接起動は明示的に拒否する。 |
+
+通常配信の関数分離は[構成](runtime.tf)と[模擬試験](guard.tftest.hcl)で確認した。講座AWSへの反映と実際の権限・起動先の確認は未実施。
 
 ## 配置状況と再開時の確認
 
@@ -34,7 +38,7 @@
 2. 初回は [runtime.install](../../src/pjt03/operations/runtime.py) に `permit`・`prior`・`exclusions` を渡す。新規取得元の初期値は停止・実行中とも偽、両待機時刻は0。除外は開発分の `canonical_url` から構築する。登録内容を読み戻し、初回だけ `runtime.toggle` で版1を有効にする。既存の停止を上書きしない。
 3. 運営画面で新着の承認と運転状況を確認する。「運転実績」→「先行運転レポート」→「レポートを作成」で[対象11日分](../../docs/detailed-design/09-web-admin.md#early-report)を集計する。12月27日の監視後に再作成し、同日中にCSVとMarkdownを非公開の場所へ保存する。
 4. 中断時は画面で停止し、必要なら `early`・`keep_early` を維持したまま `enabled=false` でスケジュールと秘密情報の権限も停止する。
-5. 12月27日の結果を確認し、28日以降に比較群作成コマンドで除外用URLが開発分に加わったことを確認する。延長は自動で行わない。通常構成に戻す際も `keep_early=true` を維持し、`early=false`・`enabled=false` とする。不要になる午後専用スケジュール以外に削除がないことを確認する。
+5. 12月27日の結果を確認し、28日以降に比較群作成コマンドで除外用URLが開発分に加わったことを確認する。延長は自動で行わない。通常構成に戻す際も `keep_early=true` を維持し、`early=false`・`enabled=false` とする。切替の計画では午後専用の `evening` を廃止し、`catchup` を朝のグループに移す。朝の関数・実行ロール・ログ・起動グループと定時実行の追加を確認し、既存のデータ表や本人の認証設定は維持する。
 
 ## 初回配置の準備
 
@@ -67,13 +71,22 @@ terraform -chdir=infra/operations plan -out="$WORK/operations.tfplan"
 3. 出力 `url` でログインし、運営画面の「設定」で利用許可・前回の取得状態・除外記録を登録する。形式は[初期化の入力表](../../docs/detailed-design/10-infrastructure.md#operations-setup)と[検査処理](../../src/pjt03/operations/runtime.py)を参照。用途は `daily`。正規化JSONで340,000バイト以内の利用許可に `local_web` を含めず、別途許可した `aws_web: true` を指定する。前回状態は `active` と `blocked` の両方が false の場合に限る。初期化直後は一時停止。情報源一覧への登録だけでは取得や送信を許可しない。
 4. 未認証のAPIが拒否され、通常閲覧者が運営APIを使えず、試読者が通常記事を閲覧できないことを確認する。試読開始の前に教材と対象者の登録、回答再開と撤回を確認する。
 
+## 通常配信への切替時に確認すること
+
+1. `early=false`、`keep_early=true`、`enabled=false` で切り替える。[時刻設定](schedule.tf)は日本時間。`ticks` は18時から翌6時45分まで15分ごとに `bootstrap.job` を起動する。6時45分以降は新しい編集を行わない。`morning` は7時から17時45分まで15分ごと、`catchup` は7時5分・10分に `bootstrap.morning` を起動する。
+2. 朝の2枠のグループと起動ロールが夜と別で、呼び出せる関数は掲載用だけであることを読み戻す。掲載関数の実行ロールから検索・編集用の鍵を取得できず、編集関数も起動できないことを確認する。`web` の `PROBE_ROLE` は通常配信では掲載用、先行運転では従来の `job` を指す。
+3. 初期設定ファイルの任意項目 `discovery` で通常用の追加経路を指定する。省略時はarXivのみ。必須の内訳は `routes`（`durability`、`hf_hub`、`web_search` から重複なく選択）、`policy_id`（許可台帳の版）、`until`（許可期限のUnixミリ秒）、`metadata=true`、`min_interval_s`（1〜86400秒）、`search_bounds_verified`。最後の値は検索を使う場合だけ、入力上限131,072トークンと料金を確認してtrueにする。初期登録後は一時停止から始める。
+
+   Web検索は既定で無効。`TF_VAR_search_enabled=true` にする場合のみ、検索専用キーに支出上限を設定し、同じ講座アカウントの `pjt03-course-editorial/search-api-key` の完全なARNを `TF_VAR_search_secret_arn` に指定する。先行運転での有効化や編集用ARNとの共用は拒否する。通常配信を有効にすると `job` に限り `SEARCH_SECRET_ARN` が設定され、参照可能期間は2027年2月7日18時から2月21日6時45分まで、または構成の期限までの短い方となる。各夜の実行枠・検索の許可・費用は[アプリ側でも検査する](../../docs/detailed-design/03-run-control.md#search-cost)。
+4. [4経路の配置条件](../../docs/detailed-design/10-infrastructure.md#discovery)に沿って権限を点検し、朝の検索・推論が0件であることと、定刻の掲載・監視が機能することを確認する。実測前の項目を運用実績に数えない。
+
 ## 稼働開始と停止
 
 外部送信と課金の許可を確認後、既存の `pjt03-course-editorial/openai-api-key` と `gemini-api-key` の完全なARNをそれぞれ `TF_VAR_openai_secret_arn` と `TF_VAR_gemini_secret_arn` に設定する。キーの値をTerraformに渡さない。`TF_VAR_enabled=true` で再計画・反映し、運営画面でも開始する。同じ取得元を別環境で同時に動かさない。
 
 日本時間で15分ごとと7時5分・10分に起動し、処理対象時刻をLambda側でも判定する。Scheduler・Lambdaとも再試行は0回、イベントの保持は60秒。通常配信の対象期間、18時の編集、翌6時45分の承認締切、7時の掲載、7時15分の監視を区別する。監視はAPIでの照合であり、実端末でのログイン・画面確認は別途記録する。ログ保持は7日間のため、試験の集計は期限内に確認する。
 
-停止時は運営画面で一時停止し、`TF_VAR_enabled=false` で再計画・反映する。両スケジュールの停止と日次ロールのシークレット参照権限解除を確認する。期限だけではリソースは削除されない。
+停止時は運営画面で一時停止し、`TF_VAR_enabled=false` で再計画・反映する。3スケジュールの停止と編集・検索用のシークレット参照権限解除を確認する。期限だけではリソースは削除されない。
 
 ## 期限後の消去確認
 

@@ -1,5 +1,6 @@
 """EventBridge Scheduler invokes this job. No request can supply the clock or a source."""
 
+import os
 from contextlib import closing
 from datetime import datetime, timedelta
 
@@ -11,21 +12,28 @@ from pjt03.daily.retention import expire
 from pjt03.operations.runtime import active, client, deadline, ledger, live
 
 
-def execute(store, clock, event):
+def execute(store, clock, event, *, lane=None):
     now = clock.now().astimezone(JST)
     end = deadline()
     if store.settings != ledger() or store.table != store.settings.table:
         raise ValueError
+    if lane == "morning" and store.settings.purpose != "daily":
+        raise ValueError
+    if lane == "morning" and millis(now) >= end:
+        return dict(state="EXPIRED")
     binding = store.get("SETUP", "READY")
     if not binding:
         return {"state": "NOT_CONFIGURED"}
     if millis(now) >= min(end, binding["until"]) or "revoked" in binding:
+        if lane == "morning":
+            return dict(state="EXPIRED")
         if "revoked" not in binding:
             binding["revoked"] = True
             store.commit(binding)
         return dict(state="EXPIRED", removed=expire(store, now, revoke=True))
     if not live() or "paused" in binding:
-        expire(store, now)
+        if lane != "morning":
+            expire(store, now)
         return dict(state="DISABLED")
     if set(event) != {"scheduled_at"}:
         raise ValueError
@@ -45,6 +53,23 @@ def execute(store, clock, event):
     ):
         raise ValueError
     permit = active(store, now)
+    expected = "morning" if permit.purpose == "daily" and 7 <= at.hour < 18 else "job"
+    if lane is not None and lane != expected:
+        # Wrong-lane attempts must not consume the scheduled slot.
+        key = "REJECT#" + lane + "#" + slot_id(at)
+        if store.get("SCHEDULED", key):
+            return dict(state="REJECTED")
+        store.commit(
+            dict(
+                pk="SCHEDULED",
+                sk=key,
+                started=millis(now),
+                finished=millis(now),
+                state="REJECTED",
+            ),
+            active_grant=permit.grant,
+        )
+        return dict(state="REJECTED")
     row = dict(pk="SCHEDULED", sk=slot_id(at), started=millis(now), state="RUNNING")
     try:
         store.commit(row, active_grant=permit.grant)
@@ -53,7 +78,7 @@ def execute(store, clock, event):
             return dict(state="DUPLICATE")
         raise
     try:
-        result = tick(store, clock, permit)
+        result = tick(store, clock, permit, scheduled_start=now if lane else None)
         row["state"] = result["state"]
     except Exception:
         row["state"] = "FAILED"
@@ -64,9 +89,19 @@ def execute(store, clock, event):
     return dict(state=row["state"])
 
 
-def job(event, context):
+def _invoke(event, lane):
+    if os.environ.get("CHECK_ONLY") == "true":
+        return dict(state="DISABLED")
     try:
         with closing(client("dynamodb")) as db:
-            return execute(Store(db, ledger()), Clock(), event)
+            return execute(Store(db, ledger()), Clock(), event, lane=lane)
     except Exception:
         raise RuntimeError("OPERATIONS_JOB_FAILED") from None
+
+
+def job(event, context):
+    return _invoke(event, "job")
+
+
+def morning(event, context):
+    return _invoke(event, "morning")

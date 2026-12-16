@@ -1,5 +1,18 @@
 # No provider credentials, no user invitations, no actual archive or schedule.
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::000000000000:role/mock" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-east-1:000000000000:function:mock" }
+  }
+  mock_resource "aws_apigatewayv2_api" {
+    defaults = { execution_arn = "arn:aws:execute-api:us-east-1:000000000000:mockapi" }
+  }
+  mock_resource "aws_cognito_user_pool" {
+    defaults = { id = "us-east-1_Test" }
+  }
+}
 
 variables {
   account_id = "000000000000"
@@ -15,16 +28,16 @@ run "default_disabled" {
       length(aws_dynamodb_table.early) == 0 &&
       aws_dynamodb_table.operations.ttl[0].attribute_name == "expires_at" &&
       aws_dynamodb_table.operations.ttl[0].enabled &&
-      length(aws_lambda_function.runtime) == 3 &&
+      length(aws_lambda_function.runtime) == 4 &&
+      aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == "" &&
       aws_lambda_function.runtime["job"].environment[0].variables["LIVE_ENABLED"] == "false" &&
       aws_lambda_function.runtime["job"].environment[0].variables["GEMINI_SECRET_ARN"] == "" &&
       aws_lambda_function.runtime["job"].environment[0].variables["OPENAI_SECRET_ARN"] == "" &&
-      alltrue([for name in ["web", "admin"] : (
-        !contains(keys(local.runtime_environment[name]), "OPENAI_SECRET_ARN") &&
-        !contains(keys(local.runtime_environment[name]), "GEMINI_SECRET_ARN") &&
-        local.runtime_environment[name]["OWNER_SUB"] == ""
-      )]) &&
-      length(local.runtime_access.job) == 2 &&
+      alltrue([for name in ["web", "admin", "morning"] :
+        length([for k in keys(local.runtime_environment[name]) : k if endswith(k, "_SECRET_ARN")]) == 0
+      ]) &&
+      alltrue([for name in ["web", "admin"] : local.runtime_environment[name]["OWNER_SUB"] == ""]) &&
+      length(local.runtime_access.job) == 1 &&
       contains(local.runtime_access.job[0].Action, "dynamodb:Scan") &&
       !contains(local.runtime_access.admin[0].Action, "dynamodb:Scan") &&
       toset(local.runtime_access.web[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["OP", "STATS", "TRIAL_PROGRESS"])
@@ -48,7 +61,9 @@ run "default_disabled" {
     condition = (
       aws_lambda_function_event_invoke_config.job.maximum_retry_attempts == 0 &&
       aws_lambda_function_event_invoke_config.job.maximum_event_age_in_seconds == 60 &&
-      length(aws_scheduler_schedule.job) == 2 &&
+      length(aws_scheduler_schedule.job) == 3 &&
+      aws_lambda_function_event_invoke_config.morning[0].maximum_retry_attempts == 0 &&
+      aws_lambda_function_event_invoke_config.morning[0].maximum_event_age_in_seconds == 60 &&
       alltrue([for job in aws_scheduler_schedule.job : (
         job.state == "DISABLED" &&
         job.end_date == var.until &&
@@ -71,6 +86,12 @@ run "isolated_early" {
     condition = (
       aws_dynamodb_table.operations.name == "pjt03-course-operations" &&
       aws_dynamodb_table.early[0].name == "pjt03-course-operations-early" &&
+      length(aws_lambda_function.runtime) == 3 &&
+      length(aws_iam_role.morning_scheduler) == 0 &&
+      length(aws_lambda_function_event_invoke_config.morning) == 0 &&
+      local.publisher == "job" &&
+      !contains(keys(local.runtime_environment.job), "SEARCH_SECRET_ARN") &&
+      alltrue([for target in values(local.targets) : target == "job"]) &&
       aws_dynamodb_table.early[0].ttl[0].attribute_name == "expires_at" &&
       aws_dynamodb_table.early[0].ttl[0].enabled &&
       alltrue([for fn in aws_lambda_function.runtime : (
@@ -114,7 +135,7 @@ run "retain_early_after_switch" {
     condition = (
       length(aws_dynamodb_table.early) == 1 &&
       length(local.runtime_access.admin) == 1 &&
-      length(aws_scheduler_schedule.job) == 2 &&
+      length(aws_scheduler_schedule.job) == 3 &&
       alltrue([for fn in aws_lambda_function.runtime : (
         fn.environment[0].variables["PURPOSE"] == "daily" &&
         fn.environment[0].variables["TABLE"] == "pjt03-course-operations"
@@ -158,4 +179,161 @@ run "expired_grant" {
     gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
   }
   expect_failures = [aws_dynamodb_table.operations]
+}
+
+run "daily_split" {
+  # Use synthesized ARNs from the mock provider to inspect the final IAM JSON.
+  command = apply
+  override_resource {
+    target = aws_iam_role.runtime["morning"]
+    values = { arn = "arn:aws:iam::000000000000:role/test-morning" }
+  }
+  override_resource {
+    target = aws_iam_role.morning_scheduler[0]
+    values = { arn = "arn:aws:iam::000000000000:role/test-morning-scheduler" }
+  }
+  override_resource {
+    target = aws_lambda_function.runtime["morning"]
+    values = { arn = "arn:aws:lambda:us-east-1:000000000000:function:test-morning" }
+  }
+  variables {
+    enabled           = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+    search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      aws_lambda_function.runtime["morning"].handler == "bootstrap.morning" &&
+      aws_lambda_function.runtime["morning"].role != aws_lambda_function.runtime["job"].role &&
+      aws_lambda_function.runtime["web"].environment[0].variables["PROBE_ROLE"] == aws_iam_role.runtime["morning"].name &&
+      aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == "" &&
+      length(local.runtime_access.job) == 2 &&
+      !strcontains(aws_iam_role_policy.runtime["job"].policy, var.search_secret_arn) &&
+      !strcontains(aws_iam_role_policy.runtime["job"].policy, "execute-api:Invoke") &&
+      strcontains(aws_iam_role_policy.runtime["morning"].policy, "execute-api:Invoke") &&
+      jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement[2].Effect == "Deny" &&
+      toset(jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement[2].Action) == toset(["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "lambda:InvokeFunction"])
+    )
+    error_message = "Daily publishing needs only the probe and storage, with secret reads and function invocation denied. An ARN alone must not enable search."
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement) == 7 &&
+      { for rule in jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement :
+        rule.Action => toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"])
+        if try(rule.Resource == aws_dynamodb_table.operations.arn && rule.Effect == "Allow" &&
+          rule.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
+        rule.Condition.DateLessThan["aws:CurrentTime"] == local.stop, false)
+        } == {
+        "dynamodb:GetItem"            = toset(["SETUP", "CONTROL", "SCHEDULED", "NEWS", "NIGHT", "ISSUE", "WEB_CHECK", "MONITOR"])
+        "dynamodb:Query"              = toset(["NEWS"])
+        "dynamodb:ConditionCheckItem" = toset(["SETUP"])
+        "dynamodb:PutItem"            = toset(["SCHEDULED", "NEWS", "ISSUE", "WEB_CHECK", "MONITOR"])
+      }
+    )
+    error_message = "Morning must not scan, access budgets, edit permissions or write to SETUP, CONTROL or NIGHT."
+  }
+  assert {
+    condition = (
+      aws_scheduler_schedule.job["ticks"].schedule_expression == "cron(0,15,30,45 0-6,18-23 * * ? *)" &&
+      aws_scheduler_schedule.job["ticks"].target[0].arn == aws_lambda_function.runtime["job"].arn &&
+      aws_scheduler_schedule.job["ticks"].target[0].role_arn == aws_iam_role.scheduler.arn &&
+      aws_scheduler_schedule.job["ticks"].group_name == aws_scheduler_schedule_group.job.name &&
+      aws_scheduler_schedule_group.job.name != aws_scheduler_schedule_group.morning[0].name &&
+      aws_iam_role.scheduler.arn != aws_iam_role.morning_scheduler[0].arn &&
+      aws_lambda_function.runtime["job"].arn != aws_lambda_function.runtime["morning"].arn &&
+      aws_iam_role_policy.scheduler.role == aws_iam_role.scheduler.name &&
+      one(jsondecode(aws_iam_role_policy.scheduler.policy).Statement) == {
+        Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.runtime["job"].arn
+      } &&
+      aws_scheduler_schedule.job["morning"].schedule_expression == "cron(0,15,30,45 7-17 * * ? *)" &&
+      aws_scheduler_schedule.job["catchup"].schedule_expression == "cron(5,10 7 * * ? *)" &&
+      alltrue([for name in ["morning", "catchup"] : (
+        aws_scheduler_schedule.job[name].target[0].arn == aws_lambda_function.runtime["morning"].arn &&
+        aws_scheduler_schedule.job[name].target[0].role_arn == aws_iam_role.morning_scheduler[0].arn &&
+        aws_scheduler_schedule.job[name].group_name == aws_scheduler_schedule_group.morning[0].name
+      )]) &&
+      aws_iam_role_policy.morning_scheduler[0].role == aws_iam_role.morning_scheduler[0].name &&
+      one(jsondecode(aws_iam_role_policy.morning_scheduler[0].policy).Statement) == {
+        Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.runtime["morning"].arn
+      } &&
+      jsondecode(aws_iam_role.morning_scheduler[0].assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceArn"] == aws_scheduler_schedule_group.morning[0].arn &&
+      jsondecode(aws_iam_role.scheduler.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceArn"] == aws_scheduler_schedule_group.job.arn
+    )
+    error_message = "Morning and catch-up schedules must use their own group, scheduler role and target."
+  }
+}
+
+run "explicit_daily_search" {
+  command = plan
+  variables {
+    enabled           = true
+    search_enabled    = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+    search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      length(local.runtime_access.job) == 3 &&
+      local.runtime_access.job[2].Action == "secretsmanager:GetSecretValue" &&
+      one(local.runtime_access.job[2].Resource) == var.search_secret_arn &&
+      local.runtime_access.job[2].Condition.ArnEquals["lambda:SourceFunctionArn"] == "arn:aws:lambda:us-east-1:000000000000:function:pjt03-course-operations-job" &&
+      local.runtime_access.job[2].Condition.StringEquals["secretsmanager:VersionStage"] == "AWSCURRENT" &&
+      local.runtime_access.job[2].Condition.DateGreaterThanEquals["aws:CurrentTime"] == "2027-02-07T09:00:00Z" &&
+      local.runtime_access.job[2].Condition.DateLessThan["aws:CurrentTime"] == "2027-02-20T21:45:00Z" &&
+      aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == var.search_secret_arn &&
+      alltrue([for name in ["web", "admin", "morning"] : !contains(keys(local.runtime_environment[name]), "SEARCH_SECRET_ARN")])
+    )
+    error_message = "Search is limited to the editing role, the designated key and the 14 daily batches."
+  }
+}
+
+run "no_search_during_early" {
+  command = plan
+  variables {
+    early             = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    search_enabled    = true
+    search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
+  }
+  expect_failures = [var.search_enabled]
+}
+
+run "no_search_without_secret" {
+  command = plan
+  variables { search_enabled = true }
+  expect_failures = [var.search_enabled]
+}
+
+run "no_editorial_key_reuse" {
+  command = plan
+  variables { search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef" }
+  expect_failures = [var.search_secret_arn]
+}
+
+run "disabled_daily_search" {
+  command = plan
+  variables {
+    enabled           = false
+    search_enabled    = true
+    search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      length(local.runtime_access.job) == 1 &&
+      local.runtime_environment.job["SEARCH_SECRET_ARN"] == "" &&
+      alltrue([for s in aws_scheduler_schedule.job : s.state == "DISABLED"])
+    )
+    error_message = "Disabling scheduled jobs must also remove search access."
+  }
+}
+
+run "foreign_search_secret" {
+  command = plan
+  variables { search_secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:pjt03-course-editorial/search-api-key-ABCdef" }
+  expect_failures = [var.search_secret_arn]
 }

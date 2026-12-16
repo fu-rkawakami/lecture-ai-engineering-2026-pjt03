@@ -48,6 +48,23 @@ locals {
     }
   ]
   mutable = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem"]
+  probe_access = {
+    Effect   = "Allow", Action = "execute-api:Invoke", Condition = local.deadline
+    Resource = [for suffix in ["news", "news/*"] : "${aws_apigatewayv2_api.operations.execution_arn}/$default/GET/api/probe/${suffix}"]
+  }
+  # Morning may publish and record outcomes. Only the job can run cleanup.
+  morning_keys = {
+    GetItem            = ["SETUP", "CONTROL", "SCHEDULED", "NEWS", "NIGHT", "ISSUE", "WEB_CHECK", "MONITOR"]
+    Query              = ["NEWS"]
+    ConditionCheckItem = ["SETUP"]
+    PutItem            = ["SCHEDULED", "NEWS", "ISSUE", "WEB_CHECK", "MONITOR"]
+  }
+  current_secret = {
+    ArnEquals    = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${local.region}:${var.account_id}:function:${local.name}-job" }
+    StringEquals = { "secretsmanager:VersionStage" = "AWSCURRENT" }
+  }
+  # Search slots cover 14 overnight batches. Never outlive the deployment.
+  search_stop = timecmp(local.stop, "2027-02-20T21:45:00Z") < 0 ? local.stop : "2027-02-20T21:45:00Z"
   runtime_access = {
     web = local.web_access
     admin = concat(
@@ -55,19 +72,34 @@ locals {
       var.early ? [local.preview_access] : []
     )
     # Allow the explicit cleanup path after the end date, without granting secret access.
-    job = concat([
-      { Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database },
-      {
-        Effect   = "Allow", Action = "execute-api:Invoke", Condition = local.deadline
-        Resource = [for suffix in ["news", "news/*"] : "${aws_apigatewayv2_api.operations.execution_arn}/$default/GET/api/probe/${suffix}"]
-      }
-      ], var.enabled ? [{
-        Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.openai_secret_arn, var.gemini_secret_arn]
-        Condition = merge(local.secret_window, {
-          ArnEquals    = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${local.region}:${var.account_id}:function:${local.name}-job" }
-          StringEquals = { "secretsmanager:VersionStage" = "AWSCURRENT" }
+    job = concat(
+      [{ Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database }],
+      var.early ? [local.probe_access] : [],
+      var.enabled ? [{
+        Effect    = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.openai_secret_arn, var.gemini_secret_arn]
+        Condition = merge(local.secret_window, local.current_secret)
+      }] : [],
+      local.search_active ? [{
+        Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.search_secret_arn]
+        Condition = merge(local.current_secret, {
+          DateGreaterThanEquals = { "aws:CurrentTime" = "2027-02-07T09:00:00Z" }
+          DateLessThan          = { "aws:CurrentTime" = local.search_stop }
         })
-    }] : [])
+      }] : []
+    )
+    morning = concat([
+      local.probe_access,
+      { Effect = "Deny", Action = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "lambda:InvokeFunction"], Resource = "*" }
+      ], [for action, keys in local.morning_keys : {
+        Effect   = "Allow"
+        Action   = "dynamodb:${action}"
+        Resource = local.database
+        Condition = merge(local.deadline, {
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = keys }
+        })
+      }]
+    )
   }
 }
 
@@ -93,13 +125,14 @@ locals {
     OWNER_SUB = var.owner_sub
   }
   runtime_environment = {
-    admin = merge(local.http_environment, { LIVE_ENABLED = tostring(var.enabled) })
-    web   = merge(local.http_environment, { PROBE_ROLE = aws_iam_role.runtime["job"].name, ACCOUNT_ID = var.account_id })
-    job = {
+    admin   = merge(local.http_environment, { LIVE_ENABLED = tostring(var.enabled) })
+    web     = merge(local.http_environment, { PROBE_ROLE = aws_iam_role.runtime[local.publisher].name, ACCOUNT_ID = var.account_id })
+    morning = { LIVE_ENABLED = tostring(var.enabled) }
+    job = merge({
       LIVE_ENABLED      = tostring(var.enabled)
       OPENAI_SECRET_ARN = var.enabled ? var.openai_secret_arn : ""
       GEMINI_SECRET_ARN = var.enabled ? var.gemini_secret_arn : ""
-    }
+    }, var.early ? {} : { SEARCH_SECRET_ARN = local.search_active ? var.search_secret_arn : "" })
   }
 }
 
@@ -113,7 +146,7 @@ resource "aws_lambda_function" "runtime" {
   filename         = var.zip_path
   source_code_hash = filebase64sha256(var.zip_path)
   memory_size      = 512
-  timeout          = each.key == "job" ? 720 : 25
+  timeout          = each.key == "job" ? 720 : each.key == "morning" ? 240 : 25
   environment {
     variables = merge({
       TABLE   = var.early ? aws_dynamodb_table.early[0].name : aws_dynamodb_table.operations.name

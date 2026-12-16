@@ -69,13 +69,22 @@ def _night(desk, day):
     store.commit(run)
     try:
         permit.check(desk.now())
-        events = collect(
-            store,
-            desk.now(),
-            purpose=permit.purpose,
-            grant=permit.grant,
-            revalidate=lambda: _permit_active(store, permit, desk.clock),
-        )
+
+        def papers():
+            return collect(
+                store,
+                desk.now(),
+                purpose=permit.purpose,
+                grant=permit.grant,
+                revalidate=lambda: _permit_active(store, permit, desk.clock),
+            )
+
+        if permit.purpose == "daily" and type(store.settings) is OperationsLedger:
+            from pjt03.operations.discovery import discover
+
+            events = discover(desk, day, papers)
+        else:
+            events = papers()
         release = minute(day, 7)
         eligible = {
             e.event_id: e
@@ -218,15 +227,16 @@ def _monitor(desk):
     return row
 
 
-def tick(store, clock, permit):
+def tick(store, clock, permit, *, scheduled_start=None):
     try:
-        return _tick(store, clock, permit)
+        return _tick(store, clock, permit, scheduled_start=scheduled_start)
     except Conflict:
         return dict(state="CONFLICT")
 
 
-def _tick(store, clock, permit):
-    now = clock.now().astimezone(JST)
+def _tick(store, clock, permit, *, scheduled_start=None):
+    now = scheduled_start or clock.now().astimezone(JST)
+    morning = scheduled_start is not None and permit.purpose == "daily" and 7 <= now.hour < 18
     if (
         type(store.settings) not in (DailyLedger, OperationsLedger)
         or store.settings.purpose != permit.purpose
@@ -246,16 +256,19 @@ def _tick(store, clock, permit):
     ):
         raise Hold("PERMISSION_CHANGED")
     if millis(now) >= permit.until:
+        if morning:
+            return dict(state="EXPIRED")
         binding["revoked"] = True
         store.commit(binding)
         expire(store, now, revoke=True)
         return dict(state="EXPIRED")
     permit.check(now)
-    try:
-        expire(store, now)
-    except Conflict:
-        # One retry with current revisions before giving up this publishing slot.
-        expire(store, clock.now())
+    if not morning:
+        try:
+            expire(store, now)
+        except Conflict:
+            # Cleanup runs only in the night job on the split stack.
+            expire(store, clock.now())
     if permit.purpose == "candidate":
         end = EXTENDED_END if permit.extended else CANDIDATE_END
         if now < CANDIDATE_START or now >= end + timedelta(hours=1) or now.hour < 18 and now < end:
@@ -283,7 +296,16 @@ def _tick(store, clock, permit):
     try:
         if now.time() >= early.opening(permit.purpose) or now.time() < time(6, 45):
             day = early.issue_date(now, permit.purpose)
-            return recheck(desk, day) or _night(desk, day)
+            result = recheck(desk, day) or _night(desk, day)
+            if permit.purpose == "daily" and type(store.settings) is OperationsLedger:
+                from pjt03.operations.discovery import verify_pending
+
+                try:
+                    verify_pending(desk, day)
+                except Conflict:
+                    # The separate board keeps unresolved attempts visible for review.
+                    return dict(result, discovery="CONFLICT")
+            return result
         if time(7) <= now.time() < time(7, 15):
             issue = desk.publish()
             check = check_delivery(desk, issue)

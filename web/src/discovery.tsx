@@ -1,0 +1,236 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ExternalLink } from "lucide-react";
+import { PrimaryRegistration, type Register } from "./discovery-primary";
+import { Button } from "./ui/button";
+import styles from "./discovery.module.css";
+
+type Route = {
+  id: string;
+  status: string;
+  observed_at: number | null;
+  data_through: string;
+  count: number;
+  held: number;
+  reason: string;
+};
+
+type Candidate = {
+  id: string;
+  title: string;
+  routes: string[];
+  verified: boolean;
+  reviewable: boolean;
+  url: string | null;
+  reason: string;
+  attribution: string;
+};
+
+export type DiscoveryReport = {
+  day: string;
+  enabled: boolean;
+  can_register: boolean;
+  routes: Route[];
+  total: number;
+  items: Candidate[];
+};
+
+const names = new Map([
+  ["web_search", "OpenAI Web Search"],
+  ["durability", "The Durability Curve"],
+  ["hf_hub", "Hugging Face Hub"],
+  ["arxiv", "arXiv"],
+]);
+
+const states = new Map([
+  ["DISABLED", "無効"],
+  ["PENDING", "取得待ち"],
+  ["DONE", "取得済み"],
+  ["EMPTY", "該当なし"],
+  ["PARTIAL", "一部取得"],
+  ["HELD", "保留"],
+]);
+
+const reasons = new Map([
+  ["AWAITING_VERIFICATION", "公式発表を登録しました。資料の照合を待っています。"],
+  ["EVIDENCE_REQUIRED", "一次資料の確認が必要です。"],
+  ["EVIDENCE_CHANGED", "確認時から資料が変わりました。"],
+  ["INVALID_PRIMARY", "公式資料から根拠を読み取れませんでした。"],
+  ["PERMISSION_DENIED", "取得・利用の許可がありません。"],
+  ["PERMISSION_CHANGED", "利用許可の再確認が必要です。"],
+  ["PURPOSE_DENIED", "通常配信の対象外です。"],
+  ["INTERVAL", "次の取得可能時刻まで待機中です。"],
+  ["OUTSIDE_WINDOW", "掲載対象の期間外です。"],
+  ["FETCH_REFUSED", "取得先が接続を拒否しました。"],
+  ["ROUTE_BLOCKED", "取得を停止しています。"],
+  ["BUDGET_BLOCKED", "予算を確保できません。"],
+  ["BILLING_BLOCKED", "支払い条件を確認してください。"],
+  ["INVALID_RESPONSE", "応答の形式を確認できません。"],
+  ["OUTCOME_UNKNOWN", "実行結果の照合が必要です。"],
+  ["TEMPORARY_FAILURE", "一時的に取得できませんでした。"],
+]);
+
+const stamp = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: "Asia/Tokyo",
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function reason(code: string) {
+  return reasons.get(code) ?? (code ? "確認が必要です（" + code + "）。" : "一次資料の確認が必要です。");
+}
+
+function SourceLink({ item }: { item: Candidate }) {
+  if (!item.url) return null;
+  if (item.verified === true && /^https:\/\/[^\s\\]+$/i.test(item.url)) {
+    try {
+      const url = new URL(item.url);
+      if (!url.username && !url.password && !url.port)
+        return (
+          <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+            {url.hostname} <ExternalLink size={14} aria-hidden />
+          </a>
+        );
+    } catch {
+      // Never turn a malformed URL into a relative link.
+    }
+  }
+  return <span className={styles.raw}>未確認のURL　<bdi>{item.url}</bdi></span>;
+}
+
+function Candidates({ report, register }: { report: DiscoveryReport; register: Register }) {
+  const [selected, setSelected] = useState<Candidate[]>([]);
+  const reviewable = (item: Candidate) =>
+    report.can_register === true && item.reviewable === true && !item.verified &&
+    item.reason !== "AWAITING_VERIFICATION" && !item.routes.includes("arxiv");
+  const [filter, setFilter] = useState("");
+  const [limit, setLimit] = useState(10);
+  const shown = report.items.filter((item) => !filter || item.routes.includes(filter));
+  const curve = report.routes.find((route) => route.id === "durability");
+
+  return (
+    <>
+      {!report.enabled && <p className={styles.muted}>追加経路は無効です。情報源の台帳を更新しても取得は始まりません。</p>}
+      <dl className={styles.routes}>
+        {report.routes.map((route) => {
+          const measured = ["DONE", "EMPTY", "PARTIAL"].includes(route.status);
+          return (
+            <div key={route.id}>
+              <dt>{names.get(route.id) ?? route.id}</dt>
+              <dd data-measured={measured}>
+                <strong>{states.get(route.status) ?? "状態不明"}</strong>
+                {measured && <span>{route.count}件　保留 {route.held}件</span>}
+              </dd>
+              {route.observed_at != null && <dd>取得 {stamp.format(route.observed_at)} JST</dd>}
+              {route.data_through && <dd>基準日 {route.data_through}</dd>}
+              {route.reason && <dd>{reason(route.reason)}</dd>}
+            </div>
+          );
+        })}
+      </dl>
+      {!report.items.length ? (
+        <p>表示できる候補はありません。</p>
+      ) : (
+        <>
+          <div className={styles.heading}>
+            <h3>ニュース候補 <span>全{report.total}件</span></h3>
+            <select
+              aria-label="発見経路で絞り込む"
+              value={filter}
+              onChange={(e) => { setFilter(e.target.value); setLimit(10); }}
+            >
+              <option value="">すべての経路</option>
+              {report.routes.map(({ id }) => <option key={id} value={id}>{names.get(id) ?? id}</option>)}
+            </select>
+          </div>
+          <p className={styles.muted}>
+            同じ発表をまとめ、一次資料を確認できた候補にリンクを表示します。
+            {report.total > report.items.length && "絞り込みの対象は取得した" + report.items.length + "件です。"}
+          </p>
+          {report.items.some(reviewable) && (
+            <p className={styles.hint} aria-live="polite">
+              同じ発表を指す候補を最大5件選ぶと、一覧の下で公式発表を登録できます。選択中 {selected.length}件
+            </p>
+          )}
+          {!shown.length && <p role="status">表示範囲にこの経路の候補はありません。</p>}
+          <ul className={styles.items}>
+            {shown.slice(0, limit).map((item) => (
+              <li key={item.id}>
+                <div>
+                  <small>{item.routes.map((r) => names.get(r) ?? r).join("　·　")}</small>
+                  <h4><bdi>{item.title}</bdi></h4>
+                  <SourceLink item={item} />
+                  {item.attribution && <small>{item.attribution}</small>}
+                </div>
+                <div className={styles.status}>
+                  <strong>{item.verified ? "出典確認済み" : item.reason === "AWAITING_VERIFICATION" ? "照合待ち" : "保留"}</strong>
+                  {(!item.verified || item.reason) && <span>{reason(item.reason)}</span>}
+                  {reviewable(item) && (
+                    <label className={styles.pick}>
+                      <input
+                        type="checkbox"
+                        aria-label={item.title + "を選択"}
+                        checked={selected.includes(item)}
+                        disabled={!selected.includes(item) && selected.length >= 5}
+                        onChange={(e) => setSelected(e.target.checked ? [...selected, item] : selected.filter((i) => i !== item))}
+                      />
+                      発表に紐付ける
+                    </label>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {shown.length > limit &&
+            <Button variant="outline" type="button" onClick={() => setLimit(limit + 10)}>
+              あと{Math.min(10, shown.length - limit)}件を表示
+            </Button>}
+        </>
+      )}
+      {selected.length > 0 && report.can_register === true && (
+        <PrimaryRegistration day={report.day} selected={selected} register={register} />
+      )}
+      {curve?.data_through && (
+        <p className={styles.muted}>
+          <a href="https://durabilitycurve.com/chart/" target="_blank" rel="noopener noreferrer">The Durability Curve</a>
+          （{curve.data_through}時点、
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>）
+          の公開記録を抽出・集計し、他の経路と統合しています。
+        </p>
+      )}
+    </>
+  );
+}
+
+export function Discovery({ load, register }: { load: () => Promise<DiscoveryReport>; register: Register }) {
+  const [report, setReport] = useState<DiscoveryReport | null>();
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setReport(undefined);
+    load().then(
+      (data) => { if (current) setReport(data); },
+      () => { if (current) setReport(null); },
+    );
+    return () => { current = false; };
+  }, [load, retry]);
+
+  return (
+    <section className={styles.panel} aria-label="ニュースの発見経路">
+      <div className={styles.heading}>
+        <h2>ニュースの発見経路</h2>
+        {report?.day && <span>配信日　{report.day}</span>}
+      </div>
+      {report === undefined ? <p role="status">取得記録を確認しています…</p> : report === null ? (
+        <>
+          <p role="alert">取得記録を読み込めませんでした。</p>
+          <Button variant="outline" type="button" onClick={() => setRetry(retry + 1)}>再読み込み</Button>
+        </>
+      ) : <Candidates report={report} register={register} />}
+    </section>
+  );
+}

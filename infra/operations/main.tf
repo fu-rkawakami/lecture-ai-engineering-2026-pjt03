@@ -87,16 +87,40 @@ variable "gemini_secret_arn" {
   }
 }
 
+variable "search_enabled" {
+  description = "Opt in to Web Search in the daily editing job only. Application permission and budget are separate."
+  type        = bool
+  default     = false
+  nullable    = false
+  validation {
+    condition     = !var.search_enabled || (!var.early && var.search_secret_arn != "")
+    error_message = "Search requires daily mode and the dedicated secret ARN."
+  }
+}
+
+variable "search_secret_arn" {
+  description = "Full ARN of the dedicated search key. Never supply an API key value."
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.search_secret_arn == "" || can(regex("^arn:aws:secretsmanager:us-east-1:${var.account_id}:secret:pjt03-course-editorial/search-api-key-[A-Za-z0-9]{6}$", var.search_secret_arn))
+    error_message = "Only the same-account search secret ARN is accepted."
+  }
+}
+
 locals {
-  early_start = "2026-12-16T05:30:00Z"
-  early_stop  = "2026-12-27T15:00:00Z"
-  stop        = var.early && timecmp(var.until, local.early_stop) > 0 ? local.early_stop : var.until
-  name        = "pjt03-course-operations"
-  region      = "us-east-1"
-  roles       = toset(["admin", "web", "job"])
-  url         = aws_apigatewayv2_api.operations.api_endpoint
-  issuer      = "https://cognito-idp.${local.region}.amazonaws.com/${aws_cognito_user_pool.operations.id}"
-  login       = "https://${aws_cognito_user_pool_domain.login.domain}.auth.${local.region}.amazoncognito.com"
+  search_active = var.enabled && var.search_enabled && !var.early
+  early_start   = "2026-12-16T05:30:00Z"
+  early_stop    = "2026-12-27T15:00:00Z"
+  stop          = var.early && timecmp(var.until, local.early_stop) > 0 ? local.early_stop : var.until
+  name          = "pjt03-course-operations"
+  region        = "us-east-1"
+  roles         = toset(concat(["admin", "web", "job"], var.early ? [] : ["morning"]))
+  publisher     = var.early ? "job" : "morning"
+  url           = aws_apigatewayv2_api.operations.api_endpoint
+  issuer        = "https://cognito-idp.${local.region}.amazonaws.com/${aws_cognito_user_pool.operations.id}"
+  login         = "https://${aws_cognito_user_pool_domain.login.domain}.auth.${local.region}.amazoncognito.com"
 }
 
 provider "aws" {

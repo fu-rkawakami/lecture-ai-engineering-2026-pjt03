@@ -83,6 +83,135 @@ DESK = dict(
 )
 
 
+DISCOVERY = "/api/admin/discovery"
+MATCH = dict(
+    id="1",
+    title="架空のモデル発表",
+    routes=["web_search", "durability"],
+    url=HOME + "release",
+    verified=True,
+    reviewable=False,
+    reason="",
+    attribution="Example Chart 2027",
+)
+CANDIDATES = dict(
+    day="2027-02-09",
+    enabled=True,
+    can_register=True,
+    routes=[
+        dict(
+            id=route,
+            status=status,
+            observed_at=1802106000000 if status != "DISABLED" else None,
+            data_through="2027-02-07" if route == "durability" else "",
+            count=count,
+            held=held,
+            reason="INVALID_RESPONSE" if status == "PARTIAL" else "",
+        )
+        for route, status, count, held in [
+            ("web_search", "PARTIAL", 1, 0),
+            ("durability", "DONE", 1, 0),
+            ("hf_hub", "DONE", 6, 6),
+            ("arxiv", "DISABLED", 0, 0),
+        ]
+    ],
+    total=7,
+    items=[
+        MATCH,
+        dict(
+            MATCH,
+            id="2",
+            title="出典未確認のモデル",
+            routes=["hf_hub"],
+            url=HOME + "unverified/" + "z" * 100,
+            verified=False,
+            reason="EVIDENCE_REQUIRED",
+            reviewable=True,
+            attribution="",
+        ),
+        *[
+            dict(
+                MATCH,
+                id=str(i),
+                title=f"架空の候補{i}",
+                routes=["hf_hub"],
+                verified=False,
+                url=None,
+                reason="EVIDENCE_REQUIRED",
+                reviewable=True,
+                attribution="",
+            )
+            for i in range(3, 8)
+        ],
+    ],
+)
+
+
+def check_registration(panel, posts):
+    choose = panel.get_by_role("checkbox")
+    expect(choose).to_have_count(6)
+    for i in range(5):
+        choose.nth(i).check()
+    expect(choose.nth(5)).to_be_disabled()
+    for i in range(2, 5):
+        choose.nth(i).uncheck()
+    form = panel.get_by_role("form", name="公式発表の登録")
+    expected = dict(
+        official=HOME + "announcement",
+        feed=HOME + "feed",
+        issuer="架空の研究所",
+        product="Sky",
+        release="1.0",
+        change="一般公開",
+        date="2027-02-08",
+        basis=HOME + "terms",
+        interval=3600,
+    )
+    for key, value in expected.items():
+        form.locator(f'input[name="{key}"]').fill(str(value))
+    assert form.evaluate("form=>!form.checkValidity()")
+    form.get_by_role("checkbox").check()
+    assert form.evaluate("form=>form.checkValidity()")
+    expect(form).to_contain_text("2027-02-09 の午前6時45分")
+    assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    form.get_by_role("button", name="公式発表を登録する").click()
+    expect(panel).to_contain_text("照合待ち")
+    assert posts[-1] == (
+        DISCOVERY + "/primary",
+        dict(expected, day=CANDIDATES["day"], ids=["2", "3"], confirmed=True),
+    )
+    expect(panel.get_by_role("checkbox")).to_have_count(0)
+
+
+def check_discovery(page, reads, posts):
+    assert DISCOVERY not in reads
+    page.get_by_role("button", name="情報源").click()
+    panel = page.get_by_role("region", name="ニュースの発見経路")
+    expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
+    panel.get_by_role("button", name="再読み込み").click()
+    expect(panel).to_contain_text("一部取得")
+    expect(panel).to_contain_text("基準日 2027-02-07")
+    expect(panel).to_contain_text("Example Chart 2027")
+    expect(panel).to_contain_text("一次資料の確認が必要です。")
+    links = panel.get_by_role("list").get_by_role("link")
+    expect(links).to_have_count(1)
+    expect(links).to_have_attribute("href", MATCH["url"])
+    expect(links).to_have_attribute("rel", "noopener noreferrer")
+    expect(panel).to_contain_text(CANDIDATES["items"][1]["url"])
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    selector = panel.get_by_label("発見経路で絞り込む")
+    selector.select_option("hf_hub")
+    expect(panel.get_by_text(MATCH["title"])).to_have_count(0)
+    expect(panel.get_by_text("出典未確認のモデル")).to_be_visible()
+    selector.select_option("arxiv")
+    expect(panel).to_contain_text("表示範囲にこの経路の候補はありません。")
+    selector.select_option("")
+    check_registration(panel, posts)
+    page.get_by_role("button", name="更新", exact=True).click()
+    expect(panel).to_contain_text("表示できる候補はありません。")
+    assert reads.count(DISCOVERY) == 4
+
+
 def check_filters(page):
     search = page.get_by_role("searchbox", name="記事を検索")
     search.fill("架空例")
@@ -204,6 +333,18 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     return r.fulfill(json={"kind": "complete"})
                 return r.fulfill(json={"ok": True})
             reads.append(path)
+            if path == DISCOVERY:
+                assert role == "operator" and not early and not preview
+                if reads.count(path) == 1:
+                    return r.fulfill(status=503)
+                if reads.count(path) == 3:
+                    pending = dict(CANDIDATES["items"][1], reason="AWAITING_VERIFICATION")
+                    return r.fulfill(
+                        json=dict(CANDIDATES, can_register=False, items=[pending], total=1)
+                    )
+                if reads.count(path) > 3:
+                    return r.fulfill(json=dict(CANDIDATES, items=[], total=0))
+                return r.fulfill(json=CANDIDATES)
             return r.fulfill(
                 json={
                     "/api/v1/session": dict(role=role, early=True) if early else dict(role=role),
@@ -388,7 +529,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_role("button", name="更新", exact=True).click()
                 expect(panel).to_contain_text("先行運転の除外点検は終了しました")
             else:
-                page.get_by_role("button", name="情報源").click()
+                check_discovery(page, reads, posts)
                 page.get_by_text("情報源を追加").click()
                 page.get_by_label("表示名").fill("検証用")
                 page.get_by_label("RSSのURL").fill(HOME + "rss")
@@ -429,6 +570,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
         else:
             assert reads == ["/api/v1/session", "/api/v1/news"]
             check_filters(page)
+    if early or preview or role != "operator":
+        assert DISCOVERY not in reads
     if role != "operator":
         assert not page.get_by_text("運営画面へ").count()
     assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -440,6 +583,7 @@ if __name__ == "__main__":
         chrome = pw.chromium.launch(channel="chrome", headless=True)
         for role, width in [
             ("reader", 320),
+            ("operator", 320),
             ("operator", 390),
             ("operator", 1180),
             ("trial", 320),

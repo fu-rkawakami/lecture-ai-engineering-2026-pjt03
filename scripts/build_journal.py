@@ -70,7 +70,7 @@ def bundle(deps, out, web, *, operations=False):
                 """import sys
 sys.path.insert(0,"/var/task/src")
 from pjt03.operations.api import web, admin
-from pjt03.operations.worker import job
+from pjt03.operations.worker import job, morning
 """,
             )
         return

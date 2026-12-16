@@ -10,7 +10,7 @@ from pjt03.common.clock import JST, Clock, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START
-from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.costs import ROUTES, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
 
 ROUTE = ROUTES["select"]
@@ -153,6 +153,11 @@ class Search:
             > self.limit_micro_usd
         ):
             raise Hold("BUDGET_BLOCKED")
+        check_provider_totals(total)
+        account = total.setdefault("providers", {}).setdefault("openai", dict(reserved=0, spent=0))
+        if account["spent"] + account["reserved"] + amount > 3_000_000:
+            raise Hold("BUDGET_BLOCKED")
+        account["reserved"] += amount
         total["reserved_micro_usd"] += amount
         row = dict(
             pk=pk,
@@ -185,6 +190,9 @@ class Search:
             row.update(usage=asdict(usage), search_actions=count)
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
+        account = total["providers"]["openai"]
+        account["reserved"] -= row["reserved_micro_usd"]
+        account["spent"] += actual
         row.update(status="SETTLED", outcome=result.outcome, actual_micro_usd=actual)
         changes = [row, total]
         if (

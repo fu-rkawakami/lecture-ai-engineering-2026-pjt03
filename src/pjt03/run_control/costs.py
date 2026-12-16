@@ -17,6 +17,14 @@ from pjt03.editorial.selection import Hold
 from pjt03.run_control.model_policy import request_issue
 
 
+def check_provider_totals(total):
+    # A pre-migration day with unattributed spend cannot fund new requests.
+    accounts = total.get("providers", {}).values()
+    for field in ("reserved", "spent"):
+        if total[field + "_micro_usd"] != sum(a[field] for a in accounts):
+            raise Hold("BUDGET_BLOCKED")
+
+
 @dataclass(frozen=True)
 class Usage:
     inputs: int
@@ -228,7 +236,8 @@ class Budget:
             > self.limit_micro_usd
         ):
             raise Hold("BUDGET_BLOCKED")
-        if self.store.settings.purpose == "early":
+        if type(self.store.settings) is OperationsLedger:
+            check_provider_totals(total)
             ceiling = {"openai": 3_000_000, "google": 1_000_000}.get(selected.provider, 0)
             provider = total.setdefault("providers", {}).setdefault(
                 selected.provider, dict(reserved=0, spent=0)
@@ -350,7 +359,7 @@ class Budget:
         total = self.store.get(total_pk, "TOTAL")
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
-        if self.store.settings.purpose == "early":
+        if type(self.store.settings) is OperationsLedger and "providers" in total:
             provider = total["providers"][route.provider]
             provider["reserved"] -= row["reserved_micro_usd"]
             provider["spent"] += actual

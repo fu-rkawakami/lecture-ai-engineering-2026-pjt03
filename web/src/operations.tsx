@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Discovery, type DiscoveryReport } from "./discovery";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, type Insights } from "./insights";
 import { RefreshCw, ExternalLink } from "lucide-react";
@@ -128,6 +129,8 @@ async function admin<T>(path: string, body?: object): Promise<T> {
   if (!r.ok) throw r.status;
   return r.json();
 }
+
+const loadDiscovery = () => admin<DiscoveryReport>("discovery");
 
 function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
@@ -701,10 +704,15 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
           )}
           {section === "情報源" && (
             <>
+              {!limited && !pilot && !desk.preview && !busy && (
+                <Discovery
+                  load={loadDiscovery}
+                  register={(data, confirmation) => send("discovery/primary", data, confirmation)}
+                />
+              )}
               <h2>情報源の審査台帳</h2>
               <Explanation>
-                有効にしただけでは取得やAIへの送信は始まりません。日次配信は設定で許可されたarXiv
-                cs.CLを使います。
+                この台帳で有効にしただけでは取得やAIへの送信は始まりません。
               </Explanation>
               {(desk.sources ?? []).map((s) => (
                 <SourceEditor key={s.id + ":" + s.revision} source={s} send={send} />

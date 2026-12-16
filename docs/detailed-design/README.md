@@ -1,10 +1,10 @@
 # PJT03 詳細設計書
 
-**v1.20.1**　2026年12月16日 更新　｜　[版管理](../../README.md#versioning)
+**v1.21.0**　2026年12月16日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
-**通常配信の4経路（編集入力まで模擬試験済み）**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。追加3経路は日次関数・運営画面に未接続。外部接続・生成・承認・掲載までの実績は下表のarXiv分に限る。
+**通常配信の4経路（編集入力まで模擬試験済み）**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。通常用の夜の処理に追加3経路を接続し、[候補一覧からの出典登録](09-web-admin.md#discovery)を実装した。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。外部接続・生成・承認・掲載までの実績は下表のarXiv分に限る。
 
 ## 設計と実装の状況
 
