@@ -121,6 +121,8 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現する。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査する。初回はPlaywrightを取得する。 |
 
+[GitHub ActionsのCI](.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動する。Python側は全履歴を使い、`make check-local` と `make verify-submission` を実行する。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査する。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とする。
+
 DynamoDB Localを含めて試す場合はDockerを用意し、8000番ポートを空ける。[試験スクリプト](scripts/test_local.sh)が一時DBを起動・停止する。静的検査と収集デモも含める場合は `make check-local` を使う。
 
 ```sh
