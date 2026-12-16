@@ -32,9 +32,10 @@ jobs:
 
       - name: Install uv and Python 3.14
         run: |
-          pipx install uv==0.13.15
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/uv" python install 3.14
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip install --only-binary=:all: uv==0.13.15
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/tools/bin/uv" python install 3.14
 
       - name: Pull DynamoDB Local image
         run: docker pull amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
