@@ -3,181 +3,175 @@ AIエンジニアリング実践講座 2026 最終課題<br>
 
 # AIE Journal ｜ 講義で読むAIニュース
 
-AIE Journalは、最新のAIニュースを自動で集め、日本語の要約と講義に結び付けた解説を受講生に届けるWebアプリだ。新製品やサービスの発表、企業でのAI導入事例、研究成果など、幅広い話題を想定している。
+AIE Journalは、**AIニュースと講義のつながりを解説する学習用Webアプリ**です。新製品の発表、企業でのAI導入事例、研究成果など、幅広いニュースを想定しています。
 
-[画面を見る](#screens) · [検証結果](#verified) · [デモを試す](#demo) · [定期実行](#schedule) · [利用条件](#licenses) · [設計書と版管理](#versioning)
+受講生はニュースの日本語要約を読み、関連する講義を振り返れます。設問付きの記事では、解説を読む前に「自分ならどう判断するか」を考えます。
 
-## 最終課題での取り組み
+ニュースの収集から記事の下書きまでを自動化し、講座の運営担当者が出典を確認して承認した記事だけを掲載します。
 
-以下の3つの課題の解決を目指す。
+架空の記事を使った[デモを手元で試せます](#demo)。 開発者本人限定の先行運転では、arXivの情報検索分野（cs.IR）の新着論文だけを扱います。受講生への配信はまだ始めていません。
 
-| 課題 | AIE Journalでの対応 |
-| --- | --- |
-| 1. 受講生の情報への接触の少なさ | Slackを見逃しても、Webで毎朝の新着を一覧でき、講義回やキーワードで過去の記事を探せるようにする。 |
-| 2. 講義と実社会の動向の結びつきの弱さ | 記事ごとに関連する講義回と着目点を示し、題材に応じて判断問題を添える。 |
-| 3. 情報を選んで届ける運用の負担 | 収集・選定・下書き作成を自動化し、運営は出典の確認と必要な修正・承認に集中できるようにする。 |
-
-**最も重視したのは課題2。** ニュースを読む機会が増えても、講義で学んだ知識をいつ、どう使うかは分かりにくい。そこで、新技術の採用を検討する場面などを取り上げ、受講生が自分で判断を試せるようにした。
-
-### 工夫した点
-
-- **AIニュースを、読むだけで終わらせない。** 記事を題材に、講義で学んだ考え方を応用する問題を添える。受講生は「自分ならどうするか」とその理由を選び、回答後に解説を読んで判断を振り返る。
-- **AIが見落としやすい箇所を運営に示す。** 実施者や比較条件、因果関係の記述に注意が必要な場合は、該当箇所を画面で強調する。運営が出典を確認し、その記録を残すまで原稿は承認できない。
+[画面を見る](#screens) · [デモを試す](#demo) · [実装と検証の範囲](#verified) · [定期実行](#schedule) · [情報源と利用条件](#licenses) · [設計書と版管理](#versioning)
 
 <a name="screens"></a>
 
-### 読者の画面
+## 記事の探し方と読み方
 
-![AIE Journalの記事一覧。講義回や配信日で絞り込み、見出しと要約から記事を選べる。](docs/images/daily.png)
+![AIE Journalの記事一覧。架空のニュース2日分、計4件を表示したデモ画面。](docs/images/daily.png)
 
-[記事と判断問題のデモ画面を見る](docs/images/question.png) · [この画面を手元で動かす](#local-reader)
+1. **記事を探す**　「記事一覧」でタイトルや要約を検索し、配信日で絞り込めます。講義から探すときは「講義一覧」で受講した回を選びます。
+2. **要約を読む**　記事を開いて、ニュースの要点と出典を確認します。「あとで読む」に入れた記事は、今のタブで見返せます。再読み込みするとリストは消えます。
+3. **判断を試す**　[設問付きの記事](docs/images/question.png)では、判断とその理由を一つずつ選び、「採点して解説を読む」を押します。解説では、講義で学んだどの考え方を使うか、どんな条件なら別の選択肢も有効かを確認できます。
 
-画面はNext.jsの日次配信デモ。記事と配信日は架空で、2日分の計4件を表示している。
+## 最終課題での取り組み
 
-<a name="verified"></a>
+以下の3つの課題の解決を目指します。
 
-### 実装と検証の範囲
-
-#### 照合AI（LLM-as-a-Judge）と運営の確認手順
-
-照合AIが誤りを見逃す条件で、プログラムが自動保留した件数と、保留せず運営に確認を促した件数を分けて比較した。各行の分母は誤りを1か所ずつ加えた10例。矢印は確認手順の改善前から改善後への変化を示す。
-
-| 試験と条件 | 自動保留 | 運営に確認を促した | どちらもなし |
-| --- | ---: | ---: | ---: |
-| [架空の原稿](docs/evaluation/judge-comparison.md)で、AIが全件を通す応答を固定 | 4 → 4 | 4 → 6 | 2 → 0 |
-| [実論文の照合を通過した開発用原稿2件](docs/detailed-design/11-testing.md#pilot-replay)から各5例を作り、誤りを加える前の照合結果を使用 | 4 → 4 | 0 → 6 | 6 → 0 |
-
-架空の正しい対照10例への不要な注意表示は1件から0件に減った。
-
-**照合AIの実測**　同じ架空20例を[実際のモデルで検査](docs/evaluation/judge-comparison.md)した。誤り10件はすべて該当箇所を指摘して保留し（矛盾8件、根拠不足2件）、正しい10件の誤保留は0件だった。20例は一つの架空事例をもとに作成した。未知の原稿での検出率、人が見抜いた件数、確認負担は[正式評価](docs/requirements.md#sec07)で測る。
-
-#### 日次配信とAWSでの確認
-
-2026年12月16日、本人限定の新着取得を始める前の状況。受講生への配信とSlack投稿は未実施。14日間の稼働率と運営の時間短縮は未測定。
-
-| 環境 | 確かめたこと |
+| 課題 | AIE Journalで目指すこと |
 | --- | --- |
-| 本人限定の先行運転 | 取得元はarXivの新着論文（cs.IR）に限定。 [講座AWSの3スケジュールを有効化](docs/detailed-design/11-testing.md#early)。初回の取得予定は12月16日18時18分（日本時間）。未認証のAPIアクセスは拒否。[11配信日のレポート](docs/detailed-design/09-web-admin.md#early-report)は全日が判定前。 |
-| 通常配信 | [先行運転と同じAWS構成](infra/operations/README.md)で、用途と保存先を分ける。通常配信は停止中。承認から翌朝の掲載までは[模擬AWSで検証](docs/detailed-design/11-testing.md#operations-test)。 |
-| 開発用の実論文 | [過去の10件](docs/detailed-design/11-testing.md#paper-results)を選定し、関連あり8件、対象外1件、HTTP 400で保留1件。上位3件すべてで原稿を生成。照合で1件を数値の不一致により保留し、通過した2件に設問を作成した。 |
-| 端末内の模擬運転 | 収集・選定・照合・承認・掲載、[HTTP照合と障害復旧](docs/detailed-design/11-testing.md#daily-test)、検索・採点・取り下げを確認。誤答から7日後に別の事例で復習を勧める機能は、架空のプロフィールで動作を確認。 |
-| 先行観測（cs.CL） | 2026年12月14日18時枠の[初回取得](docs/detailed-design/10-infrastructure.md#deployment)は18時45分に完了。arXiv cs.CL のメタデータ149件、要旨保存0件。観測データはAIに送信せず、原稿生成や掲載にも使わない。 |
-| 監視と評価候補 | 講座AWSの[独立監視](infra/observation-watch/README.md)で初回の完了を確認。先行観測の判定はCloudWatch Logsに残し、運営が日次報告と照合する。[12月28日以降の先行観測から評価候補収集への切り替え](infra/candidate/README.md)に向け、専用環境を停止状態で配置。Scheduler と Lambda の両方で `DISABLED` を確認。 |
-| AWSの本人用日次デモ | [Cognitoで本人1名に限定](infra/journal/README.md)。固定の架空RSSと模擬応答から2日分4件を掲載。実記事・運営画面・学習効果の検証・Slackは接続しない。 |
+| 1. Slackでニュースが他の投稿に埋もれ、見逃しやすい | 毎朝の新着をWebにまとめ、過去の記事も講義回やキーワードから探せるようにします。 |
+| 2. 講義で学んだ知識が実際の場面でどう役立つか分かりにくい | 記事ごとに講義との接点を解説し、題材に応じて判断を問う設問を添えます。 |
+| 3. 運営が毎日ニュースを選び、解説を書くのに時間がかかる | AIが講義に関連するニュースを選び、運営は原稿の確認と必要な修正に集中できるようにします。 |
 
-[M-1〜M-9の実装と残る確認](docs/evaluation/requirements-audit.md)を[受入試験の記録](docs/detailed-design/11-testing.md#must-check)と照合した。本人用デモの[定時運転の記録](infra/journal/README.md#timing)と、開発用の[人手採点](docs/detailed-design/08-trial-evaluation.md#dev-grade)は別々に集計する。提出前は変更をステージして `make verify-submission` を実行し、既知の秘密情報の形式とREADMEの項目を点検する。
+**最も重視したのは課題2です。** ニュースを読む機会が増えても、講義で学んだ知識をいつ、どう使うかは分かりにくいからです。
 
-<details>
-<summary>運営画面、AWSで利用できるAPI、日次配信の試験</summary>
+### 工夫した点
 
-**本人限定の運営画面**　記事一覧の下部から「運営画面へ」を開く。「原稿」で主張と出典を照合し、必要なら修正する。同じタブの[除外点検](docs/detailed-design/09-web-admin.md#exclusion-check)で、AIが対象外とした論文を配信日ごとに最大1件確認する。結果は掲載に影響しない。
-
-「運転実績」から先行運転11日分の日別CSVと要約Markdownを保存できる。直近7配信日の件数・推論費用・確認時間は「運転実績」で、「AI評価」で[照合AIと人の判定、修正前後の比較](docs/detailed-design/08-trial-evaluation.md#operator-quality)を確認できる。
-
-**受講生向けWeb**　[OpenAPI](contracts/openapi.yaml)から[TypeScript型](web/src/generated/api.d.ts)を生成する。定義した7操作のうち、[AWSのPython API](src/pjt03/operations/api.py)は5操作に対応する。12月の先行運転では本人だけが一覧・詳細・回答の3操作を使える。学習効果を検証するための出題と回答の送信は無効。[復習推薦とイベント登録](docs/detailed-design/09-web-admin.md#api-contract)はAWSに未接続。通常配信の詳細閲覧数には再取得も含む。
-
-[Next.jsの画面](web/src/reader.tsx)では掲載済みの記事を表示する。開発用の2原稿は[本人専用のプレビュー](docs/detailed-design/09-web-admin.md#owner-papers)で12月27日まで確認でき、日次の掲載件数に含めない。
-
-**日次配信の検証**　[開発用実論文2件の掲載・採点と費用](docs/detailed-design/11-testing.md#pilot-replay)、[講座AWSの障害復旧](docs/detailed-design/11-testing.md#drill-results)を検証した。実論文は手元の一時DBで承認操作を再現し、AWSの復旧試験には架空記事を使った。
-
-</details>
-
-[要件別の実装状況](docs/detailed-design/README.md#alignment) · [受入試験の手順](docs/detailed-design/11-testing.md) · [開発日程](docs/requirements.md#sec10)
+- **AIニュースを、読むだけで終わらせない。** ニュースをもとに、講義で学んだ考え方を使う問題を作ります。判断と理由を別々に尋ねることで、結論が合っていても、根拠のどこを見直せばよいかが分かります。
+- **運営が確認すべき箇所を示す。** 誰が実施したか、同じ条件で比較したか、因果関係まで言えるかなど、AIが見落としやすい記述を強調します。指摘された箇所は、運営が出典を確認して記録を残すまで承認できません。
 
 <a name="demo"></a>
 
 ### デモを試す
 
-Python 3.14、[uv](https://docs.astral.sh/uv/)、make を用意し、リポジトリ直下で実行する。初回は依存パッケージを取得する。仮想環境の既定の保存先は `~/.cache/pjt03/venv`。この静的デモと下のPython版にはAWSの認証情報、APIキー、Docker、Node.jsは不要。
+記事一覧から試すなら **Next.js版**、設問と承認を手軽に試すなら **静的デモ** がおすすめです。Node.jsを使わずに検索・採点まで試せる **Python版** もあります。
+
+AWSアカウントやAIのAPIキーは不要です。Python 3.14、[uv](https://docs.astral.sh/uv/)、make を用意し、リポジトリ直下で実行してください。初回は依存パッケージを取得します。仮想環境の既定の保存先は `~/.cache/pjt03/venv` です。
+
+<a name="local-reader"></a>
+
+#### 記事一覧から読んでみる（上の画像と同じNext.js版）
+
+[指定のNode.js](web/.nvmrc)も必要です。
+
+```sh
+npm --prefix web ci --ignore-scripts
+make check-web
+make daily-reader
+```
+
+1. 運営画面用の一時パスワード（半角英数字16文字以上）を入力します。読者用と運営用のサーバーが同時に起動するので、まず[記事一覧](http://127.0.0.1:8767/)を開きます。
+2. 「講義一覧」で第4回を選び、設問付きの記事を開いて、判断と理由を選びます。採点後に「各案が有効になる条件」も開いてみてください。
+3. [運営画面](http://127.0.0.1:8765/admin)に `admin` と一時パスワードでログインすると、記事を取り下げたときの一覧の変化も確認できます。終了は Ctrl+C です。
+
+#### 設問と承認を手軽に試す（静的デモ）
+
+Node.jsは不要です。画面構成は記事一覧の画像と異なります。
 
 ```sh
 make preview
 ```
 
-静的デモでは、生成された `preview/index.html` をブラウザで開く。架空の記事・プロフィールと固定したモデル応答を使い、再読み込みで回答が消える。例題の正解を含むため、学習効果の検証には使わない。
-
-1. **今日の記事**で判断とその理由を選び、解説を読む。
-2. **7日後の復習**で時計を「直前」から「7日後」に進める。判断か理由を間違えた場合、同じ考え方を使う別の問題が復習用に推薦される。両方正解した場合、復習の予定は入らず、デモでは「追加の練習（任意）」を選べる。
-3. **選定の記録**で「確認を開始」→「主張ごとの照合を見る」を開く。事実の出典と考察の前提を確認し、承認や修正依頼を試す。
-
-`preview/sources.html` では架空のRSSを追加できる。接続と保存は模擬操作。AWSでの[本人限定プレビュー](infra/preview/README.md)は旧静的デモ用。[架空記事の日次デモ](infra/journal/README.md)と[新着の先行運転](infra/operations/README.md#early)はそれぞれ別の環境で動く。
+生成された `preview/index.html` をブラウザで開きます。「今日の記事」で問題に答え、「選定の記録」で運営側の出典確認・承認・修正依頼を試せます。再読み込みすると回答は消えます。
 
 <details>
-<summary>日次Webで必須要件の検索・配信を試す（手元のPython版）</summary>
+<summary>静的デモで復習の仕組みや情報源の追加を試す</summary>
+
+「7日後の復習」で時計を進めると、判断か理由を間違えた場合に、同じ考え方を使う別の問題が表示されます。両方正解した場合は「追加の練習（任意）」を選べます。架空のプロフィールで動きを確かめる機能で、先行運転では個人の回答履歴を使った推薦は行いません。
+
+`preview/sources.html` では架空のRSSを追加できます。接続と保存は模擬操作です。
+
+</details>
+
+<details>
+<summary>Node.jsを使わずに検索・採点・取り下げを試す（Python版）</summary>
 
 ```sh
 make daily-demo
 make daily-web
 ```
 
-1. 1行目で架空の2日分を処理し、掲載が各日3件・1件で、再実行しても重複しないことを確認する。
-2. 2行目で一時パスワード（ASCII英数字16文字以上）を入力する。[記事一覧](http://127.0.0.1:8765/)で「正答率」、第4回、2026年12月2日に絞り、判断と理由を選ぶ。サーバーが採点してから正解を返す。架空の出典リンクには接続できない。
-3. [運営画面](http://127.0.0.1:8765/admin) に `admin` と一時パスワードで入り、記事を取り下げる。古い画面からも回答できなくなる。Ctrl+Cで終了するとデモの記録は消える。
+1. 1行目で架空の2日分を処理し、掲載が各日3件・1件で、再実行しても重複しないことを確認します。
+2. 2行目で一時パスワード（ASCII英数字16文字以上）を入力します。[記事一覧](http://127.0.0.1:8765/)の検索欄に「正答率」と入力します。講義回を第4回、配信日を2026年12月2日に絞り、記事を開いて判断と理由を選びます。架空の出典リンクには接続できません。
+3. [運営画面](http://127.0.0.1:8765/admin) に `admin` と一時パスワードで入り、記事を取り下げます。古い画面からも回答できなくなります。Ctrl+Cで終了するとデモの記録は消えます。
 
-Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と取り下げを自動確認できる。初回はPlaywrightを取得する。一時サーバーを自動で起動・停止するので、手動の起動やパスワードの入力は不要。
+Google Chromeがあれば `make verify-daily-web` で上記の検索・採点と取り下げを自動確認できます。初回はPlaywrightを取得します。一時サーバーを自動で起動・停止するので、手動の起動やパスワードの入力は不要。
 
 </details>
 
-<a name="local-reader"></a>
-
 <details>
-<summary>Next.jsで日次配信を試す（架空記事のみで実行可）</summary>
+<summary>開発者向けに未承認原稿を確認する（非公開の入力が必要）</summary>
 
-[Node.jsの指定版](web/.nvmrc)を用意する。静的ビルドと契約試験は公開リポジトリだけで実行できる。
-
-```sh
-npm --prefix web ci --ignore-scripts
-make check-web
-```
-
-**承認済みの記事を読む**　ビルド後に以下を実行する。1行目でChromeの操作を自動確認できる。2行目は自分で操作する場合に使う。
-
-```sh
-make verify-daily-reader
-make daily-reader
-```
-
-一時パスワード（英数字16文字以上）を入力し、[Next.jsの日次画面](http://127.0.0.1:8767/)を開く。[運営画面](http://127.0.0.1:8765/admin)で架空記事を取り下げ、一覧に戻って変化を確認する。終了は Ctrl+C。
-
-**未承認原稿を確認する**　次はリポジトリ外で保管する、開発用の10件の入力と同じ実行の完了報告を指定する。保存済みの原稿を再検査し、新しい取得や推論は行わない。
+Next.js版のビルド後、開発用の入力10件と、その実行の完了報告を指定します。どちらもリポジトリ外に保管しています。保存済みの原稿を再検査するため、新しい取得や推論は行いません。
 
 ```sh
 make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 ```
 
-同じ端末で [AIE Journal](http://127.0.0.1:8766/) を開く。終了は Ctrl+C。別のターミナルで `make verify-reader` を実行すると、起動中の画面をChromeで検証できる。操作IDの有効期間は15分。「あとで読む」はタブを再読み込みすると消える。
+同じ端末で [AIE Journal](http://127.0.0.1:8766/) を開きます。終了は Ctrl+C。別のターミナルで `make verify-reader` を実行すると、起動中の画面をChromeで検証できます。操作IDの有効期間は15分。
 
-同じ入力で `make verify-daily-papers PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json` を実行すると、[一時DBでの承認・掲載・採点](docs/detailed-design/11-testing.md#daily-test)も検証できる。モデルを再度呼び出すことはない。
+同じ入力で `make verify-daily-papers PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json` を実行すると、[一時DBでの承認・掲載・採点](docs/detailed-design/11-testing.md#daily-test)も検証できます。モデルを再度呼び出すことはありません。
 
-原稿は未承認。端末内の他のプロセスを信頼できる環境で使う。認証を付けていないため、ポート転送や外部公開は行わない。[試験範囲と制約](docs/detailed-design/11-testing.md#web-test)を参照。
+未承認原稿の確認画面には認証がありません。端末内の他のプロセスを信頼できる環境でのみ使い、ポート転送や外部公開は避けてください。[試験範囲と制約](docs/detailed-design/11-testing.md#web-test)を参照。
 
 </details>
+
+<a name="verified"></a>
+
+### 実装と検証の範囲
+
+| 機能 | 確認できたこと |
+| --- | --- |
+| ニュースの選定・要約・出題 | [開発用の実論文10件](docs/detailed-design/11-testing.md#paper-results)のうち、講義に関連する8件から上位3件の原稿を生成しました。数値の照合で不一致と判定された1件を保留し、残る2件に設問を作成しました。 |
+| 原稿の確認・掲載 | [実論文の原稿2件](docs/detailed-design/11-testing.md#pilot-replay)を使い、手元のテスト環境で承認から掲載・採点まで確認しました。 |
+| 記事の検索・取り下げ | [架空記事のデモ](#local-reader)で検索・採点と、運営が取り下げた記事に回答できなくなることを確認しました。 |
+| 定期実行と復旧 | [講座のAWS環境での復旧試験](docs/detailed-design/11-testing.md#drill-results)には架空記事を使いました。実際の新着論文での連続稼働率、運営の作業時間の短縮、学習効果は未測定です。 |
+
+<details>
+<summary>照合AIが誤りを見逃したときの保留・注意表示の検証結果</summary>
+
+原稿の内容を出典と照合するAI（LLM-as-a-Judge）が、誤りをすべて見逃す状況を再現しました。誤りを1か所ずつ加えた原稿を各条件で10件ずつ使い、プログラムが自動で掲載を保留した件数と、運営に確認を促した件数を分けて集計しました。矢印は確認手順の改善前と改善後です。
+
+| 試験条件 | 自動保留 | 運営への注意表示のみ | どちらもなし |
+| --- | ---: | ---: | ---: |
+| [架空の原稿](docs/evaluation/judge-comparison.md)に全件合格の応答を使用 | 4 → 4 | 4 → 6 | 2 → 0 |
+| [実論文の原稿2件から作った各5例](docs/detailed-design/11-testing.md#pilot-replay)に、誤りを加える前の照合結果を使用 | 4 → 4 | 0 → 6 | 6 → 0 |
+
+この比較で測ったのは注意表示の変化です。運営が実際に誤りを見抜いた件数は未測定です。
+
+別途、[実際の照合AIによる検査](docs/evaluation/judge-comparison.md)では、誤りを含む架空の10件すべてを保留し、正しい10件の誤保留はありませんでした。20件は同じ架空事例から作っており、実際のニュースでの精度はこの結果から推定できません。
+
+</details>
+
+[要件別の実装状況と残る確認](docs/evaluation/requirements-audit.md) · [受入試験の記録](docs/detailed-design/11-testing.md#must-check) · [運営画面での除外点検](docs/detailed-design/09-web-admin.md#exclusion-check)
 
 <a name="local-test"></a>
 
 <details>
-<summary>自動試験と評価の再現手順</summary>
+<summary>開発者向けの自動試験と評価の再現手順</summary>
 
 | コマンド | 確認する内容 |
 | --- | --- |
-| `make check` | 静的検査、通常試験（`make test`）、収集デモ（`make demo`）。[架空の4項目](docs/detailed-design/04-collection.md#example)から初回2件、再実行時0件を追加する。 |
-| `make check-contract` | [契約試験](docs/detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行する。定義を変更したときは `npm --prefix web run generate` で型を更新する。 |
+| `make verify-daily-reader` | Next.jsのビルド後、Chromeで記事の検索・採点・取り下げを確認します。 |
+| `make verify-submission` | ステージ済みのファイルとGit履歴に含まれる既知の鍵形式、READMEの必須項目を確認します。 |
+| `make check` | 静的検査、通常試験（`make test`）、収集デモ（`make demo`）。[架空の4項目](docs/detailed-design/04-collection.md#example)から初回2件、再実行時0件を追加します。 |
+| `make check-contract` | [契約試験](docs/detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行します。定義を変更したときは `npm --prefix web run generate` で型を更新します。 |
 | `make daily-test` | 収集・掲載・費用管理を含む[日次処理の結合試験](docs/detailed-design/11-testing.md#daily-test)。 |
-| `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現する。 |
-| `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査する。初回はPlaywrightを取得する。 |
+| `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現します。 |
+| `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査します。初回はPlaywrightを取得します。 |
 
-[GitHub ActionsのCI](.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動する。Python側は全履歴を使い、`make check-local` と `make verify-submission` を実行する。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査する。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とする。
+[GitHub ActionsのCI](.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動します。Python側は全履歴を使い、`make check-local` と `make verify-submission` を実行します。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査します。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とします。
 
-DynamoDB Localを含めて試す場合はDockerを用意し、8000番ポートを空ける。[試験スクリプト](scripts/test_local.sh)が一時DBを起動・停止する。静的検査と収集デモも含める場合は `make check-local` を使う。
+DynamoDB Localを含めて試す場合はDockerを用意し、8000番ポートを空けます。[試験スクリプト](scripts/test_local.sh)が一時DBを起動・停止します。静的検査と収集デモも含める場合は `make check-local` を使います。
 
 ```sh
 docker pull amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
 make test-local
 ```
 
-架空20例を使った照合試験の現行版は `UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked python scripts/compare_judge.py` で再現できる。AIは呼び出さない。旧版は [eb500fe](https://github.com/fu-rkawakami/lecture-ai-engineering-2026-pjt03/commit/eb500fe) で同じコマンドを実行する。実論文を加工した試験と実測結果の再集計には非公開の記録が必要になる。
+架空20例を使った照合試験の現行版は `UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked python scripts/compare_judge.py` で再現できます。AIは呼び出しません。旧版は [eb500fe](https://github.com/fu-rkawakami/lecture-ai-engineering-2026-pjt03/commit/eb500fe) で同じコマンドを実行します。実論文を加工した試験と実測結果の再集計には非公開の記録が必要です。
 
-[評価用データの抽出と採点](docs/detailed-design/08-trial-evaluation.md)は次のコマンドで再現できる。出力の `mode` が `synthetic` なら架空データの集計結果。
+[評価用データの抽出と採点](docs/detailed-design/08-trial-evaluation.md)は次のコマンドで再現できます。出力の `mode` が `synthetic` なら架空データの集計結果。
 
 ```sh
 UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked python -m pjt03.evaluation demo
@@ -189,17 +183,20 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 ### 定期実行の設定
 
-AWSでの運営はブラウザで行う。開発端末を停止した状態での収集から掲載・監視までの実測はこれから行う。以下の運転では外部通信や費用が発生し得る。時刻は日本時間。
+先行運転では、**夕方に新着を集め、運営が翌朝6時45分までに承認した記事を、7時に最大3件掲載**します。時刻はすべて日本時間です。手元のデモではAWSの定期実行は始まりません。
 
-- **12月の先行運転（cs.IR）**　[情報検索分野の新着](docs/requirements.md#early)を本人だけで確認する。16〜26日の夕方に取得し、翌朝6時45分までに承認した記事を17〜27日朝7時に最大3件掲載する。28日0時に終了する。[運転と停止](infra/operations/README.md#early)を参照。
-- **通常配信**　[専用AWSの準備と停止](infra/operations/README.md)に従う。初期状態は停止。先行運転中は通常配信の初期化を行わない。運営者がブラウザで根拠と原稿を照合し、翌朝6時45分までに承認する。未承認の版は掲載しない。
-- **講座AWSの先行観測（cs.CL）**　[Terraformの設定手順](infra/terraform/README.md)に沿って `enable_schedule=false`、`fetch_enabled=false` で配置し、権限と動作を確認後に両方を有効化する。2026年12月14〜27日は15分ごとに起動し、毎日18時の未完了分だけを取得する。同じ取得元を手元で並行稼働させない。
+- **開発者本人向けの先行運転**　2026年12月16〜26日にarXivの新着論文を取得し、17〜27日の朝に掲載する設定です。12月28日0時に終了します。[AWSでの設定と停止方法](infra/operations/README.md#early)を参照してください。
+- **受講生向けの通常配信**　現在は停止中です。Slackへの投稿も行っていません。通常配信を始める際は[専用のAWS環境の設定手順](infra/operations/README.md)に従います。先行運転中は初期化しません。
 
 <details>
-<summary>端末内での代替運転・情報源設定</summary>
+<summary>運営・開発者向けの設定手順と注意事項</summary>
 
-- **端末内での再現試験・代替運転**　[Next.jsをビルド](#local-reader)してから、[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意する。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動する。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載する。ブラウザを閉じても両プロセスは起動したままにする。`status daily` でWebの表示確認と7時15分の再確認を点検する。終了は各端末でCtrl+C。
-- **端末内の情報源設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開く。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れない。「接続テスト」は外部へ1回アクセスする。設定はAWSに自動反映されない。[代替観測の条件](docs/detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できる。
+実際の運転では外部通信が発生し、AWSやAIの利用料がかかる場合があります。手元のデモとはデータと認証情報を分けてください。
+
+- **先行運転**　[運転手順](infra/operations/README.md#early)に従い、Terraformで `early=true`、`keep_early=true`、`enabled=true` を設定します。適用後は起動時刻・権限・停止期限を確認します。
+- **比較用の観測**　記事作成とは別に、[観測用の環境](infra/terraform/README.md)でarXivの言語処理分野（cs.CL）の新着情報を取得します。`enable_schedule=false`、`fetch_enabled=false` で配置し、権限と動作を確認後に両方を有効化します。12月14〜27日は15分ごとに起動し、毎日18時の未完了分だけを取得します。このデータはAIに送信せず、掲載にも使いません。同じ情報源を手元で並行取得しないでください。
+- **端末内での再現試験・代替運転**　[Next.jsをビルド](#local-reader)してから、[日次運転の手順](docs/detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意します。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動します。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載します。ブラウザを閉じても両プロセスは起動したままにします。`status daily` でWebの表示確認と7時15分の再確認を点検します。終了は各端末でCtrl+C。
+- **端末内の情報源設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開きます。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れません。「接続テスト」は外部へ1回アクセスします。設定はAWSに自動反映されません。[代替観測の条件](docs/detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できます。
 
 </details>
 
@@ -207,9 +204,9 @@ AWSでの運営はブラウザで行う。開発端末を停止した状態で�
 
 ### 情報源・ライセンスと利用条件
 
-自作のソースコードは [Apache License 2.0](LICENSE) で公開する。実際の論文・教材、学習効果の検証用に作成した問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを含むLambda用ZIPは配布しない。
+自作のソースコードは [Apache License 2.0](LICENSE) で公開しています。実際の論文・教材、学習効果の検証用に作成した問題と正解、非公開の観測・評価記録、APIキー、依存パッケージを含むLambda用ZIPは配布していません。
 
-観測・評価候補・通常配信用の [arXiv cs.CL](https://rss.arxiv.org/rss/cs.CL) と先行運転用の [cs.IR](https://rss.arxiv.org/rss/cs.IR) を分けて新着論文の情報を取得する。[arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱う。本文・PDFの権利は個別に扱い、記事には出典と要旨ページへのリンクを添える。取得・保存・モデル入力・再配信の可否は個別に確認する。[取得元別の方針](docs/requirements.md#n01)を参照。
+観測・評価候補・通常配信用の [arXiv cs.CL](https://rss.arxiv.org/rss/cs.CL) と先行運転用の [cs.IR](https://rss.arxiv.org/rss/cs.IR) を分けて新着論文の情報を取得します。[arXivのAPI利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0の対象として扱います。論文本文・PDFの権利は別途確認し、記事には出典と要旨ページへのリンクを添えます。取得・保存・モデル入力・再配信の可否は[情報源ごとに確認](docs/requirements.md#n01)します。
 
 <details>
 <summary>外部ライブラリ・APIのライセンスと利用条件</summary>
@@ -222,10 +219,10 @@ AWSでの運営はブラウザで行う。開発端末を停止した状態で�
 | 題字の書体 | [Newsreader](https://github.com/productiontype/Newsreader)（@fontsource-variable/newsreader 5.3.1 の Latin・標準可変フォント）を同一サイトから配信。[SIL Open Font License 1.1 と著作権表示](web/public/newsreader-OFL.txt)を同梱。 |
 | Webの型生成・検査 | openapi-typescript は MIT、TypeScript は Apache-2.0。[npmのロックファイル](web/package-lock.json)に開発用依存の版とライセンスを記録。 |
 | AWS SDKの間接依存 | botocore・s3transfer は Apache-2.0、jmespath・six・urllib3 は MIT。[python-dateutil](https://github.com/dateutil/dateutil) は同梱のBSD条項と、対象の寄与分に適用されるApache-2.0の記載を参照。 |
-| 開発・試験 | [Moto](https://github.com/getmoto/moto) は Apache-2.0、[pytest](https://github.com/pytest-dev/pytest) と [Ruff](https://github.com/astral-sh/ruff) は MIT。ブラウザ試験の [Playwright](https://github.com/microsoft/playwright-python)、[DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html)、環境構築用の [Terraform](https://github.com/hashicorp/terraform) と [AWS Provider](https://github.com/hashicorp/terraform-provider-aws) は別途取得し、使用版の条件を確認する。 |
-| 外部API・クラウド | 生成・照合等には [OpenAI](https://openai.com/policies/)、[Gemini API](https://ai.google.dev/gemini-api/terms)、[Amazon Bedrockを含むAWS](https://aws.amazon.com/service-terms/) を利用する経路がある。契約、入力データの送信許可、保存条件、費用上限を実行前に確認する。講座のAWS環境は利用できる権限と期間の範囲で使う。 |
+| 開発・試験 | [Moto](https://github.com/getmoto/moto) は Apache-2.0、[pytest](https://github.com/pytest-dev/pytest) と [Ruff](https://github.com/astral-sh/ruff) は MIT。ブラウザ試験の [Playwright](https://github.com/microsoft/playwright-python)、[DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.html)、環境構築用の [Terraform](https://github.com/hashicorp/terraform) と [AWS Provider](https://github.com/hashicorp/terraform-provider-aws) は別途取得し、使用版の条件を確認します。 |
+| 外部API・クラウド | 生成・照合等には [OpenAI](https://openai.com/policies/)、[Gemini API](https://ai.google.dev/gemini-api/terms)、[Amazon Bedrockを含むAWS](https://aws.amazon.com/service-terms/) を利用する経路があります。契約、入力データの送信許可、保存条件、費用上限を実行前に確認します。講座のAWS環境は利用できる権限と期間の範囲で使う。 |
 
-Pythonの依存関係は [pyproject.toml](pyproject.toml) と [uv.lock](uv.lock) を参照。上記のPythonライブラリのライセンス表記は開発環境の配布メタデータと同梱LICENSEに基づく。別環境やパッケージを同梱する配布物では、実際に含む全依存の版・著作権表示・ライセンス文・NOTICEの有無を確認する。
+Pythonの依存関係は [pyproject.toml](pyproject.toml) と [uv.lock](uv.lock) を参照。上記のPythonライブラリのライセンス表記は開発環境の配布メタデータと同梱LICENSEに基づきます。別環境やパッケージを同梱する配布物では、実際に含む全依存の版・著作権表示・ライセンス文・NOTICEの有無を確認します。
 
 </details>
 
@@ -233,7 +230,7 @@ Pythonの依存関係は [pyproject.toml](pyproject.toml) と [uv.lock](uv.lock)
 
 ## 設計書と版管理
 
-2026年12月15日に全件レビューを経た設計書3種を、開発の基準 **v1.0.0** とした。アプリの版は [pyproject.toml](pyproject.toml) で別に管理する。
+2026年12月15日に全件レビューを経た設計書3種を、開発の基準 **v1.0.0** としました。アプリの版は [pyproject.toml](pyproject.toml) で別に管理します。
 
 | 文書 | ここで管理する内容 | 初回の開発基準を示すGitタグ |
 | --- | --- | --- |
@@ -241,6 +238,6 @@ Pythonの依存関係は [pyproject.toml](pyproject.toml) と [uv.lock](uv.lock)
 | [基本設計書](docs/basic-design.md) | 構成、処理の流れ、設計判断の理由 | `docs/basic-design/v1.0.0` |
 | [詳細設計書](docs/detailed-design/README.md) | 入出力、保存形式、判定条件、試験手順 | `docs/detailed-design/v1.0.0` |
 
-- **版の単位**　3文書は独立して管理し、変更した文書の冒頭に版と更新日を記す。詳細設計書は全章で1つの版を使い、索引だけに記す。
-- **番号の決め方**　`vMAJOR.MINOR.PATCH` の順。`v1.0.0` を例にすると、誤字修正や意味を変えない補足は `v1.0.1`、既存の要件と両立する機能追加は `v1.1.0`、従来の設計や受入条件と両立しない変更は `v2.0.0`。複数に当てはまる場合は最も大きい区分を上げ、下位の番号を0に戻す。
-- **変更履歴**　Gitに一本化する。コミットに変更理由と関連する要件・試験IDを残し、`git log --oneline -- docs/` で確認する。設計書には現行の仕様と判断理由を記す。レビュー後に開発基準を確定するときは、表の形式で文書別にタグを付ける。
+- **版の単位**　3文書の版はそれぞれ独立しています。変更した文書の冒頭に版と更新日を記します。詳細設計書は全章で1つの版を使い、索引にだけ記します。
+- **番号の決め方**　`vMAJOR.MINOR.PATCH` の順です。`v1.0.0` を例にすると、誤字修正や意味を変えない補足は `v1.0.1`、既存の要件と両立する機能追加は `v1.1.0`、従来の設計や受入条件と両立しない変更は `v2.0.0`。複数に当てはまる場合は最も大きい区分を上げ、下位の番号を0に戻します。
+- **変更履歴**　Gitに一本化しています。コミットに変更理由と関連する要件・試験IDを残し、`git log --oneline -- docs/` で確認します。設計書には現行の仕様と判断理由を記します。レビュー後に開発基準を確定するときは、表の形式で文書別にタグを付けます。
