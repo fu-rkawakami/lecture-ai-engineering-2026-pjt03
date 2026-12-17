@@ -1,0 +1,49 @@
+import styles from "./operations.module.css";
+
+type Line = { today: number; reserved: number; month: number; month_reserved: number; ceiling: number };
+export type ApiCosts = {
+  day: string;
+  providers: { openai: Line; google: Line };
+  total: Line;
+  incomplete: boolean;
+};
+
+const usd = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
+});
+const fmt = (microUsd: number) => usd.format(microUsd / 1_000_000);
+const rows: [string, keyof Line][] = [
+  ["本日", "today"],
+  ["本日の未精算", "reserved"],
+  ["日額上限", "ceiling"],
+  ["今月累計", "month"],
+  ["今月の未精算", "month_reserved"],
+];
+
+export function CostTable({ data }: { data: ApiCosts }) {
+  return (
+    <section aria-label="API費用の内訳" className={styles.costs}>
+      <div tabIndex={0} role="region" aria-label="提供元別の費用">
+        <table>
+          <caption>API費用の内訳　{data.day}（日本時間・米ドル）</caption>
+          <thead>
+            <tr><th scope="col">項目</th><th scope="col">OpenAI</th><th scope="col">Gemini</th><th scope="col">合計</th></tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, key]) => (
+              <tr key={key}>
+                <th scope="row">{label}</th>
+                <td>{fmt(data.providers.openai[key])}</td>
+                <td>{fmt(data.providers.google[key])}</td>
+                <td>{fmt(data.total[key])}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p>この環境の日次処理で使った検索・生成・照合などの推定額です。各社の残高、AWS利用料、別環境の試験は含みません。</p>
+      <p>予約日で集計し、使用量が分かる失敗分も含めます。未精算は別枠で表示し、予算の判定には含めます。日額上限は各社と合計の両方に適用します。</p>
+      {data.incomplete && <p>提供元が不明な費用は合計にのみ含みます。</p>}
+    </section>
+  );
+}

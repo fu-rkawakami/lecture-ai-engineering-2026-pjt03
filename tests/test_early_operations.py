@@ -208,3 +208,21 @@ def test_empty_feed_waits_then_settles_once(isolated, monkeypatch, fresh):
     clock.advance(18 * 60)
     assert wake(isolated) == "DONE"
     assert calls == ["rss", "rss"] + (["select", "article", "check", "question"] if fresh else [])
+
+
+def test_early_costs_exclude_normal_ledger_and_preserve_legacy_totals(isolated):
+    store, clock = isolated
+    day = clock.now().date().isoformat()
+    normal = Store(store.client, OperationsLedger())
+    for db, value in [(normal, 99), (store, 12)]:
+        db.commit(
+            dict(pk="PROBE_DAY#" + day, sk="TOTAL", spent_micro_usd=value, reserved_micro_usd=4)
+        )
+    result = call(isolated, "admin/costs")
+    assert result["incomplete"]
+    assert result["total"] == dict(
+        today=12, reserved=4, month=12, month_reserved=4, ceiling=4_000_000
+    )
+    assert result["providers"]["openai"]["ceiling"] == 3_000_000
+    assert result["providers"]["google"]["ceiling"] == 1_000_000
+    assert result["providers"]["google"]["today"] == result["providers"]["openai"]["today"] == 0

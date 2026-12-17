@@ -23,7 +23,7 @@
 
 ## 本人限定の製品ニュース（12月17日反映）
 
-本人用の4経路運転では、同一の検証済みZIPを `TF_VAR_zip_path`、`TF_VAR_owner_zip_path`、`TF_VAR_watch_zip_path` に指定する。状態ファイルと同じ非公開の場所で管理し、再計画時にも同じ版を指定する。講座環境では `PutMetricAlarm` が拒否されるため `TF_VAR_watch_alarm=false` で運転し、ログとLambdaのErrorsを確認する。外部への通知先は登録しない。
+本人用の4経路運転では、日次処理の `TF_VAR_zip_path`、Web・管理APIの `TF_VAR_owner_zip_path`、監視の `TF_VAR_watch_zip_path` にそれぞれ検証済みZIPを指定する。状態ファイルと同じ非公開の場所で管理し、再計画時にも各機能の現行版を指定する。費用表示だけを更新するときはWeb・管理APIの2関数だけが変わることを確認する。講座環境では `PutMetricAlarm` が拒否されるため `TF_VAR_watch_alarm=false` で運転し、ログとLambdaのErrorsを確認する。外部への通知先は登録しない。
 
 [製品ニュース特集](../../docs/detailed-design/09-web-admin.md#products)の登録は本人だけが扱う配信表の12月区画が対象。既存の許可を照合し、`products.batch` の出力だけを `Store.commit` の新規登録条件と `active_grant` を付けて保存する。実入力・出力をリポジトリ、配信ZIP、ログに含めない。登録はHTTPから行えない。
 

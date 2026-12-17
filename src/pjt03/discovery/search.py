@@ -11,7 +11,7 @@ from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START
-from pjt03.run_control.costs import ROUTES, check_provider_totals
+from pjt03.run_control.costs import PROVIDER_LIMITS, ROUTES, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
 
 from .primary import early_window
@@ -208,7 +208,7 @@ class Search:
             raise Hold("BUDGET_BLOCKED")
         check_provider_totals(total)
         account = total.setdefault("providers", {}).setdefault("openai", dict(reserved=0, spent=0))
-        if account["spent"] + account["reserved"] + amount > 3_000_000:
+        if account["spent"] + account["reserved"] + amount > PROVIDER_LIMITS["openai"]:
             raise Hold("BUDGET_BLOCKED")
         account["reserved"] += amount
         total["reserved_micro_usd"] += amount

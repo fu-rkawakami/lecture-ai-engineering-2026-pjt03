@@ -17,6 +17,7 @@ from pjt03.operations import inspection, trial
 from pjt03.operations.insights import insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
+from pjt03.run_control.costs import PROVIDER_LIMITS
 
 
 def save_source(store, body):
@@ -109,6 +110,42 @@ def dashboard(store, clock):
     return result
 
 
+def api_costs(store, clock):
+    """Read the current scope only, on demand. All values are integer micro-USD."""
+    binding = store.get("SETUP", "READY")
+    if not binding:
+        raise ApiError(403, "FORBIDDEN")
+    today = clock.now().astimezone(JST).date()
+    limit = binding["limit"]
+
+    def line(ceiling):
+        return dict(today=0, reserved=0, month=0, month_reserved=0, ceiling=ceiling)
+
+    total = line(limit)
+    providers = {name: line(min(limit, cap)) for name, cap in PROVIDER_LIMITS.items()}
+    for n in range(1, today.day + 1):
+        day = today.replace(day=n)
+        row = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
+        if not row:
+            continue
+        for name, amounts in [("total", total), *providers.items()]:
+            if name == "total":
+                spent, held = row["spent_micro_usd"], row["reserved_micro_usd"]
+            else:
+                account = row.get("providers", {}).get(name, {})
+                spent, held = account.get("spent", 0), account.get("reserved", 0)
+            amounts["month"] += spent
+            amounts["month_reserved"] += held
+            if day == today:
+                amounts.update(today=spent, reserved=held)
+    # Older rows may lack attribution. Preserve their full cost without guessing.
+    incomplete = any(
+        total[k] != sum(p[k] for p in providers.values())
+        for k in ("today", "reserved", "month", "month_reserved")
+    )
+    return dict(day=today.isoformat(), providers=providers, total=total, incomplete=incomplete)
+
+
 def route(store, clock, path, method, data):
     if path == "early-report":
         if method != "GET" or store.settings.purpose != "early" or not store.get("SETUP", "READY"):
@@ -121,6 +158,7 @@ def route(store, clock, path, method, data):
         and path
         not in (
             "desk",
+            "costs",
             "decision",
             "inspection",
             "edit",
@@ -138,6 +176,8 @@ def route(store, clock, path, method, data):
             from pjt03.operations.discovery import dashboard as discovery_board
 
             return discovery_board(store, clock)
+        if path == "costs":
+            return api_costs(store, clock)
         if path == "desk":
             return dashboard(store, clock)
         if path == "results":

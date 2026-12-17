@@ -3,7 +3,7 @@
 import json
 import re
 from contextlib import closing
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 from moto import mock_aws
@@ -287,7 +287,7 @@ def test_pause_and_expiry(env, monkeypatch):
 
 
 def test_permissions_and_sources(env):
-    for path in ["admin/desk", "admin/report", "probe/news"]:
+    for path in ["admin/desk", "admin/costs", "admin/report", "probe/news"]:
         with pytest.raises(ApiError) as err:
             call(env, path, user="reader")
         assert err.value.status == 403
@@ -322,3 +322,41 @@ def test_secret_provider_and_environment(env, monkeypatch):
     monkeypatch.setenv("LIVE_ENABLED", "false")
     with pytest.raises(Hold):
         runtime.credential("google")
+
+
+def test_costs_scoped_to_reservation_month(env):
+    store, clock = env
+    with pytest.raises(ApiError):
+        call(env, "admin/costs")
+    start(env)
+    # UTC February 2 is already February 3 in Japan.
+    clock.at = clock.at.replace(month=2, day=2, hour=16, minute=0, tzinfo=UTC)
+    for day, amount in (("01-31", 101), ("02-01", 11), ("02-03", 5), ("02-04", 55)):
+        store.commit(
+            dict(
+                pk="PROBE_DAY#2027-" + day,
+                sk="TOTAL",
+                spent_micro_usd=amount + 7,
+                reserved_micro_usd=2,
+                providers=dict(
+                    openai=dict(spent=amount, reserved=2), google=dict(spent=7, reserved=0)
+                ),
+            )
+        )
+    result = call(env, "admin/costs")
+    assert result["day"] == "2027-02-03"
+    assert not result["incomplete"]
+    assert result["total"] == dict(
+        today=12, reserved=2, month=30, month_reserved=4, ceiling=1_000_000
+    )
+    assert result["providers"]["openai"] == dict(
+        today=5, reserved=2, month=16, month_reserved=4, ceiling=1_000_000
+    )
+    assert result["providers"]["google"]["month"] == 14
+    assert call(env, "admin/desk")["metrics"]["spent_micro_usd"] == result["total"]["today"]
+    with pytest.raises(ApiError):
+        call(env, "admin/costs", query="day=2027-02-01")
+    clock.at = clock.at.replace(month=1, day=31)
+    assert call(env, "admin/costs")["total"]["month"] == 18
+    clock.at = clock.at.replace(day=30, hour=12)
+    assert call(env, "admin/costs")["total"]["month"] == 0

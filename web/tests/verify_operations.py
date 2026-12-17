@@ -95,6 +95,15 @@ DESK = dict(
 )
 
 
+COSTS = {
+    "day": "2026-12-17",
+    "incomplete": False,
+    "providers": {
+        "openai": dict(today=300, reserved=0, ceiling=3000000, month=2010300, month_reserved=0),
+        "google": dict(today=200, reserved=500, ceiling=1000000, month=200, month_reserved=500),
+    },
+    "total": dict(today=500, reserved=500, ceiling=4000000, month=2010500, month_reserved=500),
+}
 DISCOVERY = "/api/admin/discovery"
 MATCH = dict(
     id="1",
@@ -812,6 +821,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     "/api/admin/pilot/news": dict(empty, status="PENDING"),
                     "/api/admin/pilot/desk": archive,
                     "/api/admin/desk": early_desk if early else archive if preview else daily_desk,
+                    "/api/admin/costs": COSTS,
                     "/api/admin/early-report": dict(
                         as_of="2026-12-19T08:30:00+09:00",
                         due=3,
@@ -878,6 +888,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
                 expect(inbox.get_by_text("確認待ち 2件")).to_be_visible()
+                assert "/api/admin/costs" not in reads
+                page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
+                costs = page.get_by_role("region", name="API費用の内訳")
+                expect(costs.get_by_role("row", name="本日 ", exact=False).first).to_contain_text("$0.0003")
+                expect(costs.get_by_role("row", name="今月累計")).to_contain_text("$2.0105")
+                expect(costs.get_by_role("row", name="今月の未精算")).to_contain_text("$0.0005")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
+                expect(costs).to_have_count(0)
+                assert reads.count("/api/admin/costs") == 1
                 daily_row = rows.filter(has_text=DRAFT["title"])
                 member = rows.filter(has_text=feature["article"]["title"])
                 daily_row.locator("summary").first.click()

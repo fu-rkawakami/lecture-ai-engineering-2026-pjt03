@@ -16,6 +16,8 @@ from pjt03.common.config import (
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.model_policy import request_issue
 
+PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
+
 
 def check_provider_totals(total):
     # A pre-migration day with unattributed spend cannot fund new requests.
@@ -238,7 +240,7 @@ class Budget:
             raise Hold("BUDGET_BLOCKED")
         if type(self.store.settings) is OperationsLedger:
             check_provider_totals(total)
-            ceiling = {"openai": 3_000_000, "google": 1_000_000}.get(selected.provider, 0)
+            ceiling = PROVIDER_LIMITS.get(selected.provider, 0)
             provider = total.setdefault("providers", {}).setdefault(
                 selected.provider, dict(reserved=0, spent=0)
             )

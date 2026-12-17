@@ -6,6 +6,7 @@ import type { StoryBody } from "./api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { sourceUrl } from "./source-url";
 import { Discovery, type DiscoveryReport } from "./discovery";
+import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, type Insights } from "./insights";
 import { RefreshCw, ExternalLink } from "lucide-react";
@@ -535,6 +536,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
   const endpoint = archive ? "pilot/desk" : "desk";
   const [section, setSection] = useState<Section>("原稿");
   const [desk, setDesk] = useState<Desk>();
+  const [costs, setCosts] = useState<ApiCosts>();
   const [notice, setNotice] = useState("");
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
   const [report, setReport] = useState("");
@@ -573,6 +575,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
     perform(async () => {
       setResults(undefined);
       setReport("");
+      setCosts(undefined);
       const [daily, features] = await Promise.allSettled([
         admin<Desk>(endpoint),
         withFeatures ? admin<FeatureBatch>("products/desk") : undefined,
@@ -602,6 +605,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
         } else {
           setResults(undefined);
           setReport("");
+          setCosts(undefined);
           setDesk(undefined);
           setDesk(await admin<Desk>(endpoint));
         }
@@ -666,10 +670,34 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
               <dd>{desk.metrics.last_monitor || "記録なし"}</dd>
             </div>
             <div>
-              <dt>本日の推論費用</dt>
+              <dt>
+                {control && !archive && !desk.preview ? (
+                  <button
+                    type="button"
+                    className={styles.costToggle}
+                    aria-expanded={!!costs}
+                    aria-controls="api-costs"
+                    onClick={() => {
+                      if (costs) return setCosts(undefined);
+                      void perform(async () => {
+                        const data = await admin<ApiCosts>("costs");
+                        setCosts(data);
+                        setDesk(current => current && {
+                          ...current,
+                          metrics: { ...current.metrics, spent_micro_usd: data.total.today },
+                        });
+                        return "";
+                      });
+                    }}
+                  >
+                    本日のAPI費用 · {costs ? "閉じる" : "内訳"}
+                  </button>
+                ) : "本日のAPI費用"}
+              </dt>
               <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
             </div>
           </dl>
+          <div id="api-costs">{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
           <div
             className={styles.tabs}
             role="group"
