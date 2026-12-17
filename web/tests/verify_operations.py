@@ -261,6 +261,7 @@ def check_sample(page, empty):
     expect(page.get_by_role("button", name="運営画面へ")).to_be_visible()
     seen_ids = []
     seen = []
+    examples = set()
     for start in range(1, 101, 10):
         if start > 1:
             pager.get_by_role("button", name="次へ").click()
@@ -270,13 +271,38 @@ def check_sample(page, empty):
         expect(page.locator(".story-card .sample-badge")).to_have_text(["ダミー"] * 10)
         seen.extend(titles.all_text_contents())
         seen_ids.extend(titles.evaluate_all("els => els.map(el => el.id.slice(-3))"))
+        expect(page.locator(".story-body")).to_have_count(0)
+        if page.viewport_size["width"] == 1180:
+            for slot in range(10):
+                summary = page.locator(".story-card .card-copy p").nth(slot).inner_text()
+                titles.nth(slot).click()
+                expect(page.locator("#article-title")).to_have_text(seen[start - 1 + slot])
+                expect(page.locator(".abstract")).to_have_text(summary)
+                sections = page.locator(".story-body section p").all_text_contents()
+                assert len(sections) == 3 and all(100 <= len(v) <= 300 for v in sections)
+                assert 450 <= len(summary) + sum(map(len, sections)) <= 600
+                examples.add(sections[1])
+                expect(page.locator(".story-body span")).to_have_text("架空の例")
+                expect(page.locator(".connection p")).not_to_be_empty()
+                expect(page.locator(".practice[open], .source a, .quiz")).to_have_count(0)
+                page.locator(".back").first.click()
+                expect(results).to_contain_text(f"{start}–{start + 9} / 100 件")
+    if examples:
+        assert len(examples) == 100
     assert seen_ids == [f"{i:03d}" for i in range(1, 101)]
     assert len(set(seen)) == 100
     expect(pager.get_by_role("button", name="次へ")).to_be_disabled()
     titles.last.click()
     expect(page.locator("#article-title")).to_have_text(seen[-1])
-    expect(page.locator(".draft-note")).to_contain_text("架空記事")
+    expect(page.locator(".sheet > .draft-note")).to_contain_text("架空記事")
     expect(page.locator(".article-meta .sample-badge")).to_have_text("ダミー記事")
+    expect(page.locator(".story-body section")).to_have_count(3)
+    expect(page.locator(".practice[open]")).to_have_count(0)
+    page.locator(".practice > summary").click()
+    expect(page.locator(".reflection .situation")).to_be_visible()
+    page.locator(".reflection summary").click()
+    expect(page.locator(".reflection details p")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.locator(".save").click()
     page.get_by_role("button", name="一覧に戻る").first.click()
     expect(results).to_contain_text("91–100 / 100 件")

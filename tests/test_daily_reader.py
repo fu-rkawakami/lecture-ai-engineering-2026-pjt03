@@ -120,3 +120,47 @@ def test_body_in_article_only(desk):
     assert "追加の事実" not in str(api.news())
     assert api.detail("long")["body"] == body
     assert "追加の事実" not in str(api.news(q="追加の事実"))
+
+
+def test_supplement_preserves_original_issue_and_rejects_stale_copy(desk):
+    from pjt03.adapters.dynamo import Conflict
+    from pjt03.common.clock import millis
+    from pjt03.daily.desk import NEWS, with_supplement
+    from pjt03.editorial.selection import Hold
+
+    body = dict(detail="詳しい内容", significance="使い方と注意点", example="仮の活用例")
+    api = _api(desk)
+    queue(desk, "prior")
+    night(desk)
+    now = millis(MORNING)
+    with pytest.raises(Hold):
+        with_supplement(desk.store.get(NEWS, "prior"), body, now, owner="owner")
+    desk.decide("prior", 1, "approve", "確認")
+    desk.clock.at = MORNING
+    issue = desk.publish()
+    before = api.detail("prior")
+    old = desk.store.get(NEWS, "prior")
+    for invalid in (dict(body, extra="予備"), dict(example="不足"), dict(body, detail="")):
+        with pytest.raises(Hold):
+            with_supplement(old, invalid, now, owner="owner")
+    a = with_supplement(old, body, now, owner="owner")
+    b = with_supplement(old, dict(body, detail="別案"), now, owner="owner")
+    desk.store.commit(a)
+    with pytest.raises(Conflict):
+        desk.store.commit(b)
+    after = api.detail("prior")
+    assert after["body"] == body and "approver" not in str(after)
+    assert before["article"]["entry_version"] != after["article"]["entry_version"]
+    assert before["article"]["summary"] == after["article"]["summary"]
+    assert desk.admin()[0]["example"] == body["example"]
+    assert "body" not in api.news()["items"][0]
+    saved = desk.store.get(NEWS, "prior")
+    assert old["seal"] == saved["seal"] == issue["seals"][0]
+    assert old["evidence"] == saved["evidence"] and old["item"] == saved["item"]
+    with pytest.raises(Hold):
+        with_supplement(saved, body, now, owner="owner")
+    saved["supplement"]["body"]["detail"] += "改変"
+    desk.store.commit(saved)
+    assert not api.news()["items"]
+    with pytest.raises(ApiError):
+        api.detail("prior")

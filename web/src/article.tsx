@@ -134,7 +134,7 @@ export function Learning({ card, explanation, children }: {
   );
 }
 
-function Reflection({ notes }: { notes: Result["commentary"] }) {
+function Reflection({ notes }: { notes: Pick<Result["commentary"], "focus" | "discussion"> }) {
   return (
     <section className="reflection">
       <h3>自分の言葉で考える</h3>
@@ -151,7 +151,12 @@ function Reflection({ notes }: { notes: Result["commentary"] }) {
 export function Article({ item, saved, back, reload, unavailable, daily }: Props) {
   return (
     <ArticleLayout card={item.article} sources={item.sources} saved={saved} back={back}
-      body={"body" in item ? item.body : undefined} daily={daily} sample={item.kind === "sample"}>
+      body={item.body} daily={daily} sample={item.kind === "sample"}>
+      {item.kind === "sample" && (
+        <Learning card={item.article}>
+          <Reflection notes={item.reflection} />
+        </Learning>
+      )}
       {item.kind === "exercise" && (
         <Learning card={item.article}>
           <PaperQuiz key={item.question.question_version} item={item} reload={reload} unavailable={unavailable} />
@@ -197,7 +202,7 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
         <p className="abstract">{c.summary}</p>
         <p className="draft-note">
           {sample
-            ? "ページ送りの確認用に作成した架空記事です。実在の製品発表や研究成果ではありません。"
+            ? "表示確認用の架空記事です。実在の製品発表や研究成果ではありません。"
             : announcement
             ? "AIを使って記事を作成しています。発表内容は公式の出典もご確認ください。"
             : daily

@@ -1,4 +1,5 @@
-import type { Card, Filter } from "./api";
+import type { Card, Filter, StoryBody } from "./api";
+import { topics, examples } from "./sample-content";
 
 const DOMAINS = [
   { name: "図書館", target: "蔵書目録とレファレンス記録" },
@@ -110,17 +111,22 @@ function fill(template: string, domain: (typeof DOMAINS)[number]): string {
   return template.replace(/\{n\}/g, domain.name).replace(/\{t\}/g, domain.target);
 }
 
-function sampleCard(i: number): Card {
+function position(i: number) {
   const page = Math.floor(i / 10);
   const slot = i % 10;
   const product = i % 2 === 0;
   const topic = page % 2 === 0 ? slot : slot ^ 1;
+  return { product, topic, sector: (topic + page) % DOMAINS.length };
+}
+
+function sampleCard(i: number): Card {
+  const { product, topic, sector } = position(i);
   const tech = TECHS[topic];
-  const domain = DOMAINS[(topic + page) % DOMAINS.length];
+  const domain = DOMAINS[sector];
   const number = String(i + 1).padStart(3, "0");
   return {
     entry_id: (product ? "product-sample-" : "sample-") + number,
-    entry_version: "sample-v1",
+    entry_version: "sample-v2",
     title: fill(product ? tech.productTitle : tech.researchTitle, domain),
     summary: fill(product ? tech.productSummary : tech.researchSummary, domain),
     primary: tech.primary,
@@ -132,7 +138,13 @@ function sampleCard(i: number): Card {
 const cards = Array.from({ length: 100 }, (_, i) => sampleCard(i));
 const normalize = (input: string) => input.normalize("NFKC").toLowerCase();
 
-export type SampleDetail = { kind: "sample"; article: Card; sources: [] };
+export type SampleDetail = {
+  kind: "sample";
+  article: Card;
+  sources: [];
+  body: StoryBody;
+  reflection: { discussion: string; focus: string };
+};
 
 export function sampleCards(filters: Filter): Card[] {
   const query = normalize(filters.q?.trim() ?? "");
@@ -145,6 +157,19 @@ export function sampleCards(filters: Filter): Card[] {
 }
 
 export function sampleDetail(entry: string): SampleDetail | undefined {
-  const article = cards.find(card => card.entry_id === entry);
-  return article ? { kind: "sample", article, sources: [] } : undefined;
+  const index = cards.findIndex(card => card.entry_id === entry);
+  if (index < 0) return undefined;
+  const { product, topic, sector } = position(index);
+  const notes = topics[topic];
+  return {
+    kind: "sample",
+    article: cards[index],
+    sources: [],
+    body: {
+      detail: product ? notes.product : notes.paper,
+      example: examples[topic][sector],
+      significance: notes.why,
+    },
+    reflection: { discussion: notes.try, focus: notes.hint },
+  };
 }

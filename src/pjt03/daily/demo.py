@@ -1,5 +1,6 @@
 """Exercise the same durable queue with authored inputs only. No real user actions."""
 
+import json
 from dataclasses import asdict
 from datetime import timedelta
 from uuid import uuid4
@@ -9,10 +10,10 @@ from moto import mock_aws
 from pjt03.adapters.dynamo import Store, create_fixture_table, test_client
 from pjt03.common.clock import FixtureClock, millis
 from pjt03.common.config import LOCAL_ENDPOINT, Settings
-from pjt03.daily.desk import Desk
+from pjt03.daily.desk import Desk, with_supplement
 from pjt03.daily.policy import Permit
 from pjt03.editorial.claims import selection_data
-from pjt03.entrypoints.rehearsal import rehearse
+from pjt03.entrypoints.rehearsal import SAMPLE, rehearse
 
 
 def demo_store(endpoint=None):
@@ -67,6 +68,12 @@ def build(store):
                 replayed_without_duplicate=True,
             )
         )
+    # Authored supplements leave the original short-article replay and its proof intact.
+    stories = json.loads(SAMPLE.with_name("demo-bodies.json").read_bytes())
+    for row in desk.rows():
+        if row["state"] == "PUBLISHED" and "supplement" not in row:
+            body = stories[row["item"]["url"]]
+            store.commit(with_supplement(row, body, millis(clock.now()), owner="fixture"))
     return desk, results
 
 

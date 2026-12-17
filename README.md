@@ -49,7 +49,7 @@ AWSアカウントやAIのAPIキーは不要です。Python 3.14、[uv](https://
 
 <a name="local-reader"></a>
 
-**記事一覧から試す**　上の画像と同じNext.js版です。[Node.js 26.14.0](web/.nvmrc)も必要です。
+**記事一覧から試す**　上の画像と同じNext.js版です。架空の4記事で、要約から詳しい内容、活用例、注意点、講義とのつながりまで読めます。[Node.js 26.14.0](web/.nvmrc)も必要です。
 
 ```sh
 npm --prefix web ci --ignore-scripts

@@ -80,6 +80,9 @@ def _check_demo(store):
     assert [i["date"] for i in rows] == [second, first, first, first]
     assert [i["id"] for i in rows] == issue["ids"] + store.get("ISSUE", first)["ids"]
     assert len({i["id"] for i in rows}) == 4
+    for row in rows:
+        length = sum(len(row[key]) for key in ("summary", "detail", "example", "significance"))
+        assert 450 <= length <= 600, (row["url"], length)
     assert restored.listing(since=first, through=first)[0] == rows[1:]
     first_day = rows[1]
     assert first_day["question"] and first_day["related"]

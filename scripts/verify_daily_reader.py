@@ -29,6 +29,8 @@ def local_page(browser, origin, path="", **kwargs):
 
 
 def open_check(page):
+    expect(page.locator(".story-body section p")).to_have_count(3)
+    expect(page.locator(".story-body span")).to_have_text("架空の例")
     expect(page.locator(".connection")).to_contain_text("講義とのつながり")
     expect(page.locator(".practice[open], .outcome, .notes")).to_have_count(0)
     page.locator(".practice > summary").click()

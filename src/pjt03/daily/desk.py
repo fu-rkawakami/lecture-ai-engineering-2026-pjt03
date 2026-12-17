@@ -5,6 +5,13 @@ from datetime import date, datetime, time
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import digest, encoded
 from pjt03.daily import quality
+from pjt03.editorial.checks import (
+    ARTICLE_FIELDS,
+    BODY_FIELDS,
+    check_answer_hints,
+    parse_article,
+    story_body,
+)
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
@@ -33,10 +40,58 @@ def _rank(row, at):
     )
 
 
+def _supplement_hash(row, body, approved_at, approver):
+    return digest(
+        encoded(
+            ["supplement-v1", row["seal"], row["published_revision"], approved_at, approver, body]
+        )
+    )
+
+
+def with_supplement(row, body, approved_at, *, owner):
+    """Build a separately approved edition offline. Never rewrite morning evidence."""
+    if (
+        not isinstance(owner, str)
+        or not owner.strip()
+        or type(approved_at) is not int
+        or approved_at <= 0
+        or row["state"] != "PUBLISHED"
+        or not _approved(row)
+        or "supplement" in row
+        or "release" in row
+        or any(k in row["item"] for k in BODY_FIELDS)
+        or type(body) is not dict
+        or body.keys() != set(BODY_FIELDS)
+    ):
+        raise Hold("REVISION_MISMATCH")
+    draft = parse_article({**{k: row["item"][k] for k in ARTICLE_FIELDS}, **body})
+    if story_body(draft) != body:
+        raise Hold("REVIEW_REQUIRED")
+    if row["with_question"]:
+        quiz = row["item"]["question"]
+        choice, reason = quiz["answer"]
+        check_answer_hints(
+            draft, quiz["choices"][choice], quiz["reasons"][reason], row["item"]["why"]
+        )
+    edition = dict(row, published_revision=row["revision"] + 1)
+    approver = digest(encoded(owner))
+    edition["supplement"] = dict(
+        body=dict(body),
+        approved_at=approved_at,
+        approver=approver,
+        digest=_supplement_hash(edition, body, approved_at, approver),
+    )
+    return edition
+
+
 def _view(row, private=False):
     item = dict(
         row["item"], version=row["revision"], state=row["state"], date=row.get("listed", row["due"])
     )
+    if "supplement" in row and row["state"] == "PUBLISHED":
+        if not _approved(row):
+            raise Hold("REVISION_MISMATCH")
+        item.update(row["supplement"]["body"])
     if private:
         return dict(
             item,
@@ -80,7 +135,21 @@ def _seal(row):
 
 
 def _approved(row):
-    return row.get("seal") == _seal(row)
+    if row.get("seal") != _seal(row):
+        return False
+    if "supplement" not in row:
+        return True
+    extra = row["supplement"]
+    return (
+        type(extra) is dict
+        and type(extra.get("body")) is dict
+        and extra["body"].keys() == set(BODY_FIELDS)
+        and type(extra.get("approved_at")) is int
+        and type(extra.get("approver")) is str
+        and "published_revision" in row
+        and extra.get("digest")
+        == _supplement_hash(row, extra["body"], extra["approved_at"], extra["approver"])
+    )
 
 
 class Desk:
