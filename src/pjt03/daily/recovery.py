@@ -5,6 +5,7 @@ from datetime import date
 
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest, encoded
+from pjt03.daily.desk import decision_key
 from pjt03.daily.inbox import pk_for
 from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.editorial.selection import Hold
@@ -53,8 +54,7 @@ def resolve(store, now, receipt, *, course_grant=None):
         store.commit(
             row,
             dict(
-                pk="DECISION#" + row["sk"],
-                sk="V#" + str(row["revision"]),
+                **decision_key(store, row["sk"], row["revision"]),
                 at=at,
                 action="hide",
                 grant=row["grant"],

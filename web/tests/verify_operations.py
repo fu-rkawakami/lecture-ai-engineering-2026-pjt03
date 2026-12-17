@@ -694,11 +694,28 @@ def check(browser, out, role, width, *, early=False, preview=False):
                         q={**feature["q"], **marks},
                     )
                     return r.fulfill(json=dict(version=1 + len(published), items=[draft]))
-                if action == "answer":
-                    assert req.post_data_json == dict(id="f" * 64, version=2, choice=0, reason=1)
-                    return r.fulfill(json=dict(choice=True, reason=True, **marks, **lesson))
-                assert action == "read"
-                return r.fulfill(json=dict(version=1 + len(published), items=published))
+                raise AssertionError("Private administration must not serve reader requests")
+            if published and early and role == "operator":
+                card = dict(feature["article"], entry_id=feature["id"], entry_version="a"*64,
+                            date=feature["listed"], announced=feature["date"], news_kind="product",
+                            primary=feature["primary"], related=[])
+                if path == "/api/v1/news/" + feature["id"]:
+                    return r.fulfill(json=dict(kind="exercise",article=card,body=STORY,
+                        sources=[dict(issuer="例",url=HOME)],record_events=False,
+                        question=dict(question_id="b"*64,question_version="c"*64,challenge=feature["q"]),
+                        operation=dict(operation_id="d"*64,operation_expires_at="2099-01-01T00:00:00Z")))
+                if path == "/api/v1/practice/" + "b"*64 + "/answers":
+                    sub = req.post_data_json
+                    assert sub["entry_id"] == feature["id"] and (sub["choice"],sub["reason"]) == (0,1)
+                    return r.fulfill(json=dict(entry_id=feature["id"],entry_version="a"*64,
+                        question_version="c"*64,choice_correct=True,reason_correct=True,correct=True,
+                        already_counted=False,solution=dict(choice=0,reason=1,rationale=marks["rationale"],
+                        conditions=marks["conditions"]),commentary=dict(relation="応用",**lesson)))
+                if path == "/api/v1/news" and not page_papers:
+                    q = parse_qs(u.query).get("q",[""])[0]
+                    hits = [item for item in [card,paper] if q in item["title"]]
+                    return r.fulfill(json=dict(empty,status="PUBLISHED",items=hits, total=len(hits),
+                                               updated_at="2026-12-16T22:05:00Z"))
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
                 if path == "/api/admin/release/revoke":
@@ -719,7 +736,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 params = parse_qs(u.query)
                 cursor = params.get("cursor")
                 cursors.append(cursor)
-                hits = [item for item in page_papers if params.get("q", [""])[0] in item["title"]]
+                cards = page_papers.copy()
+                if published and early and role == "operator":
+                    cards.insert(10, card)
+                hits = [item for item in cards if params.get("q", [""])[0] in item["title"]]
                 start = int(cursor[0], 16) if cursor else 0
                 return r.fulfill(
                     json=dict(
@@ -744,12 +764,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 return r.fulfill(json=CANDIDATES)
             return r.fulfill(
                 json={
-                    "/api/v1/session": dict(role=role, early=early or role == "reader"),
-                    "/api/v1/news": dict(
-                        empty, status="PUBLISHED", items=[paper], updated_at="2026-12-16T22:05:00Z"
-                    )
-                    if early and published and not u.query
-                    else empty,
+                    "/api/v1/session": dict(role=role, private_features=early or role == "reader"),
+                    "/api/v1/news": empty,
                     "/api/v1/news/" + paper["entry_id"]: dict(
                         kind="article",
                         article=paper,
@@ -830,14 +846,14 @@ def check(browser, out, role, width, *, early=False, preview=False):
         )
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
-        if early:
+        if role == "operator" and not (preview and not early):
             check_sample(page, empty)
         else:
             expect(page.locator(".sample-badge")).to_have_count(0)
         if role == "operator":
             assert reads[:3] == ["/api/v1/session", "/api/admin/pilot/status", "/api/v1/news"]
             if early:
-                expect(page.get_by_text("本人限定・先行運転")).to_be_visible()
+                expect(page.get_by_text("先行運転", exact=False)).to_have_count(0)
             if not preview:
                 expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
             if early:
@@ -935,7 +951,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_role("button", name="条件をクリア", exact=True).click()
                 expect(page.locator(".result-count")).to_contain_text("実記事 0件・ダミー 100件")
                 confirmations.clear()
-            check_filters(page, early)
+            check_filters(page, True)
             footer.get_by_role("button", name="運営画面へ").press("Enter")
             check_menu(page)
             expect(page.get_by_text("収集から掲載まで")).to_be_visible()
@@ -1080,7 +1096,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 assert payload == dict(day="2026-12-17", id="f" * 64, version=2, mistaken=True)
                 inspection.update(status="closed", item=None)
                 page.get_by_role("button", name="更新", exact=True).click()
-                expect(panel).to_contain_text("先行運転の除外点検は終了しました")
+                expect(panel).to_contain_text("12月の除外点検は終了しました")
             else:
                 check_discovery(page, reads, posts)
                 page.get_by_text("情報源を追加").click()

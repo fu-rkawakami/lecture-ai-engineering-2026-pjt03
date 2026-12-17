@@ -108,3 +108,35 @@ def test_only_while_isolated(staged, monkeypatch):
     assert not call(staged, "admin/desk")["articles"]
     store.commit(dict(pk="SETUP", sk="READY"))
     assert call(staged, "admin/pilot/status")["until"] is None
+
+
+def test_december_reads_legacy_archive_only(staged, monkeypatch):
+    from pjt03.adapters.dynamo import Store
+    from pjt03.common.config import OperationsLedger, PreviewArchive
+    from pjt03.daily import early
+
+    daily, clock = staged
+    db = daily.client
+    db.create_table(
+        TableName=PreviewArchive.table,
+        KeySchema=[dict(AttributeName=k, KeyType=t) for k, t in (("pk", "HASH"), ("sk", "RANGE"))],
+        AttributeDefinitions=[dict(AttributeName=k, AttributeType="S") for k in ("pk", "sk")],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    archive = Store(db, PreviewArchive())
+    delivery = Store(db, OperationsLedger("early"))
+    monkeypatch.setenv("PURPOSE", "early")
+    monkeypatch.setenv("UNTIL", early.STOP.isoformat())
+    monkeypatch.setenv("LIVE_ENABLED", "true")
+    clock.at = early.START
+    target = (delivery, clock)
+    assert call(target, "admin/pilot/status")["until"] is None
+    row = daily.get(PK, "PAIR")
+    row.pop("revision")
+    archive.commit(row)
+    assert call(target, "admin/pilot/status")["until"] == STOP
+    assert len(call(target, "admin/pilot/news")["items"]) == 2
+    assert not delivery.get(PK, "PAIR")
+    clock.at = early.STOP
+    with pytest.raises(ApiError):
+        call(target, "admin/pilot/news")

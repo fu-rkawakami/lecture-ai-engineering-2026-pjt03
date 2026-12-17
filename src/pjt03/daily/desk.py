@@ -3,6 +3,7 @@
 from datetime import date, datetime, time
 
 from pjt03.common.clock import JST, millis
+from pjt03.common.config import OperationsLedger
 from pjt03.daily import quality
 from pjt03.daily.approval import article_seal, is_approved, proof_binding
 from pjt03.editorial.flags import review_flags
@@ -12,6 +13,13 @@ from pjt03.learning.scoring import feedback
 NEWS = "NEWS"
 ISSUE = "ISSUE"
 MAX_AGE = 72 * 3600 * 1000
+
+
+def decision_key(store, key, version):
+    """Keep legacy keys intact. A new grant can redact all decisions with Query."""
+    if store.settings == OperationsLedger("daily"):
+        return dict(pk="DECISION", sk=f"{key}#V#{version}")
+    return dict(pk="DECISION#" + key, sk=f"V#{version}")
 
 
 def minute(day, hour, minute=0):
@@ -283,8 +291,7 @@ class Desk:
         else:
             raise Hold("INVALID_ACTION")
         log = dict(
-            pk="DECISION#" + id,
-            sk=f"V#{version}",
+            **decision_key(self.store, id, version),
             at=millis(now),
             action=action,
             confirmed=confirmed is True,
@@ -369,6 +376,10 @@ class Desk:
         if type(version) is not int or item["version"] != version or not quiz:
             raise Hold("UNAVAILABLE")
         return item, feedback(quiz, choice, reason)
+
+    def issue_order(self):
+        issues = sorted(self.store.query(ISSUE, ""), key=lambda i: i["sk"], reverse=True)
+        return {day["sk"]: day["ids"] for day in issues if day["grant"] == self.permit.grant}
 
     def listing(self, q="", lecture_no="", since="", through=""):
         try:

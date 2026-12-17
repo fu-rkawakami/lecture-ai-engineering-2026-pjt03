@@ -1,7 +1,7 @@
 locals {
   job = "${local.name}-daily"
   # Keep the evening resource address. Offset later retries from cs.CL at 18:00.
-  schedules = var.early ? tomap({
+  schedules = local.december ? tomap({
     ticks   = "cron(3,18,33,48 0-6,15-23 * * ? *)"
     evening = "cron(30,45 14 * * ? *)"
     catchup = "cron(0,5,10,15 7 * * ? *)"
@@ -10,7 +10,7 @@ locals {
     morning = "cron(0,15,30,45 7-17 * * ? *)"
     catchup = "cron(5,10 7 * * ? *)"
   })
-  targets = { for slot, expression in local.schedules : slot => var.early || slot == "ticks" ? "job" : "morning" }
+  targets = { for slot, expression in local.schedules : slot => local.december || slot == "ticks" ? "job" : "morning" }
 }
 
 resource "aws_lambda_function_event_invoke_config" "job" {
@@ -49,19 +49,19 @@ resource "aws_iam_role_policy" "scheduler" {
 
 # Separate group and invocation role: the morning scheduler cannot start editing.
 resource "aws_lambda_function_event_invoke_config" "morning" {
-  count                        = var.early ? 0 : 1
+  count                        = local.december ? 0 : 1
   function_name                = aws_lambda_function.runtime["morning"].function_name
   maximum_event_age_in_seconds = 60
   maximum_retry_attempts       = 0
 }
 
 resource "aws_scheduler_schedule_group" "morning" {
-  count = var.early ? 0 : 1
+  count = local.december ? 0 : 1
   name  = "${local.name}-morning"
 }
 
 resource "aws_iam_role" "morning_scheduler" {
-  count = var.early ? 0 : 1
+  count = local.december ? 0 : 1
   name  = "${local.name}-morning-scheduler"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -75,7 +75,7 @@ resource "aws_iam_role" "morning_scheduler" {
 }
 
 resource "aws_iam_role_policy" "morning_scheduler" {
-  count = var.early ? 0 : 1
+  count = local.december ? 0 : 1
   name  = "${local.name}-morning"
   role  = aws_iam_role.morning_scheduler[0].name
   policy = jsonencode({
@@ -93,7 +93,7 @@ resource "aws_scheduler_schedule" "job" {
   state                        = var.enabled ? "ENABLED" : "DISABLED"
   schedule_expression          = each.value
   schedule_expression_timezone = "Asia/Tokyo"
-  start_date                   = var.early ? timeadd(local.early_start, "-1m") : null
+  start_date                   = local.december ? timeadd(local.early_start, "-1m") : null
   end_date                     = local.stop
   flexible_time_window { mode = "OFF" }
   target {

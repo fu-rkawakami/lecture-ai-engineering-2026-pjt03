@@ -12,20 +12,28 @@ from pjt03.editorial.selection import Hold
 
 
 def _decisions(store):
+    if store.settings == OperationsLedger("daily"):
+        for row in store.query("DECISION", ""):
+            if "reason" in row:
+                yield row
+        return
     # A prior partial purge may already have removed NEWS. Do not use it as
     # an index. Project only keys and revisions, never the free text.
     request = dict(
         TableName=store.table,
         ConsistentRead=True,
+        Select="SPECIFIC_ATTRIBUTES",
         FilterExpression="begins_with(pk, :prefix) AND attribute_exists(#reason)",
         ProjectionExpression="pk, sk, #rev",
         ExpressionAttributeNames={"#reason": "reason", "#rev": "revision"},
-        ExpressionAttributeValues=pack({":prefix": "DECISION#"}),
+        ExpressionAttributeValues=pack({":prefix": store.partition("DECISION#")}),
     )
     while True:
         result = store.client.scan(**request)
         for raw in result["Items"]:
-            yield unpack(raw)
+            row = unpack(raw)
+            row["pk"] = row["pk"].removeprefix(store.partition(""))
+            yield row
         if not result.get("LastEvaluatedKey"):
             return
         request["ExclusiveStartKey"] = result["LastEvaluatedKey"]
@@ -37,7 +45,7 @@ def _purge(store, row, *, redact=False, expiry=None):
         raise Hold("STORE_CONFLICT")
     request = dict(
         TableName=store.table,
-        Key=pack({"pk": row["pk"], "sk": row["sk"]}),
+        Key=pack({"pk": store.partition(row["pk"]), "sk": row["sk"]}),
         ConditionExpression="#rev = :rev",
         ExpressionAttributeNames={"#rev": "revision"},
         ExpressionAttributeValues=pack({":rev": revision}),

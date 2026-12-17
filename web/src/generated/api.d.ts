@@ -139,6 +139,11 @@ export interface components {
         ];
         Card: {
             /**
+             * Format: date
+             * @description 製品の発表日（掲載日と別に確認できた場合）
+             */
+            announced?: string;
+            /**
              * @description 日次配信の承認済み記事の種別
              * @enum {string}
              */

@@ -12,7 +12,7 @@ type Role = "operator" | "reader" | "trial";
 
 export function OperationsGate() {
   const [role, setRole] = useState<Role>();
-  const [early, setEarly] = useState(false);
+  const [privateFeatures, setPrivateFeatures] = useState(false);
   const [canSwitch, setCanSwitch] = useState(false);
   const [pilot, setPilot] = useState(false);
   const [manage, setManage] = useState(false);
@@ -20,7 +20,7 @@ export function OperationsGate() {
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
   function end(explicit = false) {
     setPreview(false);
-    setEarly(false);
+    setPrivateFeatures(false);
     setCanSwitch(false);
     setPilot(false);
     setRole(undefined);
@@ -41,17 +41,17 @@ export function OperationsGate() {
     setWorking(true);
     finish()
       .then(async (until) => {
-        const { role, early } = await request<{ role: Role; early?: boolean }>(
+        const { role, private_features } = await request<{ role: Role; private_features?: boolean }>(
           "/session", AbortSignal.timeout(15000),
         );
         if (!["operator", "reader", "trial"].includes(role) || Date.now() >= until) throw Error();
         setPreview(false);
         if (role === "operator") {
-          const live = early === true;
+          const live = private_features === true;
           const stop = live ? await ownerPreview().catch(() => 0) : await ownerPreview();
           const available = stop > Date.now();
           if (available) until = Math.min(until, stop);
-          setEarly(live);
+          setPrivateFeatures(live);
           setCanSwitch(live && available);
           setPreview(!live && available);
           setPilot(!live && available);
@@ -127,9 +127,9 @@ export function OperationsGate() {
     return (
       <>
         <div className="shell flex flex-wrap items-center gap-2 pt-2 text-sm">{actions}</div>
-        {role === "trial" ? <TrialPanel /> : <Operations early={early} pilot={pilot} />}
+        {role === "trial" ? <TrialPanel /> : <Operations privateFeatures={privateFeatures} pilot={pilot} />}
       </>
     );
   }
-  return <Reader key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} early={early} />;
+  return <Reader key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} operator={role === "operator"} />;
 }

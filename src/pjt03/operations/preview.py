@@ -74,7 +74,7 @@ class Shelf(DraftShelf):
 
 def current(store, clock):
     # In early mode the archive table is not a daily store. Its IAM grant only covers PK.
-    isolated = os.environ.get("PURPOSE") == "early" and store.settings.purpose == "daily"
+    isolated = os.environ.get("PURPOSE") == "early" and store.settings.purpose == "preview"
     if (
         not isolated and os.environ.get("LIVE_ENABLED") != "false"
     ) or clock.now().timestamp() >= STOP:

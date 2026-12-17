@@ -24,7 +24,7 @@ variable "zip_path" {
 }
 
 variable "owner_zip_path" {
-  description = "Optional web/admin bundle for the early owner trial. Never replaces the scheduled worker."
+  description = "Optional web/admin bundle. Never replaces the scheduled worker."
   type        = string
   default     = null
 }
@@ -37,14 +37,14 @@ variable "enabled" {
 }
 
 variable "early" {
-  description = "Select the owner-only cs.IR rehearsal. Does not enable jobs by itself."
+  description = "Legacy deadline clamp to Dec 27 JST. The grant follows the effective deadline."
   type        = bool
   default     = false
   nullable    = false
 }
 
 variable "keep_early" {
-  description = "Keep the isolated table when switching back to the daily deployment."
+  description = "Deprecated no-op. All delivery grants use the existing table."
   type        = bool
   default     = false
   nullable    = false
@@ -99,7 +99,7 @@ variable "search_enabled" {
   default     = false
   nullable    = false
   validation {
-    condition     = !var.search_enabled || (!var.early && var.search_secret_arn != "")
+    condition     = !var.search_enabled || (!local.december && var.search_secret_arn != "")
     error_message = "Search requires daily mode and the dedicated secret ARN."
   }
 }
@@ -116,14 +116,15 @@ variable "search_secret_arn" {
 }
 
 locals {
-  search_active = var.enabled && var.search_enabled && !var.early
+  search_active = var.enabled && var.search_enabled && !local.december
+  december      = timecmp(local.stop, local.early_stop) <= 0
   early_start   = "2026-12-16T05:30:00Z"
   early_stop    = "2026-12-27T15:00:00Z"
   stop          = var.early && timecmp(var.until, local.early_stop) > 0 ? local.early_stop : var.until
   name          = "pjt03-course-operations"
   region        = "us-east-1"
-  roles         = toset(concat(["admin", "web", "job"], var.early ? [] : ["morning"]))
-  publisher     = var.early ? "job" : "morning"
+  roles         = toset(concat(["admin", "web", "job"], local.december ? [] : ["morning"]))
+  publisher     = local.december ? "job" : "morning"
   url           = aws_apigatewayv2_api.operations.api_endpoint
   issuer        = "https://cognito-idp.${local.region}.amazonaws.com/${aws_cognito_user_pool.operations.id}"
   login         = "https://${aws_cognito_user_pool_domain.login.domain}.auth.${local.region}.amazoncognito.com"
@@ -162,10 +163,10 @@ resource "aws_dynamodb_table" "operations" {
   }
 }
 
-# The database survives a change of operating mode. Removing the last copy
+# Keep the physical address of the active delivery ledger. Removing the last copy
 # requires an explicit lifecycle change after checking the retention policy.
 resource "aws_dynamodb_table" "early" {
-  count        = var.early || var.keep_early ? 1 : 0
+  count        = 1
   name         = "${local.name}-early"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "pk"
@@ -185,7 +186,7 @@ resource "aws_dynamodb_table" "early" {
   lifecycle {
     prevent_destroy = true
     precondition {
-      condition     = !var.early || (var.owner_sub != "" && timecmp(local.stop, local.early_start) > 0)
+      condition     = !local.december || (var.owner_sub != "" && timecmp(local.stop, local.early_start) > 0)
       error_message = "Early operation requires a designated owner and a valid December window."
     }
   }

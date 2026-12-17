@@ -8,7 +8,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.daily import quality
 from pjt03.daily.approval import article_seal, is_approved, proof_binding
 from pjt03.daily.calls import Calls, Pause, check_input
-from pjt03.daily.desk import NEWS, minute
+from pjt03.daily.desk import NEWS, decision_key, minute
 from pjt03.daily.harvest import _source
 from pjt03.daily.window import collection_window
 from pjt03.editorial.checks import article, check_hints, question
@@ -111,8 +111,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
     if before == after:
         raise Hold("UNCHANGED")
     log = dict(
-        pk="DECISION#" + ident,
-        sk=f"V#{version}",
+        **decision_key(desk.store, ident, version),
         at=millis(desk.now()),
         action="edit_" + kind,
         reason=plain(reason, jp=False),

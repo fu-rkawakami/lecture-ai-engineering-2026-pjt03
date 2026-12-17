@@ -36,6 +36,8 @@ class DailyEntry:
     source: str
     url: str
     news_kind: str
+    sources: tuple[dict, ...] = ()
+    announced: str | None = None
 
     @property
     def current_question(self):
@@ -55,6 +57,7 @@ def _card(row):
     return dict(
         entry_id=row["id"],
         news_kind=row["news_kind"],
+        **({"announced": row["announced"]} if row.get("announced") else {}),
         entry_version=digest(encoded(["article", _version(row)])),
         date=row["date"],
         title=row["title"],
@@ -97,6 +100,8 @@ class DailyShelf:
             row["source"],
             row["url"],
             row["news_kind"],
+            tuple(row.get("sources", ())),
+            row.get("announced"),
         )
 
     def news(self, filters):
@@ -108,6 +113,7 @@ class DailyShelf:
             status, updated = "PENDING", None
             if issue and issue["grant"] == self.desk.permit.grant:
                 live, _ = self.desk.listing(since=today, through=today)
+                live = [item for item in live if not item.get("private_feature")]
                 if issue["partial"]:
                     status = "PARTIAL" if live else "FAILED"
                 elif live:
@@ -120,23 +126,25 @@ class DailyShelf:
                 return digest(encoded(["daily-page", key, query]))
 
             total = len(rows)
-            today_count = sum(row["date"] == today for row in rows)
+            today_count = sum(
+                row["date"] == today and not row.get("private_feature") for row in rows
+            )
             if "cursor" in filters:
-                # A withdrawal removes a card, not its position in the immutable issue.
-                issues = self.desk.store.query("ISSUE", "")
-                order = [
-                    key
-                    for day in sorted(issues, key=lambda i: i["sk"], reverse=True)
-                    if day["grant"] == self.desk.permit.grant
-                    for key in day["ids"]
-                ]
-                for index, key in enumerate(order):
-                    if cursor(key) == filters["cursor"]:
-                        rest = set(order[index + 1 :])
-                        rows = [r for r in rows if r["id"] in rest]
+                # Published imports have no ISSUE. The visible list defines rank.
+                for index, row in enumerate(rows):
+                    if cursor(row["id"]) == filters["cursor"]:
+                        rows = rows[index + 1 :]
                         break
                 else:
-                    raise ApiError(400, "INVALID_INPUT")
+                    # A withdrawal removes a card, not its position in the immutable issue.
+                    order = [key for ids in self.desk.issue_order().values() for key in ids]
+                    for index, key in enumerate(order):
+                        if cursor(key) == filters["cursor"]:
+                            rest = set(order[index + 1 :])
+                            rows = [r for r in rows if r["id"] in rest]
+                            break
+                    else:
+                        raise ApiError(400, "INVALID_INPUT")
             page = dict(
                 status=status,
                 total=total,

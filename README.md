@@ -77,7 +77,7 @@ make daily-reader
 | 製品ニュース | [Web検索](infra/search-once/README.md)、モデル公開記録、注目・新着モデル一覧を実際に取得しました。公式発表をもとに[特集を2件掲載](docs/detailed-design/11-testing.md#product-check)しました。特集は記事と設問をまとめて承認すると、本人用の記事一覧にすぐに並びます。製品ニュースの自動配信は未開始です。 |
 | 読者・運営画面 | 架空記事と[開発用の実論文から作った原稿](docs/detailed-design/11-testing.md#pilot-replay)で、検索・回答・採点・取り下げを確認しました。 |
 
-本人用AWSの一覧には、実記事の後ろにページ送りを試すための「ダミー」100件も表示します。朝の掲載数や評価の集計には含めません。
+ログイン後は、論文も製品ニュースも同じ一覧から読めます。運営者には、承認画面へのリンクとページ送りを試すためのダミー100件も表示します。ダミーは実記事の後ろに並び、掲載数や評価には含めません。
 
 [要件別の実装状況と残る確認](docs/evaluation/requirements-audit.md) · [出典との照合を改善した記録](docs/evaluation/judge-comparison.md)
 
@@ -85,7 +85,7 @@ make daily-reader
 
 ### 定期実行の設定
 
-手元のデモは自動配信しません。本人限定の先行運転は、[AWSの設定手順](infra/operations/README.md#early)に沿ってTerraformで `early=true`、`keep_early=true`、`enabled=true` を指定し、EventBridge SchedulerからLambdaを起動します。
+[講座AWS](infra/operations/README.md#early)では毎日の収集と掲載を自動で実行します。現在は12月27日まで運営者本人に閲覧を限定しています。受講生向けの配信はまだ始めていません。手元のデモは自動配信しません。
 
 日本時間で12月16〜26日の14時30分に新着論文を収集し、翌朝6時45分までに承認した記事を7時に最大3件掲載する設定です。[開発者向けガイド](docs/development.md#operations)に設定と停止の手順をまとめています。受講生向けの[通常配信](infra/operations/README.md)とSlackへの投稿はまだ始めていません。
 
@@ -100,7 +100,7 @@ make daily-reader
 | [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索結果に基づく記述には引用リンクを付け、リンク先の条件も確認します。 |
 | [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示します。 |
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。両方の一覧を取得済み | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認します。 |
-| [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。先行運転は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱います。論文本文・PDFは対象外です。 |
+| [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。12月は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱います。論文本文・PDFは対象外です。 |
 
 自作コードのライセンスは [Apache License 2.0](LICENSE) です。実際の論文、配布教材、非公開の評価データ、APIキー、依存パッケージを含むLambda用ZIPは配布しません。
 

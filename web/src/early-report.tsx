@@ -41,7 +41,7 @@ export function EarlyReport({ load }: { load: () => Promise<Report> }) {
     <section className="mt-6 border-t-2 border-black pt-6 text-neutral-900">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 className="font-semibold text-neutral-900">先行運転レポート</h2>
+          <h2 className="font-semibold text-neutral-900">12月の運転レポート</h2>
           <p className="mt-1 text-sm text-neutral-600">
             12月17日から27日までの11配信日を対象に集計します。原稿と判断理由は含みません。12月27日中に保存してください。
           </p>

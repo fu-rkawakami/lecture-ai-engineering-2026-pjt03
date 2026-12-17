@@ -230,6 +230,7 @@ components:
       additionalProperties: false
       required: [entry_id, entry_version, date, title, summary, primary, related]
       properties:
+        announced: { type: string, format: date, description: 製品の発表日（掲載日と別に確認できた場合） }
         news_kind: { type: string, enum: [paper, product], description: 日次配信の承認済み記事の種別 }
         entry_id: { $ref: '#/components/schemas/Id' }
         entry_version: { $ref: '#/components/schemas/Id' }

@@ -116,13 +116,21 @@ class OperationsLedger:
     purpose: str = "daily"
     env = "course"
     fetch_enabled = True
-    table = "pjt03-course-operations"
+    # Keep the active table's physical name. The grant selects a keyspace, never a table.
+    table = "pjt03-course-operations-early"
 
     def __post_init__(self):
-        if self.purpose == "early":
-            object.__setattr__(self, "table", "pjt03-course-operations-early")
-        elif self.purpose != "daily":
+        if self.purpose not in ("daily", "early"):
             raise ConfigError("PURPOSE_DENIED")
+
+
+@dataclass(frozen=True)
+class PreviewArchive:
+    """Only the original two development drafts, never a delivery ledger."""
+
+    purpose = "preview"
+    env = "course"
+    table = "pjt03-course-operations"
 
 
 @dataclass(frozen=True)

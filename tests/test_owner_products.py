@@ -143,3 +143,112 @@ def test_owner_body_is_versioned_and_hidden_until_approval(isolated):
     assert entry["body"] == body
     assert set(entry["article"]) == {"title", "summary"}
     assert "answer" not in entry["q"]
+
+
+def test_owner_uses_common_news_and_practice(isolated):
+    ref = seed(isolated)
+    key = ref["id"]
+    path = "v1/news/" + key
+    assert not call(isolated, "v1/news")["items"]
+    with pytest.raises(ApiError):
+        call(isolated, path)
+    call(isolated, BASE + "decision", dict(ref, action="approve", confirmed=True))
+    (card,) = call(isolated, "v1/news")["items"]
+    assert card["news_kind"] == "product" and card["announced"] == ITEM["date"]
+    assert not call(isolated, "v1/news", query="q=absent")["items"]
+    assert not call(isolated, "v1/news", query="lecture_no=3")["items"]
+    assert not call(isolated, "probe/news", user="probe")["items"]
+    with pytest.raises(ApiError):
+        call(isolated, path, user="other")
+    detail = call(isolated, path)
+    assert detail["article"] == card and "solution" not in detail
+    assert detail["sources"][0]["url"] == next(iter(ITEM["sources"].values()))
+    q = detail["question"]
+    answer_path = "v1/practice/" + q["question_id"] + "/answers"
+    sub = dict(
+        entry_id=key,
+        entry_version=card["entry_version"],
+        question_version=q["question_version"],
+        operation_id=detail["operation"]["operation_id"],
+        choice=0,
+        reason=1,
+    )
+    assert call(isolated, answer_path, sub)["solution"]["rationale"] == ITEM["q"]["rationale"]
+    call(isolated, BASE + "decision", dict(ref, version=2, action="withdraw", confirmed=True))
+    assert not call(isolated, "v1/news")["items"]
+    for endpoint, body in ((path, None), (answer_path, sub)):
+        with pytest.raises(ApiError):
+            call(isolated, endpoint, body)
+
+
+@pytest.mark.parametrize("boundary", ["feature", "paper"])
+def test_mixed_cursor_keeps_later_stories_after_withdrawal(isolated, monkeypatch, boundary):
+    store, clock = isolated
+    ref = seed(isolated)
+    call(isolated, BASE + "decision", dict(ref, action="approve", confirmed=True))
+    clock.advance(86400)
+    today = clock.now().astimezone(early.JST).date().isoformat()
+    count = 19 if boundary == "feature" else 20
+    regular = [
+        dict(
+            id=f"{i:064x}",
+            version=1,
+            news_kind="paper",
+            date=day,
+            title="架空",
+            summary="例",
+            primary=4,
+            related=[],
+        )
+        for i, day in enumerate([today] * count + ["2026-12-15"])
+    ]
+    ids = [r["id"] for r in regular]
+    monkeypatch.setattr(products.Desk, "listing", lambda self, *a, **kw: (regular, ""))
+    monkeypatch.setattr(
+        products.Desk, "detail", lambda self, key: next(r for r in regular if r["id"] == key)
+    )
+    monkeypatch.setattr(
+        products.Desk, "issue_order", lambda self: {today: ids[:-1], "2026-12-15": ids[-1:]}
+    )
+    first = call(isolated, "v1/news")
+    assert len(first["items"]) == 20 and first["next_cursor"]
+    expected = [ids[-1]]
+    if boundary == "feature":
+        assert first["items"][-1]["entry_id"] == ref["id"]
+        call(isolated, BASE + "decision", dict(ref, version=2, action="withdraw", confirmed=True))
+    else:
+        regular.pop(19)
+        expected.insert(0, ref["id"])
+    rest = call(isolated, "v1/news", query="cursor=" + first["next_cursor"])
+    assert [r["entry_id"] for r in rest["items"]] == expected
+
+
+def test_private_version_is_per_article_and_invalid_grant_preserves_papers(isolated, monkeypatch):
+    store, clock = isolated
+    other = dict(ITEM, name="Second", sources={"発表": "https://example.org/second"})
+    row = products.batch([ITEM, other], "owner", store.get("SETUP", "READY")["grant"], clock.now())
+    store.commit(row)
+    one, two = row["records"]
+    call(isolated, BASE + "decision", dict(id=one, version=1, action="approve", confirmed=True))
+    before = call(isolated, "v1/news/" + one)
+    assert "answer" not in before["question"]["challenge"] and "rationale" not in before
+    assert call(isolated, "v1/news")["today_count"] == 0
+    call(isolated, BASE + "decision", dict(id=two, version=2, action="approve", confirmed=True))
+    after = call(isolated, "v1/news/" + one)
+    assert after["article"] == before["article"] and after["question"] == before["question"]
+    row = store.get(products.PK, products.SK)
+    row["grant"] = "revoked"
+    store.commit(row)
+    paper = dict(
+        id="a" * 64,
+        version=1,
+        news_kind="paper",
+        date="2026-12-16",
+        title="論文",
+        summary="例",
+        primary=4,
+        related=[],
+    )
+    monkeypatch.setattr(products.Desk, "listing", lambda self, *a, **kw: ([paper], ""))
+    monkeypatch.setattr(products.Desk, "detail", lambda self, key: paper)
+    assert [r["entry_id"] for r in call(isolated, "v1/news")["items"]] == [paper["id"]]

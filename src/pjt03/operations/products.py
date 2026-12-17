@@ -3,9 +3,12 @@
 from dataclasses import asdict
 from datetime import date, datetime
 
-from pjt03.common.clock import JST
+from botocore.exceptions import BotoCoreError, ClientError
+
+from pjt03.common.clock import JST, millis
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
+from pjt03.daily.desk import Desk
 from pjt03.discovery.types import clean_url
 from pjt03.editorial.checks import (
     check_answer_hints,
@@ -14,7 +17,7 @@ from pjt03.editorial.checks import (
     story_body,
     triple,
 )
-from pjt03.editorial.selection import TOPICS, Hold, exact, plain
+from pjt03.editorial.selection import TOPICS, Hold, exact, fold, plain
 from pjt03.learning.scoring import feedback
 from pjt03.operations.runtime import active
 from pjt03.reader.contract import ApiError
@@ -67,15 +70,16 @@ def batch(items, owner, grant, now):
     )
 
 
-def route(store, clock, owner, method, path, body):
+def _verified(store, clock, owner):
     now = clock.now()
     if store.settings != OperationsLedger("early") or not early.START <= now < early.STOP:
         raise ApiError(404, "UNAVAILABLE")
     permit = active(store, now)
     row = store.get(PK, SK)
+    if not row:
+        return permit, None
     if (
-        not row
-        or row["owner"] != digest(encoded(owner))
+        row["owner"] != digest(encoded(owner))
         or row["grant"] != permit.grant
         or row["expires_at"] != STOP
     ):
@@ -83,6 +87,94 @@ def route(store, clock, owner, method, path, body):
     for k, r in row["records"].items():
         if digest(encoded(r["item"])) != k:
             raise Hold("REVISION_MISMATCH")
+    return permit, row
+
+
+def _merge(groups):
+    """Preserve the daily rank, alternating owner features and daily items per day."""
+    for day in sorted(groups, reverse=True):
+        features, regular = groups[day]
+        for i in range(max(len(features), len(regular))):
+            for batch in (features, regular):
+                if i < len(batch):
+                    yield batch[i]
+
+
+class PublishedDesk(Desk):
+    """The owner's existing releases join the common feed without copying approvals."""
+
+    def __init__(self, store, clock, permit, owner):
+        super().__init__(store, clock, permit)
+        self.owner = owner
+
+    def _records(self):
+        try:
+            permit, row = _verified(self.store, self.clock, self.owner)
+        except ApiError, Hold, BotoCoreError, ClientError, KeyError, TypeError, ValueError:
+            # Only the supplemental records fail closed. Daily approvals are independent.
+            return {}
+        return row["records"] if row and permit.grant == self.permit.grant else {}
+
+    def issue_order(self):
+        groups = {day: ([], ids) for day, ids in super().issue_order().items()}
+        for key, rec in self._records().items():
+            at = rec["at"] if rec["state"] == "PUBLISHED" else rec.get("listed_at")
+            if at:
+                day = datetime.fromisoformat(at).astimezone(JST).date().isoformat()
+                groups.setdefault(day, ([], []))[0].append(key)
+        return {day: list(_merge({day: groups[day]})) for day in sorted(groups, reverse=True)}
+
+    def _features(self):
+        for key, rec in self._records().items():
+            if rec["state"] != "PUBLISHED":
+                continue
+            item = rec["item"]
+            source, url = next(iter(item["sources"].items()))
+            yield dict(
+                **item["article"],
+                id=key,
+                version=millis(datetime.fromisoformat(rec["at"])),
+                private_feature=True,
+                news_kind="product",
+                date=datetime.fromisoformat(rec["at"]).astimezone(JST).date().isoformat(),
+                announced=item["date"],
+                source=source,
+                url=url,
+                sources=[dict(issuer=n, url=u) for n, u in item["sources"].items()],
+                primary=item["primary"],
+                related=[],
+                relation="応用",
+                topic=item["q"]["topic"],
+                question=item["q"],
+            )
+
+    def detail(self, key):
+        for item in self._features():
+            if item["id"] == key:
+                return item
+        return super().detail(key)
+
+    def listing(self, q="", lecture_no="", since="", through=""):
+        rows, status = super().listing(q, lecture_no, since, through)
+        groups = {}
+        for item in rows:
+            groups.setdefault(item["date"], ([], []))[1].append(item)
+        for item in self._features():
+            if (
+                item["date"] >= since
+                and (not through or item["date"] <= through)
+                and (not lecture_no or int(lecture_no) == item["primary"])
+                and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
+            ):
+                groups.setdefault(item["date"], ([], []))[0].append(item)
+        return list(_merge(groups)), status
+
+
+def route(store, clock, owner, method, path, body):
+    permit, row = _verified(store, clock, owner)
+    if not row:
+        raise ApiError(404, "UNAVAILABLE")
+    now = clock.now()
     if method == "GET" and path in ("desk", "read"):
         items = []
         for key, rec in row["records"].items():
@@ -139,6 +231,8 @@ def route(store, clock, owner, method, path, body):
     if state == "PUBLISHED":
         validate(rec["item"], now.astimezone(JST).date())
     permit.check(clock.now())
+    if state == "HIDDEN":
+        rec["listed_at"] = rec["at"]
     rec.update(state=state, at=now.isoformat())
     store.commit(row, active_grant=permit.grant)
     return dict(ok=True)

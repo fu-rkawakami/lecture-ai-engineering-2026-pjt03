@@ -16,8 +16,22 @@ resource "aws_iam_role" "runtime" {
 }
 
 locals {
-  deadline     = { DateLessThan = { "aws:CurrentTime" = local.stop } }
-  database     = var.early ? aws_dynamodb_table.early[0].arn : aws_dynamodb_table.operations.arn
+  deadline   = { DateLessThan = { "aws:CurrentTime" = local.stop } }
+  database   = aws_dynamodb_table.early[0].arn
+  key_prefix = local.december ? "" : "DAILY#"
+  scope = local.december ? {} : {
+    Null                      = { "dynamodb:LeadingKeys" = "false" }
+    "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = "DAILY#*" }
+  }
+  web_reads  = ["SETUP", "CONTROL", "NEWS", "ISSUE", "TRIAL", "TRIAL_PROGRESS", "OP", "STATS"]
+  web_writes = ["OP", "STATS", "TRIAL_PROGRESS"]
+  feature_access = {
+    Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.database
+    Condition = merge(local.deadline, {
+      Null                        = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["OWNER_PRODUCTS"] }
+    })
+  }
   preview_keys = ["DEV_PREVIEW"]
   preview_access = {
     Effect   = "Allow"
@@ -28,7 +42,7 @@ locals {
       "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = local.preview_keys }
     })
   }
-  secret_window = merge(local.deadline, var.early ? {
+  secret_window = merge(local.deadline, local.december ? {
     DateGreaterThanEquals = { "aws:CurrentTime" = local.early_start }
   } : {})
   web_access = [
@@ -36,14 +50,14 @@ locals {
       Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], Resource = local.database
       Condition = merge(local.deadline, {
         Null                        = { "dynamodb:LeadingKeys" = "false" }
-        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SETUP", "CONTROL", "NEWS", "ISSUE", "TRIAL", "TRIAL_PROGRESS", "OP", "STATS"] }
+        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [for key in local.web_reads : "${local.key_prefix}${key}"] }
       })
     },
     {
       Effect = "Allow", Action = ["dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:UpdateItem"], Resource = local.database
       Condition = merge(local.deadline, {
         Null                        = { "dynamodb:LeadingKeys" = "false" }
-        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["OP", "STATS", "TRIAL_PROGRESS"] }
+        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [for key in local.web_writes : "${local.key_prefix}${key}"] }
       })
     }
   ]
@@ -66,15 +80,16 @@ locals {
   # Search slots cover 14 overnight batches. Never outlive the deployment.
   search_stop = timecmp(local.stop, "2027-02-20T21:45:00Z") < 0 ? local.stop : "2027-02-20T21:45:00Z"
   runtime_access = {
-    web = local.web_access
+    web = concat(local.web_access, local.december ? [local.feature_access] : [])
     admin = concat(
-      [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.deadline }],
-      var.early ? [local.preview_access] : []
+      [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = merge(local.deadline, local.scope) }],
+      local.december ? [local.preview_access] : []
     )
     # Allow the explicit cleanup path after the end date, without granting secret access.
     job = concat(
-      [{ Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database }],
-      var.early ? [local.probe_access] : [],
+      local.december ? [{ Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database }] : [],
+      local.december ? [] : [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.scope }],
+      local.december ? [local.probe_access] : [],
       var.enabled ? [{
         Effect    = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.openai_secret_arn, var.gemini_secret_arn]
         Condition = merge(local.secret_window, local.current_secret)
@@ -96,7 +111,7 @@ locals {
         Resource = local.database
         Condition = merge(local.deadline, {
           Null                        = { "dynamodb:LeadingKeys" = "false" }
-          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = keys }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [for key in keys : "${local.key_prefix}${key}"] }
         })
       }]
     )
@@ -132,7 +147,7 @@ locals {
       LIVE_ENABLED      = tostring(var.enabled)
       OPENAI_SECRET_ARN = var.enabled ? var.openai_secret_arn : ""
       GEMINI_SECRET_ARN = var.enabled ? var.gemini_secret_arn : ""
-    }, var.early ? {} : { SEARCH_SECRET_ARN = local.search_active ? var.search_secret_arn : "" })
+    }, local.december ? {} : { SEARCH_SECRET_ARN = local.search_active ? var.search_secret_arn : "" })
   }
 }
 
@@ -143,15 +158,15 @@ resource "aws_lambda_function" "runtime" {
   runtime          = "python3.14"
   architectures    = ["x86_64"]
   handler          = "bootstrap.${each.key}"
-  filename         = var.early && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path
-  source_code_hash = filebase64sha256(var.early && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
+  filename         = local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path
+  source_code_hash = filebase64sha256(local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
   memory_size      = 512
   timeout          = each.key == "job" ? 720 : each.key == "morning" ? 240 : 25
   environment {
     variables = merge({
-      TABLE   = var.early ? aws_dynamodb_table.early[0].name : aws_dynamodb_table.operations.name
+      TABLE   = aws_dynamodb_table.early[0].name
       UNTIL   = local.stop
-      PURPOSE = var.early ? "early" : "daily"
+      PURPOSE = local.december ? "early" : "daily"
       API_ID  = aws_apigatewayv2_api.operations.id
     }, local.runtime_environment[each.key])
   }

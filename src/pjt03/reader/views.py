@@ -28,6 +28,9 @@ def card(item: Listing | Draft | DailyEntry) -> dict:
     report = item.report
     return {
         **({"news_kind": item.news_kind} if isinstance(item, DailyEntry) else {}),
+        **(
+            {"announced": item.announced} if isinstance(item, DailyEntry) and item.announced else {}
+        ),
         "entry_id": item.key,
         "entry_version": _opaque("article", item.article_id),
         "date": item.published_at.astimezone(JST).date().isoformat(),
@@ -58,7 +61,7 @@ def detail(
     report = item.report
     data = {
         "article": card(item),
-        "sources": [{"issuer": item.source, "url": item.url}]
+        "sources": list(item.sources) or [{"issuer": item.source, "url": item.url}]
         if isinstance(item, DailyEntry)
         else [
             {"issuer": story.announcement.issuer, "url": story.url}

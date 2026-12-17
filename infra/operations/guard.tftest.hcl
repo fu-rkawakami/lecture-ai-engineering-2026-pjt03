@@ -25,7 +25,7 @@ run "default_disabled" {
   assert {
     condition = (
       aws_dynamodb_table.operations.name == "pjt03-course-operations" &&
-      length(aws_dynamodb_table.early) == 0 &&
+      length(aws_dynamodb_table.early) == 1 &&
       aws_dynamodb_table.operations.ttl[0].attribute_name == "expires_at" &&
       aws_dynamodb_table.operations.ttl[0].enabled &&
       length(aws_lambda_function.runtime) == 4 &&
@@ -38,9 +38,9 @@ run "default_disabled" {
       ]) &&
       alltrue([for name in ["web", "admin"] : local.runtime_environment[name]["OWNER_SUB"] == ""]) &&
       length(local.runtime_access.job) == 1 &&
-      contains(local.runtime_access.job[0].Action, "dynamodb:Scan") &&
+      !contains(local.runtime_access.job[0].Action, "dynamodb:Scan") &&
       !contains(local.runtime_access.admin[0].Action, "dynamodb:Scan") &&
-      toset(local.runtime_access.web[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["OP", "STATS", "TRIAL_PROGRESS"])
+      toset(local.runtime_access.web[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["DAILY#OP", "DAILY#STATS", "DAILY#TRIAL_PROGRESS"])
     )
     error_message = "Keep secrets and activation out of the initial deployment and both web roles."
   }
@@ -102,6 +102,8 @@ run "isolated_early" {
       length(local.runtime_access.admin) == 2 &&
       toset(local.runtime_access.admin[1].Action) == toset(["dynamodb:GetItem", "dynamodb:PutItem"]) &&
       toset(local.runtime_access.admin[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["DEV_PREVIEW"]) &&
+      local.runtime_access.web[2].Action == "dynamodb:GetItem" &&
+      one(local.runtime_access.web[2].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == "OWNER_PRODUCTS" &&
       local.runtime_access.admin[1].Condition.Null["dynamodb:LeadingKeys"] == "false" &&
       local.runtime_access.admin[1].Condition.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
       local.secret_window.DateGreaterThanEquals["aws:CurrentTime"] == "2026-12-16T05:30:00Z" &&
@@ -135,10 +137,12 @@ run "retain_early_after_switch" {
     condition = (
       length(aws_dynamodb_table.early) == 1 &&
       length(local.runtime_access.admin) == 1 &&
+      local.runtime_access.admin[0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == "DAILY#*" &&
+      length(local.runtime_access.web) == 2 &&
       length(aws_scheduler_schedule.job) == 3 &&
       alltrue([for fn in aws_lambda_function.runtime : (
         fn.environment[0].variables["PURPOSE"] == "daily" &&
-        fn.environment[0].variables["TABLE"] == "pjt03-course-operations"
+        fn.environment[0].variables["TABLE"] == "pjt03-course-operations-early"
       )])
     )
     error_message = "Retaining the early table must not reroute normal traffic."
@@ -194,7 +198,7 @@ run "expired_grant" {
     openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
     gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
   }
-  expect_failures = [aws_dynamodb_table.operations]
+  expect_failures = [aws_dynamodb_table.operations, aws_dynamodb_table.early]
 }
 
 run "daily_split" {
@@ -239,14 +243,14 @@ run "daily_split" {
       length(jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement) == 7 &&
       { for rule in jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement :
         rule.Action => toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"])
-        if try(rule.Resource == aws_dynamodb_table.operations.arn && rule.Effect == "Allow" &&
+        if try(rule.Resource == local.database && rule.Effect == "Allow" &&
           rule.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
         rule.Condition.DateLessThan["aws:CurrentTime"] == local.stop, false)
         } == {
-        "dynamodb:GetItem"            = toset(["SETUP", "CONTROL", "SCHEDULED", "NEWS", "NIGHT", "ISSUE", "WEB_CHECK", "MONITOR"])
-        "dynamodb:Query"              = toset(["NEWS"])
-        "dynamodb:ConditionCheckItem" = toset(["SETUP"])
-        "dynamodb:PutItem"            = toset(["SCHEDULED", "NEWS", "ISSUE", "WEB_CHECK", "MONITOR"])
+        "dynamodb:GetItem"            = toset(["DAILY#SETUP", "DAILY#CONTROL", "DAILY#SCHEDULED", "DAILY#NEWS", "DAILY#NIGHT", "DAILY#ISSUE", "DAILY#WEB_CHECK", "DAILY#MONITOR"])
+        "dynamodb:Query"              = toset(["DAILY#NEWS"])
+        "dynamodb:ConditionCheckItem" = toset(["DAILY#SETUP"])
+        "dynamodb:PutItem"            = toset(["DAILY#SCHEDULED", "DAILY#NEWS", "DAILY#ISSUE", "DAILY#WEB_CHECK", "DAILY#MONITOR"])
       }
     )
     error_message = "Morning must not scan, access budgets, edit permissions or write to SETUP, CONTROL or NIGHT."

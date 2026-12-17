@@ -15,6 +15,7 @@ from pjt03.common.config import (
     DailyLedger,
     OperationsLedger,
     PilotLedger,
+    PreviewArchive,
     Settings,
 )
 
@@ -96,7 +97,7 @@ class Store:
     def __init__(
         self,
         client,
-        settings: Settings | PilotLedger | DailyLedger | OperationsLedger,
+        settings: Settings | PilotLedger | DailyLedger | OperationsLedger | PreviewArchive,
         *,
         test_id: UUID | None = None,
     ):
@@ -114,27 +115,40 @@ class Store:
                 raise ConfigError("PURPOSE_DENIED")
             self.table += "-test-" + test_id.hex
 
+    def partition(self, pk: str) -> str:
+        if isinstance(self.settings, PreviewArchive) and pk != "DEV_PREVIEW":
+            raise ConfigError("PURPOSE_DENIED")
+        if isinstance(self.settings, OperationsLedger):
+            if self.settings.purpose == "daily":
+                return "DAILY#" + pk
+            if pk.startswith("DAILY#"):
+                raise ConfigError("PURPOSE_DENIED")
+        return pk
+
     def get(self, pk: str, sk: str) -> Row:
         response = self.client.get_item(
-            TableName=self.table, Key=pack({"pk": pk, "sk": sk}), ConsistentRead=True
+            TableName=self.table,
+            Key=pack({"pk": self.partition(pk), "sk": sk}),
+            ConsistentRead=True,
         )
-        return unpack(response.get("Item", {}))
+        return dict(unpack(response["Item"]), pk=pk) if response.get("Item") else {}
 
     def query(self, pk: str, prefix: str):
         args = {
             "TableName": self.table,
             "ConsistentRead": True,
             "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
-            "ExpressionAttributeValues": pack({":pk": pk, ":prefix": prefix}),
+            "ExpressionAttributeValues": pack({":pk": self.partition(pk), ":prefix": prefix}),
         }
         if not prefix:
             args.update(
-                KeyConditionExpression="pk = :pk", ExpressionAttributeValues=pack({":pk": pk})
+                KeyConditionExpression="pk = :pk",
+                ExpressionAttributeValues=pack({":pk": self.partition(pk)}),
             )
         while True:
             response = self.client.query(**args)
             for item in response["Items"]:
-                yield unpack(item)
+                yield dict(unpack(item), pk=pk)
             if not response.get("LastEvaluatedKey"):
                 return
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
@@ -156,7 +170,7 @@ class Store:
                 {
                     "ConditionCheck": {
                         "TableName": self.table,
-                        "Key": pack({"pk": "SETUP", "sk": "READY"}),
+                        "Key": pack({"pk": self.partition("SETUP"), "sk": "READY"}),
                         "ConditionExpression": "#g = :g AND #p = :p AND attribute_not_exists(#r) AND attribute_not_exists(paused)",
                         "ExpressionAttributeNames": {
                             "#g": "grant",
@@ -185,7 +199,10 @@ class Store:
 
                 limit = int(STOP.timestamp())
                 row["expires_at"] = min(row.get("expires_at", limit), limit)
-            put = {"TableName": self.table, "Item": pack(dict(row, revision=rev + 1))}
+            put = {
+                "TableName": self.table,
+                "Item": pack(dict(row, pk=self.partition(row["pk"]), revision=rev + 1)),
+            }
             if rev:
                 put.update(
                     ConditionExpression="#rev = :rev",

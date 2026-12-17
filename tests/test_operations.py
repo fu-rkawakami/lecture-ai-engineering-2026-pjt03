@@ -192,7 +192,8 @@ def test_cloud_cycle(env, monkeypatch):
     # Exercise the reader with the same key restrictions as the deployed role.
     policy = (ROOT / "infra/operations/runtime.tf").read_text()
     reads, writes = [
-        json.loads(line) for line in re.findall(r'"dynamodb:LeadingKeys" = (\[.*?\])', policy)
+        ["DAILY#" + key for key in json.loads(line)]
+        for line in re.findall(r"web_(?:reads|writes)\s*= (\[.*?\])", policy)
     ]
 
     def check_keys(params, model, **kw):

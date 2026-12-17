@@ -4,7 +4,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.calls import Calls, Pause
-from pjt03.daily.desk import minute
+from pjt03.daily.desk import decision_key, minute
 from pjt03.editorial.checks import copied
 from pjt03.editorial.paper_pilot import edit_events
 
@@ -117,8 +117,7 @@ def revoke(desk, identifier, version):
     row.update(state="HIDDEN", hidden_at=millis(now))
     row["evidence"].update(facts=[], original_title="利用許可撤回")
     log = dict(
-        pk="DECISION#" + identifier,
-        sk=f"V#{version}",
+        **decision_key(desk.store, identifier, version),
         at=millis(now),
         grant=desk.permit.grant,
         action="revoke_release",

@@ -112,7 +112,7 @@ function Reflection({ notes }: { notes: Pick<Result["commentary"], "focus" | "di
 
 export function Article({ item, saved, back, reload, unavailable, daily, next }: Props) {
   return (
-    <ArticleLayout card={item.article} sources={item.sources} saved={saved} back={back}
+    <ArticleLayout announcement={item.article.announced} card={item.article} sources={item.sources} saved={saved} back={back}
       next={next} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily} sample={item.kind === "sample"}>
       {item.kind === "sample" && (
         <Learning card={item.article}>

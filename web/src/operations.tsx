@@ -527,9 +527,9 @@ function ReviewQueue({ desk, batch, send, daily }: {
 const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
-export function Operations({ early, pilot }: { early: boolean; pilot: boolean }) {
-  const archive = early && pilot;
-  const withFeatures = early && !pilot;
+export function Operations({ privateFeatures, pilot }: { privateFeatures: boolean; pilot: boolean }) {
+  const archive = privateFeatures && pilot;
+  const withFeatures = privateFeatures && !pilot;
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const [section, setSection] = useState<Section>("原稿");
@@ -620,7 +620,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
   }, []);
 
   const control = desk?.control;
-  const limited = early || desk?.early;
+  const limited = privateFeatures || desk?.early;
   const sections = tabs.filter((t) => t==="運転実績" || t==="AI評価"
     ? Boolean(desk?.insights) : !limited || t === "原稿" || (t === "設定" && !archive));
   return (
@@ -699,13 +699,13 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
             {desk.preview
               ? "本人限定の実論文プレビューです。確認しても日次記事には掲載されません。"
               : control
-                ? (limited ? "本人限定・先行運転　／　" : "") +
+                ? (limited ? "本人限定　／　" : "") +
                   (control.enabled && control.live ? "日次処理が有効" : "停止中") +
                   "　／　" +
                   control.source +
                   (control.live ? "" : "　AWSの定期起動が無効です")
                 : limited
-                  ? "本人限定・先行運転の準備中です。"
+                  ? "記事の準備中です。"
                   : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
           </p>
           {section === "運転実績" && desk.insights && (

@@ -23,13 +23,7 @@ def isolated(env, monkeypatch):
     for k, v in dict(TABLE=settings.table, PURPOSE="early", UNTIL=early.STOP.isoformat()).items():
         monkeypatch.setenv(k, v)
     c = base.client
-    table = c.describe_table(TableName=base.table)["Table"]
-    c.create_table(
-        TableName=settings.table,
-        KeySchema=table["KeySchema"],
-        AttributeDefinitions=table["AttributeDefinitions"],
-        BillingMode="PAY_PER_REQUEST",
-    )
+    assert base.table == settings.table
     clock.at = early.START.replace(hour=14, minute=30)
     store = Store(c, settings)
     data = registration()
@@ -54,7 +48,7 @@ def isolated(env, monkeypatch):
 def test_private_cycle(isolated, monkeypatch, approve):
     store, clock = isolated
     calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
-    assert call(isolated, "v1/session") == dict(role="operator", early=True)
+    assert call(isolated, "v1/session") == dict(role="operator", private_features=True)
     with pytest.raises(ApiError):
         call(isolated, "v1/session", user="reader")
     clock.at = clock.at.replace(minute=15)
@@ -172,3 +166,21 @@ def test_early_schedule_slots():
             assert early.scheduled(day.replace(hour=hour, minute=minute)) == expected
     assert not early.scheduled(early.START.replace(hour=7))
     assert not early.scheduled(early.STOP.replace(minute=3))
+
+
+def test_same_table_separate_grants_and_scoped_purge(isolated, monkeypatch):
+    from pjt03.daily.desk import decision_key
+    from pjt03.daily.retention import expire
+
+    old, clock = isolated
+    daily = Store(old.client, OperationsLedger())
+    assert daily.table == old.table
+    for db in (old, daily):
+        db.commit(dict(**decision_key(db, "same", 1), reason="private"))
+        db.commit(dict(pk="NEWS", sk="same", scope=db.settings.purpose))
+    assert [item["scope"] for item in daily.query("NEWS", "")] == ["daily"]
+    monkeypatch.setattr(daily.client, "scan", lambda **kw: pytest.fail("daily must not scan"))
+    assert expire(daily, clock.now(), revoke=True) == 2
+    assert not daily.get("NEWS", "same") and "reason" not in daily.get("DECISION", "same#V#1")
+    assert old.get("NEWS", "same")["scope"] == "early"
+    assert old.get("DECISION#same", "V#1")["reason"] == "private"

@@ -8,7 +8,7 @@ from datetime import datetime
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
 from pjt03.common.clock import JST, Clock, millis
-from pjt03.common.config import OperationsLedger, digest, encoded
+from pjt03.common.config import PreviewArchive, digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.journal_web import asset, response
@@ -71,7 +71,7 @@ def request_body(event, limit):
 def count(store, day, article, metric):
     store.client.update_item(
         TableName=store.table,
-        Key=pack(dict(pk="STATS", sk=day + "#" + article)),
+        Key=pack(dict(pk=store.partition("STATS"), sk=day + "#" + article)),
         UpdateExpression="ADD #metric :one",
         ExpressionAttributeNames={"#metric": metric},
         ExpressionAttributeValues=pack({":one": 1}),
@@ -81,7 +81,13 @@ def count(store, day, article, metric):
 def browse(store, clock, subject, role, method, path, params, event):
     now = clock.now().astimezone(JST)
     date = now.date().isoformat()
-    desk = Desk(store, clock, active(store, now))
+    permit = active(store, now)
+    if role == "operator" and store.settings.purpose == "early":
+        from pjt03.operations.products import PublishedDesk
+
+        desk = PublishedDesk(store, clock, permit, subject)
+    else:
+        desk = Desk(store, clock, permit)
     reader = Reader(
         DailyShelf(desk), clock, lambda: Role.MONITOR if role == "monitor" else Role.READER
     )
@@ -179,7 +185,7 @@ def dispatch(store, clock, event, operator=False):
 
             body = request_body(event, 24000) if method == "POST" else {}
             archive = (
-                Store(store.client, OperationsLedger())
+                Store(store.client, PreviewArchive())
                 if store.settings.purpose == "early"
                 else store
             )
@@ -196,7 +202,11 @@ def dispatch(store, clock, event, operator=False):
         deny()
     name = path.removeprefix("/api/v1/")
     if name == "session" and method == "GET" and not query:
-        return dict(role=role, early=True) if store.settings.purpose == "early" else dict(role=role)
+        return (
+            dict(role=role, private_features=True)
+            if role == "operator" and store.settings.purpose == "early"
+            else dict(role=role)
+        )
     if role == "trial":
         if not query and (method, name) == ("GET", "trial"):
             return trial.step(store, clock, sid)

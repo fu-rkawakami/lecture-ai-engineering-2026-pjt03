@@ -104,7 +104,7 @@ export function ExclusionCheck({ data, send, busy, early }: Props) {
     <section aria-label="除外点検">
       <h2>除外点検</h2>
       {status === "closed" ? (
-        <p>先行運転の除外点検は終了しました。集計結果は「運転実績」から保存できます。</p>
+        <p>12月の除外点検は終了しました。集計結果は「運転実績」から保存できます。</p>
       ) : status === "waiting" ? (
         <p>{day} 配信分の選定結果はまだ確定していません。</p>
       ) : (
