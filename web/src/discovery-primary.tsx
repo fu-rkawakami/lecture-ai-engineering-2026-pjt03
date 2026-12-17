@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { SourcePreview } from "./source-preview";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
 
@@ -15,6 +16,9 @@ export function PrimaryRegistration({ day, selected, register, canDraft }: {
   register: Register;
 }) {
   const [draft, setDraft] = useState(false);
+  const [product, setProduct] = useState("");
+  const [release, setRelease] = useState("");
+  const [announced, setAnnounced] = useState("");
   const earliest = new Date(day);
   earliest.setUTCDate(earliest.getUTCDate() - 4);
   return (
@@ -55,7 +59,7 @@ export function PrimaryRegistration({ day, selected, register, canDraft }: {
       <details>
         <summary>照合できる資料の形式</summary>
         <p>見出しに製品名と版があり、発表日が一致する資料を選びます。モデル一覧や検索結果は、公式発表を探す手がかりに使います。</p>
-        <p>公式RSSはRSS 2.0で、記事URLが一致し、説明文がプレーンテキストのものに対応します。HTMLは記事・見出し・日時が各1つで、スタイル指定のない簡易なページに限ります。</p>
+        <p>公式RSSはRSS 2.0で、記事URLが一致し、説明文がテキストまたは段落・改行・強調・リンクだけの簡易HTMLの場合に対応します。リンク先は取得しません。HTMLは記事・見出し・日時が各1つで、スタイル指定のない簡易なページに限ります。</p>
         <p>モデルのライセンスと、発表文の取得・保存・AIへの送信・掲載の条件をそれぞれ確認してください。</p>
       </details>
       <label>公式RSSのURL（任意）
@@ -63,12 +67,13 @@ export function PrimaryRegistration({ day, selected, register, canDraft }: {
       </label>
       <div className={styles.pair}>
         <label>発表元<input name="issuer" required maxLength={120} /></label>
-        <label>製品名<input name="product" required maxLength={120} /></label>
-        <label>発表した版<input name="release" required maxLength={120} /></label>
+        <label>製品名<input name="product" onChange={(e) => setProduct(e.target.value)} required maxLength={120} /></label>
+        <label>発表した版<input name="release" onChange={(e) => setRelease(e.target.value)} required maxLength={120} /></label>
         <label>発表日
-          <input type="date" name="date" required min={earliest.toISOString().slice(0, 10)} max={day} />
+          <input type="date" name="date" onChange={(e) => setAnnounced(e.target.value)} required min={earliest.toISOString().slice(0, 10)} max={day} />
         </label>
       </div>
+      <SourcePreview day={day} product={product.trim()} release={release.trim()} announced={announced} />
       <label>変更内容<input name="change" required maxLength={120} /></label>
       <label>利用許可の根拠URL<input name="basis" {...https} required placeholder="https://" /></label>
       <label>最短取得間隔（秒）<input type="number" name="interval" min={1} max={86400} step={1} required /></label>

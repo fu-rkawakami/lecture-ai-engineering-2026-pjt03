@@ -94,3 +94,14 @@
 .permission ul { margin: 10px 0 0; font-size: 14px; }
 .permission li + li { margin-top: 4px; }
 .permission label:not(.confirm) { margin: 16px 0 0; }
+
+.registration .preview {
+  background:white;
+  border:1px solid #c6d7ea;
+  padding:12px;
+  margin-block:12px;
+  font-size:14px;
+}
+.preview summary { cursor:pointer; font-weight:600; }
+.preview p { margin:8px 0; }
+.preview [role="status"] { color:#154f8e; font-weight:600; }

@@ -5,7 +5,7 @@ from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
-from test_discovery_pipeline import CURVE, DATA, HUB, MODELS, URL, reply
+from test_discovery_pipeline import CURVE, DATA, FEED, HUB, MODELS, URL, reply
 from test_early_harvest import ir
 from test_early_operations import isolated as isolated
 from test_operations import call, mock_services, wake
@@ -52,8 +52,15 @@ def services(env, monkeypatch, *, empty=False):
     ).encode()
     curve = encoded(DATA).replace(b"2027-02-07", b"2026-12-16").replace(b"Feb 2027", b"Dec 2026")
     hub = encoded(MODELS).replace(b"2027-02-06", b"2026-12-15")
+    paragraphs = "".join(f"<p>{line}</p>" for line in sample["facts"])
+    feed = (
+        f'<rss version="2.0"><channel><item><title>Rain 1.0</title><link>{URL}</link>'
+        "<pubDate>Wed, 16 Dec 2026 05:00:00 GMT</pubDate>"
+        f"<description><![CDATA[{paragraphs}]]></description></item></channel></rss>"
+    ).encode()
     replies = {
         URL: page,
+        FEED: feed,
         CURVE: curve,
         HUB.format("createdAt"): hub,
         HUB.format("trendingScore"): hub,
@@ -65,11 +72,11 @@ def services(env, monkeypatch, *, empty=False):
     return calls, get, search
 
 
-def request_draft(env, view):
+def request_draft(env, view, *, feed=""):
     data = dict(
         proposal(view),
         date="2026-12-16",
-        feed="",
+        feed=feed,
         draft=True,
         draft_basis="https://lab.example.org/terms",
     )
@@ -77,7 +84,8 @@ def request_draft(env, view):
     call(env, "admin/discovery/primary", data)
 
 
-def test_early_four_routes_wait_for_owner_then_rank_and_publish(isolated, monkeypatch):
+@pytest.mark.parametrize("feed", ["", FEED], ids=["page", "formatted-rss"])
+def test_early_four_routes_wait_for_owner_then_rank_and_publish(isolated, monkeypatch, feed):
     store, clock = isolated
     calls, get, search = services(isolated, monkeypatch)
     assert wake(isolated) == "WAITING"
@@ -88,13 +96,13 @@ def test_early_four_routes_wait_for_owner_then_rank_and_publish(isolated, monkey
     assert view["can_register"] and view["can_draft"]
     assert view["draft_until"] == "2026-12-16T18:00:00+09:00"
     assert [r["status"] for r in view["routes"]] == ["DONE"] * 4
-    request_draft(isolated, view)
+    request_draft(isolated, view, feed=feed)
     clock.advance(900)
     assert wake(isolated) == "WAITING"
     assert get.call_count == 3 and calls == ["rss"]
     clock.at = early.START.replace(hour=18, minute=3)
     assert wake(isolated) == "DONE"
-    assert search.call_count == 2 and get.call_count == 4 and get.call_args.args[0] == URL
+    assert search.call_count == 2 and get.call_count == 4 and get.call_args.args[0] == (feed or URL)
     assert calls[:3] == ["rss", "select", "select"]
     assert calls.count("article") == 2
     after = call(isolated, "admin/discovery")

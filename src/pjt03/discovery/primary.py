@@ -26,6 +26,7 @@ from pjt03.daily import early
 from pjt03.editorial.events import Announcement, Story
 from pjt03.run_control.policy import http_failure, retry_after_ms
 
+from .description import description_facts
 from .types import Invalid, clean_url
 
 _MEDIA = {
@@ -214,10 +215,8 @@ def _rss(data, url):
     if len(matches) != 1 or _field(matches[0], "link") != url:
         raise Invalid()
     item = matches[0]
-    description = _field(item, "description")
-    if re.search(r"<[!/?a-zA-Z]", description):
-        raise Invalid()
-    return _field(item, "title"), parsedate_to_datetime(_field(item, "pubDate")), [description]
+    facts = description_facts(_field(item, "description"))
+    return _field(item, "title"), parsedate_to_datetime(_field(item, "pubDate")), facts
 
 
 def early_window(now: datetime) -> bool:

@@ -223,3 +223,57 @@ def test_early_approved_official_only():
     story = resolve(record, at, purpose="early", authorize=lambda _: True, get=get)
     assert story.url == URL
     get.assert_called_once()
+
+
+def test_rss_formatted_description_is_only_visible_text():
+    markup = (
+        b'<![CDATA[<p><b>Evidence</b> <a href="https://example.test/extra" title="hidden">'
+        b"only</a>.</p><p>More<br/>notes &amp; <em>figures</em>.</p>]]>"
+    )
+    story = approved(RSS, XML.replace(b"Evidence only.", markup))
+    assert story.facts == ("Evidence only.", "More notes & figures.")
+    changed_url = markup.replace(b"/extra", b"/changed")
+    assert approved(RSS, XML.replace(b"Evidence only.", changed_url)) == story
+    with pytest.raises(Invalid):
+        approved(
+            RSS,
+            XML.replace(b"Evidence only.", markup.replace(b"only", b"different")),
+            expected_version=story.version,
+        )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '<a href="https://example.test/post" target="_blank">Post</a>',
+        '<p class="lead">Summary text</p>',
+        '<b onclick="alert(1)">Notice</b>',
+        "<p hidden>Secret</p>",
+        '<a href="a" href="b">Link</a>',
+        '<a href="a">link <a href="b">link</a></a>',
+        '<a href="a" broken</a>',
+        '<p style="display:none">Secret</p>',
+        "<script>text</script>",
+        "<iframe>text</iframe>",
+        "<style>text</style>",
+        '<input type="hidden">',
+        "<p>Open",
+        "<i>Mismatch</b>",
+        "Orphan</em>",
+        "<p>Outer<p>Inner</p></p>",
+        "<!-- note -->",
+        "<p>&lt;img&gt;</p>",
+        "<p>  <br/></p>",
+        "<br></br>",
+        "<p>" + "x" * 16384 + "</p>",
+    ],
+    ids=lambda raw: raw[:28],
+)
+def test_rss_rejects_unsupported_markup(raw):
+    with pytest.raises(Invalid):
+        approved(RSS, XML.replace(b"Evidence only.", f"<![CDATA[{raw}]]>".encode()))
+
+
+def test_character_reference_cannot_span_inline_tags():
+    raw = b"<![CDATA[<p>&am<b>p;</b> &amp; test</p>]]>"
+    assert approved(RSS, XML.replace(b"Evidence only.", raw)).facts == ("&amp; & test",)

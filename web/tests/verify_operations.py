@@ -141,11 +141,11 @@ MATCH = dict(
     attribution="Example Chart 2027",
 )
 CANDIDATES = dict(
-    day="2027-02-09",
+    day="2026-02-09",
     enabled=True,
     can_register=True,
     can_draft=True,
-    draft_until="2027-02-07T19:00:00+09:00",
+    draft_until="2026-02-08T19:00:00+09:00",
     routes=[
         dict(
             id=route,
@@ -211,12 +211,32 @@ def check_registration(panel, posts):
         product="Sky",
         release="1.0",
         change="一般公開",
-        date="2027-02-08",
+        date="2026-02-08",
         basis=HOME + "terms",
         interval=3600,
     )
     for key, value in expected.items():
         form.locator(f'input[name="{key}"]').fill(str(value))
+    form.locator("summary").filter(has_text="事前確認").click()
+    heading = form.get_by_label("公式資料の見出し")
+    published = form.get_by_label("公開時刻（時差付き）")
+    result = form.get_by_role("status")
+    heading.fill("Sky 1.0.1")
+    expect(result).to_contain_text("「1.0」が見つかりません")
+    heading.fill("Sky 1.0 release")
+    expect(result).to_contain_text("製品名と版があります")
+    published.fill("2026-02-05T22:00:00Z")
+    expect(result).to_contain_text("発表日が違います")
+    form.locator('input[name="date"]').fill("2026-02-05")
+    expect(result).to_contain_text("72時間以内")
+    published.fill("2026-02-05T21:59:59Z")
+    expect(result).to_contain_text("72時間を超えます")
+    published.fill("2026-02-30T11:00:00Z")
+    expect(result).to_contain_text("時差を含めてください")
+    form.locator('input[name="date"]').fill(expected["date"])
+    published.fill("2026-02-08T11:00:00+09:00")
+    expect(result).to_contain_text("72時間以内")
+    assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     assert form.evaluate("form=>!form.checkValidity()")
     form.locator('input[name="confirmed"]').check()
     draft = form.locator('input[name="draft"]')
@@ -237,7 +257,7 @@ def check_registration(panel, posts):
     else:
         draft.uncheck()
         expect(licence).to_have_count(0)
-    expect(form).to_contain_text("2027-02-09 の午前6時45分")
+    expect(form).to_contain_text("2026-02-09 の午前6時45分")
     assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     form.get_by_role("button", name="公式発表を登録する").click()
     expect(panel).to_contain_text("照合待ち")
