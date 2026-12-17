@@ -87,6 +87,9 @@ def inspect(browser, origin, admin_origin, password, desk):
     expect(page.get_by_role("heading", name="保存した記事はありません")).to_be_visible()
     page.get_by_role("button", name="講義一覧").click()
     page.get_by_role("dialog").get_by_role("button", name=re.compile(r"^第4回\s*評価$")).click()
+    toggle = page.locator(".filter-toggle")
+    if toggle.is_visible() and toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
     expect(page.get_by_label("講義回で絞り込む")).to_have_value("4")
     # Two primary matches and one related lecture.
     expect(page.locator(".story-card")).to_have_count(3)

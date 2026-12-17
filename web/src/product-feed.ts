@@ -12,6 +12,7 @@ export function productCard(item: ProductCardInput): Card {
   return {
     entry_id: `product-${item.id}`,
     entry_version: item.id,
+    news_kind: "product",
     title: item.article.title,
     summary: item.article.summary,
     date: item.listed,

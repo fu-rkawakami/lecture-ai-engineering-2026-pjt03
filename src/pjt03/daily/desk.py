@@ -48,6 +48,7 @@ def _view(row, private=False):
             **row["evidence"],
         )
     item.pop("why", None)
+    item["news_kind"] = "product" if row.get("release") else "paper"
     # Removing private evidence must not invalidate an unchanged reader form.
     item["version"] = row.get("published_revision", row["revision"])
     if not row["with_question"]:

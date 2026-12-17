@@ -27,6 +27,7 @@ def question_id(item: Listing | Draft | DailyEntry) -> str:
 def card(item: Listing | Draft | DailyEntry) -> dict:
     report = item.report
     return {
+        **({"news_kind": item.news_kind} if isinstance(item, DailyEntry) else {}),
         "entry_id": item.key,
         "entry_version": _opaque("article", item.article_id),
         "date": item.published_at.astimezone(JST).date().isoformat(),

@@ -317,6 +317,7 @@ def prepare_release(env, monkeypatch):
     assert item["reason"] == "DRAFT_REVIEW", item
     draft = next(i for i in call(env, "admin/desk")["articles"] if i["id"] == item["id"])
 
+    assert draft["release_granted"]
     profile = store.get("NEWS", draft["id"])["judge_profile"]
     assert profile == quality.profile(release=True) != quality.profile()
     assert not draft["editable"] and draft["facts"] == facts
@@ -345,6 +346,10 @@ def test_product_end_to_end(env, monkeypatch):
     assert run(env, "morning") == "PUBLISHED"
     path = "v1/news/" + decision["id"]
     detail = call(env, path, user="reader")
+    listing = call(env, "v1/news", user="reader")
+    assert detail["article"]["news_kind"] == "product"
+    assert detail["article"] in listing["items"]
+    assert listing["today_count"] == len(listing["items"])
     assert URL.encode() in encoded(detail)
     assert "facts" not in detail and "solution" not in detail
     assert detail["question"]

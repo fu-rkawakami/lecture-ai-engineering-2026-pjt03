@@ -230,6 +230,7 @@ components:
       additionalProperties: false
       required: [entry_id, entry_version, date, title, summary, primary, related]
       properties:
+        news_kind: { type: string, enum: [paper, product], description: 日次配信の承認済み記事の種別 }
         entry_id: { $ref: '#/components/schemas/Id' }
         entry_version: { $ref: '#/components/schemas/Id' }
         date: { type: string, format: date, description: 日本時間の配信日 }
@@ -253,6 +254,11 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/Card' }
+        today_count:
+          type: integer
+          minimum: 0
+          description: 日本時間の当日分。検索条件適用後、カーソル分割前の掲載件数。
+        issue_day: { type: string, format: date, description: 当日件数を計算した日本時間の日付 }
         total:
           type: integer
           minimum: 0

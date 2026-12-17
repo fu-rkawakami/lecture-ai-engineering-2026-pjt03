@@ -138,6 +138,11 @@ export interface components {
             string
         ];
         Card: {
+            /**
+             * @description 日次配信の承認済み記事の種別
+             * @enum {string}
+             */
+            news_kind?: "paper" | "product";
             entry_id: components["schemas"]["Id"];
             entry_version: components["schemas"]["Id"];
             /**
@@ -159,6 +164,13 @@ export interface components {
             /** Format: date-time */
             updated_at: string | null;
             items: components["schemas"]["Card"][];
+            /** @description 日本時間の当日分。検索条件適用後、カーソル分割前の掲載件数。 */
+            today_count?: number;
+            /**
+             * Format: date
+             * @description 当日件数を計算した日本時間の日付
+             */
+            issue_day?: string;
             /** @description 検索条件に合う掲載中の件数。カーソルによる分割前の値。 */
             total?: number;
             next_cursor: components["schemas"]["Id"] | null;

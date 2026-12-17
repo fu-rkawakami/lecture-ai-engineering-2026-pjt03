@@ -19,7 +19,8 @@ type Item = {
 };
 export type Feature = Item & ProductCardInput & { body?: StoryBody };
 
-export function ProductDetail({ item, version, back, saved, reload }: {
+export function ProductDetail({ item, version, back, saved, reload, next }: {
+  next?: React.ReactNode;
   item: Feature; version: number; saved: Saved; back: () => void; reload: () => void;
 }) {
   const card = productCard(item);
@@ -45,7 +46,7 @@ export function ProductDetail({ item, version, back, saved, reload }: {
     }
   }
   return (
-    <ArticleLayout body={item.body} card={card} sources={sources} saved={saved} back={back} announcement={item.date} daily>
+    <ArticleLayout canJump next={next} body={item.body} card={card} sources={sources} saved={saved} back={back} announcement={item.date} daily>
       <Learning card={card}>
         <Quiz key={item.id + version} challenge={item.q} submitAnswer={submitAnswer} reload={reload} />
       </Learning>

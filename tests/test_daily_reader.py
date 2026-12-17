@@ -28,6 +28,11 @@ def test_reader_only_returns_approved_content_and_checks_again_at_submission(des
     desk.clock.at = MORNING
     desk.publish()
     assert api.news(q="別の語")["status"] == "PUBLISHED"
+    assert api.news(q="別の語")["today_count"] == 0
+    assert api.news()["today_count"] == 2
+    assert api.news()["issue_day"] == MORNING.date().isoformat()
+    assert {item["news_kind"] for item in api.news()["items"]} == {"paper"}
+    assert api.detail("approved")["article"]["news_kind"] == "paper"
     assert len(api.news(lecture_no=5)["items"]) == 2
     assert not api.news(lecture_no=2)["items"]
     assert api.detail("article")["kind"] == "article"
@@ -98,6 +103,8 @@ def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
     api = _api(desk)
     first = api.news(lecture_no=4)
     assert first["total"] == 21
+    assert first["today_count"] == 3
+    assert api.news(lecture_no=4, cursor=first["next_cursor"])["today_count"] == 3
     assert len(first["items"]) == 20
     last = first["items"][-1]["entry_id"]
     desk.decide(last, desk.detail(last)["version"], "hide", "訂正")
@@ -107,6 +114,13 @@ def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
     assert more["next_cursor"] is None
     with pytest.raises(ApiError, match="INVALID_INPUT"):
         api.news(lecture_no=5, cursor=first["next_cursor"])
+    latest = first["items"][0]["entry_id"]
+    desk.decide(latest, desk.detail(latest)["version"], "hide", "訂正")
+    assert api.news()["today_count"] == 2
+    desk.clock.at = at.replace(hour=23, minute=59, second=59)
+    assert api.news()["today_count"] == 2
+    desk.clock.at += timedelta(seconds=1)
+    assert api.news()["today_count"] == 0
 
 
 def test_body_in_article_only(desk):

@@ -51,6 +51,9 @@ def verify(browser, origin, width, height, pictures):
     expect(page.locator(".empty")).to_be_visible()
     page.get_by_role("button", name="検索条件をクリア").click()
     expect(cards).to_have_count(n)
+    toggle = page.locator(".filter-toggle")
+    if toggle.is_visible() and toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
     page.get_by_role("button", name="期間を指定").click()
     page.locator("input[name=since]").fill("2027-01-05")
     page.locator("input[name=through]").fill("2027-01-02")

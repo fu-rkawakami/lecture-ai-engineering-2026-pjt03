@@ -252,6 +252,15 @@ def check_optional(page):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
 
 
+def expand_filters(page):
+    toggle = page.locator(".filter-toggle")
+    if toggle.is_visible() and toggle.get_attribute("aria-expanded") == "false":
+        expect(page.locator("#lecture-filter")).to_be_hidden()
+        toggle.press("Enter")
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        expect(page.locator("#lecture-filter")).to_be_visible()
+
+
 def check_sample(page, empty):
     results = page.locator(".result-count")
     titles = page.locator(".story-card h2 a")
@@ -296,6 +305,7 @@ def check_sample(page, empty):
     expect(page.locator("#article-title")).to_have_text(seen[-1])
     expect(page.locator(".sheet > .draft-note")).to_contain_text("架空記事")
     expect(page.locator(".article-meta .sample-badge")).to_have_text("ダミー記事")
+    expect(page.locator(".next-story")).to_have_count(0)
     expect(page.locator(".story-body section")).to_have_count(3)
     expect(page.locator(".practice[open]")).to_have_count(0)
     page.locator(".practice > summary").click()
@@ -323,6 +333,7 @@ def check_sample(page, empty):
     expect(titles).to_have_text([seen[-2]])
     page.get_by_role("button", name="条件をクリア", exact=True).click()
     empty["status"] = "FAILED"
+    expand_filters(page)
     page.get_by_label("講義回で絞り込む").select_option("4")
     expect(page.get_by_text("本日の更新は未完了です")).to_be_visible()
     expect(titles).to_have_count(10)
@@ -436,8 +447,16 @@ def check_filters(page, early=False):
     else:
         expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
 
+    expand_filters(page)
     lecture = page.get_by_label("講義回で絞り込む")
     lecture.select_option("4")
+    toggle = page.locator(".filter-toggle")
+    if toggle.is_visible():
+        lecture.press("Escape")
+        expect(toggle).to_be_focused()
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(toggle).to_contain_text("1件適用中")
+        expand_filters(page)
     page.get_by_role("button", name="講義の絞り込みを解除").press("Enter")
     expect(lecture).to_be_focused()
     expect(lecture).to_have_value("")
@@ -743,6 +762,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                         kind="article",
                         article=dict(
                             entry_id="product",
+                            news_kind="product",
                             entry_version="v1",
                             date=DRAFT["date"],
                             title=product["title"],
@@ -851,7 +871,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_role("button", name="← 記事一覧へ").click()
                 expect(page.locator(".result-count")).to_contain_text("実記事 2件・ダミー 100件")
                 expect(page.locator(".result-count")).to_contain_text("本日配信済み")
-                expect(page.locator(".result-count time")).to_contain_text("12/17 07:05")
+                expect(page.locator(".result-count time")).to_contain_text("07:05 更新")
                 kinds = page.locator(".story-card .news-kind")
                 mixed = ["製品ニュース", "論文"] + ["ダミー製品ニュース", "ダミー論文"] * 4
                 expect(kinds).to_have_text(mixed)
@@ -864,8 +884,12 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(kinds).to_have_text(mixed)
                 expect(page.locator(".story-body")).to_have_count(0)
                 expect(page.locator(".story-card").first).not_to_contain_text(STORY["detail"])
+                feature["primary"] = paper["primary"]
                 page.get_by_role("link", name=paper["title"]).click()
                 check_optional(page)
+                page.locator(".back").last.scroll_into_view_if_needed()
+                expect(page.locator(".next-story")).to_contain_text(feature["article"]["title"])
+                feature["primary"] = 6
                 expect(page.locator(".connection")).to_contain_text(lesson["explanation"])
                 expect(page.locator(".reflection")).to_contain_text(lesson["discussion"])
                 expect(page.get_by_text(lesson["focus"], exact=True)).not_to_be_visible()
@@ -1099,6 +1123,46 @@ def check(browser, out, role, width, *, early=False, preview=False):
         else:
             assert reads == ["/api/v1/session", "/api/v1/news"]
             check_filters(page)
+            today = page.locator(".mast time").get_attribute("datetime")
+            paper.update(primary=5, date=today, news_kind="paper")
+            page_papers.extend([
+                dict(paper, entry_id="product", title=product["title"], date=today, news_kind="product"),
+                dict(paper, date=today, news_kind="paper"),
+                dict(paper, entry_id="9" * 64, primary=4, date="2025-01-01", title="過去の記事"),
+            ])
+            page.get_by_role("button", name="記事一覧", exact=True).click()
+            expect(page.locator(".story-card .news-kind")).to_have_text(["製品ニュース", "論文", "論文"])
+            expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 2件")
+            expect(page.locator(".story-card .sample-badge")).to_have_count(0)
+            page.locator(".story-card .save").first.click()
+            expect(page.locator(".save-notice")).to_contain_text("再読み込みで消えます")
+            page.get_by_role("link", name=product["title"]).click()
+            expect(page.locator(".article-meta .news-kind")).to_have_text("製品ニュース")
+            page.locator(".lesson-jump").press("Enter")
+            expect(page.locator("#lesson-connection")).to_be_focused()
+            page.locator(".back").last.scroll_into_view_if_needed()
+            expect(page.locator(".next-story")).to_contain_text("同じ講義から、もう1本")
+            expect(page.locator(".next-story")).to_contain_text("過去の記事")
+            page_papers.pop()
+            page.locator(".back").last.click()
+            page.get_by_role("link", name=product["title"]).click()
+            page.locator(".back").last.scroll_into_view_if_needed()
+            expect(page.locator(".next-story")).to_contain_text("今日のほかのニュース")
+            expect(page.locator(".next-story")).to_contain_text(paper["title"])
+            page.locator(".next-story").click()
+            expect(page.locator("#article-title")).to_have_text(paper["title"])
+            page.go_back()
+            expect(page.locator("#article-title")).to_have_text(product["title"])
+            assert all(not path.startswith("/api/admin/") for path in reads)
+            page.locator(".back").last.click()
+            expect(page.locator(".story-card")).to_have_count(2)
+            page.route("**/api/v1/news?*", lambda r: r.fulfill(status=503, json={"code": "UNAVAILABLE"}))
+            with page.expect_response(lambda r: r.status == 503, timeout=5000):
+                page.get_by_role("link", name=product["title"]).click()
+                page.locator(".back").last.scroll_into_view_if_needed()
+            expect(page.locator(".next-story")).to_have_count(0)
+            expect(page.locator("#article-title")).to_have_text(product["title"])
+            page.unroute("**/api/v1/news?*")
             page.evaluate("""() => {
                 history.pushState({}, "", "/?entry=product");
                 dispatchEvent(new PopStateEvent("popstate"));
@@ -1121,6 +1185,8 @@ if __name__ == "__main__":
         chrome = pw.chromium.launch(channel="chrome", headless=True)
         for role, width in [
             ("reader", 320),
+            ("reader", 390),
+            ("reader", 1180),
             ("operator", 320),
             ("operator", 390),
             ("operator", 1180),

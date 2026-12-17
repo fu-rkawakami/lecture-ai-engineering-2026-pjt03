@@ -35,6 +35,7 @@ class DailyEntry:
     report: Report
     source: str
     url: str
+    news_kind: str
 
     @property
     def current_question(self):
@@ -53,6 +54,7 @@ class DailyEntry:
 def _card(row):
     return dict(
         entry_id=row["id"],
+        news_kind=row["news_kind"],
         entry_version=digest(encoded(["article", _version(row)])),
         date=row["date"],
         title=row["title"],
@@ -94,6 +96,7 @@ class DailyShelf:
             report,
             row["source"],
             row["url"],
+            row["news_kind"],
         )
 
     def news(self, filters):
@@ -117,6 +120,7 @@ class DailyShelf:
                 return digest(encoded(["daily-page", key, query]))
 
             total = len(rows)
+            today_count = sum(row["date"] == today for row in rows)
             if "cursor" in filters:
                 # A withdrawal removes a card, not its position in the immutable issue.
                 issues = self.desk.store.query("ISSUE", "")
@@ -136,6 +140,8 @@ class DailyShelf:
             page = dict(
                 status=status,
                 total=total,
+                issue_day=today,
+                today_count=today_count,
                 updated_at=updated,
                 items=[_card(r) for r in rows[:20]],
                 next_cursor=cursor(rows[19]["id"]) if len(rows) > 20 else None,

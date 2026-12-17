@@ -216,14 +216,10 @@ export function Quiz({
                   {ok ? <CircleCheck /> : <CircleX />}
                   {name}　{ok ? "正解" : "不正解"}
                 </h3>
+                <p>あなたの選択　{labels[index!]}　{options[index!]}</p>
                 {!ok && (
-                  <p>
-                    あなたの選択　{labels[index!]}　{options[index!]}
-                  </p>
+                  <p><b>正答　{labels[correct]}</b>　{options[correct]}</p>
                 )}
-                <p>
-                  <b>正解　{labels[correct]}</b>　{options[correct]}
-                </p>
               </div>
             ))}
             <h3>判断の根拠</h3>

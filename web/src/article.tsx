@@ -14,6 +14,7 @@ import { Lecture, lectures, Save, type Saved } from "./meta";
 
 type Props = {
   daily: boolean;
+  next?: ReactNode;
   item: Detail | SampleDetail;
   saved: Saved;
   back: () => void;
@@ -80,7 +81,7 @@ export function Learning({ card, explanation, relation, children }: {
   return (
     <>
       <section className="connection">
-        <h2><BookOpen aria-hidden />講義とのつながり</h2>
+        <h2 id="lesson-connection" tabIndex={-1}><BookOpen aria-hidden />講義とのつながり</h2>
         <p>{relation && <strong>{relation}　</strong>}{explanation ?? readingPrompt(card)}</p>
       </section>
       <details className="practice">
@@ -109,10 +110,10 @@ function Reflection({ notes }: { notes: Pick<Result["commentary"], "focus" | "di
   );
 }
 
-export function Article({ item, saved, back, reload, unavailable, daily }: Props) {
+export function Article({ item, saved, back, reload, unavailable, daily, next }: Props) {
   return (
     <ArticleLayout card={item.article} sources={item.sources} saved={saved} back={back}
-      body={item.body} daily={daily} sample={item.kind === "sample"}>
+      next={next} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily} sample={item.kind === "sample"}>
       {item.kind === "sample" && (
         <Learning card={item.article}>
           <Reflection notes={item.reflection} />
@@ -133,7 +134,9 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
   );
 }
 
-export function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children }: {
+export function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
+  canJump?: boolean;
+  next?: ReactNode;
   card: Card; sources: { issuer: string; url: string }[]; saved: Saved;
   back: () => void; daily: boolean; sample?: boolean; announcement?: string; body?: StoryBody; children: ReactNode;
 }) {
@@ -146,11 +149,21 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
       <div className="sheet">
         <div className="article-meta">
           {sample && <span className="sample-badge">ダミー記事</span>}
-          <Lecture card={c} />
-          {announcement && <span>製品ニュース</span>}
+          {canJump ? (
+            <button type="button" className="lesson-jump"
+              aria-label={`第${c.primary}回 ${lectures[c.primary]}の講義とのつながりへ`}
+              onClick={() => {
+                const heading = document.getElementById("lesson-connection");
+                heading?.focus({ preventScroll: true });
+                heading?.scrollIntoView({ block: "start" });
+              }}>
+              <Lecture card={c} /><ChevronDown size={14} aria-hidden />
+            </button>
+          ) : <Lecture card={c} />}
+          {daily && <span className="news-kind">{c.news_kind === "product" || c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}</span>}
           <time dateTime={announcement ?? c.date}>
             {announcement ? "発表日 " + announcement : (
-              dateLabel(c.date) + (sample ? " 想定" : daily ? " 配信" : " 作成")
+              dateLabel(c.date) + (sample ? " 想定" : daily ? " 掲載" : " 作成")
             )}
           </time>
           <Save saved={saved} />
@@ -164,7 +177,7 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
         <p className="draft-note">
           {sample
             ? "表示確認用の架空記事です。実在の製品発表や研究成果ではありません。"
-            : announcement
+            : announcement || c.news_kind === "product"
             ? "AIを使って記事を作成しています。発表内容は公式の出典もご確認ください。"
             : daily
             ? "AIを使って要約・解説を作成しています。数値や結論は出典もご確認ください。"
@@ -195,6 +208,7 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
         </div>
         <StorySections body={body} />
         {children}
+        {next}
       </div>
       <button className="back" onClick={back}>
         <ArrowLeft size={18} />
