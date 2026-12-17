@@ -292,6 +292,7 @@ def test_news_discloses_only_visible_publication_times(reader):
         "status": "PENDING",
         "items": [],
         "next_cursor": None,
+        "total": 0,
         "updated_at": None,
     }
     assert api.news()["updated_at"] == DAY.isoformat()
@@ -364,6 +365,7 @@ def test_cursor_remains_valid_after_last_item_of_page_is_withdrawn(report):
         editions[then.date()] = tuple(replace(item, published_at=then) for item in edition)
     api = Reader(Book(editions), FixtureClock(AT), lambda: Role.READER)
     page = api.news(lecture_no=4)
+    assert page["total"] == 21
     assert len(page["items"]) == 20
     search = {"lecture_no": 4, "q": report.article.title}
     matches = api.news(**search)

@@ -122,6 +122,7 @@ class Reader:
             since=start,
             through=end,
         )
+        total = len(entries)
         entries, cursor = _page(self.book, entries, filters)
         # Only states available in the fixture Book. Search results never set today's status.
         edition = self.book.editions.get(today)
@@ -138,6 +139,7 @@ class Reader:
         data = {
             "status": status,
             "updated_at": updated.isoformat() if updated else None,
+            "total": total,
             "items": [views.card(entry) for entry in entries],
             "next_cursor": cursor,
         }

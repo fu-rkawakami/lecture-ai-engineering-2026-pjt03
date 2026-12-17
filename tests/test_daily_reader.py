@@ -97,11 +97,13 @@ def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
         desk.publish()
     api = _api(desk)
     first = api.news(lecture_no=4)
+    assert first["total"] == 21
     assert len(first["items"]) == 20
     last = first["items"][-1]["entry_id"]
     desk.decide(last, desk.detail(last)["version"], "hide", "訂正")
     more = api.news(lecture_no=4, cursor=first["next_cursor"])
     assert [c["entry_id"] for c in more["items"]] == ["entry-0-2"]
+    assert more["total"] == 20
     assert more["next_cursor"] is None
     with pytest.raises(ApiError, match="INVALID_INPUT"):
         api.news(lecture_no=5, cursor=first["next_cursor"])

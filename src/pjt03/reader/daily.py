@@ -116,6 +116,7 @@ class DailyShelf:
             def cursor(key):
                 return digest(encoded(["daily-page", key, query]))
 
+            total = len(rows)
             if "cursor" in filters:
                 # A withdrawal removes a card, not its position in the immutable issue.
                 issues = self.desk.store.query("ISSUE", "")
@@ -134,6 +135,7 @@ class DailyShelf:
                     raise ApiError(400, "INVALID_INPUT")
             page = dict(
                 status=status,
+                total=total,
                 updated_at=updated,
                 items=[_card(r) for r in rows[:20]],
                 next_cursor=cursor(rows[19]["id"]) if len(rows) > 20 else None,

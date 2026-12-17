@@ -159,6 +159,8 @@ export interface components {
             /** Format: date-time */
             updated_at: string | null;
             items: components["schemas"]["Card"][];
+            /** @description 検索条件に合う掲載中の件数。カーソルによる分割前の値。 */
+            total?: number;
             next_cursor: components["schemas"]["Id"] | null;
         };
         Source: {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Bookmark,
@@ -14,11 +14,16 @@ import {
   X,
 } from "lucide-react";
 
-import { dateLabel, detail, list, message, type Detail, type Filter, type PageData } from "./api";
+import { dateLabel, detail, list, message, type Detail, type Filter, type ListCache, type PageData } from "./api";
 import { mergeCards } from "./product-feed";
 import { ProductDetail, type Feature } from "./products";
 import { admin } from "./operations";
 import { Article } from "./article";
+import { Pager } from "./pager";
+
+const PAGE_SIZE = 10;
+const API_SIZE = 20;
+const neededFor = (page: number) => Math.ceil(page * PAGE_SIZE / API_SIZE) * API_SIZE;
 import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Button } from "./ui/button";
 
@@ -44,7 +49,7 @@ type View = {
   feature?: { item: Feature; version: number };
 };
 
-async function combined(filters: Filter, signal: AbortSignal, entry?: string): Promise<View> {
+async function combined(filters: Filter, signal: AbortSignal, needed: number, cache: ListCache, entry?: string): Promise<View> {
   const products = () => admin<{ items: Feature[]; version: number }>("products/read", undefined, signal);
   if (entry) {
     const batch = await products();
@@ -52,13 +57,14 @@ async function combined(filters: Filter, signal: AbortSignal, entry?: string): P
     return item ? { feature: { item, version: batch.version } }
       : { error: "現在この記事は閲覧できません。" };
   }
-  const [papers, features] = await Promise.allSettled([list(filters, signal), products()]);
+  const [papers, features] = await Promise.allSettled([list(filters, signal, needed, cache), products()]);
   if (papers.status === "rejected" && features.status === "rejected") throw papers.reason;
   const page: PageData = papers.status === "fulfilled" ? papers.value
     : { items: [], status: "FAILED", next_cursor: null, updated_at: null };
   const items = mergeCards(page.items, features.status === "fulfilled" ? features.value.items : [], filters);
   const missing = features.status === "rejected" ? "製品ニュース" : papers.status === "rejected" ? "論文" : "";
-  return { data: { ...page, items }, warning: missing && (missing + "を取得できませんでした。") };
+  const total = (page.total ?? page.items.length) + items.length - page.items.length;
+  return { data: { ...page, items, total }, warning: missing && (missing + "を取得できませんでした。") };
 }
 
 function route(): Location {
@@ -329,11 +335,25 @@ export function Reader({
   const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
   const unified = early && !pilot;
   const [location, setLocation] = useState<Location | null>(null);
-  const [filters, setFilters] = useState<Filter>({});
+  const [filters, updateFilters] = useState<Filter>({});
+  const [page, setPage] = useState(1);
+  const pageFocus = useRef(false);
+  // Keep search text out of the URL and persistent browser history.
+  const scope = useRef(0);
+  const contexts = useRef(new Map<number, { filters: Filter; savedTab: boolean }>());
+  const setFilters = useCallback((change: React.SetStateAction<Filter>) => {
+    scope.current++;
+    history.replaceState({ journalPage: 1, scope: scope.current }, "", window.location.href);
+    setPage(1);
+    updateFilters(change);
+  }, []);
   const [view, setView] = useState<View>({});
   const [stored, setStored] = useState<string[]>([]);
   const [savedTab, setSavedTab] = useState(false);
+  const needed = savedTab ? Infinity : neededFor(page);
   const [revision, refresh] = useState(0);
+  // Never reuse cards after opening an article, changing filters, or reloading.
+  const cache = useMemo<ListCache>(() => ({}), [location, filters, revision, unified, savedTab]);
   const [toolVersion, resetTool] = useState(0);
   const focusAfterClear = useRef(false);
   useEffect(() => {
@@ -350,6 +370,15 @@ export function Reader({
     const mode = document.querySelector<HTMLMetaElement>('meta[name="pjt03-edition"]')?.content;
     setEdition(process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1" ? "operations" : mode === "owner" || mode === "daily" || mode === "rehearsal" ? mode : "draft");
     const restorePage = () => {
+      const state = history.state;
+      const previous = contexts.current.get(state?.scope);
+      if (previous) {
+        updateFilters(previous.filters);
+        setSavedTab(previous.savedTab);
+        resetTool((v) => v + 1);
+      }
+      const n = previous || state?.scope === scope.current ? state?.journalPage : 1;
+      setPage(Number.isSafeInteger(n) && n > 0 ? n : 1);
       setView({});
       setLocation(route());
     };
@@ -385,10 +414,10 @@ export function Reader({
     const load = async () => {
       try {
         const value = unified && (!location.entry || location.entry.startsWith("product-"))
-          ? await combined(filters, signal, location.entry)
+          ? await combined(filters, signal, needed, cache, location.entry)
           : location.entry
             ? { item: await detail(location.entry, signal, location.via) }
-            : { data: await list(filters, signal) };
+            : { data: await list(filters, signal, needed, cache) };
         if (!signal.aborted) setView(value);
       } catch (err) {
         if (!signal.aborted) setView({ error: message(err) });
@@ -397,7 +426,7 @@ export function Reader({
     setView({});
     load();
     return () => controller.abort();
-  }, [location, filters, revision, unified]);
+  }, [location, filters, revision, unified, needed, cache]);
 
   useEffect(() => {
     if (view.item || view.feature) {
@@ -409,21 +438,44 @@ export function Reader({
         window.scrollTo(0, pos.scroll);
         document.getElementById("link-" + pos.entry)?.focus({ preventScroll: true });
         restore.current = null;
+      } else if (pageFocus.current) {
+        document.getElementById("article-results")?.focus({ preventScroll: true });
+        pageFocus.current = false;
       }
     }
-  }, [view]);
+  }, [view, page]);
 
-  function go(id?: string) {
+  function changePage(next: number) {
+    if (next === page) return;
+    pageFocus.current = true;
+    restore.current = null;
+    const context = ++scope.current;
+    contexts.current.set(context, { filters, savedTab });
+    history.replaceState({ journalPage: page, scope: context }, "", "/");
+    history.pushState({ journalPage: next, scope: context }, "", "/");
+    if (!savedTab && neededFor(next) !== needed) setView({});
+    setPage(next);
+    window.scrollTo(0, 0);
+  }
+  function go(id?: string, target = page) {
+    pageFocus.current = false;
     if (id) restore.current = { scroll: window.scrollY, entry: id };
-    history.pushState({}, "", id ? "/?entry=" + encodeURIComponent(id) : "/");
+    const context = ++scope.current;
+    if (id) {
+      contexts.current.set(context, { filters, savedTab });
+      history.replaceState({ journalPage: page, scope: context }, "", "/");
+    }
+    history.pushState({ journalPage: target, scope: context }, "", id ? "/?entry=" + encodeURIComponent(id) : "/");
     setView({});
     setLocation(route());
     window.scrollTo(0, 0);
   }
   function home(saved: boolean) {
     restore.current = null;
+    scope.current++;
+    setPage(1);
     setSavedTab(saved);
-    go();
+    go(undefined, 1);
   }
   function saveProps(key: string): Saved {
     return {
@@ -433,6 +485,17 @@ export function Reader({
     };
   }
   const rows = view.data?.items.filter((c) => !savedTab || stored.includes(c.entry_id)) ?? [];
+  const total = savedTab ? rows.length : view.data?.total ?? rows.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const current = Math.min(page, pages);
+  const offset = (current - 1) * PAGE_SIZE;
+  const visible = rows.slice(offset, offset + PAGE_SIZE);
+  useEffect(() => {
+    if (view.data && page !== current) {
+      history.replaceState({ journalPage: current, scope: scope.current }, "", "/");
+      setPage(current);
+    }
+  }, [page, current, view.data]);
   const productCount = unified ? rows.filter(c => c.entry_id.startsWith("product-")).length : 0;
   const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
   const detailView = Boolean(location?.entry || location?.invalid);
@@ -494,16 +557,16 @@ export function Reader({
           <>
             <h1 className="sr-only">{savedTab ? "あとで読む" : "記事一覧"}</h1>
             <div className="result-bar">
-              <div role="status" className="result-count">
+              <div role="status" id="article-results" tabIndex={-1} className="result-count">
                 {view.data && (
                   <>
                     {unified && rows.length > 0 && !view.warning ? (
-                      <span>製品ニュース {productCount}件・論文 {rows.length - productCount}件</span>
+                      <span>製品ニュース {productCount}件・論文 {total - productCount}件</span>
                     ) : daily && <span>{unified && "論文 · "}{statusText[view.data.status]}</span>}
                     {!daily && rows.length > 0 && (
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
                     )}
-                    <strong>{rows.length} 件</strong>
+                    <strong>{pages > 1 ? `${offset + 1}–${offset + visible.length} / ${total} 件` : `${total} 件`}</strong>
                   </>
                 )}
               </div>
@@ -546,7 +609,7 @@ export function Reader({
             )}
             {view.warning && <p role="alert">{view.warning}<Button variant="ghost" onClick={reload}>再読み込み</Button></p>}
             <div className="stories">
-              {rows.map((c) => (
+              {visible.map((c) => (
                 <article key={c.entry_id} className="story-card">
                   <div className="meta">
                     {unified && <span className="news-kind">{c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}</span>}
@@ -581,6 +644,7 @@ export function Reader({
                 </article>
               ))}
             </div>
+            <Pager page={current} pages={pages} onPage={changePage} />
             {view.data && !view.warning && !rows.length && (
               <section className="empty">
                 <SearchX />

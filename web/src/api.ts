@@ -54,14 +54,19 @@ export async function request<T>(path: string, signal: AbortSignal, body?: objec
   return data;
 }
 
-export async function list(filters: Filter, signal: AbortSignal) {
+export type ListCache = { papers?: PageData };
+
+export async function list(filters: Filter, signal: AbortSignal, needed: number, cache: ListCache) {
   const params = new URLSearchParams();
   for (const [key, val] of Object.entries(filters)) {
     if (val !== undefined && val !== "") params.set(key, String(val));
   }
-  const page = await request<PageData>("/news?" + params, signal);
+  const page = cache.papers
+    ? { ...cache.papers, items: [...cache.papers.items] }
+    : await request<PageData>("/news?" + params, signal);
   const cursors = new Set<string>();
-  while (page.next_cursor) {
+  // Older exports do not report totals. Only those and tab-local saved lists need every row.
+  while (page.next_cursor && (page.total === undefined || page.items.length < needed)) {
     const cursor = page.next_cursor;
     if (cursors.has(cursor)) throw new Failure(500, "INVALID_RESPONSE");
     cursors.add(cursor);
@@ -70,6 +75,8 @@ export async function list(filters: Filter, signal: AbortSignal) {
     page.items.push(...more.items);
     page.next_cursor = more.next_cursor;
   }
+  if (!page.next_cursor) page.total = page.items.length;
+  if (!signal.aborted) cache.papers = page;
   return page;
 }
 

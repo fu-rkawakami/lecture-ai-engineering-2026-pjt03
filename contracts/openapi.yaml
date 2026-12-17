@@ -253,6 +253,10 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/Card' }
+        total:
+          type: integer
+          minimum: 0
+          description: 検索条件に合う掲載中の件数。カーソルによる分割前の値。
         next_cursor:
           oneOf:
             - { $ref: '#/components/schemas/Id' }

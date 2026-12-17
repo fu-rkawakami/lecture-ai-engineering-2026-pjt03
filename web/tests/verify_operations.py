@@ -230,6 +230,94 @@ def check_discovery(page, reads, posts):
     assert reads.count(DISCOVERY) == 4
 
 
+def check_paging(page, width, cursors):
+    pager = page.get_by_role("navigation", name="記事のページ送り")
+    prev_button = pager.get_by_role("button", name="前へ")
+    next_button = pager.get_by_role("button", name="次へ")
+    titles = page.locator(".story-card h2 a")
+    results = page.locator(".result-count")
+    expected = [f"研究記事 {n:02d}" for n in range(1, 22)]
+    expected.insert(10, "製品の特集例")
+    expect(results).to_contain_text("1–10 / 22 件")
+    expect(titles).to_have_text(expected[:10])
+    expect(prev_button).to_be_disabled()
+    assert cursors == [None]
+    if width > 600:
+        pager.get_by_role("button", name="2ページ目").click()
+    else:
+        expect(pager.locator(".page-position")).to_have_text("1 / 3")
+        next_button.click()
+    expect(titles).to_have_text(expected[10:20])
+    expect(results).to_contain_text("11–20 / 22 件")
+    assert cursors == [None]
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    titles.first.click()
+    page.get_by_role("button", name="一覧に戻る").click()
+    expect(titles).to_have_text(expected[10:20])
+    expect(titles.first).to_be_focused()
+    next_button.click()
+    expect(titles).to_have_text(expected[20:])
+    expect(results).to_contain_text("21–22 / 22 件")
+    expect(next_button).to_be_disabled()
+    assert cursors == [None, None, [f"{20:064x}"]]
+    page.go_back()
+    expect(titles).to_have_text(expected[10:20])
+    page.go_forward()
+    expect(titles).to_have_text(expected[20:])
+    prev_button.click()
+    expect(titles).to_have_text(expected[10:20])
+    if width == 1180:
+        # The product was saved before pagination. Add nine papers and one on the last page.
+        saves = page.locator(".story-card .save")
+        for i in range(1, 10):
+            saves.nth(i).click()
+        next_button.click()
+        expect(titles).to_have_text(expected[20:])
+        saves.last.click()
+        page.get_by_role("navigation", name="記事の表示").get_by_role(
+            "button", name="あとで読む"
+        ).click()
+        expect(results).to_contain_text("1–10 / 11 件")
+        next_button.click()
+        expect(titles).to_have_text(["研究記事 21"])
+        saves.first.click()
+        expect(titles).to_have_text(expected[10:20])
+        expect(pager).to_have_count(0)
+        page.get_by_role("button", name="記事一覧", exact=True).click()
+        expect(titles).to_have_text(expected[:10])
+        next_button.click()
+        expect(titles).to_have_text(expected[10:20])
+    page.get_by_role("searchbox", name="記事を検索").fill("記事 21")
+    expect(titles).to_have_text(["研究記事 21"])
+    expect(pager).to_have_count(0)
+
+
+def check_long_list(page, page_papers, paper):
+    page_papers.extend(
+        dict(paper, entry_id=f"{n:064x}", title=f"研究記事 {n:02d}") for n in range(22, 82)
+    )
+    page.get_by_role("button", name="条件をクリア", exact=True).click()
+    pager = page.get_by_role("navigation", name="記事のページ送り")
+    next_button = pager.get_by_role("button", name="次へ")
+    expect(page.locator(".result-count")).to_contain_text("1–10 / 82 件")
+    left = next_button.bounding_box()["x"]
+    pager.get_by_role("button", name="9ページ目").click()
+    expect(page.locator(".result-count")).to_contain_text("81–82 / 82 件")
+    prev_button = pager.get_by_role("button", name="前へ")
+    for index in (8, 7, 6, 5):
+        prev_button.click()
+        expect(pager.locator("[aria-current=page]")).to_have_text(str(index))
+    assert left == next_button.bounding_box()["x"]
+    search = page.get_by_role("searchbox", name="記事を検索")
+    search.fill("記事 21")
+    expect(pager).to_have_count(0)
+    page.go_back()
+    expect(search).to_have_value("")
+    expect(page.locator(".result-count")).to_contain_text("51–60 / 82 件")
+    search.fill("記事 21")
+    expect(page.locator(".story-card h2 a")).to_have_text(["研究記事 21"])
+
+
 def check_filters(page):
     search = page.get_by_role("searchbox", name="記事を検索")
     search.fill("架空例")
@@ -359,6 +447,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
         date="2026-12-17",
     )
     published = []
+    page_papers, cursors = [], []
     daily_desk = dict(DESK, articles=[*DESK["articles"], product])
 
     def route(r):
@@ -419,6 +508,21 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     return r.fulfill(json={"kind": "complete"})
                 return r.fulfill(json={"ok": True})
             reads.append(path)
+            if path == "/api/v1/news" and page_papers:
+                params = parse_qs(u.query)
+                cursor = params.get("cursor")
+                cursors.append(cursor)
+                hits = [item for item in page_papers if params.get("q", [""])[0] in item["title"]]
+                start = int(cursor[0], 16) if cursor else 0
+                return r.fulfill(
+                    json=dict(
+                        empty,
+                        status="PUBLISHED",
+                        items=hits[start : start + 20],
+                        total=len(hits),
+                        next_cursor=f"{start + 20:064x}" if len(hits) > start + 20 else None,
+                    )
+                )
             if path == DISCOVERY:
                 assert role == "operator" and not early and not preview
                 if reads.count(path) == 1:
@@ -547,6 +651,20 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_role("button", name="一覧に戻る").click()
                 expect(search).to_have_value("特集例")
                 expect(kinds).to_have_text(["製品ニュース"])
+                page_papers.extend(
+                    dict(
+                        paper,
+                        entry_id=f"{n:064x}",
+                        title=f"研究記事 {n:02d}",
+                        date="2026-12-18" if n <= 10 else "2026-12-17",
+                    )
+                    for n in range(1, 22)
+                )
+                page.get_by_role("button", name="条件をクリア", exact=True).click()
+                check_paging(page, width, cursors)
+                if width == 1180:
+                    check_long_list(page, page_papers, paper)
+                page_papers.clear()
                 published.clear()
                 page.get_by_role("button", name="条件をクリア", exact=True).click()
                 expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
