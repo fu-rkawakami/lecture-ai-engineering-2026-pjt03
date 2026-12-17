@@ -6,7 +6,7 @@ from pjt03.common.clock import JST
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.discovery.types import clean_url
-from pjt03.editorial.checks import Article, triple
+from pjt03.editorial.checks import Article, check_headline, triple
 from pjt03.editorial.selection import TOPICS, Hold, exact, plain
 from pjt03.learning.scoring import feedback
 from pjt03.operations.runtime import active
@@ -29,6 +29,7 @@ def validate(item, today):
             raise Hold("INVALID_SOURCE")
     for field in exact(item["article"], " ".join(Article.__dataclass_fields__)).values():
         plain(field)
+    check_headline(item["article"]["title"])
     q = exact(item["q"], "topic situation choices reasons answer rationale conditions")
     if type(item["primary"]) is not int or item["primary"] not in TOPICS[q["topic"]]["lectures"]:
         raise Hold("INVALID_LECTURE")
@@ -121,6 +122,8 @@ def route(store, clock, owner, method, path, body):
     state = transition.get((rec["state"], body["action"]))
     if not state or body["confirmed"] is not True:
         raise Hold("REVIEW_REQUIRED")
+    if state == "PUBLISHED":
+        check_headline(rec["item"]["article"]["title"])
     permit.check(clock.now())
     rec.update(state=state, at=now.isoformat())
     store.commit(row, active_grant=permit.grant)

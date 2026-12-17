@@ -23,7 +23,7 @@
 
 ## 本人限定の製品ニュース（12月17日反映）
 
-先行運転中は `TF_VAR_zip_path` に既存の定期処理用ZIP、`TF_VAR_owner_zip_path` に本人用のWeb・運営用ZIPを指定する。反映済みの後者は状態ファイルと同じ場所の `unified-owner-17.zip`。再計画時も指定を維持する。省略すると共通ZIPに戻る。通常配信への切替時はこの上書きを使わない。今回は両画面のLambdaだけを更新し、定期処理のコードハッシュ、IAM、スケジュールは維持した。
+先行運転中は 状態ファイルと同じ場所にある `headline-job-17.zip` を `TF_VAR_zip_path` に、本人用のWeb・運営用 `headline-owner-17.zip` を `TF_VAR_owner_zip_path` に指定する。再計画時も指定を維持する。省略すると共通ZIPに戻る。通常配信への切替時はこの上書きを使わない。見出しの変更では、定期処理用ZIPは論文の生成指示と原稿検査だけを差し替えた。IAM、スケジュール、運転期限は維持した。
 
 [製品ニュース特集](../../docs/detailed-design/09-web-admin.md#products)の登録は本人だけが扱う先行運転表が対象。既存の許可を照合し、`products.batch` の出力だけを `Store.commit` の新規登録条件と `active_grant` を付けて保存する。実入力・出力をリポジトリ、配信ZIP、ログに含めない。登録はHTTPから行えない。
 

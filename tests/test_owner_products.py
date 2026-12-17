@@ -37,6 +37,34 @@ def seed(isolated):
     return dict(id=next(iter(row["records"])), version=1)
 
 
+def test_question_as_feature_headline():
+    item = dict(ITEM, article=dict(ITEM["article"], title="導入するなら何を見落としていないか"))
+    with pytest.raises(Hold, match="HEADLINE_REVIEW"):
+        products.batch([item], "owner", "one", early.START)
+
+
+@pytest.mark.parametrize("state", ["READY", "PUBLISHED"])
+def test_previous_headline_can_be_withdrawn_but_not_newly_approved(isolated, state):
+    store, clock = isolated
+    seed(isolated)
+    row = store.get(products.PK, products.SK)
+    rec = next(iter(row["records"].values()))
+    rec["item"]["article"]["title"] = "この製品に乗り換えるべきか"
+    key = products.digest(products.encoded(rec["item"]))
+    rec.update(state=state, at=clock.now().isoformat())
+    row["records"] = {key: rec}
+    store.commit(row)
+    ref = dict(id=key, version=row["revision"], confirmed=True)
+    if state == "READY":
+        with pytest.raises(Hold, match="HEADLINE_REVIEW"):
+            call(isolated, BASE + "decision", dict(ref, action="approve"))
+        assert call(isolated, BASE + "decision", dict(ref, action="reject"))["ok"]
+    else:
+        assert call(isolated, BASE + "read")["items"][0]["id"] == key
+        assert call(isolated, BASE + "decision", dict(ref, action="withdraw"))["ok"]
+    assert not call(isolated, BASE + "read")["items"]
+
+
 def test_private_feature(isolated):
     ref = seed(isolated)
     store, _ = isolated

@@ -755,3 +755,10 @@ def test_summary_measurements_even_when_judge_passes(review, story, raw, stateme
         assert result.status == "READY"
     else:
         assert result.reason == "NUMBER_MISMATCH"
+
+
+def test_news_title_cannot_be_a_study_question(review, story, raw):
+    raw["responses"]["article"]["title"] = "検索方式の変更で何を確認すべきか"
+    result = review(story, raw)
+    assert result.status == "HELD" and result.reason == "HEADLINE_REVIEW"
+    assert result.article is None and len(result.calls) == 2

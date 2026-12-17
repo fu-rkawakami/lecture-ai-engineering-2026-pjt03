@@ -99,6 +99,10 @@
 
 ## 4. 生成結果と原稿の検査
 
+<a name="headline"></a>
+
+**見出しの検査**　[論文](../../prompts/article.txt)と[製品発表](../../prompts/release-article.txt)で生成指示を分け、原稿の `title` をそのまま一覧・詳細・検索で使う。[共通検査](../../src/pjt03/editorial/checks.py)は疑問符や「べきか」「ないか」「考えてみよう」などの語尾を検出したら `HEADLINE_REVIEW` で保留する。文末の句点・閉じ括弧を除いて判定する。考察・議論・設問には適用しない。内容の具体性と正確さは人が原資料と照らす。[語尾の境界試験](../../tests/test_headline.py)と[特集の承認試験](../../tests/test_owner_products.py)で確認する。
+
 固定応答も文字列にして `parse_response` へ渡す。上限は65,536文字。JSONオブジェクトを一つだけ受け取り、全体を一組のコードフェンスで囲んだものも許す。重複キー、非有限数、余分な説明文、型やキーの違反は `INVALID_OUTPUT`。記事・設問での空オブジェクトは `MODEL_ABSTAINED` として分ける。事業者ごとの[実測範囲](11-testing.md#auth-results)と固定応答の結果は分けて扱う。
 
 | 対象 | 受け取る項目 | 次へ進めない条件 |

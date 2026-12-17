@@ -1,5 +1,6 @@
 """Structural and independent evidence checks. Only a human can approve a draft."""
 
+import html
 import re
 from dataclasses import asdict, dataclass
 
@@ -151,11 +152,32 @@ class Question:
     conditions: tuple[str, ...]
 
 
+def check_headline(title: str) -> None:
+    """Hold obvious questions. Editors check meaning and source attribution."""
+    text = fold(html.unescape(title)).rstrip(" 。.!、」』】)]〉》”’\"'")
+    if "?" in text or text.endswith(
+        (
+            "べきか",
+            "のか",
+            "ないか",
+            "よいか",
+            "いいか",
+            "だろうか",
+            "でしょうか",
+            "ますか",
+            "ですか",
+            "考えてみよう",
+        )
+    ):
+        raise Hold("HEADLINE_REVIEW")
+
+
 def article(output: object, selection: Selection, banned: tuple[str, ...]) -> Article:
     if not selection.included:
         raise Hold("NOT_RELEVANT")
     d = exact(output, "title summary explanation focus discussion")
     draft = Article(**{key: plain(value) for key, value in d.items()})
+    check_headline(draft.title)
     check_texts(selection, list(asdict(draft).values()), banned)
     return draft
 

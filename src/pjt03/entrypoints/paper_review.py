@@ -16,6 +16,7 @@ from pjt03.editorial.selection import ROOT, TOPICS
 ASSETS = Path(__file__).parent / "paper_assets"
 STATUS = {"HELD": "保留", "DRAFT": "確認待ち", "EXCLUDED": "対象外", "DEFERRED": "選定のみ"}
 NOTES = {
+    "HEADLINE_REVIEW": "見出しに問いが含まれるため保留。",
     "OUTCOME_UNKNOWN": "送信結果を確認中。再送なし。",
     "DRAFT_LIMIT": "今回の原稿枠の対象外。",
     "REVIEW_REQUIRED": "出典照合済み。人による確認待ち。",
