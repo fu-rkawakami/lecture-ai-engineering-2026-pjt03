@@ -1,4 +1,4 @@
-"""One charged search per delivery language. No raw results or keys in the ledger."""
+"""One request per delivery language, with a bounded number of search actions. No raw results or keys in the ledger."""
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -19,6 +19,7 @@ from .primary import early_window
 ROUTE = ROUTES["select"]
 TOOL_MICROS = 10_000
 OUTPUT_LIMIT = 2048
+MAX_SEARCH_ACTIONS = 3
 QUERIES = {
     "ja": "過去24時間の生成AIモデルの更新、開発ツール、企業導入の発表を探し、発表元への引用リンクを添えてください。",
     "en": "Find AI model updates, developer tools and enterprise deployments announced in the last 24 hours. Cite the original announcements.",
@@ -35,7 +36,18 @@ class SearchPolicy:
 
     @property
     def fingerprint(self):
-        return digest(encoded([asdict(self), asdict(ROUTE), QUERIES, TOOL_MICROS, OUTPUT_LIMIT]))
+        return digest(
+            encoded(
+                [
+                    asdict(self),
+                    asdict(ROUTE),
+                    QUERIES,
+                    TOOL_MICROS,
+                    OUTPUT_LIMIT,
+                    MAX_SEARCH_ACTIONS,
+                ]
+            )
+        )
 
 
 def search_body(query):
@@ -43,7 +55,7 @@ def search_body(query):
         model=ROUTE.model,
         input=query,
         tools=[{"type": "web_search"}],
-        max_tool_calls=1,
+        max_tool_calls=MAX_SEARCH_ACTIONS,
         parallel_tool_calls=False,
         tool_choice="required",
         reasoning={"effort": ROUTE.effort},
@@ -199,7 +211,9 @@ class Search:
             reserved_micro_usd=0,
             limit_micro_usd=self.limit_micro_usd,
         )
-        amount = TOOL_MICROS + ROUTE.micros(self.policy.max_inputs, OUTPUT_LIMIT)
+        amount = MAX_SEARCH_ACTIONS * TOOL_MICROS + ROUTE.micros(
+            self.policy.max_inputs, OUTPUT_LIMIT
+        )
         if (
             total["limit_micro_usd"] != self.limit_micro_usd
             or total["spent_micro_usd"] + total["reserved_micro_usd"] + amount
@@ -251,7 +265,7 @@ class Search:
         row.update(status="SETTLED", outcome=result.outcome, actual_micro_usd=actual)
         changes = [row, total]
         if (
-            count > 1
+            count > MAX_SEARCH_ACTIONS
             or actual > row["reserved_micro_usd"]
             or (usage and (usage.inputs > self.policy.max_inputs or usage.outputs > OUTPUT_LIMIT))
         ):

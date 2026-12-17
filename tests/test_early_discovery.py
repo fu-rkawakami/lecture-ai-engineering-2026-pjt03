@@ -169,3 +169,54 @@ def test_interrupted_primary_is_not_reissued_or_hidden(isolated, monkeypatch):
     clock.advance(900)
     assert wake(isolated) == "PARTIAL"
     assert get.call_count == 3 and search.call_count == 2
+
+
+def test_detailed_product_reaches_owner_only_after_full_check(isolated, monkeypatch):
+    from test_editorial import unanimous
+
+    store, clock = isolated
+    calls, _, search = services(isolated, monkeypatch, empty=True)
+    assert wake(isolated) == "WAITING"
+    clock.advance(900)
+    assert wake(isolated) == "WAITING"
+    request_draft(isolated, call(isolated, "admin/discovery"))
+    clock.at = early.START.replace(hour=18, minute=3)
+    draft = dict(
+        json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]["responses"][
+            "article"
+        ],
+        detail="新しい検索手順は同じ質問を使って調べました。",
+        significance="検索方法の採用を判断するには比較条件を確認しましょう。",
+        example="例えば案内所を想定し、問い合わせを同じ順で試します。",
+    )
+    send = models.send_once
+    outputs = []
+
+    def detailed(route, instruction, data, max_outputs, *, api_key):
+        reply = send(route, instruction, data, max_outputs, api_key=api_key)
+        stage = calls[-1]
+        if stage == "article":
+            outputs.append(max_outputs)
+            assert instruction.startswith((ROOT / "prompts/release-article.txt").read_text())
+            reply.body["text"] = json.dumps(draft)
+        elif stage == "check":
+            check = unanimous(draft, [0, 1])
+            check["reference"] = json.loads(data)["reference"]
+            reply.body["text"] = json.dumps(check)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", detailed)
+    assert wake(isolated) == "DONE"
+    assert outputs == [8192]
+    assert search.call_count == 2 and calls == [
+        "rss",
+        "rss",
+        "select",
+        "article",
+        "check",
+        "question",
+    ]
+    (news,) = store.query("NEWS", "")
+    assert news["state"] == "READY" and news["release"]
+    assert {"detail", "significance", "example"} <= {c["field"] for c in news["evidence"]["claims"]}
+    assert not call(isolated, "v1/news")["items"]

@@ -15,7 +15,7 @@ from pjt03.common.config import DailyLedger
 from pjt03.daily.desk import Desk
 from pjt03.daily.jobs import tick
 from pjt03.daily.policy import read_permit
-from pjt03.editorial.paper_pilot import LIMITS, TERMS
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, TERMS
 from pjt03.editorial.selection import ROOT
 from pjt03.run_control.costs import ROUTES, Usage
 
@@ -68,7 +68,7 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
             stage = "check"
         else:
             stage = "article" if "selection" in payload else "question"
-        assert route == ROUTES[stage] and max_outputs == LIMITS[stage][1]
+        assert route == ROUTES[stage] and max_outputs == DAILY_LIMITS[stage][1]
         assert instruction and api_key == "fake-" + route.provider
         source = payload["source_data"]
         assert set(source) == {"title", "facts", "version"}
@@ -118,4 +118,4 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
         assert len(desk.listing()[0]) == 3
         assert not list(store.query("CACHE", ""))
         assert second["forecast_micro_usd"] == 235672
-        assert second["max_micro_usd"] == 1_026_816
+        assert second["max_micro_usd"] == 1_395_456

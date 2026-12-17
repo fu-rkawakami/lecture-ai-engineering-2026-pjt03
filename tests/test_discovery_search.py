@@ -63,7 +63,7 @@ def search():
                 sk="READY",
                 purpose="daily",
                 grant="g",
-                limit=24000,
+                limit=60000,
                 until=policy.until,
                 web_search=policy.fingerprint,
             )
@@ -73,7 +73,7 @@ def search():
             clock,
             date(2027, 2, 8),
             "g",
-            24000,
+            60000,
             Mock(return_value="private-key"),
             policy=policy,
             send=Mock(return_value=response()),
@@ -91,9 +91,9 @@ def test_one_search_per_language_even_after_midnight(search):
         assert key == "private-key"
         assert body["input"] == QUERIES[language]
         assert body["tools"] == [{"type": "web_search"}]
-        assert body["max_tool_calls"] == 1 and body["store"] is False
+        assert body["max_tool_calls"] == 3 and body["store"] is False
         row = search.store.get("PROBE#2027-02-08", "TRY#WEB#" + language)
-        assert row["reserved_micro_usd"] == 12024
+        assert row["reserved_micro_usd"] == 32024
         assert row["actual_micro_usd"] == 10020
         assert "private-" not in repr(row)
     assert total(search)["spent_micro_usd"] == 20040
@@ -103,6 +103,15 @@ def test_one_search_per_language_even_after_midnight(search):
         with pytest.raises(Hold, match="ALREADY_SETTLED"):
             search(language)
     assert search.send.call_count == 2
+
+
+def test_search_action_change_requires_new_binding(search, monkeypatch):
+    monkeypatch.setattr("pjt03.discovery.search.MAX_SEARCH_ACTIONS", 4)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        search("ja")
+    search.key.assert_not_called()
+    search.send.assert_not_called()
+    assert not total(search)
 
 
 def test_no_grant_no_access(search):
@@ -158,18 +167,29 @@ def test_uncertain_cost_retained_without_retry(search, failure):
         search("en")
     with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
         search("en")
-    assert total(search)["reserved_micro_usd"] == 12024
+    assert total(search)["reserved_micro_usd"] == 32024
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         search("ja")
     search.send.assert_called_once()
 
 
-def test_multiple_actions_charge_all_and_stop(search):
+@pytest.mark.parametrize("count", [2, 3])
+def test_multiple_search_actions_release_unused_reservation(search, count):
     output = search.send.return_value.body["output"]
-    output.insert(0, output[0])
+    output[:0] = [output[0]] * (count - 1)
+    search("ja")
+    assert total(search)["spent_micro_usd"] == 10000 * count + 20
+    assert total(search)["reserved_micro_usd"] == 0
+    assert not search.store.get("PROBE_STOP", "openai").get("stopped")
+    assert search.send.call_count == 1
+
+
+def test_excess_actions_charge_all_and_stop(search):
+    output = search.send.return_value.body["output"]
+    output[:0] = [output[0]] * 3
     with pytest.raises(Hold, match="COST_OVERRUN"):
         search("ja")
-    assert total(search)["spent_micro_usd"] == 20020
+    assert total(search)["spent_micro_usd"] == 40020
     with pytest.raises(Hold, match="ROUTE_BLOCKED"):
         search("en")
 
@@ -179,9 +199,10 @@ def test_reservation_competes_with_existing_model_spend(search):
         dict(
             pk="PROBE_DAY#2027-02-07",
             sk="TOTAL",
-            spent_micro_usd=11000,
+            spent_micro_usd=27000,
+            providers=dict(openai=dict(spent=27000, reserved=1000)),
             reserved_micro_usd=1000,
-            limit_micro_usd=24000,
+            limit_micro_usd=60000,
         )
     )
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):

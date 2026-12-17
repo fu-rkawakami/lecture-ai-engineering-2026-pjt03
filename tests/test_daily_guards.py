@@ -94,7 +94,7 @@ def job(tmp_path, monkeypatch):
         openai_paid=True,
         google_paid=True,
         local_web=True,
-        limit_micro_usd=100_000,
+        limit_micro_usd=160_000,
     )
     path.write_text(json.dumps(attrs))
     monkeypatch.setattr(DailyLedger, "fetch_enabled", False)

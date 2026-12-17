@@ -16,7 +16,7 @@ from pjt03.common.config import DailyLedger
 from pjt03.daily.desk import Desk
 from pjt03.daily.jobs import tick
 from pjt03.daily.policy import read_permit
-from pjt03.editorial.paper_pilot import LIMITS, TERMS
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, TERMS
 from pjt03.editorial.selection import ROOT
 from pjt03.run_control.costs import ROUTES, Usage
 
@@ -76,7 +76,7 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
             stage = "check"
         else:
             stage = "article" if "selection" in payload else "question"
-        assert route == ROUTES[stage] and max_outputs == LIMITS[stage][1]
+        assert route == ROUTES[stage] and max_outputs == DAILY_LIMITS[stage][1]
         assert instruction and api_key == "fake-" + route.provider
         source = payload["source_data"]
         assert set(source) == {"title", "facts", "version"}

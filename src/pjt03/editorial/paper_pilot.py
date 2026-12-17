@@ -34,6 +34,10 @@ LIMITS = {
     "check": (12288, 4096),
     "question": (10240, 2560),
 }
+# The original 10-paper experiment retains its fixed $0.60 budget and limits.
+# Daily articles share their output budget between reasoning and the visible story.
+DAILY_LIMITS = {**LIMITS, "article": (LIMITS["article"][0], 8192)}
+
 SOURCE = Source(
     "arxiv_dev",
     "https://export.arxiv.org/api/query",

@@ -13,7 +13,7 @@ from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
-from pjt03.editorial.paper_pilot import LIMITS, inputs
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, inputs
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
 from pjt03.run_control.costs import ROUTES, Budget
@@ -111,7 +111,7 @@ class Calls:
         desk.check(desk.now())
         self.validate(event, desk.now())
         prompt, data = self.request(event, stage, fields)
-        route, limits = ROUTES[stage], LIMITS[stage]
+        route, limits = ROUTES[stage], DAILY_LIMITS[stage]
         fingerprint = digest(
             encoded(
                 [

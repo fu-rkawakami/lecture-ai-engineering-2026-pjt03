@@ -137,6 +137,8 @@ def env(make_run, monkeypatch):
 
 
 def test_once_across_midnight_and_no_source_in_ledger(env, capsys):
+    assert pilot.LIMITS["article"] == (8192, 2048)
+    assert pilot.ceiling() == 587_776
     result = env.invoke()
     assert env.sent == ["select"] * 10 + ["article", "check", "question"] * 3
     assert result["result"] == "FINISHED" and result["allocated_micro_usd"] == pilot.ceiling()

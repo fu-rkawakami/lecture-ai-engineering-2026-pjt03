@@ -7,7 +7,7 @@ from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest, encoded
 from pjt03.daily.desk import decision_key
 from pjt03.daily.inbox import pk_for
-from pjt03.editorial.paper_pilot import LIMITS
+from pjt03.editorial.paper_pilot import DAILY_LIMITS
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import Attempt, Budget, Usage
 from pjt03.run_control.policy import LEASE_MS
@@ -113,7 +113,7 @@ def resolve(store, now, receipt, *, course_grant=None):
         if usage and not (usage.inputs or usage.outputs):
             raise Hold("INVALID_RECEIPT")
         total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
-        budget = Budget(store, total["limit_micro_usd"], *LIMITS[row["stage"]])
+        budget = Budget(store, total["limit_micro_usd"], *DAILY_LIMITS[row["stage"]])
         budget.settle(
             ticket,
             now,

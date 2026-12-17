@@ -107,6 +107,40 @@ def test_confirm_unknown_once(job, action):
     assert calls == ["feed", "model"]
 
 
+def test_resolve_legacy_article_uses_its_original_reservation(job):
+    from pjt03.editorial.paper_pilot import DAILY_LIMITS, LIMITS
+    from pjt03.run_control.costs import ROUTES, Budget
+
+    args = job[0]
+    store, clock, _ = args
+    initialized(args)
+    day = (clock.now() + timedelta(days=1)).date()
+    assert DAILY_LIMITS["article"] == (8192, 8192)
+    old = Budget(store, 160_000, *LIMITS["article"])
+    ticket = old.reserve(day, clock.now(), "a" * 64, "article", "b" * 64, simulated=False)
+    old.settle(ticket, clock.now(), "UNKNOWN")
+    row = store.get(ticket.pk, ticket.sk)
+    assert row["reserved_micro_usd"] == 55_296
+    clock.advance(900)
+    resolve(
+        store,
+        clock.now(),
+        dict(
+            action="charged",
+            evidence=EVIDENCE,
+            day=day.isoformat(),
+            attempt=ticket.sk,
+            revision=row["revision"],
+            usage=dict(inputs=100, visible=4000, thinking=0, cache_read=0, cache_write=0),
+        ),
+    )
+    total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+    assert total["reserved_micro_usd"] == 0
+    actual = ROUTES["article"].micros(100, 4000)
+    assert total["spent_micro_usd"] == actual
+    assert store.get(ticket.pk, ticket.sk)["overrun_micro_usd"] == actual - 55_296 > 0
+
+
 def test_budget_restarts_only_at_midnight(job):
     args, attempts, replies, _ = job
     store, clock, _ = args
@@ -115,9 +149,9 @@ def test_budget_restarts_only_at_midnight(job):
         dict(
             pk="PROBE_DAY#2027-02-07",
             sk="TOTAL",
-            spent_micro_usd=99999,
+            spent_micro_usd=159999,
             reserved_micro_usd=0,
-            limit_micro_usd=100000,
+            limit_micro_usd=160000,
         )
     )
     result = tick(*args)
@@ -233,7 +267,7 @@ def test_low_ceiling_stops_before_selecting_149(job, monkeypatch):
         ),
     )
     state = tick(*args)
-    assert state["forecast_micro_usd"] == 235672 and state["max_micro_usd"] == 1026816
+    assert state["forecast_micro_usd"] == 235672 and state["max_micro_usd"] == 1395456
     assert state["reason"] == "BUDGET_BLOCKED" and calls == []
 
 

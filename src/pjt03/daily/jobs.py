@@ -17,7 +17,7 @@ from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
 from pjt03.editorial.checks import copied
-from pjt03.editorial.paper_pilot import LIMITS, edit_events
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, edit_events
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import ROUTES
 from pjt03.run_control.policy import LEASE_MS
@@ -97,7 +97,9 @@ def _night(desk, day):
         }
         count = len(eligible)
         # Selection average is a planning signal. Reservations remain authoritative.
-        reservations = {stage: ROUTES[stage].micros(*limits) for stage, limits in LIMITS.items()}
+        reservations = {
+            stage: ROUTES[stage].micros(*limits) for stage, limits in DAILY_LIMITS.items()
+        }
         per_article = sum(reservations.values()) - reservations["select"]
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
