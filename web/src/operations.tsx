@@ -1,6 +1,7 @@
 "use client";
 
-import { StorySections } from "./story-sections";
+import { reviewRows, type FeatureBatch, type Question } from "./review-queue";
+import { FeatureReview, ReviewContent, ReviewSummary } from "./review-panel";
 import type { StoryBody } from "./api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { sourceUrl } from "./source-url";
@@ -24,14 +25,6 @@ type Control = {
   live: boolean;
 };
 type Source = { id: string; name: string; url: string; enabled: boolean; revision: number };
-type Question = {
-  situation: string;
-  choices: string[];
-  reasons: string[];
-  conditions: string[];
-  rationale: string;
-  answer: [number, number];
-};
 export type Draft = Partial<StoryBody> & {
   judge?: "pass" | "hold" | "unknown";
   history?: { version: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
@@ -88,21 +81,8 @@ type Desk = {
     spent_micro_usd: number;
   };
 };
-type Send = (path: string, payload: object, confirmText: string) => Promise<void>;
+export type Send = (path: string, payload: object, confirmText: string) => Promise<void>;
 type FieldValues = Record<string, string | string[] | number[]>;
-const state: Record<string, string> = {
-  READY: "未承認",
-  AUDIT: "照合保留・評価専用",
-  HELD: "保留",
-  APPROVED: "承認済み",
-  PUBLISHED: "掲載中",
-  HIDDEN: "取り下げ",
-  REJECTED: "却下",
-  RECHECK: "再照合待ち",
-  PREVIEW: "確認前",
-  VERIFIED: "確認済み",
-  REMOVED: "取り下げ",
-};
 const baseFields = {
   title: "見出し",
   summary: "要約",
@@ -289,12 +269,11 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
   );
   return (
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
-      <summary>
-        <span>{state[item.state] ?? item.state}</span> {item.title}
-        <small>
-          {item.date}　／　第{item.primary}回　／　原稿 v{item.version}
-        </small>
-      </summary>
+      <ReviewSummary
+        status={item.state} title={item.title} primary={item.primary}
+        origin={item.release_granted ? "製品ニュース" : "論文"}
+        date={item.date} version={item.version}
+      />
       {timed && (
         <div className={ui.tools}>
           <div>確認時間　<b>{duration(timer.elapsed)}</b>{timer.paused && "　停止中"}</div>
@@ -315,37 +294,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
           <Explanation>
             関連度 {item.strength}　{item.topic}　{item.why}
           </Explanation>
-          <p>{item.summary}</p>
-          <StorySections body={item} />
-          <h4>解説</h4>
-          <p>{item.explanation}</p>
-          <h4>着眼点</h4>
-          <p>{item.focus}</p>
-          <h4>議論の問い</h4>
-          <p>{item.discussion}</p>
-          {q && (
-            <details>
-              <summary>設問と解答</summary>
-              <p>{q.situation}</p>
-              <h4>判断（正解 {q.answer[0] + 1}）</h4>
-              <ol>
-                {q.choices.map((choice, i) => (
-                  <li key={i}>
-                    {choice}
-                    <br />
-                    {q.conditions[i]}
-                  </li>
-                ))}
-              </ol>
-              <h4>理由（正解 {q.answer[1] + 1}）</h4>
-              <ol>
-                {q.reasons.map((reason, i) => (
-                  <li key={i}>{reason}</li>
-                ))}
-              </ol>
-              <p>{q.rationale}</p>
-            </details>
-          )}
+          <ReviewContent article={item} question={q} />
         </section>
         <section>
           <h3>出典と照合</h3>
@@ -549,11 +498,39 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
+function ReviewQueue({ desk, batch, send, daily }: {
+  desk?: Desk; batch?: FeatureBatch | null; send: Send; daily: boolean;
+}) {
+  const rows = reviewRows(desk?.articles ?? [], batch);
+  const ready = rows.filter(row => row.item.state === "READY").length;
+  return (
+    <section aria-label="原稿の確認">
+      <h2>原稿の確認{!desk?.preview && <small className={styles.count}>確認待ち {ready}件{(!desk || batch === null) && "（一部のみ）"}</small>}</h2>
+      <Explanation>
+        {desk?.preview
+          ? "出典・設問を確認できます。ここでの確認や取り下げは本人のプレビューだけに反映されます。"
+          : batch
+            ? "日次原稿は朝6時45分までの承認分が7時の掲載候補です。製品特集は承認するとすぐ本人用に掲載されます。"
+            : "出典と照合し、判断の理由を残します。朝6時45分までの承認分が7時の掲載候補です。"}
+      </Explanation>
+      {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
+      {batch === null && <p role="alert">製品特集を取得できませんでした。「更新」で再確認してください。</p>}
+      {desk && batch !== null && !rows.length && <p>確認する原稿はありません。</p>}
+      {rows.map(row => row.kind === "feature"
+        ? <FeatureReview key={row.key} row={row} send={send} />
+        : <Review key={row.key} item={row.item} send={send} daily={daily} />
+      )}
+    </section>
+  );
+}
+
 const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
 export function Operations({ early, pilot }: { early: boolean; pilot: boolean }) {
   const archive = early && pilot;
+  const withFeatures = early && !pilot;
+  const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const [section, setSection] = useState<Section>("原稿");
   const [desk, setDesk] = useState<Desk>();
@@ -572,6 +549,10 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
     try {
       setNotice(await task());
     } catch (e) {
+      if (e === 401 || e === 403) {
+        setDesk(undefined);
+        setBatch(undefined);
+      }
       setNotice(
         e === 409
           ? "状態が変わりました。最新の情報に更新してから操作してください。"
@@ -591,22 +572,43 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
     perform(async () => {
       setResults(undefined);
       setReport("");
-      const latest = await admin<Desk>(endpoint);
-      if (!latest.insights && (section==="運転実績" || section==="AI評価")) setSection("原稿");
+      const [daily, features] = await Promise.allSettled([
+        admin<Desk>(endpoint),
+        withFeatures ? admin<FeatureBatch>("products/desk") : undefined,
+      ]);
+      for (const result of [daily, features]) {
+        if (result.status === "rejected" && [401, 403].includes(result.reason)) throw result.reason;
+      }
+      const latest = daily.status === "fulfilled" ? daily.value : undefined;
+      const special = features.status === "fulfilled" ? features.value : null;
       setDesk(latest);
+      setBatch(special);
+      if (!latest || (!latest.insights && (section === "運転実績" || section === "AI評価"))) setSection("原稿");
+      if (!latest && !special) return "原稿を取得できませんでした。「更新」で再確認してください。";
       return "";
     });
 
   const send: Send = async (path, payload, confirmText) => {
-    if (!window.confirm(confirmText)) return;
+    if (locked.current || !window.confirm(confirmText)) return;
     await perform(async () => {
-      const r = await admin<{ ok: boolean }>(path, payload);
-      if (!r.ok) throw Error();
-      setResults(undefined);
-      setReport("");
-      setDesk(undefined);
-      setDesk(await admin<Desk>(endpoint));
-      return "更新しました。";
+      const feature = path === "products/decision";
+      try {
+        const r = await admin<{ ok: boolean }>(path, payload);
+        if (!r.ok) throw Error();
+        if (feature) {
+          // A decision changes the batch version, not the other draft forms.
+          setBatch(await admin<FeatureBatch>("products/desk"));
+        } else {
+          setResults(undefined);
+          setReport("");
+          setDesk(undefined);
+          setDesk(await admin<Desk>(endpoint));
+        }
+        return "更新しました。";
+      } catch (error) {
+        if (feature) setBatch(null);
+        throw error;
+      }
     });
     window.scrollTo(0, 0);
   };
@@ -635,12 +637,17 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
       <div role="status" aria-live="polite">
         {busy ? "確認しています…" : notice}
       </div>
+      {!desk && batch && !busy && (
+        <fieldset disabled={busy}>
+          <ReviewQueue batch={batch} send={send} daily={false} />
+        </fieldset>
+      )}
       {desk && (
         <fieldset disabled={busy}>
-          <legend className="sr-only">日次配信の管理</legend>
+          <legend className="sr-only">記事と配信の管理</legend>
           <dl className={styles.stats}>
             <div>
-              <dt>掲載</dt>
+              <dt>日次掲載</dt>
               <dd>{desk.metrics.published} 件</dd>
             </div>
             <div>
@@ -710,16 +717,7 @@ export function Operations({ early, pilot }: { early: boolean; pilot: boolean })
           {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
           {section === "原稿" && (
             <>
-              <h2>原稿の確認</h2>
-              <Explanation>
-                {desk.preview
-                  ? "出典・設問を確認できます。ここでの確認や取り下げは本人のプレビューだけに反映されます。"
-                  : "出典と照合し、判断の理由を残します。朝6時45分までの承認分が7時の掲載候補です。"}
-              </Explanation>
-              {desk.articles.length === 0 && <p>確認する原稿はありません。</p>}
-              {desk.articles.map((item) => (
-                <Review key={item.id + ":" + item.version} item={item} send={send} daily={!limited && !desk.preview} />
-              ))}
+              <ReviewQueue desk={desk} batch={batch} send={send} daily={!limited && !desk.preview} />
               {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
               {desk.reviews.length > 0 && (
                 <details>

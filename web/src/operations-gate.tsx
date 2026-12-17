@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { Reader } from "./reader";
 import { TrialPanel } from "./trial";
-import { ProductDesk } from "./products";
 import { Operations } from "./operations";
 import { login, finish, logout } from "./owner";
 import { ownerPreview, request, setPreview } from "./api";
@@ -16,7 +15,6 @@ export function OperationsGate() {
   const [early, setEarly] = useState(false);
   const [canSwitch, setCanSwitch] = useState(false);
   const [pilot, setPilot] = useState(false);
-  const [products, setProducts] = useState(false);
   const [manage, setManage] = useState(false);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
@@ -27,7 +25,6 @@ export function OperationsGate() {
     setPilot(false);
     setRole(undefined);
     setManage(false);
-    setProducts(false);
     setWorking(true);
     setStatus("ログアウトしています…");
     void logout(explicit);
@@ -101,21 +98,11 @@ export function OperationsGate() {
           variant="ghost"
           onClick={() => {
             if (manage) history.replaceState(null, "", "/");
-            setProducts(false);
             setManage(!manage);
             window.scrollTo(0, 0);
           }}
         >
           {manage ? "← 記事一覧へ" : "運営画面へ"}
-        </Button>
-      )}
-      {role === "operator" && manage && early && !pilot && (
-        <Button variant="ghost" onClick={() => {
-          history.replaceState(null, "", "/");
-          setProducts(!products);
-          window.scrollTo(0, 0);
-        }}>
-          {products ? "日次原稿へ" : "製品ニュース"}
         </Button>
       )}
       {!manage && canSwitch && (
@@ -140,7 +127,7 @@ export function OperationsGate() {
     return (
       <>
         <div className="shell flex flex-wrap items-center gap-2 pt-2 text-sm">{actions}</div>
-        {role === "trial" ? <TrialPanel /> : products ? <ProductDesk /> : <Operations early={early} pilot={pilot} />}
+        {role === "trial" ? <TrialPanel /> : <Operations early={early} pilot={pilot} />}
       </>
     );
   }

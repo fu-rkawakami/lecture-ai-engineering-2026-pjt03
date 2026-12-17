@@ -1,0 +1,123 @@
+import type { Send } from "./operations";
+import type { FeatureRow, Question, ReviewArticle } from "./review-queue";
+import { StorySections } from "./story-sections";
+import { sourceUrl } from "./source-url";
+import { Button } from "./ui/button";
+import styles from "./operations.module.css";
+
+const state: Record<string, string> = {
+  READY: "確認待ち",
+  AUDIT: "照合保留・評価専用",
+  HELD: "保留",
+  APPROVED: "承認済み",
+  PUBLISHED: "掲載中",
+  HIDDEN: "取り下げ",
+  REJECTED: "却下",
+  RECHECK: "再照合待ち",
+  PREVIEW: "確認前",
+  VERIFIED: "確認済み",
+  REMOVED: "取り下げ",
+};
+
+export function ReviewSummary({ status, title, primary, origin, date, version, feature = false }: {
+  status: string; title: string; primary: number; origin: string;
+  date: string; version: number; feature?: boolean;
+}) {
+  const ready = status === "READY";
+  const timing = feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補";
+  return (
+    <summary>
+      <span data-ready={ready}>{state[status] ?? status}</span>
+      {title}
+      <small>
+        <b>{origin}</b>　{feature ? "発表日 " : ""}{date}　／　第{primary}回
+        {ready && <>　／　{timing}</>}
+        {!feature && <>　／　原稿 v{version}</>}
+      </small>
+    </summary>
+  );
+}
+
+export function ReviewContent({ article, question: q }: { article: ReviewArticle; question?: Question }) {
+  return (
+    <>
+      <p>{article.summary}</p>
+      <StorySections body={article} />
+      <h4>解説</h4>
+      <p>{article.explanation}</p>
+      <h4>着眼点</h4>
+      <p>{article.focus}</p>
+      <h4>議論の問い</h4>
+      <p>{article.discussion}</p>
+      {q && (
+        <details>
+          <summary>設問と解答</summary>
+          <p>{q.situation}</p>
+          <h4>判断（正解 {q.answer[0] + 1}）</h4>
+          <ol>
+            {q.choices.map((choice, i) => (
+              <li key={i}>
+                {choice}
+                <br />
+                {q.conditions[i]}
+              </li>
+            ))}
+          </ol>
+          <h4>理由（正解 {q.answer[1] + 1}）</h4>
+          <ol>
+            {q.reasons.map((reason, i) => (
+              <li key={i}>{reason}</li>
+            ))}
+          </ol>
+          <p>{q.rationale}</p>
+        </details>
+      )}
+    </>
+  );
+}
+
+export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
+  const { item, batchVersion } = row;
+  const ready = item.state === "READY";
+  const published = item.state === "PUBLISHED";
+  function decide(action: "approve" | "reject" | "withdraw") {
+    const message = {
+      approve: "記事と設問を承認し、本人用の記事一覧にすぐ掲載しますか？",
+      reject: "記事と設問を却下しますか？",
+      withdraw: "記事と設問を本人用の記事一覧から取り下げますか？",
+    }[action];
+    void send("products/decision", {
+      id: item.id, version: batchVersion, action, confirmed: true,
+    }, `「${item.article.title}」の${message}`);
+  }
+  return (
+    <details className={styles.story} name="active-draft">
+      <ReviewSummary status={item.state} title={item.article.title} primary={item.primary}
+        origin="製品ニュース · 特集" date={item.date} version={batchVersion} feature />
+      <div className={styles.columns}>
+        <section>
+          <h3>原稿</h3>
+          <ReviewContent article={item.article} question={item.q} />
+        </section>
+        <section>
+          <h3>出典と照合</h3>
+          <p>見つけた経路　{item.route}</p>
+          {Object.entries(item.sources).map(([name, url]) => sourceUrl(url) &&
+            <p key={name}><a className="text-accent underline underline-offset-4" href={url}
+              target="_blank" rel="noreferrer">{name} ↗</a></p>)}
+        </section>
+      </div>
+      {(ready || published) && (
+        <div className={styles.decision}>
+          {ready ? <>
+            <p>出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。</p>
+            <div className="flex gap-2 flex-wrap">
+              <Button onClick={() => decide("approve")}>承認してすぐ掲載</Button>
+              <Button variant="outline" onClick={() => decide("reject")}>却下</Button>
+            </div>
+          </> : <Button variant="outline" onClick={() => decide("withdraw")}>取り下げ</Button>}
+        </div>
+      )}
+    </details>
+  );
+}

@@ -17,6 +17,7 @@
 .tabs button[aria-pressed=true] { color: var(--color-accent); border-color: currentColor; }
 .tabs button:hover, .page summary:hover { color: var(--color-accent); }
 .page h2 { margin: 30px 0 6px; font: bold 24px/1.4 var(--mincho); }
+.count { font: 600 14px/1.6 sans-serif; color: var(--color-accent); margin-left: 14px; display: inline-block; }
 .page h3 { font-size: 18px; }
 .page h4 { margin-top: 22px; font-weight: 700; }
 .page p { margin: 8px 0 16px; }
@@ -25,6 +26,9 @@
 .page .note { background: var(--pale); color: #1b4374; font-size: 14px; padding: 11px 14px; margin-top: 16px; }
 .story > summary { font: 700 clamp(17px,2.2vw,20px)/1.65 var(--mincho); }
 .story > summary span { font: 650 13px sans-serif; color: #123d69; display: inline-block; padding: 6px 8px; border-radius: 3px; background: var(--highlight); margin-right: 8px; }
+.story { overflow-wrap: anywhere; }
+.story > summary span[data-ready="false"] { color: var(--muted); background: var(--pale); }
+.story small b { color: var(--ink); font-weight: 650; }
 .story small { display: block; margin-top: 6px; }
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin: 20px 0; align-items: start; }
 .columns section:last-child { background: #f6f8fb; padding: 20px; }

@@ -481,6 +481,83 @@ def check_menu(page):
     expect(perf).to_have_attribute("aria-pressed", "true")
 
 
+def check_review_failures(page, feature, lesson, marks):
+    inbox = page.get_by_role("region", name="原稿の確認")
+    daily = inbox.locator('details[name="active-draft"]').filter(has_text=DRAFT["title"])
+    special = inbox.locator('details[name="active-draft"]').filter(
+        has_text=feature["article"]["title"]
+    )
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    path = "**/api/admin/products/desk"
+    daily_path = "**/api/admin/desk"
+
+    page.route(path, lambda r: r.fulfill(status=503))
+    refresh.click()
+    expect(inbox.get_by_role("alert")).to_contain_text("製品特集")
+    expect(special).to_have_count(0)
+    expect(daily).to_be_visible()
+    expect(inbox).to_contain_text("確認待ち 1件（一部のみ）")
+    page.unroute(path)
+    page.route(daily_path, lambda r: r.fulfill(status=503))
+    refresh.click()
+    expect(inbox.get_by_role("alert")).to_contain_text("日次原稿")
+    expect(daily).to_have_count(0)
+    expect(special).to_be_visible()
+    page.unroute(daily_path)
+
+    record = dict(
+        feature,
+        article={**feature["article"], **lesson, **STORY},
+        q={**feature["q"], **marks},
+        state="PUBLISHED",
+    )
+    version = 8
+    actions = []
+
+    def decision(route):
+        nonlocal version
+        data = route.request.post_data_json
+        action = data["action"]
+        assert data == dict(id=record["id"], action=action, version=version, confirmed=True)
+        actions.append(action)
+        version += 1
+        if len(actions) == 2:
+            return route.fulfill(status=409)
+        record["state"] = {"withdraw": "HIDDEN", "reject": "REJECTED"}[action]
+        route.fulfill(json=dict(ok=True))
+
+    write_path = "**/api/admin/products/decision"
+    page.route(path, lambda r: r.fulfill(json=dict(items=[record], version=version)))
+    page.route(write_path, decision)
+    refresh.click()
+    expect(daily).to_be_visible()
+    special.locator("summary").first.click()
+    special.get_by_role("button", name="取り下げ").click()
+    expect(special.locator("summary").first).to_contain_text("取り下げ")
+    record["state"] = "READY"
+    refresh.click()
+    expect(special.locator("summary").first).to_contain_text("確認待ち")
+    special.locator("summary").first.click()
+    special.get_by_role("button", name="却下").click()
+    expect(page.get_by_text("状態が変わりました。", exact=False)).to_be_visible()
+    expect(special).to_have_count(0)
+    expect(daily).to_be_visible()
+    refresh.click()
+    special.locator("summary").first.click()
+    special.get_by_role("button", name="却下").click()
+    expect(special.locator("summary").first).to_contain_text("却下")
+    assert actions == ["withdraw", "reject", "reject"]
+    page.unroute(write_path)
+    page.unroute(path)
+    page.route(path, lambda r: r.fulfill(status=403))
+    refresh.click()
+    expect(page.get_by_text("ログインし直してください。", exact=False)).to_be_visible()
+    expect(inbox).to_have_count(0)
+    page.unroute(path)
+    refresh.click()
+    expect(inbox).to_be_visible()
+
+
 def check(browser, out, role, width, *, early=False, preview=False):
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
@@ -748,9 +825,29 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     0
                 )
                 footer.get_by_role("button", name="運営画面へ").click()
-                page.get_by_role("button", name="製品ニュース", exact=True).click()
-                page.get_by_role("button", name="承認して本人用に掲載").click()
-                expect(page.get_by_text("本人限定で掲載中")).to_be_visible()
+                expect(page.get_by_role("button", name="製品ニュース", exact=True)).to_have_count(0)
+                inbox = page.get_by_role("region", name="原稿の確認")
+                rows = inbox.locator('details[name="active-draft"]')
+                expect(rows).to_have_count(2)
+                expect(inbox.get_by_text("確認待ち 2件")).to_be_visible()
+                daily_row = rows.filter(has_text=DRAFT["title"])
+                member = rows.filter(has_text=feature["article"]["title"])
+                daily_row.locator("summary").first.click()
+                daily_row.get_by_label("判断の理由").fill("作業中のメモ")
+                member.locator("summary").first.click()
+                expect(daily_row.get_by_label("判断の理由")).to_be_hidden()
+                expect(member.locator("summary").first).to_contain_text("承認後すぐ")
+                member.get_by_text("設問と解答", exact=True).click()
+                expect(member.get_by_text(marks["rationale"])).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                member.get_by_role("button", name="承認してすぐ掲載").click()
+                expect(member.locator("summary").first).to_contain_text("掲載中")
+                expect(inbox.get_by_text("確認待ち 1件")).to_be_visible()
+                daily_row.locator("summary").first.click()
+                expect(daily_row.get_by_label("判断の理由")).to_have_value("作業中のメモ")
+                assert "すぐ掲載" in confirmations[-1]
+                if width == 1180:
+                    check_review_failures(page, feature, lesson, marks)
                 page.get_by_role("button", name="← 記事一覧へ").click()
                 expect(page.locator(".result-count")).to_contain_text("実記事 2件・ダミー 100件")
                 expect(page.locator(".result-count")).to_contain_text("本日配信済み")

@@ -44,3 +44,17 @@ test("keep only retry identifiers across authentication for the same unexpired e
   assert.equal(storage.size, 0);
   delete globalThis.sessionStorage;
 });
+
+
+test("review queue prioritizes actionable drafts and keeps source-specific versions", async () => {
+  const { reviewRows } = await import("../src/review-queue.ts");
+  const draft = { id: "same", version: 2, state: "READY", release_granted: true };
+  const paper = { id: "old", version: 1, state: "PUBLISHED" };
+  const product = { id: "same", state: "READY" };
+  const batch = { items: [product], version: 7 };
+  const rows = reviewRows([paper, draft], batch);
+  assert.deepEqual(rows.map(r => r.key), ["daily:same:2", "feature:same:7", "daily:old:1"]);
+  assert.equal(rows[1].batchVersion, 7);
+  assert.equal(reviewRows([], batch)[0].item, product);
+  assert.equal(reviewRows([draft], null)[0].item, draft);
+});
