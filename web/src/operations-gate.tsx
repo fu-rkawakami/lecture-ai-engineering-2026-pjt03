@@ -94,6 +94,7 @@ export function OperationsGate() {
       </main>
     );
 
+  const signOut = <Button className="ml-auto" variant="ghost" onClick={end}>ログアウト</Button>;
   const actions = (
     <>
       {role === "operator" && (
@@ -131,9 +132,7 @@ export function OperationsGate() {
           {pilot ? "日次記事へ" : "過去の原稿へ"}
         </Button>
       )}
-      <Button className="ml-auto" variant="ghost" onClick={end}>
-        ログアウト
-      </Button>
+      {signOut}
     </>
   );
   if (role === "trial" || (role === "operator" && manage)) {
@@ -144,5 +143,6 @@ export function OperationsGate() {
       </>
     );
   }
-  return <Reader key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} early={early} />;
+  return <Reader key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} early={early}
+    sampleActions={role === "operator" && early && !pilot ? signOut : undefined} />;
 }

@@ -230,6 +230,63 @@ def check_discovery(page, reads, posts):
     assert reads.count(DISCOVERY) == 4
 
 
+def check_sample(page):
+    page.get_by_role("button", name="100件で試す").click()
+    results = page.locator(".result-count")
+    titles = page.locator(".story-card h2 a")
+    pager = page.get_by_role("navigation", name="記事のページ送り")
+    expect(results).to_contain_text("製品ニュース 50件・論文 50件")
+    expect(page.get_by_role("button", name="運営画面へ")).to_have_count(0)
+    expect(page.get_by_role("button", name="ログアウト")).to_be_visible()
+    expect(page.get_by_role("button", name="実記事に戻る")).to_be_visible()
+    requests = []
+
+    def record(req):
+        if urlsplit(req.url).path.startswith("/api/"):
+            requests.append(req.url)
+
+    page.on("request", record)
+    seen = []
+    for start in range(1, 101, 10):
+        if start > 1:
+            pager.get_by_role("button", name="次へ").click()
+        expect(results).to_contain_text(f"{start}–{start + 9} / 100 件")
+        expect(titles).to_have_count(10)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        seen.extend(titles.all_text_contents())
+    assert [t.split("｜")[0] for t in seen] == [f"{i:03d}" for i in range(1, 101)]
+    assert len({t.split("｜")[1] for t in seen}) == 100
+    expect(pager.get_by_role("button", name="次へ")).to_be_disabled()
+    titles.last.click()
+    expect(page.locator("#article-title")).to_have_text(seen[-1])
+    expect(page.locator(".draft-note")).to_contain_text("架空記事")
+    page.locator(".save").click()
+    page.get_by_role("button", name="一覧に戻る").first.click()
+    expect(results).to_contain_text("91–100 / 100 件")
+    expect(titles.last).to_be_focused()
+    page.get_by_role("navigation", name="記事の表示").get_by_role(
+        "button", name="あとで読む"
+    ).click()
+    expect(titles).to_have_text([seen[-1]])
+    page.get_by_role("button", name="記事一覧", exact=True).click()
+    page.get_by_role("searchbox", name="記事を検索").fill("０９９")
+    expect(titles).to_have_text([seen[-2]])
+    titles.first.click()
+    expect(page.locator("#article-title")).to_have_text(seen[-2])
+    page.go_back()
+    expect(titles).to_have_text([seen[-2]])
+    page.get_by_role("button", name="条件をクリア", exact=True).click()
+    page.get_by_label("講義回で絞り込む").select_option("4")
+    expect(titles).to_have_count(10)
+    expect(pager).to_have_count(0)
+    page.remove_listener("request", record)
+    assert not requests
+    page.get_by_role("button", name="実記事に戻る").click()
+    expect(page.get_by_text("本人限定・先行運転")).to_be_visible()
+    expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
+    expect(page.get_by_role("button", name="あとで読む", exact=True)).to_be_visible()
+
+
 def check_paging(page, width, cursors):
     pager = page.get_by_role("navigation", name="記事のページ送り")
     prev_button = pager.get_by_role("button", name="前へ")
@@ -612,6 +669,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
         )
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
+        if early:
+            check_sample(page)
+        else:
+            expect(page.get_by_role("button", name="100件で試す")).to_have_count(0)
         if role == "operator":
             assert reads[:3] == ["/api/v1/session", "/api/admin/pilot/status", "/api/v1/news"]
             if early:
@@ -632,6 +693,14 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(kinds).to_have_text(["製品ニュース", "論文"])
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 page.locator(".story-card .save").first.click()
+                footer.get_by_role("button", name="100件で試す").click()
+                expect(page.locator(".story-card")).to_have_count(10)
+                page.locator(".story-card .save").first.click()
+                footer.get_by_role("button", name="テストを終了").click()
+                expect(kinds).to_have_text(["製品ニュース", "論文"])
+                expect(page.locator(".story-card .save").first).to_have_attribute(
+                    "aria-pressed", "true"
+                )
                 nav = page.get_by_role("navigation", name="記事の表示")
                 nav.get_by_role("button", name="あとで読む").click()
                 expect(kinds).to_have_text(["製品ニュース"])

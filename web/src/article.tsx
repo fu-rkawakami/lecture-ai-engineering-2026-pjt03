@@ -24,12 +24,13 @@ import {
   type Index,
   type Result,
 } from "./api";
+import type { SampleDetail } from "./sample-stories";
 import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Button } from "./ui/button";
 
 type Props = {
   daily: boolean;
-  item: Detail;
+  item: Detail | SampleDetail;
   saved: Saved;
   back: () => void;
   reload: () => void;
@@ -346,7 +347,9 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
         </h1>
         <p className="abstract">{c.summary}</p>
         <p className="draft-note">
-          {daily
+          {item.kind === "sample"
+            ? "ページ送りの確認用に作成した架空記事です。実在の製品発表や研究成果ではありません。"
+            : daily
             ? "AIを使って要約・解説を作成しています。数値や結論は出典もご確認ください。"
             : "論文の要旨からAIが作成した確認前の原稿です。数値や結論は原文でも確認してください。"}
         </p>
