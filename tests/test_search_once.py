@@ -27,6 +27,10 @@ def isolated(monkeypatch):
             AttributeDefinitions=[dict(AttributeName=k, AttributeType="S") for k in ("pk", "sk")],
             BillingMode="PAY_PER_REQUEST",
         )
+        db.put_item(
+            TableName=probe.NAME,
+            Item=dict(probe.INITIAL_KEY, state={"S": "UNCONFIRMED"}, reserved={"N": "24132"}),
+        )
         sm = boto3.client("secretsmanager", region_name=reg)
         arn = sm.create_secret(
             Name="pjt03-course-editorial/search-api-key", SecretString="sk-" + "a" * 32
@@ -49,7 +53,7 @@ def isolated(monkeypatch):
 
 def test_one_request_only(isolated):
     db, ctx, clock, send = isolated
-    req = dict(available_micro_usd=probe.RESERVE)
+    req = dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE)
     report = probe.search_once(req, ctx)
     assert report["state"] == "DONE", report
     assert report["items"][0]["url"] == URL and report["tools"] == 1
@@ -65,7 +69,7 @@ def test_one_request_only(isolated):
 
 def test_unknown_result_cannot_be_replayed(isolated):
     db, ctx, clock, send = isolated
-    req = dict(available_micro_usd=probe.RESERVE)
+    req = dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE)
     send.side_effect = TimeoutError("test credential")
     assert probe.search_once(req, ctx) == dict(state="UNCONFIRMED", reason="TRANSPORT_UNKNOWN")
     assert probe.search_once(req, ctx) == dict(state="ALREADY_CLAIMED")
@@ -77,11 +81,11 @@ def test_unknown_result_cannot_be_replayed(isolated):
 
 def test_isolation(isolated, monkeypatch):
     _, ctx, clock, send = isolated
-    valid = dict(available_micro_usd=probe.RESERVE)
+    valid = dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE)
     for data in [
         dict(valid, query="new query"),
-        dict(available_micro_usd=probe.RESERVE - 1),
-        dict(available_micro_usd=True),
+        dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE - 1),
+        dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=True),
         {},
     ]:
         assert probe.search_once(data, ctx)["state"] == "DENIED"
@@ -95,7 +99,7 @@ def test_isolation(isolated, monkeypatch):
 
 def test_missing_key_never_debits_or_replays(isolated, monkeypatch):
     db, ctx, _, send = isolated
-    req = dict(available_micro_usd=probe.RESERVE)
+    req = dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE)
     original = probe.client
 
     def missing(service):
@@ -119,7 +123,7 @@ def test_operator_preflight_counts_reservations():
     night = dict(Item={"state": {"S": "DONE"}})
     total = dict(Item={"spent_micro_usd": {"N": "125"}, "reserved_micro_usd": {"N": "130"}})
     db.get_item.side_effect = [night, total, night, total, {"Item": {"state": {"S": "RUNNING"}}}]
-    assert available(db, 45) == 2999700
+    assert available(db, 45) == 2999700 - probe.INITIAL_RESERVED
     with pytest.raises(ValueError):
         available(db, 3000000 - probe.RESERVE)
     with pytest.raises(ValueError):
@@ -202,7 +206,7 @@ def test_diagnosis_does_not_expose_or_replay_response(isolated, reason):
         case "UNEXPECTED_OUTPUT":
             body["output"].append({"type": "private"})
     send.return_value = WireReply(200, body)
-    req = dict(available_micro_usd=probe.RESERVE)
+    req = dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE)
     report = probe.search_once(req, ctx)
     assert report["state"] == "UNCONFIRMED" and report["reason"] == reason
     row = db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]
@@ -217,8 +221,9 @@ def test_multiple_calls_hold_remaining_budget(isolated):
     body = reply()
     body["output"].append(body["output"][0])
     send.return_value = WireReply(200, body)
-    report = probe.search_once(dict(available_micro_usd=90000), ctx)
+    report = probe.search_once(dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=90000), ctx)
     assert report["reason"] == "CALL_COUNT" and report["blocked_micro_usd"] == 90000
+    assert report["actions"]["search"] == 2
     assert db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]["reserved"]["N"] == "90000"
 
 
@@ -226,8 +231,61 @@ def test_multiple_calls_hold_remaining_budget(isolated):
 def test_invalid_response_shape(isolated, status, reason):
     db, ctx, _, send = isolated
     send.return_value = WireReply(status, None)
-    report = probe.search_once(dict(available_micro_usd=probe.RESERVE), ctx)
+    report = probe.search_once(
+        dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE), ctx
+    )
     assert report["reason"] == reason
     assert db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]["reserved"]["N"] == str(
         probe.RESERVE
     )
+
+
+def test_only_explicit_diagnostic_and_prior_reservation(isolated):
+    db, ctx, _, send = isolated
+    old = dict(available_micro_usd=probe.RESERVE)
+    req = dict(old, diagnostic=probe.DIAGNOSTIC)
+    for data in [old, dict(req, diagnostic="arbitrary"), dict(req, available_micro_usd=3000000)]:
+        assert probe.search_once(data, ctx) == {"state": "DENIED"}
+    first = db.get_item(TableName=probe.NAME, Key=probe.INITIAL_KEY)["Item"]
+    db.put_item(TableName=probe.NAME, Item=dict(first, state={"S": "DONE"}))
+    assert probe.search_once(req, ctx) == {"state": "DENIED"}
+    send.assert_not_called()
+    db.put_item(TableName=probe.NAME, Item=first)
+    body = reply()
+    body.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    send.return_value = WireReply(200, body)
+    report = probe.search_once(req, ctx)
+    assert report["incomplete_reason"] == "max_output_tokens"
+    assert report["observed_calls"] == 1 and report["output_tokens"] == 20
+    assert db.get_item(TableName=probe.NAME, Key=probe.INITIAL_KEY)["Item"] == first
+    assert probe.search_once(req, ctx) == {"state": "ALREADY_CLAIMED"}
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["open_page", "find_in_page", "other"])
+def test_page_actions_are_not_counted_as_searches(isolated, action):
+    db, ctx, _, send = isolated
+    body = reply()
+    body["output"].append(
+        dict(type="web_search_call", status="completed", action={"type": action, "url": URL})
+    )
+    send.return_value = WireReply(200, body)
+    req = dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=probe.RESERVE)
+    report = probe.search_once(req, ctx)
+    assert report["state"] == "UNCONFIRMED"
+    assert report["actions"]["search"] == report["actions"][action] == 1
+    row = db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]
+    assert row["actions"]["M"]["search"]["N"] == "1"
+    assert row["input_tokens"]["N"] == "100" and row["output_tokens"]["N"] == "20"
+    assert URL not in str((report, row))
+
+
+def test_invalid_action_with_larger_token_cost_holds_budget(isolated):
+    db, ctx, _, send = isolated
+    body = reply()
+    body["output"][0]["action"] = {"type": "other"}
+    body["usage"]["input_tokens"] = 200000
+    send.return_value = WireReply(200, body)
+    report = probe.search_once(dict(diagnostic=probe.DIAGNOSTIC, available_micro_usd=90000), ctx)
+    assert report["reason"] == "ACTION_MISMATCH" and report["blocked_micro_usd"] == 90000
+    assert db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]["reserved"]["N"] == "90000"

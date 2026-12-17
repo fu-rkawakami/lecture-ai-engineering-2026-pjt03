@@ -10,7 +10,7 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 
-from pjt03.entrypoints.search_once import NAME, RESERVE, START, STOP
+from pjt03.entrypoints.search_once import DIAGNOSTIC, INITIAL_RESERVED, NAME, RESERVE, START, STOP
 
 
 def available(db, other):
@@ -31,7 +31,7 @@ def available(db, other):
     spent = (
         sum(int(total[k]["N"]) for k in ("spent_micro_usd", "reserved_micro_usd")) if total else 0
     )
-    funds = 3000000 - other - spent
+    funds = 3000000 - INITIAL_RESERVED - other - spent
     if not RESERVE <= funds <= 3000000:
         raise ValueError("Insufficient available budget")
     return funds
@@ -56,7 +56,7 @@ def main():
     directory = Path.home() / ".local/state/pjt03/search-once"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Keep a second interlock across infrastructure teardown. Never retry on a lost response.
-    with (directory / "20261217.attempt").open("x") as receipt:
+    with (directory / f"{DIAGNOSTIC}.attempt").open("x") as receipt:
         receipt.write(str(RESERVE))
         receipt.flush()
         os.fsync(receipt.fileno())
@@ -64,12 +64,12 @@ def main():
         response = fn.invoke(
             FunctionName=NAME,
             InvocationType="RequestResponse",
-            Payload=json.dumps(dict(available_micro_usd=funds)).encode(),
+            Payload=json.dumps(dict(available_micro_usd=funds, diagnostic=DIAGNOSTIC)).encode(),
         )
         if response.get("FunctionError"):
             raise RuntimeError("Check the ledger. Do not retry.")
         result = json.load(response["Payload"])
-    with (directory / "20261217.result.json").open("x") as f:
+    with (directory / f"{DIAGNOSTIC}.result.json").open("x") as f:
         json.dump(result, f, ensure_ascii=False)
     print({k: result.get(k) for k in ("state", "reason", "observed_calls", "tools", "micro_usd")})
 

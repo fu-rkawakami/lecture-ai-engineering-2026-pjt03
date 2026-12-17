@@ -21,7 +21,10 @@ from pjt03.operations.runtime import client
 NAME = "pjt03-course-search-once"
 START = datetime(2026, 12, 16, 15, tzinfo=UTC)
 STOP = START + timedelta(hours=13)
-KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217"}}
+INITIAL_KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217"}}
+DIAGNOSTIC = "20261217-diagnostic"
+KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217#DIAGNOSTIC"}}
+INITIAL_RESERVED = 24132
 QUERY = (
     "Find notable new AI model launches announced December 15–16, 2026. "
     "Prioritize primary sources from model developers. Provide up to five official announcement links as inline citations."
@@ -42,6 +45,31 @@ def _diagnosis(result):
         return dict(report, reason="OUTPUT_SHAPE")
     calls = [x for x in output if x.get("type") == "web_search_call"]
     report["observed_calls"] = len(calls)
+    # Count completed search actions separately from page reads. Never keep URLs or queries.
+    counts = dict(search=0, open_page=0, find_in_page=0, other=0, unfinished=0)
+    for call in calls:
+        action = call.get("action")
+        kind = action.get("type") if isinstance(action, dict) else None
+        if call.get("status") != "completed":
+            counts["unfinished"] += 1
+        elif kind in ("search", "open_page", "find_in_page"):
+            counts[kind] += 1
+        else:
+            counts["other"] += 1
+    report["actions"] = counts
+    # Retain only enumerated causes and bounded counts, never provider text.
+    details = body.get("incomplete_details")
+    if isinstance(details, dict) and details.get("reason") in (
+        "max_output_tokens",
+        "content_filter",
+        "max_tool_calls",
+    ):
+        report["incomplete_reason"] = details["reason"]
+    if isinstance(body.get("usage"), dict):
+        for field in ("input_tokens", "output_tokens"):
+            value = body["usage"].get(field)
+            if type(value) is int and 0 <= value <= 1_000_000:
+                report[field] = value
     if (
         body.get("status") != "completed"
         or body.get("error") is not None
@@ -55,6 +83,7 @@ def _diagnosis(result):
         return dict(report, reason="USAGE_INVALID")
     if usage.cache_read or usage.cache_write:
         return dict(report, reason="CACHE_USAGE")
+    report["token_micro_usd"] = ROUTE.micros(usage.inputs, usage.outputs)
     if len(calls) != 1:
         return dict(report, reason="CALL_COUNT")
     if calls[0].get("status") != "completed":
@@ -110,13 +139,21 @@ def _run(event, context, clock):
         or not START <= clock.now() < end - timedelta(seconds=95)
         or end > STOP
         or type(event) is not dict
-        or event.keys() != {"available_micro_usd"}
+        or event.keys() != {"available_micro_usd", "diagnostic"}
+        or event["diagnostic"] != DIAGNOSTIC
         or type(event["available_micro_usd"]) is not int
-        or not RESERVE <= event["available_micro_usd"] <= 3000000
+        or not RESERVE <= event["available_micro_usd"] <= 3000000 - INITIAL_RESERVED
         or RESERVE > 25000
     ):
         return dict(state="DENIED")
     with closing(client("dynamodb")) as db:
+        first = db.get_item(TableName=NAME, Key=INITIAL_KEY, ConsistentRead=True).get("Item", {})
+        if (
+            first.get("state") != {"S": "UNCONFIRMED"}
+            or first.get("reserved") != {"N": str(INITIAL_RESERVED)}
+            or "actual" in first
+        ):
+            return dict(state="DENIED")
         # Conditional claim is never released, even on timeout, API rejection or a broken response.
         row = dict(
             KEY,
@@ -144,9 +181,17 @@ def _run(event, context, clock):
         row["state"] = {"S": report["state"]}
         if "reason" in report:
             row["reason"] = {"S": report["reason"]}
+            for field in ("input_tokens", "output_tokens", "token_micro_usd"):
+                if field in report:
+                    row[field] = {"N": str(report[field])}
+            if "actions" in report:
+                row["actions"] = {"M": {k: {"N": str(n)} for k, n in report["actions"].items()}}
             if "observed_calls" in report:
                 row["observed_calls"] = {"N": str(report["observed_calls"])}
-                if report["observed_calls"] > 1:
+                if (
+                    report["observed_calls"] > 1
+                    or report.get("token_micro_usd", 0) + TOOL_MICROS > RESERVE
+                ):
                     # A breach of max_tool_calls invalidates the one-call cost estimate.
                     report["blocked_micro_usd"] = event["available_micro_usd"]
                     row["reserved"] = {"N": str(report["blocked_micro_usd"])}
