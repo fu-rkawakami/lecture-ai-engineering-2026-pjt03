@@ -10,7 +10,7 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 
-from pjt03.entrypoints.search_once import DIAGNOSTIC, INITIAL_RESERVED, NAME, RESERVE, START, STOP
+from pjt03.entrypoints.search_once import DIAGNOSTIC, EXTRA, NAME, RESERVE, START, STOP
 
 
 def available(db, other):
@@ -31,8 +31,8 @@ def available(db, other):
     spent = (
         sum(int(total[k]["N"]) for k in ("spent_micro_usd", "reserved_micro_usd")) if total else 0
     )
-    funds = 3000000 - INITIAL_RESERVED - other - spent
-    if not RESERVE <= funds <= 3000000:
+    funds = EXTRA - other - spent
+    if not RESERVE <= funds <= EXTRA:
         raise ValueError("Insufficient available budget")
     return funds
 
@@ -57,7 +57,7 @@ def main():
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Keep a second interlock across infrastructure teardown. Never retry on a lost response.
     with (directory / f"{DIAGNOSTIC}.attempt").open("x") as receipt:
-        receipt.write(str(RESERVE))
+        receipt.write(str(funds))
         receipt.flush()
         os.fsync(receipt.fileno())
     with closing(session.client("lambda", config=cfg)) as fn:

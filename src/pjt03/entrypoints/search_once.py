@@ -12,7 +12,6 @@ from pjt03.discovery.search import (
     OUTPUT_LIMIT,
     ROUTE,
     TOOL_MICROS,
-    _outcome,
     search_body,
     send_search,
 )
@@ -22,18 +21,22 @@ NAME = "pjt03-course-search-once"
 START = datetime(2026, 12, 16, 15, tzinfo=UTC)
 STOP = START + timedelta(hours=13)
 INITIAL_KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217"}}
-DIAGNOSTIC = "20261217-diagnostic"
-KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217#DIAGNOSTIC"}}
+PRIOR_KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217#DIAGNOSTIC"}}
+DIAGNOSTIC = "20261217-candidates"
+KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217#CANDIDATES"}}
+PRIOR_HELD = 3_000_000
+EXTRA = 50_000
+MAX_CALLS = 3
 INITIAL_RESERVED = 24132
 QUERY = (
     "Find notable new AI model launches announced December 15–16, 2026. "
     "Prioritize primary sources from model developers. Provide up to five official announcement links as inline citations."
 )
-RESERVE = TOOL_MICROS + ROUTE.micros(131072, OUTPUT_LIMIT)
+RESERVE = MAX_CALLS * TOOL_MICROS + ROUTE.micros(131072, OUTPUT_LIMIT)
 
 
 def _diagnosis(result):
-    """Only local enums and counters. Never retain a failed response or its citations."""
+    """Classify using local enums and counters before separate private citation extraction."""
     report = dict(state="UNCONFIRMED", http=result.status, reason="HTTP_FAILURE")
     if result.status != 200:
         return report
@@ -84,45 +87,63 @@ def _diagnosis(result):
     if usage.cache_read or usage.cache_write:
         return dict(report, reason="CACHE_USAGE")
     report["token_micro_usd"] = ROUTE.micros(usage.inputs, usage.outputs)
-    if len(calls) != 1:
+    if not 1 <= len(calls) <= MAX_CALLS:
         return dict(report, reason="CALL_COUNT")
-    if calls[0].get("status") != "completed":
+    if counts["unfinished"]:
         return dict(report, reason="CALL_INCOMPLETE")
-    action = calls[0].get("action")
-    if not isinstance(action, dict) or action.get("type") != "search":
+    if counts["other"] or not counts["search"]:
         return dict(report, reason="ACTION_MISMATCH")
-    return dict(report, reason="UNEXPECTED_OUTPUT")
+    if any(x.get("type") not in ("message", "reasoning", "web_search_call") for x in output):
+        return dict(report, reason="UNEXPECTED_OUTPUT")
+    return dict(report, reason="REVIEW_ACTIONS")
 
 
-def _search(key, clock):
+def _extract(result, report):
+    """Return up to five untrusted references only to the operator. No URL fetching."""
+    if report.get("reason") not in (
+        "REVIEW_ACTIONS",
+        "CALL_COUNT",
+        "ACTION_MISMATCH",
+        "USAGE_INVALID",
+        "CACHE_USAGE",
+    ):
+        return report
+    if not report.get("actions", {}).get("search") or report["actions"]["unfinished"]:
+        return report
     try:
-        result = send_search(search_body(QUERY), key)
+        items = {hit.url: hit.title[:300] for hit in citations(result.body)}
+    except ValueError, KeyError, TypeError, AttributeError:
+        items = None
+    refs = [dict(title=v, url=k) for k, v in list((items or {}).items())[:5]]
+    if report["reason"] != "REVIEW_ACTIONS":
+        report["quarantined_items"] = refs
+        return report
+    cost = report["token_micro_usd"] + report["actions"]["search"] * TOOL_MICROS
+    if (
+        cost > RESERVE
+        or report.get("input_tokens", 131073) > 131072
+        or report.get("output_tokens", OUTPUT_LIMIT + 1) > OUTPUT_LIMIT
+    ):
+        return dict(report, reason="COST_LIMIT", quarantined_items=refs)
+    report.pop("reason")
+    report.update(
+        state="DONE" if items is not None else "INVALID_CITATIONS",
+        tools=report["actions"]["search"],
+        micro_usd=cost,
+        items=refs,
+    )
+    return report
+
+
+def _search(key):
+    try:
+        result = send_search(dict(search_body(QUERY), max_tool_calls=MAX_CALLS), key)
     except Exception:
         return dict(state="UNCONFIRMED", reason="TRANSPORT_UNKNOWN")
     try:
-        decision, usage, count = _outcome(result, clock.now())
-    except KeyError, TypeError, AttributeError, ValueError:
-        decision = usage = count = None
-    if not decision or decision.reason or not usage or count != 1:
-        try:
-            return _diagnosis(result)
-        except Exception:
-            return dict(state="UNCONFIRMED", reason="DIAGNOSIS_FAILED")
-    cost = ROUTE.micros(usage.inputs, usage.outputs) + TOOL_MICROS
-    report = dict(
-        state="DONE" if cost <= RESERVE else "OVER_LIMIT",
-        micro_usd=cost,
-        inputs=usage.inputs,
-        outputs=usage.outputs,
-        tools=count,
-    )
-    try:
-        # Treat all returned titles and URLs as untrusted metadata. No link fetching.
-        items = {hit.url: hit.title for hit in citations(result.body)}
-        report["items"] = [dict(title=v, url=k) for k, v in list(items.items())[:5]]
-    except ValueError:
-        report.update(state="INVALID_CITATIONS", items=[])
-    return report
+        return _extract(result, _diagnosis(result))
+    except Exception:
+        return dict(state="UNCONFIRMED", reason="DIAGNOSIS_FAILED")
 
 
 def _run(event, context, clock):
@@ -142,8 +163,7 @@ def _run(event, context, clock):
         or event.keys() != {"available_micro_usd", "diagnostic"}
         or event["diagnostic"] != DIAGNOSTIC
         or type(event["available_micro_usd"]) is not int
-        or not RESERVE <= event["available_micro_usd"] <= 3000000 - INITIAL_RESERVED
-        or RESERVE > 25000
+        or not RESERVE <= event["available_micro_usd"] <= EXTRA
     ):
         return dict(state="DENIED")
     with closing(client("dynamodb")) as db:
@@ -154,11 +174,19 @@ def _run(event, context, clock):
             or "actual" in first
         ):
             return dict(state="DENIED")
+        prior = db.get_item(TableName=NAME, Key=PRIOR_KEY, ConsistentRead=True).get("Item", {})
+        if (
+            prior.get("state") != {"S": "UNCONFIRMED"}
+            or prior.get("reason") != {"S": "CALL_COUNT"}
+            or prior.get("reserved") != {"N": str(PRIOR_HELD - INITIAL_RESERVED)}
+            or "actual" in prior
+        ):
+            return dict(state="DENIED")
         # Conditional claim is never released, even on timeout, API rejection or a broken response.
         row = dict(
             KEY,
             state={"S": "RESERVED"},
-            reserved={"N": str(RESERVE)},
+            reserved={"N": str(event["available_micro_usd"])},
             expires_at={"N": str(int((STOP + timedelta(days=1)).timestamp()))},
         )
         try:
@@ -177,10 +205,11 @@ def _run(event, context, clock):
         ):
             report = dict(state="NOT_SENT", micro_usd=0)
         else:
-            report = _search(key, clock)
+            report = _search(key)
         row["state"] = {"S": report["state"]}
         if "reason" in report:
             row["reason"] = {"S": report["reason"]}
+        if "http" in report:
             for field in ("input_tokens", "output_tokens", "token_micro_usd"):
                 if field in report:
                     row[field] = {"N": str(report[field])}
@@ -188,13 +217,8 @@ def _run(event, context, clock):
                 row["actions"] = {"M": {k: {"N": str(n)} for k, n in report["actions"].items()}}
             if "observed_calls" in report:
                 row["observed_calls"] = {"N": str(report["observed_calls"])}
-                if (
-                    report["observed_calls"] > 1
-                    or report.get("token_micro_usd", 0) + TOOL_MICROS > RESERVE
-                ):
-                    # A breach of max_tool_calls invalidates the one-call cost estimate.
-                    report["blocked_micro_usd"] = event["available_micro_usd"]
-                    row["reserved"] = {"N": str(report["blocked_micro_usd"])}
+        if "micro_usd" not in report and event["available_micro_usd"] > RESERVE:
+            report["blocked_micro_usd"] = event["available_micro_usd"]
         if "micro_usd" in report:
             row.update(actual={"N": str(report["micro_usd"])}, reserved={"N": "0"})
         db.put_item(
