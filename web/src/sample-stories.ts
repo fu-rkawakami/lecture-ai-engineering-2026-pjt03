@@ -1,4 +1,4 @@
-import type { Card, Filter, PageData } from "./api";
+import type { Card, Filter } from "./api";
 
 const DOMAINS = [
   { name: "図書館", target: "蔵書目録とレファレンス記録" },
@@ -121,11 +121,11 @@ function sampleCard(i: number): Card {
   return {
     entry_id: (product ? "product-sample-" : "sample-") + number,
     entry_version: "sample-v1",
-    title: number + "｜" + fill(product ? tech.productTitle : tech.researchTitle, domain),
+    title: fill(product ? tech.productTitle : tech.researchTitle, domain),
     summary: fill(product ? tech.productSummary : tech.researchSummary, domain),
     primary: tech.primary,
     related: [],
-    date: new Date(Date.UTC(2026, 11, 17 - Math.floor(i / 4))).toISOString().slice(0, 10),
+    date: new Date(Date.UTC(2026, 11, 16 - Math.floor(i / 2))).toISOString().slice(0, 10),
   };
 }
 
@@ -134,20 +134,17 @@ const normalize = (input: string) => input.normalize("NFKC").toLowerCase();
 
 export type SampleDetail = { kind: "sample"; article: Card; sources: [] };
 
-export function sampleView(filters: Filter, entry?: string): {
-  item?: SampleDetail; data?: PageData; error?: string;
-} {
-  if (entry) {
-    const article = cards.find(card => card.entry_id === entry);
-    return article ? { item: { kind: "sample", article, sources: [] } }
-      : { error: "該当する架空記事がありません。" };
-  }
+export function sampleCards(filters: Filter): Card[] {
   const query = normalize(filters.q?.trim() ?? "");
-  const items = cards.filter(card =>
+  return cards.filter(card =>
     (!filters.lecture_no || filters.lecture_no === card.primary) &&
     (!filters.since || card.date >= filters.since) &&
     (!filters.through || card.date <= filters.through) &&
     (!query || normalize(card.title).includes(query) || normalize(card.summary).includes(query))
   );
-  return { data: { items, total: items.length, next_cursor: null, status: "PUBLISHED", updated_at: null } };
+}
+
+export function sampleDetail(entry: string): SampleDetail | undefined {
+  const article = cards.find(card => card.entry_id === entry);
+  return article ? { kind: "sample", article, sources: [] } : undefined;
 }

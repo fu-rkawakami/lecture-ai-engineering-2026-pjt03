@@ -14,20 +14,19 @@ import {
   X,
 } from "lucide-react";
 
+import type { SampleDetail } from "./sample-stories";
 import { dateLabel, detail, list, message, type Detail, type Filter, type ListCache, type PageData } from "./api";
 import { mergeCards } from "./product-feed";
 import { ProductDetail, type Feature } from "./products";
 import { admin } from "./operations";
 import { Article } from "./article";
-import type { SampleDetail } from "./sample-stories";
 import { Pager } from "./pager";
-
-import { Lecture, lectures, Save, type Saved } from "./meta";
-import { Button } from "./ui/button";
 
 const PAGE_SIZE = 10;
 const API_SIZE = 20;
 const neededFor = (page: number) => Math.ceil(page * PAGE_SIZE / API_SIZE) * API_SIZE;
+import { Lecture, lectures, Save, type Saved } from "./meta";
+import { Button } from "./ui/button";
 
 type Edition = "operations" | "owner" | "daily" | "rehearsal" | "draft";
 const captions = {
@@ -45,16 +44,12 @@ const statusText = {
   PARTIAL: "一部の情報源を未確認",
   FAILED: "本日の更新は未完了です",
 };
-type Location = { entry?: string; via?: string; invalid?: boolean; sample?: boolean };
+const isSample = (id: string) => /^(?:product-)?sample-/.test(id);
 
-function readerPath(sample: boolean, entry?: string) {
-  const query = new URLSearchParams();
-  if (sample) query.set("sample", "100");
-  if (entry) query.set("entry", entry);
-  return query.size ? "/?" + query : "/";
-}
+type Location = { entry?: string; via?: string; invalid?: boolean };
 type View = {
-  data?: PageData; item?: Detail | SampleDetail; error?: string; warning?: string;
+  data?: PageData; item?: Detail | SampleDetail;
+  sampleCount?: number; error?: string; warning?: string;
   feature?: { item: Feature; version: number };
 };
 
@@ -72,8 +67,11 @@ async function combined(filters: Filter, signal: AbortSignal, needed: number, ca
     : { items: [], status: "FAILED", next_cursor: null, updated_at: null };
   const items = mergeCards(page.items, features.status === "fulfilled" ? features.value.items : [], filters);
   const missing = features.status === "rejected" ? "製品ニュース" : papers.status === "rejected" ? "論文" : "";
-  const total = (page.total ?? page.items.length) + items.length - page.items.length;
-  return { data: { ...page, items, total }, warning: missing && (missing + "を取得できませんでした。") };
+  const samples = (await import("./sample-stories")).sampleCards(filters);
+  const total = (page.total ?? page.items.length) + items.length - page.items.length + samples.length;
+  // Do not fill unrequested pages of real articles with samples.
+  if (!page.next_cursor) items.push(...samples);
+  return { data: { ...page, items, total }, sampleCount: samples.length, warning: missing && (missing + "を取得できませんでした。") };
 }
 
 function route(): Location {
@@ -86,10 +84,7 @@ function route(): Location {
   ) {
     return { invalid: true };
   }
-  const entry = p.get("entry") ?? undefined;
-  const sample = p.get("sample") === "100";
-  if (entry && sample !== /^(?:product-)?sample-/.test(entry)) return { invalid: true };
-  return { entry, via: p.get("via") ?? undefined, sample };
+  return { entry: p.get("entry") ?? undefined, via: p.get("via") ?? undefined };
 }
 
 const editionNotice = process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
@@ -336,12 +331,10 @@ function Tools({
 
 export function Reader({
   actions,
-  sampleActions,
   pilot = false,
   early = false,
 }: {
   actions?: React.ReactNode;
-  sampleActions?: React.ReactNode;
   pilot?: boolean;
   early?: boolean;
 }) {
@@ -349,8 +342,6 @@ export function Reader({
   const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
   const unified = early && !pilot;
   const [location, setLocation] = useState<Location | null>(null);
-  const sample = Boolean(sampleActions && location?.sample);
-  const listPath = readerPath(sample);
   const [filters, updateFilters] = useState<Filter>({});
   const [page, setPage] = useState(1);
   const pageFocus = useRef(false);
@@ -364,8 +355,7 @@ export function Reader({
     updateFilters(change);
   }, []);
   const [view, setView] = useState<View>({});
-  const [savedIds, setSavedIds] = useState<string[]>([]);
-  const stored = savedIds.filter(id => /^(?:product-)?sample-/.test(id) === sample);
+  const [stored, setStored] = useState<string[]>([]);
   const [savedTab, setSavedTab] = useState(false);
   const needed = savedTab ? Infinity : neededFor(page);
   const [revision, refresh] = useState(0);
@@ -422,7 +412,7 @@ export function Reader({
 
   useEffect(() => {
     if (!location) return;
-    if (location.invalid || (location.sample && !sample)) {
+    if (location.invalid) {
       setView({ error: "この端末では記事一覧と判断問題を利用できます。" });
       return;
     }
@@ -430,9 +420,9 @@ export function Reader({
     const signal = controller.signal;
     const load = async () => {
       try {
-        if (sample) {
-          const { sampleView } = await import("./sample-stories");
-          if (!signal.aborted) setView(sampleView(filters, location.entry));
+        if (location.entry && isSample(location.entry)) {
+          const item = unified ? (await import("./sample-stories")).sampleDetail(location.entry) : undefined;
+          if (!signal.aborted) setView(item ? { item } : { error: "現在この記事は閲覧できません。" });
           return;
         }
         const value = unified && (!location.entry || location.entry.startsWith("product-"))
@@ -448,7 +438,7 @@ export function Reader({
     setView({});
     load();
     return () => controller.abort();
-  }, [location, filters, revision, unified, needed, cache, sample]);
+  }, [location, filters, revision, unified, needed, cache]);
 
   useEffect(() => {
     if (view.item || view.feature) {
@@ -467,31 +457,14 @@ export function Reader({
     }
   }, [view, page]);
 
-  function toggleSample() {
-    const context = ++scope.current;
-    contexts.current.set(context, { filters, savedTab });
-    history.replaceState({ journalPage: page, scope: context }, "", window.location.href);
-    const target = ++scope.current;
-    contexts.current.set(target, { filters: {}, savedTab: false });
-    history.pushState({ journalPage: 1, scope: target }, "", readerPath(!sample));
-    restore.current = null;
-    pageFocus.current = true;
-    setSavedTab(false);
-    updateFilters({});
-    resetTool(v => v + 1);
-    setPage(1);
-    setView({});
-    setLocation(route());
-    window.scrollTo(0, 0);
-  }
   function changePage(next: number) {
     if (next === page) return;
     pageFocus.current = true;
     restore.current = null;
     const context = ++scope.current;
     contexts.current.set(context, { filters, savedTab });
-    history.replaceState({ journalPage: page, scope: context }, "", listPath);
-    history.pushState({ journalPage: next, scope: context }, "", listPath);
+    history.replaceState({ journalPage: page, scope: context }, "", "/");
+    history.pushState({ journalPage: next, scope: context }, "", "/");
     if (!savedTab && neededFor(next) !== needed) setView({});
     setPage(next);
     window.scrollTo(0, 0);
@@ -502,9 +475,9 @@ export function Reader({
     const context = ++scope.current;
     if (id) {
       contexts.current.set(context, { filters, savedTab });
-      history.replaceState({ journalPage: page, scope: context }, "", listPath);
+      history.replaceState({ journalPage: page, scope: context }, "", "/");
     }
-    history.pushState({ journalPage: target, scope: context }, "", readerPath(sample, id));
+    history.pushState({ journalPage: target, scope: context }, "", id ? "/?entry=" + encodeURIComponent(id) : "/");
     setView({});
     setLocation(route());
     window.scrollTo(0, 0);
@@ -520,7 +493,7 @@ export function Reader({
     return {
       active: stored.includes(key),
       onToggle: () =>
-        setSavedIds((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key])),
+        setStored((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key])),
     };
   }
   const rows = view.data?.items.filter((c) => !savedTab || stored.includes(c.entry_id)) ?? [];
@@ -531,10 +504,11 @@ export function Reader({
   const visible = rows.slice(offset, offset + PAGE_SIZE);
   useEffect(() => {
     if (view.data && page !== current) {
-      history.replaceState({ journalPage: current, scope: scope.current }, "", listPath);
+      history.replaceState({ journalPage: current, scope: scope.current }, "", "/");
       setPage(current);
     }
-  }, [page, current, view.data, listPath]);
+  }, [page, current, view.data]);
+  const sampleCount = savedTab ? rows.filter(c => isSample(c.entry_id)).length : view.sampleCount ?? 0;
   const productCount = unified ? rows.filter(c => c.entry_id.startsWith("product-")).length : 0;
   const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
   const detailView = Boolean(location?.entry || location?.invalid);
@@ -548,12 +522,7 @@ export function Reader({
     document.title = section + " | AIE Journal";
   }, [detailView, savedTab, view]);
 
-  const editionLabel = sample ? (
-    <div className="edition sample-edition">
-      <strong>架空記事・ページ送りテスト</strong>
-      <button type="button" className="text-link min-h-11" onClick={toggleSample}>実記事に戻る</button>
-    </div>
-  ) : (
+  const editionLabel = (
     <div className="edition">
       {pilot ? "本人限定・実論文プレビュー" : early ? "本人限定・先行運転" : edition ? captions[edition] : "端末内"}
       <Help daily={daily} personal={pilot || early} />
@@ -595,7 +564,7 @@ export function Reader({
           {!detailView && <Tools daily={daily} filters={filters} onChange={setFilters} key={toolVersion} />}
         </div>
       </header>
-      <main className={sample ? "shell sample-stories" : "shell"}>
+      <main className="shell">
         {detailView && editionLabel}
         {!detailView && (
           <>
@@ -604,9 +573,11 @@ export function Reader({
               <div role="status" id="article-results" tabIndex={-1} className="result-count">
                 {view.data && (
                   <>
-                    {unified && rows.length > 0 && !view.warning ? (
+                    {sampleCount > 0 ? (
+                      <span>実記事 {total - sampleCount}件・ダミー {sampleCount}件</span>
+                    ) : unified && rows.length > 0 && !view.warning ? (
                       <span>製品ニュース {productCount}件・論文 {total - productCount}件</span>
-                    ) : daily && !sample && <span>{unified && "論文 · "}{statusText[view.data.status]}</span>}
+                    ) : daily && <span>{unified && "論文 · "}{statusText[view.data.status]}</span>}
                     {!daily && rows.length > 0 && (
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
                     )}
@@ -656,10 +627,13 @@ export function Reader({
               {visible.map((c) => (
                 <article key={c.entry_id} className="story-card">
                   <div className="meta">
-                    {unified && <span className="news-kind">{c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}</span>}
+                    {unified && <span className="news-kind">
+                      {isSample(c.entry_id) && <span className="sample-badge">ダミー</span>}
+                      {c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}
+                    </span>}
                     <Lecture card={c} />
                     {daily ? (
-                      <time dateTime={c.date}>{dateLabel(c.date)} {unified ? "掲載" : "配信"}</time>
+                      <time dateTime={c.date}>{dateLabel(c.date)} {isSample(c.entry_id) ? "想定" : unified ? "掲載" : "配信"}</time>
                     ) : (
                       <span className="source-name">arXiv</span>
                     )}
@@ -668,7 +642,8 @@ export function Reader({
                     <h2>
                       <a
                         id={"link-" + c.entry_id}
-                        href={readerPath(sample, c.entry_id)}
+                        href={"/?entry=" + c.entry_id}
+                        aria-label={isSample(c.entry_id) ? "ダミー記事 " + c.title : undefined}
                         onClick={(e) => {
                           if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                             e.preventDefault();
@@ -757,12 +732,7 @@ export function Reader({
       <footer className="shell">
         <span lang="en">AIE Journal</span>
         <span>AI Engineering 2026　/　PJT03</span>
-        {actions && <div className="account-actions">
-          {sampleActions && <Button variant="ghost" onClick={toggleSample}>
-            {sample ? "テストを終了" : "100件で試す"}
-          </Button>}
-          {sample ? sampleActions : actions}
-        </div>}
+        {actions && <div className="account-actions">{actions}</div>}
       </footer>
     </>
   );

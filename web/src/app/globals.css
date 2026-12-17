@@ -102,7 +102,6 @@ svg { flex-shrink: 0; }
 .help,.save { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
 .help:hover,.save:hover,.save[aria-pressed="true"] { background: var(--highlight); color: var(--color-accent); }
 .edition { justify-content: flex-end; gap: 1px; color: var(--muted); font-size: 12px; min-height: 36px; }
-.edition.sample-edition { gap: 14px; }
 .edition > .help { width: 36px; height: 36px; margin-right: -8px; }
 .edition > .help svg { width: 17px; }
 main > .edition { float: right; margin: 8px max(0px, (100% - 760px) / 2) 0 0; }
@@ -137,6 +136,11 @@ main { flex: 1; }
 .story-card + .story-card { border-top: 1px solid var(--color-line); }
 .meta { grid-area: meta; flex-direction: column; align-items: start; gap: 10px; padding-top: 4px; }
 .news-kind { font-size: 13px; line-height: 1.5; font-weight: 700; letter-spacing: .04em; color: var(--ink); }
+.sample-badge {
+  display: inline-block; margin-right: .55em; padding: 2px 7px;
+  font-size: 12px; line-height: 1.5; font-weight: 700; letter-spacing: .04em;
+  color: #fff; background: #354456; border-radius: 3px;
+}
 .meta time,.source-name { white-space: nowrap; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lecture {
   gap: .55em; font-size: 14px; line-height: 1.5; font-weight: 650;
@@ -150,7 +154,6 @@ main { flex: 1; }
   word-break: auto-phrase; line-break: strict;
 }
 .story-card h2 { font: 800 clamp(23px, 2.23vw, 29px)/1.48 var(--mincho); color: #080808; }
-.sample-stories .story-card h2,.sample-stories .reading h1 { word-break: normal; text-wrap: balance; }
 .story-card h2 a::after { content: ""; position: absolute; inset: 0; }
 .story-card h2 a:focus-visible::after { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .card-copy p { color: #343b44; font-size: 16px; line-height: 1.85; margin-top: 9px; line-break: strict; word-break: auto-phrase; }

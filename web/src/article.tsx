@@ -334,9 +334,10 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
       </button>
       <div className="sheet">
         <div className="article-meta">
+          {item.kind === "sample" && <span className="sample-badge">ダミー記事</span>}
           <Lecture card={c} />
           <time dateTime={c.date}>
-            {dateLabel(c.date)} {daily ? "配信" : "作成"}
+            {dateLabel(c.date)} {item.kind === "sample" ? "想定" : daily ? "配信" : "作成"}
           </time>
           <Save saved={saved} />
         </div>
