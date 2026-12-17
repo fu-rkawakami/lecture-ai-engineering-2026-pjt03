@@ -95,7 +95,11 @@ class Reader:
             raise ApiError(401, "UNAUTHORIZED")
         if not isinstance(role, Role) or (role is Role.REVIEW and self._profile is None):
             raise ApiError(403, "FORBIDDEN")
-        if self._local and role is not Role.READER:
+        if (
+            self._local
+            and role is not Role.READER
+            and not (isinstance(self.book, DailyShelf) and role is Role.MONITOR)
+        ):
             raise ApiError(403, "FORBIDDEN")
         return role
 

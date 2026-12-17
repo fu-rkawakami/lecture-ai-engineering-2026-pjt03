@@ -1,3 +1,4 @@
+import { clearPending, discardOnFailure, operationFor, rememberOperation } from "./pending-answer";
 import { StorySections } from "./story-sections";
 import type { StoryBody } from "./api";
 import { useState, type ReactNode } from "react";
@@ -19,51 +20,11 @@ type Props = {
   reload: () => void;
   unavailable: (error: string) => void;
 };
-const marker = "pjt03.private.pending";
-function clearPending() {
-  try {
-    sessionStorage.removeItem(marker);
-  } catch {
-    /* storage may be disabled */
-  }
-}
-
-function operationFor(item: Exercise) {
-  try {
-    const prior = JSON.parse(sessionStorage.getItem(marker) || "null");
-    if (
-      prior?.entry_id === item.article.entry_id &&
-      prior?.entry_version === item.article.entry_version &&
-      prior?.question_version === item.question.question_version &&
-      typeof prior.operation_id === "string" &&
-      Date.parse(prior.operation_expires_at) > Date.now()
-    ) {
-      return { operation_id: prior.operation_id, operation_expires_at: prior.operation_expires_at };
-    }
-  } catch {
-    /* no persisted answer is required */
-  }
-  clearPending();
-  return item.operation;
-}
 
 function PaperQuiz({ item, reload, unavailable }: Pick<Props, "reload" | "unavailable"> & { item: Exercise }) {
   const [operation] = useState(() => operationFor(item));
   async function submitAnswer(choice: Index, reason: Index, signal: AbortSignal) {
-    const ids = {
-      entry_id: item.article.entry_id,
-      entry_version: item.article.entry_version,
-      question_version: item.question.question_version,
-      operation_id: operation.operation_id,
-    };
-    try {
-      sessionStorage.setItem(
-        marker,
-        JSON.stringify({ ...ids, operation_expires_at: operation.operation_expires_at }),
-      );
-    } catch {
-      /* the in-memory operation can still be reused */
-    }
+    const ids = rememberOperation(item, operation);
     try {
       const data = await answer(item.question.question_id, { ...ids, choice, reason }, signal);
       if (signal.aborted) throw signal.reason;
@@ -74,9 +35,9 @@ function PaperQuiz({ item, reload, unavailable }: Pick<Props, "reload" | "unavai
       clearPending();
       return data;
     } catch (e) {
-      if (!signal.aborted && e instanceof Failure && [401, 403, 404, 409].includes(e.status)) {
-        clearPending();
-        if (e.status !== 409) unavailable(message(e));
+      if (!signal.aborted && e instanceof Failure) {
+        if (discardOnFailure(e.status)) clearPending();
+        if ([401, 403, 404].includes(e.status)) unavailable(message(e));
       }
       throw e;
     }
@@ -113,14 +74,14 @@ function readingPrompt(card: Card) {
   return perspectives[card.primary];
 }
 
-export function Learning({ card, explanation, children }: {
-  card: Card; explanation?: string; children: ReactNode;
+export function Learning({ card, explanation, relation, children }: {
+  card: Card; explanation?: string; relation?: string; children: ReactNode;
 }) {
   return (
     <>
       <section className="connection">
         <h2><BookOpen aria-hidden />講義とのつながり</h2>
-        <p>{explanation ?? readingPrompt(card)}</p>
+        <p>{relation && <strong>{relation}　</strong>}{explanation ?? readingPrompt(card)}</p>
       </section>
       <details className="practice">
         <summary>
@@ -163,7 +124,7 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
         </Learning>
       )}
       {item.kind === "article" && (
-        <Learning card={item.article} explanation={item.commentary.explanation}>
+        <Learning card={item.article} relation={item.commentary.relation} explanation={item.commentary.explanation}>
           <Reflection notes={item.commentary} />
         </Learning>
       )}
@@ -220,7 +181,7 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
             return (
               <a key={s.url} target="_blank" href={source.href} rel="noopener noreferrer" referrerPolicy="no-referrer">
                 <span className="wrap-anywhere">
-                  {arxiv ? "arXiv で原文を読む" : <><bdi>{s.issuer}</bdi> の公式発表を読む（{source.hostname}）</>}
+                  {arxiv ? "arXiv で原文を読む" : <><bdi>{s.issuer}</bdi> を開く（{source.hostname}）</>}
                 </span>
                 <ExternalLink size={15} className="shrink-0" aria-hidden />
               </a>

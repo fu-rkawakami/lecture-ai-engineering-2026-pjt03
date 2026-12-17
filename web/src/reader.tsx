@@ -21,12 +21,12 @@ import { ProductDetail, type Feature } from "./products";
 import { admin } from "./operations";
 import { Article } from "./article";
 import { Pager } from "./pager";
+import { Lecture, lectures, Save, type Saved } from "./meta";
+import { Button } from "./ui/button";
 
 const PAGE_SIZE = 10;
 const API_SIZE = 20;
 const neededFor = (page: number) => Math.ceil(page * PAGE_SIZE / API_SIZE) * API_SIZE;
-import { Lecture, lectures, Save, type Saved } from "./meta";
-import { Button } from "./ui/button";
 
 type Edition = "operations" | "owner" | "daily" | "rehearsal" | "draft";
 const captions = {
@@ -44,6 +44,23 @@ const statusText = {
   PARTIAL: "一部の情報源を未確認",
   FAILED: "本日の更新は未完了です",
 };
+const issueTime = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: "Asia/Tokyo", month: "numeric", day: "numeric",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function IssueStatus({ data, papers }: { data: PageData; papers: boolean }) {
+  const at = data.updated_at;
+  return (
+    <span>
+      {papers && "論文 · "}{statusText[data.status]}
+      {at && Number.isFinite(Date.parse(at)) && (
+        <time dateTime={at}> · {issueTime.format(new Date(at))} 更新</time>
+      )}
+    </span>
+  );
+}
+
 const isSample = (id: string) => /^(?:product-)?sample-/.test(id);
 
 type Location = { entry?: string; via?: string; invalid?: boolean };
@@ -577,7 +594,8 @@ export function Reader({
                       <span>実記事 {total - sampleCount}件・ダミー {sampleCount}件</span>
                     ) : unified && rows.length > 0 && !view.warning ? (
                       <span>製品ニュース {productCount}件・論文 {total - productCount}件</span>
-                    ) : daily && <span>{unified && "論文 · "}{statusText[view.data.status]}</span>}
+                    ) : null}
+                    {daily && !savedTab && <IssueStatus data={view.data} papers={unified} />}
                     {!daily && rows.length > 0 && (
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
                     )}
@@ -619,9 +637,6 @@ export function Reader({
               </div>
             )}
             {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
-            {unified && rows.length > 0 && !view.warning && view.data && view.data.status !== "PUBLISHED" && (
-              <p className="saved-note">論文 · {statusText[view.data.status]}</p>
-            )}
             {view.warning && <p role="alert">{view.warning}<Button variant="ghost" onClick={reload}>再読み込み</Button></p>}
             <div className="stories">
               {visible.map((c) => (

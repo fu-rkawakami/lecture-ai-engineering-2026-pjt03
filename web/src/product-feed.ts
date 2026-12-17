@@ -1,4 +1,5 @@
 import type { Card, Filter } from "./api";
+import { filterCards } from "./filter-cards";
 
 export type ProductCardInput = {
   id: string;
@@ -6,8 +7,6 @@ export type ProductCardInput = {
   primary: Card["primary"];
   article: { title: string; summary: string };
 };
-
-const norm = (s: string) => s.normalize("NFKC").toLowerCase();
 
 export function productCard(item: ProductCardInput): Card {
   return {
@@ -26,18 +25,7 @@ export function mergeCards(
   products: ProductCardInput[],
   filters: Filter,
 ): Card[] {
-  const q = filters.q ? norm(filters.q.trim()) : "";
-  const matchedProducts = products.map(productCard).filter((card) => {
-    if (filters.lecture_no !== undefined && card.primary !== filters.lecture_no) {
-      return false;
-    }
-    if (filters.since && card.date < filters.since) return false;
-    if (filters.through && card.date > filters.through) return false;
-    if (q && !norm(card.title).includes(q) && !norm(card.summary).includes(q)) {
-      return false;
-    }
-    return true;
-  });
+  const matchedProducts = filterCards(products.map(productCard), filters);
 
   const byDay = new Map<string, { products: Card[]; papers: Card[] }>();
   const bucket = (day: string) => {

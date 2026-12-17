@@ -6,8 +6,9 @@ from datetime import date, timedelta
 from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
 from pjt03.daily import quality
+from pjt03.daily.approval import article_seal, is_approved, proof_binding
 from pjt03.daily.calls import Calls, Pause, check_input
-from pjt03.daily.desk import NEWS, _approved, _seal, minute
+from pjt03.daily.desk import NEWS, minute
 from pjt03.daily.harvest import _source
 from pjt03.daily.window import collection_window
 from pjt03.editorial.checks import article, check_hints, question
@@ -83,7 +84,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         raise Hold("REVISION_MISMATCH")
     sel = _context(desk, row)
     approved = row["state"] == "APPROVED"
-    if approved and not _approved(row):
+    if approved and not is_approved(row):
         raise Hold("REVISION_MISMATCH")
     item = row["item"]
     before = digest(encoded(item))
@@ -96,13 +97,13 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         row.update(state="RECHECK", with_question=False, review_version=version + 1, retry_at=0)
         row["evidence"].update(reference="", claims=[])
         row.pop("judge_hold", None)
-        for k in ("seal", "approved_at", "issue"):
+        for k in ("seal", "approved_at", "issue", "proof_binding"):
             row.pop(k, None)
     elif kind == "question" and item.get("question") and values.keys() == QUIZ.keys():
         item["question"] = dict(values, topic=item["topic"])
         row["with_question"] = False
         if approved:
-            row["seal"] = _seal(row)
+            row["seal"] = article_seal(row)
     else:
         raise Hold("INVALID_ACTION")
     _validate(desk, row, sel)
@@ -154,6 +155,7 @@ def recheck(desk, day):
             proof = verify_claims(draft, sel, grants, reply)
             _context(desk, row)
             row["evidence"].update(claims=asdict(proof)["claims"], reference=proof.reference)
+            row["proof_binding"] = proof_binding(row)
             row.update(state="READY", ready_at=millis(desk.now()), issue="")
         except Pause as exc:
             row.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason)

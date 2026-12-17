@@ -57,7 +57,7 @@ function Options({
 }
 
 type Feedback = Pick<Result, "correct" | "choice_correct" | "reason_correct" | "solution"> & {
-  commentary: Pick<Result["commentary"], "focus" | "discussion" | "explanation">;
+  commentary: Pick<Result["commentary"], "focus" | "discussion" | "explanation"> & { relation?: string };
 };
 
 function Notes({ notes }: { notes: Feedback["commentary"] }) {
@@ -67,7 +67,7 @@ function Notes({ notes }: { notes: Feedback["commentary"] }) {
         <BookOpen />
         解説
       </h2>
-      <p>{notes.explanation}</p>
+      <p>{notes.relation && <strong>{notes.relation}　</strong>}{notes.explanation}</p>
       <h3>
         <Lightbulb />
         次に確かめること

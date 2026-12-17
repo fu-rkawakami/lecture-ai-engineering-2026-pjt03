@@ -20,7 +20,7 @@ export function OperationsGate() {
   const [manage, setManage] = useState(false);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
-  function end() {
+  function end(explicit = false) {
     setPreview(false);
     setEarly(false);
     setCanSwitch(false);
@@ -30,7 +30,7 @@ export function OperationsGate() {
     setProducts(false);
     setWorking(true);
     setStatus("ログアウトしています…");
-    void logout();
+    void logout(explicit);
   }
   function failed() {
     setWorking(false);
@@ -131,7 +131,7 @@ export function OperationsGate() {
           {pilot ? "日次記事へ" : "過去の原稿へ"}
         </Button>
       )}
-      <Button className="ml-auto" variant="ghost" onClick={end}>
+      <Button className="ml-auto" variant="ghost" onClick={() => end(true)}>
         ログアウト
       </Button>
     </>

@@ -35,7 +35,7 @@ def night(desk, day=DAY, state="DONE"):
     desk.store.commit(dict(pk="NIGHT", sk=day.isoformat(), state=state, grant=desk.permit.grant))
 
 
-def queue(desk, key, *, age=24, strength="強", body=None):
+def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None):
     item = sample()
     lead = SimpleNamespace(
         title=item["original_title"],
@@ -62,6 +62,8 @@ def queue(desk, key, *, age=24, strength="強", body=None):
         proof=dict(reference="authored", claims=item["claims"]),
         question=item["question"],
     )
+    if claim_text:
+        record["proof"]["claims"][0]["text"] = claim_text
     record["article"].update(body or {})
     event = SimpleNamespace(event_id=key, lead=lead)
     assert desk.enqueue(DAY, event, record)
@@ -247,10 +249,7 @@ def test_partial_failure_and_pending_review_preserve_previous_issue(desk):
 def test_flagged_claim_needs_operator_acknowledgement(desk):
     from pjt03.daily.pages import admin
 
-    queue(desk, "flag")
-    row = desk.store.get("NEWS", "flag")
-    row["evidence"]["claims"][0]["text"] = "どの条件でも旧方式を上回る。"
-    desk.store.commit(row)
+    queue(desk, "flag", claim_text="どの条件でも旧方式を上回る。")
     view = desk.admin()[0]
     assert "比較条件" in admin([view], "token")
     with pytest.raises(Hold):

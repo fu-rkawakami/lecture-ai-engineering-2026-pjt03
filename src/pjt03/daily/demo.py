@@ -10,7 +10,8 @@ from moto import mock_aws
 from pjt03.adapters.dynamo import Store, create_fixture_table, test_client
 from pjt03.common.clock import FixtureClock, millis
 from pjt03.common.config import LOCAL_ENDPOINT, Settings
-from pjt03.daily.desk import Desk, with_supplement
+from pjt03.daily.approval import with_supplement
+from pjt03.daily.desk import Desk
 from pjt03.daily.policy import Permit
 from pjt03.editorial.claims import selection_data
 from pjt03.entrypoints.rehearsal import SAMPLE, rehearse

@@ -1,3 +1,4 @@
+import { filterCards } from "./filter-cards";
 import type { Card, Filter, StoryBody } from "./api";
 import { topics, examples } from "./sample-content";
 
@@ -136,7 +137,6 @@ function sampleCard(i: number): Card {
 }
 
 const cards = Array.from({ length: 100 }, (_, i) => sampleCard(i));
-const normalize = (input: string) => input.normalize("NFKC").toLowerCase();
 
 export type SampleDetail = {
   kind: "sample";
@@ -147,13 +147,7 @@ export type SampleDetail = {
 };
 
 export function sampleCards(filters: Filter): Card[] {
-  const query = normalize(filters.q?.trim() ?? "");
-  return cards.filter(card =>
-    (!filters.lecture_no || filters.lecture_no === card.primary) &&
-    (!filters.since || card.date >= filters.since) &&
-    (!filters.through || card.date <= filters.through) &&
-    (!query || normalize(card.title).includes(query) || normalize(card.summary).includes(query))
-  );
+  return filterCards(cards, filters);
 }
 
 export function sampleDetail(entry: string): SampleDetail | undefined {

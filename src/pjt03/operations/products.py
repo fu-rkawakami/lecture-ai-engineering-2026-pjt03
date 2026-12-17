@@ -1,5 +1,6 @@
 """Private, manually curated release features, independent of scheduled issues."""
 
+from dataclasses import asdict
 from datetime import date, datetime
 
 from pjt03.common.clock import JST
@@ -34,6 +35,8 @@ def validate(item, today):
         if clean_url(url) != url:
             raise Hold("INVALID_SOURCE")
     draft = parse_article(item["article"])
+    if asdict(draft) != item["article"]:
+        raise Hold("REVIEW_REQUIRED")
     q = exact(item["q"], "topic situation choices reasons answer rationale conditions")
     if type(item["primary"]) is not int or item["primary"] not in TOPICS[q["topic"]]["lectures"]:
         raise Hold("INVALID_LECTURE")

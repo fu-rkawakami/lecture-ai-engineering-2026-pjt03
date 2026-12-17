@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { filterCards } from "../src/filter-cards.ts";
+import { clearPending, discardOnFailure, operationFor, rememberOperation } from "../src/pending-answer.ts";
+
+test("local cards match either lecture, inclusive dates and normalized title or summary", () => {
+  const card = { primary: 2, related: [5], title: "ＡＩ", summary: "News", date: "2026-12-16" };
+  const range = { since: card.date, through: card.date };
+  for (const q of [" ai ", "ＮＥＷＳ"]) {
+    for (const lecture_no of [2, 5]) {
+      assert.deepEqual(filterCards([card], { ...range, q, lecture_no }), [card]);
+    }
+  }
+  for (const filter of [{ lecture_no: 3 }, { since: "2026-12-17" }, { through: "2026-12-15" }, { q: "xyz" }]) {
+    assert.deepEqual(filterCards([card], filter), []);
+  }
+});
+
+test("keep only retry identifiers across authentication for the same unexpired edition", () => {
+  const storage = new Map();
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  } });
+  const item = { article: { entry_id: "a", entry_version: "b" }, question: { question_version: "c" },
+    operation: { operation_id: "new", operation_expires_at: "2099-01-01T00:00:00Z" } };
+  const prior = { ...item.operation, operation_id: "prior" };
+  for (const status of [401, 429, 503]) assert.equal(discardOnFailure(status), false);
+  for (const status of [403, 404, 409]) assert.equal(discardOnFailure(status), true);
+  rememberOperation(item, prior);
+  assert.deepEqual(operationFor(item), prior);
+  assert.deepEqual(Object.keys(JSON.parse([...storage.values()][0])).sort(),
+    ["entry_id", "entry_version", "operation_expires_at", "operation_id", "question_version"]);
+  for (const change of [{ article: { ...item.article, entry_id: "other" } },
+    { article: { ...item.article, entry_version: "d" } }, { question: { question_version: "d" } }]) {
+    rememberOperation(item, prior);
+    assert.deepEqual(operationFor({ ...item, ...change }), item.operation);
+    assert.equal(storage.size, 0);
+  }
+  rememberOperation(item, { ...prior, operation_expires_at: "2000-01-01T00:00:00Z" });
+  assert.equal(operationFor(item), item.operation);
+  rememberOperation(item, prior);
+  clearPending();
+  assert.equal(storage.size, 0);
+  delete globalThis.sessionStorage;
+});

@@ -113,7 +113,8 @@ main > .edition { float: right; margin: 8px max(0px, (100% - 760px) / 2) 0 0; }
 main { flex: 1; }
 .saved-note { font-size: 14px; line-height: 1.7; padding-bottom: 14px; color: var(--muted); }
 .result-bar { justify-content: space-between; gap: 0 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-.result-count { min-height: 36px; color: var(--muted); gap: 12px; font-size: 13px; }
+.result-count { flex-wrap: wrap; min-height: 36px; color: var(--muted); gap: 12px; font-size: 13px; }
+.result-count time, .result-count strong { white-space: nowrap; }
 .result-count strong { color: var(--ink); font-weight: 600; }
 .result-count > span + strong,.result-count > time + strong { border-left: 1px solid var(--color-line); padding-left: 12px; line-height: 1.1; }
 .applied { gap: 6px 12px; flex-wrap: wrap; font-size: 14px; margin-bottom: 12px; }

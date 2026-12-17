@@ -213,6 +213,8 @@ def test_cloud_cycle(env, monkeypatch):
     events = store.client.meta.events
     events.register("before-parameter-build.dynamodb.*", check_keys)
     assert call(env, "v1/news", user="reader")["items"][0]["entry_id"] == key
+    monitored = call(env, "probe/news/" + key, user="probe")
+    assert monitored["kind"] == "read_only" and "operation" not in monitored
     detail = call(env, "v1/news/" + key, user="reader")
     assert "facts" not in detail and "solution" not in detail
     sub = dict(

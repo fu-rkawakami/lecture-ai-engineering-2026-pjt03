@@ -649,7 +649,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             return r.fulfill(
                 json={
                     "/api/v1/session": dict(role=role, early=early or role == "reader"),
-                    "/api/v1/news": dict(empty, status="PUBLISHED", items=[paper])
+                    "/api/v1/news": dict(
+                        empty, status="PUBLISHED", items=[paper], updated_at="2026-12-16T22:05:00Z"
+                    )
                     if early and published and not u.query
                     else empty,
                     "/api/v1/news/" + paper["entry_id"]: dict(
@@ -751,6 +753,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("本人限定で掲載中")).to_be_visible()
                 page.get_by_role("button", name="← 記事一覧へ").click()
                 expect(page.locator(".result-count")).to_contain_text("実記事 2件・ダミー 100件")
+                expect(page.locator(".result-count")).to_contain_text("本日配信済み")
+                expect(page.locator(".result-count time")).to_contain_text("12/17 07:05")
                 kinds = page.locator(".story-card .news-kind")
                 mixed = ["製品ニュース", "論文"] + ["ダミー製品ニュース", "ダミー論文"] * 4
                 expect(kinds).to_have_text(mixed)

@@ -17,9 +17,10 @@ HELD = {
 }
 
 
-def profile():
+def profile(*, release=False):
     route = ROUTES["check"]
-    return f"{route.model} / {route.effort} / {digest(instruction('check', daily=True).encode())}"
+    prompt = instruction("check", daily=True, release=release)
+    return f"{route.model} / {route.effort} / {digest(prompt.encode())}"
 
 
 def judge(row):

@@ -125,12 +125,14 @@ def test_body_in_article_only(desk):
 def test_supplement_preserves_original_issue_and_rejects_stale_copy(desk):
     from pjt03.adapters.dynamo import Conflict
     from pjt03.common.clock import millis
-    from pjt03.daily.desk import NEWS, with_supplement
+    from pjt03.daily.approval import with_supplement
+    from pjt03.daily.desk import NEWS
     from pjt03.editorial.selection import Hold
 
     body = dict(detail="詳しい内容", significance="使い方と注意点", example="仮の活用例")
     api = _api(desk)
     queue(desk, "prior")
+    queue(desk, "unaffected", age=30)
     night(desk)
     now = millis(MORNING)
     with pytest.raises(Hold):
@@ -152,7 +154,7 @@ def test_supplement_preserves_original_issue_and_rejects_stale_copy(desk):
     assert after["body"] == body and "approver" not in str(after)
     assert before["article"]["entry_version"] != after["article"]["entry_version"]
     assert before["article"]["summary"] == after["article"]["summary"]
-    assert desk.admin()[0]["example"] == body["example"]
+    assert next(i for i in desk.admin() if i["id"] == "prior")["example"] == body["example"]
     assert "body" not in api.news()["items"][0]
     saved = desk.store.get(NEWS, "prior")
     assert old["seal"] == saved["seal"] == issue["seals"][0]
@@ -161,6 +163,29 @@ def test_supplement_preserves_original_issue_and_rejects_stale_copy(desk):
         with_supplement(saved, body, now, owner="owner")
     saved["supplement"]["body"]["detail"] += "改変"
     desk.store.commit(saved)
+    assert [item["id"] for item in desk.admin()] == ["unaffected"]
     assert not api.news()["items"]
     with pytest.raises(ApiError):
         api.detail("prior")
+
+
+@pytest.mark.parametrize("field", ["detail", "summary", "evidence", "missing"])
+def test_changed_checked_text_cannot_receive_new_approval(desk, field):
+    from pjt03.daily.desk import NEWS
+    from pjt03.editorial.selection import Hold
+
+    queue(desk, "draft", body=dict(detail="詳しい内容", significance="注意点", example="架空例"))
+    row = desk.store.get(NEWS, "draft")
+    if field == "detail":
+        del row["item"][field]
+    elif field == "evidence":
+        row["evidence"]["claims"][0]["text"] += "変更"
+    elif field == "missing":
+        del row["proof_binding"]
+    else:
+        row["item"][field] += "変更"
+    desk.store.commit(row)
+    version = desk.store.get(NEWS, "draft")["revision"]
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        desk.decide("draft", version, "approve", "確認", confirmed=True)
+    assert desk.store.get(NEWS, "draft")["state"] == "READY"

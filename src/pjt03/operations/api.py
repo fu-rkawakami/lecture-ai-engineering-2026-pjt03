@@ -82,7 +82,9 @@ def browse(store, clock, subject, role, method, path, params, event):
     now = clock.now().astimezone(JST)
     date = now.date().isoformat()
     desk = Desk(store, clock, active(store, now))
-    reader = Reader(DailyShelf(desk), clock, lambda: Role.READER)
+    reader = Reader(
+        DailyShelf(desk), clock, lambda: Role.MONITOR if role == "monitor" else Role.READER
+    )
     if method == "GET" and path == "news":
         return reader.news(**list_query(params))
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
@@ -90,7 +92,6 @@ def browse(store, clock, subject, role, method, path, params, event):
         key = detail[1]
         data = reader.detail(key, **params)
         if role == "monitor":
-            data.pop("operation", None)
             return data
         if op := data.get("operation"):
             secret = op["operation_id"]

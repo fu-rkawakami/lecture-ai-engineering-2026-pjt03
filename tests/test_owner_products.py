@@ -127,6 +127,9 @@ def test_owner_body_is_versioned_and_hidden_until_approval(isolated):
     store, clock = isolated
     body = dict(detail="分類の仕組み", example="架空の場面", significance="試す際の注意点")
     item = dict(ITEM, article=dict(ITEM["article"], **body))
+    padded = dict(item, article=dict(item["article"], detail="あ" * 300 + " "))
+    with pytest.raises(Hold):
+        products.validate(padded, clock.now().date())
     row = products.batch([item], "owner", store.get("SETUP", "READY")["grant"], clock.now())
     store.commit(row)
     decision = dict(id=next(iter(row["records"])), version=1, action="approve", confirmed=True)

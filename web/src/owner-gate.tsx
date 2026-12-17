@@ -12,7 +12,7 @@ export function OwnerGate() {
     if (!params.has("code") && !params.has("error")) return;
     setStatus("認証を確認しています…");
     finish().then((until) => {
-      const expire = () => { setOpen(false); void logout(); };
+      const expire = () => { setOpen(false); void logout(false); };
       setTimeout(expire, Math.max(0, until - Date.now()));
       document.addEventListener("visibilitychange", () => { if (Date.now() >= until) expire(); });
       window.addEventListener("pageshow", (e) => { if (e.persisted) expire(); });

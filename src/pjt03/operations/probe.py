@@ -45,7 +45,7 @@ def get(*, day=None, entry=None):
 
 def verify_remote(desk, issue):
     day = issue["sk"]
-    api = Reader(DailyShelf(desk), desk.clock, lambda: Role.READER)
+    api = Reader(DailyShelf(desk), desk.clock, lambda: Role.MONITOR)
     try:
         if get() != api.news():
             return "INDEX_MISMATCH"
@@ -57,7 +57,6 @@ def verify_remote(desk, issue):
             return "SEARCH_MISMATCH"
         for key in issue["ids"]:
             expected = api.detail(key)
-            expected.pop("operation", None)
             if get(entry=key) != expected:
                 return "DETAIL_MISMATCH"
         if [desk.store.get("NEWS", k).get("seal") for k in issue["ids"]] != issue[

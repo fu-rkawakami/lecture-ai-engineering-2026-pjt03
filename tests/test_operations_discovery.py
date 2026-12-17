@@ -292,6 +292,7 @@ def test_preapproved_draft_blocked_when_primary_approvals_removed(env, monkeypat
 def prepare_release(env, monkeypatch):
     import json
 
+    from pjt03.daily import quality
     from pjt03.editorial.selection import ROOT
 
     store, clock = env
@@ -315,6 +316,9 @@ def prepare_release(env, monkeypatch):
     item = next(i for i in call(env, "admin/discovery")["items"] if i["url"] == URL)
     assert item["reason"] == "DRAFT_REVIEW", item
     draft = next(i for i in call(env, "admin/desk")["articles"] if i["id"] == item["id"])
+
+    profile = store.get("NEWS", draft["id"])["judge_profile"]
+    assert profile == quality.profile(release=True) != quality.profile()
     assert not draft["editable"] and draft["facts"] == facts
     assert not call(env, "v1/news")["items"]
     return dict(

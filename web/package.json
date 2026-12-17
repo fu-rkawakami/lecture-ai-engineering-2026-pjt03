@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "generate": "openapi-typescript ../contracts/openapi.yaml --array-length -o src/generated/api.d.ts",
-    "check": "npm run generate -- --check && tsc --noEmit",
+    "check": "npm run generate -- --check && tsc --noEmit && node --test tests/reader.test.mjs",
     "build": "next build --webpack",
     "dev": "next dev --hostname 127.0.0.1"
   },

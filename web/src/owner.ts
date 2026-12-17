@@ -1,3 +1,4 @@
+import { clearPending } from "./pending-answer";
 // The access token never enters the URL, browser storage, or the local build.
 let access = "";
 export function ownerHeaders(): Record<string, string> {
@@ -104,7 +105,8 @@ export async function finish() {
   }
   return sent + Math.min(token.expires_in, 900) * 1000;
 }
-export async function logout() {
+export async function logout(explicit = true) {
+  if (explicit) clearPending();
   access = "";
   try {
     const { login, client } = await config();

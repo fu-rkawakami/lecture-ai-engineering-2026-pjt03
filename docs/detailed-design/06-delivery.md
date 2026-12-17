@@ -2,6 +2,17 @@
 
 対象 [F04](../requirements.md#f04)・[F05](../requirements.md#f05)・[F07](../requirements.md#f07)　｜　基本設計 [06 承認と定時配信](../basic-design.md#release)　｜　実装 `src/pjt03/delivery/`　｜　試験 T03・T05・T08
 
+<a name="daily-proof"></a>
+
+## 日次原稿の照合と承認
+
+[承認処理](../../src/pjt03/daily/approval.py)で照合時、承認時、掲載後の補足の3段階を分ける。
+
+1. 登録時と本文の再照合成功時に、`["proof-v1", sk, grant, 設問を除くitem, evidence, releaseまたはnull]` の正規化JSONのSHA-256を `proof_binding` に保存する。設問は別途検査する。記事を編集すると照合結果とこの値を破棄する。
+2. `READY` から承認するときに再計算する。欠落・不一致は `REVISION_MISMATCH` で拒否し、注意点を確認済みにしても通さない。承認後は設問とその掲載可否を含む従来の `seal` に切り替える。これは内容のずれを検出する仕組みで、書き込み権限はIAMと条件付き更新で制限する。
+3. 旧版の `APPROVED` と `PUBLISHED` は既存の承認を検証する。切り替えは旧版の未承認原稿がない時間帯に行う。残った旧 `READY` に事後的にハッシュを付けない。再照合を経てから承認する。
+4. [掲載後の補足](09-web-admin.md#daily-supplement)は元の承認と補足の両方を検証する。不一致の行だけを閲覧・運営一覧から外し、ほかの記事の審査を継続できるようにする。
+
 <a name="check"></a>
 
 ## 当日の掲載と失効
@@ -31,7 +42,7 @@
 
 ## 通常配信の掲載確認
 
-[日次処理](../../src/pjt03/operations/worker.py)は[監視用のHTTPクライアント](../../src/pjt03/operations/probe.py)で `GET /api/probe/news`、同じ日を指定した期間検索、各掲載IDの詳細を取得する。API GatewayでIAM署名を検証し、Web用Lambdaで実行ロールを照合する。読者用と同じ掲載判定・検索処理を通し、監視には回答用操作IDを発行しない。結果を集計に加えない。
+[日次処理](../../src/pjt03/operations/worker.py)は[監視用のHTTPクライアント](../../src/pjt03/operations/probe.py)で `GET /api/probe/news`、同じ日を指定した期間検索、各掲載IDの詳細を取得する。API GatewayでIAM署名を検証し、Web用Lambdaで実行ロールを照合する。読者用と同じ掲載判定・検索処理を通し、監視には `Role.MONITOR` を使う。設問付き記事は `kind=read_only` を返し、回答用操作IDを発行しない。結果を集計に加えない。
 
 一覧、検索結果と順序、記事・設問の詳細を台帳から組み立てた期待値に照らす。終了時に版と当日一覧を再検査し、途中で変わった場合も失敗とする。API到達、ログイン、ブラウザ描画の証拠を区別する。
 

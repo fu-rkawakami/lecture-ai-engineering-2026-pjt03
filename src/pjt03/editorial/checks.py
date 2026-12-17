@@ -158,8 +158,11 @@ def article_fields(row: dict) -> tuple[str, ...]:
 
 
 def read_article(row: dict) -> Article:
-    cls = DetailedArticle if "detail" in row else Article
-    return cls(**{name: row[name] for name in article_fields(row)})
+    fields = article_fields(row)
+    if not row.keys() >= set(fields):
+        raise Hold("REVIEW_REQUIRED")
+    cls = DetailedArticle if "detail" in fields else Article
+    return cls(**{name: row[name] for name in fields})
 
 
 def story_body(draft: Article) -> dict[str, str]:

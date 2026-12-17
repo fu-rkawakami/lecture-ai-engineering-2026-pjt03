@@ -3,15 +3,8 @@
 from datetime import date, datetime, time
 
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import digest, encoded
 from pjt03.daily import quality
-from pjt03.editorial.checks import (
-    ARTICLE_FIELDS,
-    BODY_FIELDS,
-    check_answer_hints,
-    parse_article,
-    story_body,
-)
+from pjt03.daily.approval import article_seal, is_approved, proof_binding
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
@@ -40,57 +33,11 @@ def _rank(row, at):
     )
 
 
-def _supplement_hash(row, body, approved_at, approver):
-    return digest(
-        encoded(
-            ["supplement-v1", row["seal"], row["published_revision"], approved_at, approver, body]
-        )
-    )
-
-
-def with_supplement(row, body, approved_at, *, owner):
-    """Build a separately approved edition offline. Never rewrite morning evidence."""
-    if (
-        not isinstance(owner, str)
-        or not owner.strip()
-        or type(approved_at) is not int
-        or approved_at <= 0
-        or row["state"] != "PUBLISHED"
-        or not _approved(row)
-        or "supplement" in row
-        or "release" in row
-        or any(k in row["item"] for k in BODY_FIELDS)
-        or type(body) is not dict
-        or body.keys() != set(BODY_FIELDS)
-    ):
-        raise Hold("REVISION_MISMATCH")
-    draft = parse_article({**{k: row["item"][k] for k in ARTICLE_FIELDS}, **body})
-    if story_body(draft) != body:
-        raise Hold("REVIEW_REQUIRED")
-    if row["with_question"]:
-        quiz = row["item"]["question"]
-        choice, reason = quiz["answer"]
-        check_answer_hints(
-            draft, quiz["choices"][choice], quiz["reasons"][reason], row["item"]["why"]
-        )
-    edition = dict(row, published_revision=row["revision"] + 1)
-    approver = digest(encoded(owner))
-    edition["supplement"] = dict(
-        body=dict(body),
-        approved_at=approved_at,
-        approver=approver,
-        digest=_supplement_hash(edition, body, approved_at, approver),
-    )
-    return edition
-
-
 def _view(row, private=False):
     item = dict(
         row["item"], version=row["revision"], state=row["state"], date=row.get("listed", row["due"])
     )
     if "supplement" in row and row["state"] == "PUBLISHED":
-        if not _approved(row):
-            raise Hold("REVISION_MISMATCH")
         item.update(row["supplement"]["body"])
     if private:
         return dict(
@@ -110,46 +57,6 @@ def _view(row, private=False):
 
 def _flags(row):
     return review_flags(row["evidence"]["claims"], row["evidence"]["facts"])
-
-
-def _seal(row):
-    basis = row["evidence"]
-    return digest(
-        encoded(
-            [row[k] for k in ("sk", "grant", "item", "published_at", "due", "with_question")]
-            + ([row["release"]] if "release" in row else [])
-            + [
-                row.get("approved_at"),
-                row.get("deadline"),
-                (
-                    row["retired_hash"]
-                    if "retired_hash" in row and not basis["facts"]
-                    else digest(encoded([basis["original_title"], basis["facts"]]))
-                ),
-                basis["reference"],
-                basis["source_version"],
-                basis["claims"],
-            ]
-        )
-    )
-
-
-def _approved(row):
-    if row.get("seal") != _seal(row):
-        return False
-    if "supplement" not in row:
-        return True
-    extra = row["supplement"]
-    return (
-        type(extra) is dict
-        and type(extra.get("body")) is dict
-        and extra["body"].keys() == set(BODY_FIELDS)
-        and type(extra.get("approved_at")) is int
-        and type(extra.get("approver")) is str
-        and "published_revision" in row
-        and extra.get("digest")
-        == _supplement_hash(row, extra["body"], extra["approved_at"], extra["approver"])
-    )
 
 
 class Desk:
@@ -245,29 +152,29 @@ class Desk:
             reference=record["proof"]["reference"],
             source_version=story.version,
         )
-        self._commit(
-            dict(
-                pk=NEWS,
-                sk=eid,
-                **({"release": release} if release else {}),
-                item=item,
-                selection=s,
-                description_hash=getattr(story, "description_hash", ""),
-                evidence=evidence,
-                judge_profile=quality.profile()
-                if self.permit.purpose in ("early", "daily")
-                else "",
-                state="READY",
-                grant=self.permit.grant,
-                review_until=min(self.permit.until, millis(minute(day, 7, 15))) // 1000,
-                published_at=story.published_at,
-                **({"multi_route": True} if getattr(event, "multi_route", False) else {}),
-                deadline=s["deadline"],
-                due=day.isoformat(),
-                ready_at=millis(self.now()),
-                with_question=False,
-            )
+        row = dict(
+            pk=NEWS,
+            sk=eid,
+            **({"release": release} if release else {}),
+            item=item,
+            selection=s,
+            description_hash=getattr(story, "description_hash", ""),
+            evidence=evidence,
+            judge_profile=quality.profile(release=bool(release))
+            if self.permit.purpose in ("early", "daily")
+            else "",
+            state="READY",
+            grant=self.permit.grant,
+            review_until=min(self.permit.until, millis(minute(day, 7, 15))) // 1000,
+            published_at=story.published_at,
+            **({"multi_route": True} if getattr(event, "multi_route", False) else {}),
+            deadline=s["deadline"],
+            due=day.isoformat(),
+            ready_at=millis(self.now()),
+            with_question=False,
         )
+        row["proof_binding"] = proof_binding(row)
+        self._commit(row)
         return True
 
     def rows(self):
@@ -306,7 +213,7 @@ class Desk:
         return [
             current(r)
             for r in sorted(self.rows(), key=lambda r: (r["state"] != "READY", -r["published_at"]))
-            if self._usable(r)
+            if self._usable(r) and ("supplement" not in r or is_approved(r))
         ]
 
     def reviews(self):
@@ -338,7 +245,7 @@ class Desk:
         elif (
             action == "approve_question" and row["state"] == "APPROVED" and not row["with_question"]
         ):
-            if not _approved(row) or not row["item"]["question"]:
+            if not is_approved(row) or not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
             if (
                 millis(now) > millis(minute(now.date(), 6, 45))
@@ -347,7 +254,7 @@ class Desk:
             ):
                 raise Hold("WINDOW_CLOSED")
             row.update(with_question=True, approved_at=millis(now))
-            row["seal"] = _seal(row)
+            row["seal"] = article_seal(row)
         elif row["state"] == "HELD" and action == "reject":
             row.update(state="REJECTED")
         elif row["state"] != "READY":
@@ -361,14 +268,17 @@ class Desk:
                 raise Hold("WINDOW_CLOSED")
             if self.permit.purpose != "demo" and millis(now) // 1000 >= row["review_until"]:
                 raise Hold("WINDOW_CLOSED")
+            if row.get("proof_binding") != proof_binding(row):
+                raise Hold("REVISION_MISMATCH")
             if _flags(row) and confirmed is not True:
                 raise Hold("REVIEW_REQUIRED")
             if action == "approve_both" and not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
+            row.pop("proof_binding")
             row.update(
                 state="APPROVED", approved_at=millis(now), with_question=action == "approve_both"
             )
-            row["seal"] = _seal(row)
+            row["seal"] = article_seal(row)
         else:
             raise Hold("INVALID_ACTION")
         log = dict(
@@ -416,7 +326,7 @@ class Desk:
                 or (row.get("deadline") or at + 1) <= at
             ):
                 stale += 1
-            elif row["state"] != "APPROVED" or row["approved_at"] > cutoff or not _approved(row):
+            elif row["state"] != "APPROVED" or row["approved_at"] > cutoff or not is_approved(row):
                 pending += 1
             else:
                 ready.append(row)
@@ -447,7 +357,7 @@ class Desk:
 
     def detail(self, id):
         row = self.store.get(NEWS, id)
-        if not row or row["state"] != "PUBLISHED" or not _approved(row) or not self._usable(row):
+        if not row or row["state"] != "PUBLISHED" or not is_approved(row) or not self._usable(row):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
         return _view(row)
@@ -472,7 +382,7 @@ class Desk:
         today = self.now().date().isoformat()
         visible = 0
         for row in self.rows():
-            if row["state"] != "PUBLISHED" or not _approved(row) or not self._usable(row):
+            if row["state"] != "PUBLISHED" or not is_approved(row) or not self._usable(row):
                 continue
             item = _view(row)
             visible += int(item["date"] == today)
