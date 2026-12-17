@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { PrimaryRegistration, type Register } from "./discovery-primary";
+import { DiscoveryRules, type FeedRule } from "./discovery-rules";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
@@ -23,6 +24,7 @@ type Candidate = {
   routes: string[];
   verified: boolean;
   reviewable: boolean;
+  automatic?: boolean;
   url: string | null;
   reason: string;
   attribution: string;
@@ -32,6 +34,8 @@ export type DiscoveryReport = {
   day: string;
   enabled: boolean;
   can_register: boolean;
+  rules?: FeedRule[];
+  rules_until?: string;
   draft_until?: string;
   can_draft?: boolean;
   routes: Route[];
@@ -56,6 +60,10 @@ export const states = new Map([
 ]);
 
 const reasons = new Map([
+  ["AUTO_FAILED", "公式RSSを照合できませんでした。"],
+  ["AUTO_UNMATCHED", "公式RSSから一致する発表を特定できませんでした。"],
+  ["AUTO_AMBIGUOUS", "複数の許可範囲に該当します。個別に確認してください。"],
+  ["AUTO_DUPLICATE", "登録済みまたは対象外の発表です。"],
   ["AWAITING_VERIFICATION", "公式発表を登録しました。資料の照合を待っています。"],
   ["VERIFIED_DRAFT", "出典を確認しました。原稿作成が許可されています。"],
   ["DRAFT_HELD", "原稿の作成を保留しました。"],
@@ -202,7 +210,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
                   {item.attribution && <small>{item.attribution}</small>}
                 </div>
                 <div className={styles.status}>
-                  <strong>{item.verified ? "出典確認済み" : item.reason === "AWAITING_VERIFICATION" ? "照合待ち" : "保留"}</strong>
+                  <strong>{item.automatic && "自動照合 · "}{item.verified ? "出典確認済み" : item.reason === "AWAITING_VERIFICATION" ? "照合待ち" : "保留"}</strong>
                   {(!item.verified || item.reason) && <span>{reason(item.reason)}</span>}
                   {reviewable(item) && (
                     <label className={styles.pick}>
@@ -247,7 +255,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
   );
 }
 
-export function Discovery({ load, register }: { load: () => Promise<DiscoveryReport>; register: Register }) {
+export function Discovery({ load, register, manage }: { load: () => Promise<DiscoveryReport>; register: Register; manage: Register }) {
   const [report, setReport] = useState<DiscoveryReport | null>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -266,6 +274,7 @@ export function Discovery({ load, register }: { load: () => Promise<DiscoveryRep
         <h2>ニュースの発見経路</h2>
         {report?.day && <span>配信日　{report.day}</span>}
       </div>
+      {report?.rules_until && <DiscoveryRules rules={report.rules ?? []} until={report.rules_until} manage={manage} />}
       {report === undefined ? <p role="status">取得記録を確認しています…</p> : report === null ? (
         <>
           <p role="alert">取得記録を読み込めませんでした。</p>

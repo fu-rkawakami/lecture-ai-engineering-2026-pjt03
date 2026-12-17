@@ -171,7 +171,7 @@ def route(store, clock, path, method, data):
             "control",
         )
         and not (
-            path in ("discovery", "discovery/primary", "release/revoke")
+            path in ("discovery", "discovery/primary", "discovery/rules", "release/revoke")
             and store.get("SETUP", "READY").get("discovery_plan")
         )
     ):
@@ -196,6 +196,10 @@ def route(store, clock, path, method, data):
         from pjt03.operations.discovery import register
 
         register(store, clock, data)
+    elif path == "discovery/rules":
+        from pjt03.operations.feed_rules import manage
+
+        manage(store, clock, data)
     elif path == "release/revoke":
         from pjt03.operations.releases import revoke
 

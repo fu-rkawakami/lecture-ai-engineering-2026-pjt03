@@ -1,0 +1,248 @@
+"""Owner-authorized RSS scopes. Discovery URLs never become fetch targets."""
+
+import re
+from collections import Counter
+from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
+
+from pjt03.administration.policy import public_url
+from pjt03.common.clock import JST, millis
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily.desk import minute
+from pjt03.discovery.primary import protected_domain
+from pjt03.discovery.types import clean_url
+from pjt03.editorial.selection import exact
+from pjt03.operations import runtime
+
+FIELDS = "feed prefix issuer product hub_org interval basis draft_basis until"
+
+
+def _expires(until):
+    return millis(minute(date.fromisoformat(until) + timedelta(days=1), 0))
+
+
+def _limit(binding):
+    return min(binding["until"], binding["discovery_plan"]["until"])
+
+
+def view(binding):
+    end = datetime.fromtimestamp(_limit(binding) / 1000, JST).date() - timedelta(days=1)
+    return dict(
+        rules_until=end.isoformat(),
+        rules=[
+            dict(id=key, **{k: rule[k] for k in FIELDS.split()})
+            for key, rule in binding.get("feed_rules", {}).items()
+        ],
+    )
+
+
+def _validate(data, now, limit):
+    exact(data, "action confirmed " + FIELDS)
+    try:
+        for key in ("feed", "prefix", "basis", "draft_basis"):
+            url = data[key]
+            if (
+                public_url(url) != url
+                or len(url) > 1024
+                or clean_url(url) != url
+                or protected_domain(url)
+            ):
+                raise ValueError
+        prefix = urlsplit(data["prefix"])
+        issuer = data["issuer"]
+        if (
+            data["confirmed"] is not True
+            or type(data["interval"]) is not int
+            or not 1 <= data["interval"] <= 86400
+            or prefix.netloc != urlsplit(data["feed"]).netloc
+            or prefix.query
+            or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", prefix.path)
+            or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,59}", data["product"])
+            or not re.fullmatch("(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?", data["hub_org"])
+            or type(issuer) is not str
+            or not issuer.isprintable()
+            or not issuer.strip()
+            or len(issuer) > 120
+            or date.fromisoformat(data["until"]).isoformat() != data["until"]
+            or not millis(now) < _expires(data["until"]) <= limit
+        ):
+            raise ValueError
+    except TypeError, ValueError, OverflowError:
+        raise Hold("INVALID_PERMISSION") from None
+
+
+def _key(rule):
+    return digest(encoded(["feed-rule-v1", rule]))
+
+
+def manage(store, clock, data):
+    from .discovery import _plan
+
+    now = clock.now().astimezone(JST)
+    binding = store.get("SETUP", "READY")
+    plan = _plan(binding, now)
+    if not plan:
+        raise Hold("PERMISSION_DENIED")
+    permit = runtime.active(store, now)
+    rules = binding.setdefault("feed_rules", {})
+    if not isinstance(data, dict):
+        raise Hold("INVALID_PERMISSION")
+    if data.get("action") == "add":
+        _validate(data, now, _limit(binding))
+        if len(rules) >= 5 or any(r["feed"] == data["feed"] for r in rules.values()):
+            raise Hold("INVALID_PERMISSION")
+        rule = dict(
+            **{k: data[k] for k in FIELDS.split()},
+            reviewed=now.date().isoformat(),
+            registered_at=millis(now),
+            grant=permit.grant,
+            plan=digest(encoded(plan)),
+            revision=binding["revision"],
+        )
+        rules[_key(rule)] = rule
+    elif data.get("action") == "remove":
+        exact(data, "action id")
+        if type(data["id"]) is not str or data["id"] not in rules:
+            raise Hold("PERMISSION_CHANGED")
+        del rules[data["id"]]
+    else:
+        raise Hold("INVALID_PERMISSION")
+    permit.check(clock.now())
+    if len(encoded(binding)) > 340000:
+        raise Hold("INVALID_PERMISSION")
+    store.commit(binding)
+
+
+def active(binding, key, now):
+    rule = binding.get("feed_rules", {}).get(key)
+    return bool(
+        rule
+        and key == _key(rule)
+        and rule["grant"] == binding["grant"]
+        and rule["plan"] == digest(encoded(binding.get("discovery_plan")))
+        and millis(now) < min(_limit(binding), _expires(rule["until"]))
+        and "paused" not in binding
+        and "revoked" not in binding
+    )
+
+
+def _offers(binding, board, day):
+    from pjt03.discovery.matching import eligible
+
+    from .discovery import _deadline
+
+    cutoff = millis(_deadline(day, binding["purpose"]))
+    items = board["view"]["items"]
+    for key, rule in binding.get("feed_rules", {}).items():
+        if rule["registered_at"] >= cutoff or not active(binding, key, minute(day, 7, 15)):
+            continue
+        if any(r["feed"] == rule["feed"] for r in board["requests"]):
+            continue
+        candidates = [item for item in items if eligible(rule, item)]
+        if candidates:
+            yield key, rule, candidates
+
+
+def _read(journal, binding, key, rule):
+    feed = rule["feed"]
+
+    def check():
+        current = journal.runs.check()
+        if current["revision"] != binding["revision"] or not active(
+            current, key, journal.runs.clock.now()
+        ):
+            raise Hold("PERMISSION_CHANGED")
+
+    check()
+    if not journal.reserve_endpoint(feed, rule["interval"], setup_revision=binding["revision"]):
+        raise Hold("INTERVAL")
+    check()
+    return journal.fetch_endpoint(feed, (feed,), kind="rss")
+
+
+def apply_rules(desk, journal, board, binding, day, cache):
+    """At cutoff only. Claim once before GET. Persist approvals and board atomically."""
+    from pjt03.discovery.matching import matches
+
+    from .discovery import _approval, _validate
+    from .releases import grant_draft
+
+    if (
+        not binding.get("feed_rules")
+        or board.get("auto_started")
+        or board.get("ranked")
+        or board.get("refresh_papers")
+        or len(board["requests"]) >= 10
+    ):
+        return
+    offers = list(_offers(binding, board, day))
+    if not offers:
+        return
+    board["auto_started"] = True
+    store = desk.store
+    by_id = {i["id"]: i for i in board["view"]["items"]}
+    for _, _, items in offers:
+        for item in items:
+            item["reason"] = "OUTCOME_UNKNOWN"
+    store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
+    plan = binding["discovery_plan"]
+    scopes = Counter(i["id"] for _, _, group in offers for i in group)
+    seen = set()
+    for key, rule, items in offers:
+        unique = [i for i in items if scopes[i["id"]] == 1]
+        for item in items:
+            item["reason"] = "AUTO_UNMATCHED" if scopes[item["id"]] == 1 else "AUTO_AMBIGUOUS"
+        if not unique or len(board["requests"]) >= 10:
+            continue
+        try:
+            body = _read(journal, binding, key, rule)
+            found = matches(rule, unique, body, day, desk.now())
+        except (OSError, Hold, ValueError) as exc:
+            for item in unique:
+                item["reason"] = exc.reason if isinstance(exc, Hold) else "AUTO_FAILED"
+            continue
+        for match in found:
+            if len(board["requests"]) >= 10:
+                break
+            data = dict(
+                **match,
+                **{
+                    k: rule[k]
+                    for k in ("issuer", "product", "feed", "interval", "basis", "draft_basis")
+                },
+                day=day.isoformat(),
+                confirmed=True,
+                draft=True,
+            )
+            try:
+                _validate(data, day, board["refs"])
+            except Hold:
+                continue
+            req = dict(
+                data,
+                reviewed=rule["reviewed"],
+                expires=board["expires_at"] * 1000,
+                rule_id=key,
+                status="PENDING",
+            )
+            approval = _approval(req, board["refs"])
+            if (
+                approval.event_id in desk.permit.excluded
+                or store.get("NEWS", approval.event_id)
+                or any(r["official"] == data["official"] for r in board["requests"])
+                or seen.intersection(data["ids"])
+            ):
+                for i in data["ids"]:
+                    by_id[i]["reason"] = "AUTO_DUPLICATE"
+                continue
+            grant_draft(binding, req, approval, plan, day, desk.permit)
+            binding["primary_approvals"].append(approval.fingerprint)
+            board["requests"].append(req)
+            cache[journal.cache_key(approval)] = body
+            seen.update(data["ids"])
+            for i in data["ids"]:
+                by_id[i].update(reason="AWAITING_VERIFICATION", reviewable=False, automatic=True)
+    desk.permit.check(desk.now())
+    if len(encoded(board)) > 330000 or len(encoded(binding)) > 340000:
+        raise Hold("INVALID_PERMISSION")
+    store.commit(binding, board)

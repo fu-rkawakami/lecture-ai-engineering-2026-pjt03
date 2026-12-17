@@ -141,6 +141,7 @@ MATCH = dict(
     attribution="Example Chart 2027",
 )
 CANDIDATES = dict(
+    rules_until="2027-02-21", rules=[],
     day="2026-02-09",
     enabled=True,
     can_register=True,
@@ -274,6 +275,21 @@ def check_discovery(page, reads, posts):
     panel = page.get_by_role("region", name="ニュースの発見経路")
     expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
     panel.get_by_role("button", name="再読み込み").click()
+    toggle = panel.locator("summary").filter(has_text="公式RSSの継続許可")
+    toggle.click()
+    form = panel.get_by_role("form", name="公式RSSの継続許可を登録")
+    for name, value in dict(feed=HOME+"rss", prefix=HOME+"news/", issuer="架空", product="Rain",
+                            interval="300", until="2027-02-18", basis=HOME+"terms", draft_basis=HOME+"terms").items():
+        form.locator(f'input[name="{name}"]').fill(value)
+    assert form.evaluate("form=>!form.checkValidity()")
+    form.get_by_role("checkbox").check()
+    assert form.evaluate("form=>form.checkValidity()")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    form.locator('input[name="prefix"]').fill("https://other.example.test/news/")
+    form.get_by_role("button", name="継続許可を登録する").click()
+    expect(form.get_by_role("alert")).to_contain_text("同じサイト")
+    assert not any(url == DISCOVERY + "/rules" for url, _ in posts)
+    toggle.click()
     expect(panel).to_contain_text("一部取得")
     expect(panel).to_contain_text("基準日 2027-02-07")
     expect(panel).to_contain_text("Example Chart 2027")
@@ -1221,7 +1237,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 check_discovery(page, reads, posts)
                 page.get_by_text("情報源を追加").click()
                 page.get_by_label("表示名").fill("検証用")
-                page.get_by_label("RSSのURL").fill(HOME + "rss")
+                page.get_by_label("RSSのURL", exact=True).fill(HOME + "rss")
                 page.get_by_text("保存", exact=True).click()
                 expect(page.get_by_text("更新しました。")).to_be_visible()
                 assert posts[-1][0] == "/api/admin/source" and posts[-1][1]["enabled"] is False

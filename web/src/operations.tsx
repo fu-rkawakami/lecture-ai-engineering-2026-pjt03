@@ -795,6 +795,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
                 <Discovery
                   load={loadDiscovery}
                   register={(data, confirmation) => send("discovery/primary", data, confirmation)}
+                  manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
                 />
               )}
               {!limited && <>

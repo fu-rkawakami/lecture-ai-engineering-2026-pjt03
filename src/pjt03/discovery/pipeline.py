@@ -24,11 +24,12 @@ def reference(hit):
 
 @dataclass(frozen=True)
 class Approval:
-    """A human matched these exact discovery versions to one official release."""
+    """One official release, authorized individually or under a versioned feed rule."""
 
     primary: Primary
     refs: tuple[tuple[str, str], ...]
     related_ids: tuple[str, ...] = ()
+    rule_id: str | None = None
 
     @property
     def event_id(self):
@@ -51,6 +52,7 @@ class Approval:
                     a.official,
                     sorted(self.refs),
                     sorted(self.related_ids),
+                    *([self.rule_id] if self.rule_id is not None else []),
                 ]
             )
         )
@@ -89,6 +91,12 @@ class Journal:
         permissions = setup.get("primary_approvals", [])
         if not isinstance(permissions, list) or approval.fingerprint not in permissions:
             raise Hold("PERMISSION_DENIED")
+        rule = approval.rule_id
+        if rule is not None:
+            from pjt03.operations.feed_rules import active
+
+            if not active(setup, rule, self.runs.clock.now()):
+                raise Hold("PERMISSION_CHANGED")
         if (
             not approval.refs
             or protected_domain(approval.primary.announcement.official)
@@ -123,19 +131,22 @@ class Journal:
     def _reserve(self, approval):
         self._allow(approval)
         source = approval.primary.source
-        cursor = self._cursor(source.feed_url)
+        return self.reserve_endpoint(source.feed_url, source.min_interval_s)
+
+    def reserve_endpoint(self, endpoint, interval, *, setup_revision=None):
+        cursor = self._cursor(endpoint)
         at = millis(self.runs.clock.now())
         if cursor.get("blocked"):
             raise Hold("ROUTE_BLOCKED")
-        if not source.min_interval_s or at < max(
-            cursor.get("next_at", 0), cursor.get("at", 0) + source.min_interval_s * 1000
+        if not interval or at < max(
+            cursor.get("next_at", 0), cursor.get("at", 0) + interval * 1000
         ):
             return False
-        cursor.update(at=at, next_at=at + source.min_interval_s * 1000)
-        self.runs.store.commit(cursor, active_grant=self.runs.grant)
+        cursor.update(at=at, next_at=at + interval * 1000)
+        self.runs.store.commit(cursor, active_grant=self.runs.grant, setup_revision=setup_revision)
         return True
 
-    def _fetch(self, url, allowed, *, kind):
+    def fetch_endpoint(self, url, allowed, *, kind):
         try:
             return self.runs.get(url, allowed, kind=kind)
         except Refused as exc:
@@ -147,10 +158,9 @@ class Journal:
     def resolve_evidence(self, approval, *, expected_version=None, cache=None):
         return self._resolve(approval, cache if cache is not None else {}, expected_version)
 
-    def _resolve(self, approval, cache, expected_version=None):
-        # Retain a bounded document only for this pass and this source permission.
+    def cache_key(self, approval):
         source = approval.primary.source
-        key = (
+        return (
             self.permit.purpose,
             self.runs.grant,
             self.runs.day,
@@ -158,6 +168,11 @@ class Journal:
             source.fingerprint,
             approval.primary.kind,
         )
+
+    def _resolve(self, approval, cache, expected_version=None):
+        # Retain a bounded document only for this pass and this source permission.
+        source = approval.primary.source
+        key = self.cache_key(approval)
 
         def authorize(_):
             self._allow(approval)
@@ -169,7 +184,7 @@ class Journal:
             if url != source.feed_url or allowed != (url,) or kind != approval.primary.kind:
                 raise Invalid()
             if key not in cache:
-                cache[key] = self._fetch(url, allowed, kind=kind)
+                cache[key] = self.fetch_endpoint(url, allowed, kind=kind)
             return cache[key]
 
         story = resolve(

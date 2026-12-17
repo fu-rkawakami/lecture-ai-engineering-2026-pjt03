@@ -185,17 +185,23 @@ def dashboard(store, clock):
     day = issue_date(now, store.settings.purpose)
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, now)
-    if plan and _window(day, now, store.settings.purpose):
+    if plan:
+        from .feed_rules import view
+
         runtime.active(store, now)
+        scopes = view(binding)
+        if not _window(day, now, store.settings.purpose):
+            return dict(project(EMPTY, day, ()), can_register=False, **scopes)
         row = store.get(BOARD, day.isoformat())
         if _current(row, binding, plan, now):
             return dict(
                 row["view"],
+                **scopes,
                 draft_until=_deadline(day, store.settings.purpose).isoformat(),
                 can_draft=now < _deadline(day, store.settings.purpose) and not row.get("ranked"),
                 can_register=not row["refresh_papers"] and len(row["requests"]) < 10,
             )
-        return dict(project(EMPTY, day, plan["routes"]), can_register=False)
+        return dict(project(EMPTY, day, plan["routes"]), can_register=False, **scopes)
     return dict(project(EMPTY, day, ()), can_register=False)
 
 
@@ -227,6 +233,7 @@ def _approval(data, refs):
     return Approval(
         Primary(source, announcement, "rss" if feed else "page"),
         tuple(tuple(refs[i]) for i in data["ids"]),
+        rule_id=data.get("rule_id"),
     )
 
 
@@ -374,6 +381,7 @@ def _finish(view, request, event, reason, a, draft_status):
                     sorted({m["attribution"] for m in matches if m["attribution"]})
                 ),
                 reason=draft_status,
+                automatic="rule_id" in request,
                 reviewable=False,
                 verified=True,
             )
@@ -412,6 +420,10 @@ def collect_releases(desk, day, papers):
 
     journal = _journal(store, desk.clock, day, desk.permit, plan)
     products, calls, cache = [], {}, {}
+    if desk.now() >= cutoff:
+        from .feed_rules import apply_rules
+
+        apply_rules(desk, journal, board, binding, day, cache)
     for req in board["requests"]:
         if not req.get("draft") or req["status"] not in ("PENDING", "VERIFIED_DRAFT"):
             continue
