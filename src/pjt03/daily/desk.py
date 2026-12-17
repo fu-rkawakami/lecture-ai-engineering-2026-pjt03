@@ -242,10 +242,17 @@ class Desk:
         now = self.now()
         self.check(now, row["grant"])
         if "release" in row and action.startswith("approve"):
-            if now >= minute(date.fromisoformat(row["due"]), 6, 45):
+            if now > minute(date.fromisoformat(row["due"]), 6, 45):
                 raise Hold("WINDOW_CLOSED")
             if not self._usable(row):
                 raise Hold("PERMISSION_CHANGED")
+        if (
+            action in ("approve", "approve_both", "approve_question")
+            and type(reason) is str
+            and len(reason) <= 2000
+            and not reason.strip()
+        ):
+            reason = "承認（コメントなし）"
         note = plain(reason, jp=False)
         if self.permit.purpose in ("daily", "early"):
             quality.record(row, now, action, review)

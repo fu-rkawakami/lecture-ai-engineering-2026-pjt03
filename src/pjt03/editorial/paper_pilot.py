@@ -8,7 +8,7 @@ from pjt03.adapters.models import response_format
 from pjt03.collection.feed import normalize
 from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
-from pjt03.editorial.checks import article, check_hints, question
+from pjt03.editorial.checks import article, check_hints, copied, question
 from pjt03.editorial.claims import (
     JudgeHold,
     NumberMismatch,
@@ -161,6 +161,8 @@ def edit_events(
         rows.append(row)
         try:
             sel = select(event, invoke(event, "select", lectures=LECTURES, topics=TOPICS))
+            if copied("\n".join(event.lead.facts), sel.reason):
+                raise Hold("COPY_REVIEW")
             row["selection"] = selection_data(sel)
             if not sel.included:
                 row.update(status="EXCLUDED", reason="NOT_RELEVANT")

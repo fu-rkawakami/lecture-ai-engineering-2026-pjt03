@@ -14,8 +14,9 @@ from test_operations_discovery import proposal
 
 from pjt03.adapters import models
 from pjt03.common.clock import millis
-from pjt03.common.config import encoded
+from pjt03.common.config import Hold, encoded
 from pjt03.daily import early
+from pjt03.daily.harvest import HarvestError
 from pjt03.editorial.selection import ROOT
 from pjt03.operations import discovery
 from pjt03.reader.contract import ApiError
@@ -285,3 +286,137 @@ def test_no_product_material_or_model_call_without_consent(isolated, monkeypatch
     assert search.call_count == 2 and calls == ["rss", "rss"]
     assert all(req.args[0] != URL for req in get.call_args_list)
     assert not list(store.query("NEWS", ""))
+
+
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(milliseconds=1)])
+def test_owner_approval_cutoff_without_comment(isolated, monkeypatch, offset):
+    store, clock = isolated
+    services(isolated, monkeypatch)
+    assert wake(isolated) == "WAITING"
+    request_draft(isolated, call(isolated, "admin/discovery"))
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    drafts = call(isolated, "admin/desk")["articles"]
+    assert {bool(item.get("release_granted")) for item in drafts} == {True, False}
+    clock.at = early.START.replace(day=17, hour=6, minute=45) + offset
+    for item in drafts:
+        data = dict(
+            id=item["id"],
+            version=item["version"],
+            action="approve",
+            confirmed=True,
+            reason="  " if item.get("release_granted") else "",
+        )
+        with pytest.raises(Hold, match="INVALID_OUTPUT"):
+            call(isolated, "admin/decision", dict(data, action="reject"))
+        if offset:
+            with pytest.raises(Hold, match="WINDOW_CLOSED"):
+                call(isolated, "admin/decision", data)
+        else:
+            call(isolated, "admin/decision", data)
+            assert (
+                store.get("DECISION#" + item["id"], f"V#{item['version']}")["reason"]
+                == "承認（コメントなし）"
+            )
+    clock.at = early.START.replace(day=17, hour=7)
+    wake(isolated)
+    assert len(call(isolated, "v1/news")["items"]) == (0 if offset else 2)
+
+
+def test_terminal_rss_error_keeps_product_review_and_reports_partial(isolated, monkeypatch):
+    store, clock = isolated
+    calls, get, search = services(isolated, monkeypatch)
+    rss = Mock(side_effect=HarvestError("INVALID_FEED"))
+    monkeypatch.setattr("pjt03.daily.jobs.collect", rss)
+    assert wake(isolated) == "WAITING"
+    view = call(isolated, "admin/discovery")
+    assert view["routes"][0]["status"] == "HELD"
+    request_draft(isolated, view)
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "PARTIAL"
+    run = store.get("NIGHT", view["day"])
+    assert run["reason"] == "INVALID_FEED" and run["technical"] == 1
+    assert calls == ["select", "article", "check", "question"]
+    assert rss.call_count == 1 and get.call_count == 4 and search.call_count == 2
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["release_granted"] and not call(isolated, "v1/news")["items"]
+
+
+@pytest.mark.parametrize("reason", ["PURPOSE_DENIED", "OUTCOME_UNKNOWN", "STORE_UNAVAILABLE"])
+def test_global_failures_do_not_open_other_routes(isolated, monkeypatch, reason):
+    calls, get, search = services(isolated, monkeypatch)
+    monkeypatch.setattr("pjt03.daily.jobs.collect", Mock(side_effect=HarvestError(reason)))
+    assert wake(isolated) == "FAILED"
+    assert not calls and not get.called and not search.called
+
+
+def test_waiting_rss_keeps_its_retry_and_board(isolated, monkeypatch):
+    from pjt03.daily import jobs
+
+    _, clock = isolated
+    calls, get, search = services(isolated, monkeypatch)
+    collect = jobs.collect
+    attempts = []
+
+    def attempt(*args, **kwargs):
+        attempts.append(clock.now())
+        if len(attempts) == 1:
+            raise HarvestError("TEMPORARY_FAILURE", retry_at=millis(clock.now()) + 900_000)
+        return collect(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "collect", attempt)
+    assert wake(isolated) == "WAITING"
+    assert not call(isolated, "admin/discovery")["can_register"]
+    clock.advance(900)
+    assert wake(isolated) == "WAITING"
+    view = call(isolated, "admin/discovery")
+    assert view["can_register"] and view["routes"][0]["status"] == "DONE"
+    assert len(attempts) == 2 and calls == ["rss"]
+    assert get.call_count == 3 and search.call_count == 2
+
+
+def fail_first_board_write(store, monkeypatch):
+    commit = store.commit
+    conflicts = []
+
+    def race(*rows, **kwargs):
+        if not conflicts and any(r["pk"] == discovery.BOARD for r in rows):
+            conflicts.append(True)
+            raise discovery.Conflict()
+        return commit(*rows, **kwargs)
+
+    monkeypatch.setattr(store, "commit", race)
+    return conflicts
+
+
+def test_conflict_when_saving_candidates_resumes_from_cached_routes(isolated, monkeypatch):
+    store, clock = isolated
+    calls, get, search = services(isolated, monkeypatch)
+    conflicts = fail_first_board_write(store, monkeypatch)
+    assert wake(isolated) == "WAITING"
+    assert conflicts and not call(isolated, "admin/discovery")["can_register"]
+    clock.advance(900)
+    assert wake(isolated) == "WAITING"
+    assert call(isolated, "admin/discovery")["can_register"]
+    assert calls == ["rss"] and get.call_count == 3 and search.call_count == 2
+
+
+def test_feed_refusal_survives_board_race_without_product_grant(isolated, monkeypatch):
+    from pjt03.adapters.feed_http import HttpsFeed, Reply
+
+    store, clock = isolated
+    calls, get, search = services(isolated, monkeypatch)
+    rss = Mock(return_value=Reply(403))
+    monkeypatch.setattr(HttpsFeed, "get", rss)
+    conflicts = fail_first_board_write(store, monkeypatch)
+    assert wake(isolated) == "WAITING" and conflicts
+    clock.advance(900)
+    assert wake(isolated) == "WAITING"
+    view = call(isolated, "admin/discovery")
+    assert view["can_register"]
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "PARTIAL"
+    run = store.get("NIGHT", view["day"])
+    assert run["reason"] == "FETCH_REFUSED" and run["technical"] == 1
+    assert not calls and rss.call_count == 1 and search.call_count == 2 and get.call_count == 3
+    assert not call(isolated, "admin/desk")["articles"]

@@ -53,11 +53,13 @@ class Harvest(list[Event]):
         *,
         feed_counts: dict[str, int] | None = None,
         confirm_empty: bool = False,
+        source_failure: str = "",
     ):
         super().__init__(events)
         self.held = held
         self.feed_counts = feed_counts
         self.confirm_empty = confirm_empty
+        self.source_failure = source_failure
 
 
 def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Source:

@@ -341,6 +341,7 @@ def revoke_product(env):
 def test_product_end_to_end(env, monkeypatch):
     store, clock = env
     decision = prepare_release(env, monkeypatch)
+    clock.at = MORNING - timedelta(minutes=15)
     call(env, "admin/decision", decision)
     clock.at = MORNING
     assert run(env, "morning") == "PUBLISHED"
@@ -371,7 +372,7 @@ def test_product_permission_fence(env, monkeypatch, when):
         revoke_product(env)
     else:
         if when == "late":
-            env[1].at = MORNING - timedelta(minutes=15)
+            env[1].at = MORNING - timedelta(minutes=15) + timedelta(milliseconds=1)
         else:
             revoke_product(env)
         with pytest.raises(Hold):

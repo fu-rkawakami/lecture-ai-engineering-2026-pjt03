@@ -32,6 +32,8 @@
 
 ### 候補の確定
 
+[候補の収集](../../src/pjt03/operations/discovery.py)では、再試行予定のあるRSSは待機し、他経路の取得結果を再利用する。再試行のない `INVALID_FEED`・`STALE_ISSUE`・`FETCH_REFUSED`・`TEMPORARY_FAILURE`・`FETCH_CONFIG_ERROR` は、確認対象の製品候補が残っていれば候補表に `paper_failure` を記録する。再開時も同じ許可・計画・有効期限を確認し、同じ号のRSSを再取得しない。選定が完了しても `NIGHT` は `PARTIAL` とし、取得の失敗を1件計上する。権限・用途の不一致や結果不明はこの分岐を通さない。
+
 - `discover(route, slot, policy) → RouteResult` は `status, observed_at, data_through?, items[], reason?` を返す。1経路で複数の要求を行うときは検索語・並び順別の実行記録を残す。成功済みの要求は再送しない。
 - `items[]` の必須項目は `external_id, version, title, discovered_at, policy_id`。任意項目は `source_url, source_kind, released_at, release_day, citation_refs, attribution`。許可済み項目だけを保存する。提供元に固定版がない場合は許可した内容の正規化ハッシュを使い、取得時刻と変動する順位は版に含めない。識別・保存許可不足は保留。
 - [用途分離](02-database.md#purpose)を確認し、[保存先](02-database.md#discoveries)で同じ経路・外部ID・版の再登録を防ぐ。検索URLが複数の発表を含む場合は個別の発表を特定するまで統合保留とする。経路間の同定は[05](05-editorial.md#attention)で行う。

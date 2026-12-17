@@ -1146,17 +1146,19 @@ def check(browser, out, role, width, *, early=False, preview=False):
             expect(page.get_by_role("button", name="記事を承認")).to_be_disabled()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.get_by_role("button", name="変更を戻す").click()
-            page.get_by_role("textbox", name="判断の理由").fill("確認済み")
+            expect(page.get_by_role("textbox", name="判断の理由（承認時は任意）")).to_be_empty()
             approve = page.get_by_role("button", name="記事を承認")
             expect(approve).to_be_disabled()
             page.get_by_role("checkbox").check()
+            expect(page.get_by_role("button", name="却下", exact=True)).to_be_disabled()
+            expect(approve).to_be_enabled()
             approve.click()
             expect(page.get_by_text("更新しました。")).to_be_visible()
             path, data = posts[-1]
             review = data.pop("review")
             assert review["human"] == "correct" and 0 <= review["seconds"] <= 7200
             assert path == "/api/admin/decision" and data == dict(
-                id=DRAFT["id"], version=3, action="approve", confirmed=True, reason="確認済み"
+                id=DRAFT["id"], version=3, action="approve", confirmed=True, reason=""
             )
             if early:
                 expect(page.get_by_text("arXiv cs.IR", exact=False)).to_be_visible()

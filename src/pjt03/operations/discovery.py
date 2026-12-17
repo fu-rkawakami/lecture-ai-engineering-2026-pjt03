@@ -12,7 +12,7 @@ from pjt03.common.config import Hold, Source, digest, encoded
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
 from pjt03.daily.early import issue_date, opening
-from pjt03.daily.harvest import HarvestError
+from pjt03.daily.harvest import Harvest, HarvestError
 from pjt03.discovery.board import project, token
 from pjt03.discovery.pipeline import Approval, Batch, Journal
 from pjt03.discovery.primary import Primary, safe_get
@@ -25,6 +25,11 @@ from pjt03.operations import runtime
 
 BOARD = "DISCOVERY_BOARD"
 EMPTY = Batch((), (), {}, {}, 0)
+
+# Only settled, feed-specific failures can yield to independent product work.
+_PAPER_FAILURES = frozenset(
+    {"INVALID_FEED", "STALE_ISSUE", "FETCH_REFUSED", "TEMPORARY_FAILURE", "FETCH_CONFIG_ERROR"}
+)
 
 
 def _policies(plan):
@@ -125,12 +130,18 @@ def discover(desk, day, papers):
         return papers()
     existing = store.get(BOARD, day.isoformat())
     if existing and not existing.get("refresh_papers"):
+        if existing.get("paper_failure") in _PAPER_FAILURES:
+            if not _current(existing, binding, plan, desk.now()):
+                raise Hold("PERMISSION_CHANGED")
+            return Harvest([], 0, source_failure=existing["paper_failure"])
         return papers()
     journal = _journal(store, desk.clock, day, desk.permit, plan)
     error = None
     try:
         events = papers()
     except HarvestError as exc:
+        if exc.reason not in _PAPER_FAILURES and exc.reason != "EMPTY_UNCONFIRMED":
+            raise
         error = exc
         events = ()
 
@@ -170,11 +181,23 @@ def discover(desk, day, papers):
             row["refs"][item["id"]] = refs[item["id"]]
     while len(encoded(row)) > 245000 and view["items"]:
         row["refs"].pop(view["items"].pop()["id"], None)
+    proceed = (
+        error is not None
+        and error.reason in _PAPER_FAILURES
+        and not error.retry_at
+        and any(i["reviewable"] for i in view["items"])
+    )
+    if proceed:
+        row.update(refresh_papers=False, paper_failure=error.reason)
     desk.permit.check(desk.now())
     try:
         store.commit(row, active_grant=desk.permit.grant)
     except Conflict:
         desk.permit.check(desk.now())
+        # Reload the winning board on the next wake, never overwrite its requests.
+        raise Pause("STORE_CONFLICT") from None
+    if proceed:
+        return Harvest([], 0, source_failure=error.reason)
     if error:
         raise error
     return events

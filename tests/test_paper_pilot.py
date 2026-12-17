@@ -309,3 +309,24 @@ def test_daily_article_instructions_do_not_change_the_judge_or_pilot():
         assert extra not in pilot.instruction(stage, daily=True, release=True)
         if stage != "article":
             assert extra not in pilot.instruction(stage, daily=True)
+
+
+@pytest.mark.parametrize("refill", [True, False])
+def test_daily_copy_gate_precedes_draft_budget(refill):
+    batch = pilot.load_batch(papers(), manifest(papers()))[:5]
+    calls = []
+
+    def invoke(event, stage, **payload):
+        calls.append((event.event_id, stage))
+        result = SAMPLE["responses"][stage]
+        if stage == "select" and event == batch[0]:
+            return dict(result, reason="原文 " + " ".join(event.lead.facts))
+        if stage == "check":
+            return dict(result, reference=payload["reference"])
+        return result
+
+    rows = pilot.edit_events(batch, "fixture", AT, invoke, refill=refill)
+    assert rows[0]["reason"] == "COPY_REVIEW" and not rows[0].get("selection")
+    assert [stage for key, stage in calls if key == batch[0].event_id] == ["select"]
+    assert sum(stage == "article" for _, stage in calls) == 3
+    assert sum(row["status"] == "DRAFT" for row in rows) == 3

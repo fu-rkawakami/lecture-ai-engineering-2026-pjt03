@@ -384,7 +384,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
             </label>
           )}
           <label>
-            判断の理由
+            判断の理由{actions.some(([action]) => action.startsWith("approve")) && "（承認時は任意）"}
             <textarea
               autoComplete="off"
               maxLength={2000}
@@ -399,7 +399,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
                 key={action}
                 variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
                 disabled={
-                  editingArticle || editingQuestion || !reason.trim() ||
+                  editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
                   (action === "verify" && !checked) ||
                   (audit && human === "unknown") ||
                   (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
@@ -407,7 +407,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
                 onClick={() =>
                   void submit(
                     action === "verify" || action === "remove" ? "pilot/decision" : "decision",
-                    { id: item.id, version: item.version, action, reason, confirmed: checked },
+                    { id: item.id, version: item.version, action, reason: reason.trim(), confirmed: checked },
                     (action.startsWith("approve") && human === "error" ? "事実確認は「誤りあり」です。\n" : "") +
                       "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
                   )
@@ -538,7 +538,7 @@ function ReviewQueue({ desk, batch, send, daily }: {
           ? "出典・設問を確認できます。ここでの確認や取り下げは本人のプレビューだけに反映されます。"
           : batch
             ? "日次原稿は朝6時45分までの承認分が7時の掲載候補です。製品特集は承認するとすぐ本人用に掲載されます。"
-            : "出典と照合し、判断の理由を残します。朝6時45分までの承認分が7時の掲載候補です。"}
+            : "出典と照合して承認します。指摘がある場合は該当箇所を確認してください。朝6時45分までの承認分が7時の掲載候補です。"}
       </Explanation>
       {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
       {batch === null && <p role="alert">製品特集を取得できませんでした。「更新」で再確認してください。</p>}

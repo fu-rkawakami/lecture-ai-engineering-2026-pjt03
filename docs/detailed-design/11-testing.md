@@ -64,6 +64,22 @@ python -m pytest -q tests/test_early_discovery.py -k four_routes_wait_for_owner
 2. 公開記録と注目一覧の同一発表は1件にまとめ、Web検索由来の別の発表とともに公式資料を確認。製品名・発表日・要約・出典・判断問題を含む2原稿を個別に作成。12月の本人用特集に登録し、AWSのデータを読み戻して承認待ち2件、閲覧用0件、期限設定を確認した。通常配信の自動原稿作成や自動掲載の成功には数えない。
 3. [APIテスト](../../tests/test_owner_products.py)で他人・旧版・改変・期限切れの拒否、採点、承認・却下・撤回、日次との分離を確認。[画面試験](../../web/tests/verify_operations.py)では架空応答を用い、本人の承認後の表示・採点を幅320、390、1180pxで確認した。実環境では未認証の閲覧と審査はいずれも401。承認後、本人用AWSの閲覧用データで製品2件と論文3件を確認した。統合一覧の絞り込み、詳細からの復帰、「あとで読む」は架空応答で試験した。
 
+### 日次処理と承認の境界
+
+- [4経路の結合試験](../../tests/test_early_discovery.py)で論文だけの取得失敗、再試行、保存競合、権限異常を分ける。製品原稿のみ作成できた場合も失敗を記録し、検索を再送しない。
+- 本人用の論文と製品発表を6時45分00秒ちょうどにコメントなしで承認し、7時に両方を掲載する。1ミリ秒後なら両方とも拒否する。[通常配信の製品発表](../../tests/test_operations_discovery.py)も同じ境界で検査する。
+- [選定理由の転載検査](../../tests/test_paper_pilot.py)で保留を先に除き、後続の候補を3件作成できることを確認する。
+
+### 製品発表の公式資料を調べる予備試験
+
+[Google Cloudの更新フィード](https://docs.cloud.google.com/feeds/gemini-enterprise-agent-platform-release-notes.xml)は日別のAtom形式。自動照合が扱う製品ごとのRSS 2.0とは形式が異なる。[形式の検査](../../scripts/check_cloud_updates.py)は入力済みのXMLを標準入力から受け取り、フィード識別子・日付・公式リンクを照合し、同じ日の `Feature` と `Announcement` を見出しごとに数える。
+
+```sh
+PYTHONPATH=src python scripts/check_cloud_updates.py --day 2026-12-18 < /path/to/feed.xml
+```
+
+12月17日取得分は30日分の項目があり、12月18日7時の直前72時間に更新された[12月15日](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes#December_15_2026)が2件、[16日](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes#December_16_2026)が1件。更新日時は発表の初出を保証しない。出力は件数・日付・公式リンクに限定する。候補との一意な対応と利用条件を確認するまで、4経路の取得実績や掲載可能件数には含めず、保存・外部AI入力・定期取得を行わない。
+
 <a name="early"></a>
 
 ## 先行運転の受入確認

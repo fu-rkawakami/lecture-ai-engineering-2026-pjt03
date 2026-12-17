@@ -16,7 +16,6 @@ from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
-from pjt03.editorial.checks import copied
 from pjt03.editorial.paper_pilot import DAILY_LIMITS, edit_events
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import ROUTES
@@ -125,9 +124,6 @@ def _night(desk, day):
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
             event = eligible[row["event_id"]]
-            if copied("\n".join(event.lead.facts), row["selection"]["reason"]):
-                row.update(status="HELD", reason="COPY_REVIEW")
-                return
             if handler := calls.get(event.event_id):
                 handler.validate(event, desk.now())
                 release_info = dict(rights=handler.rights, version=event.lead.version)
@@ -157,6 +153,7 @@ def _night(desk, day):
         )
         counts = Counter(DRAFT=saved)
         failures = finish_batch(desk, day, rows) if type(store.settings) is OperationsLedger else 0
+        failures += int(bool(events.source_failure))
         for row in rows:
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
@@ -166,8 +163,6 @@ def _night(desk, day):
                 reason = (row.get("selection") or {}).get("reason")
                 if not reason:
                     row.update(status="HELD", reason="INVALID_OUTPUT", selection=None)
-                elif copied("\n".join(event.lead.facts), reason):
-                    row.update(status="HELD", reason="COPY_REVIEW", selection=None)
             counts[row["status"]] += 1
             if row.get("reason") in TECHNICAL or row.get("question_issue") in TECHNICAL:
                 failures += 1
@@ -195,7 +190,7 @@ def _night(desk, day):
             + sum(bool(r.get("selection")) and r["status"] != "EXCLUDED" for r in rows),
             held=counts["HELD"],
             technical=failures,
-            reason="",
+            reason=events.source_failure,
         )
     except HarvestError as exc:
         run.update(
