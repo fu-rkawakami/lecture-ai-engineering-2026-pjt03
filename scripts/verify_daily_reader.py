@@ -28,6 +28,13 @@ def local_page(browser, origin, path="", **kwargs):
     return page
 
 
+def open_check(page):
+    expect(page.locator(".connection")).to_contain_text("講義とのつながり")
+    expect(page.locator(".practice[open], .outcome, .notes")).to_have_count(0)
+    page.locator(".practice > summary").click()
+    expect(page.locator(".quiz")).to_be_visible()
+
+
 def choose(page):
     page.get_by_role("radiogroup").nth(0).get_by_role("radio").first.click()
     page.get_by_role("radiogroup").nth(1).get_by_role("radio").first.click()
@@ -121,7 +128,7 @@ def inspect(browser, origin, admin_origin, password, desk):
     expect(page.locator(".story-card")).to_have_count(1)
     page.locator(".story-card a").click()
     expect(page).to_have_title("記事を読む | AIE Journal")
-    expect(page.locator(".quiz")).to_be_visible()
+    open_check(page)
     expect(page.locator(".outcome, .notes")).to_have_count(0)
     choose(page).click()
     expect(page.locator(".outcome")).to_be_visible()
@@ -130,6 +137,7 @@ def inspect(browser, origin, admin_origin, password, desk):
     expect(page.get_by_label("記事を検索")).to_have_value("")
     expect(page.locator(".story-card")).to_have_count(4)
     page.get_by_role("link", name=latest["title"]).click()
+    open_check(page)
     submit = choose(page)
     link = page.url
     operator = local_page(

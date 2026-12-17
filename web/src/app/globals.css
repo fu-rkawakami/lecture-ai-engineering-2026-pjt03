@@ -203,7 +203,21 @@ dialog input { display: block; padding: 10px; border: 1px solid var(--color-line
 .reading h2 svg,.notes svg { color: var(--color-accent); }
 .reading h3,.reading legend { font-size: 16px; font-weight: 700; gap: 8px; }
 .reading h3 svg { width: 19px; }
-.quiz,.notes { border-top: 1px solid var(--ink); margin-top: 34px; padding-top: 28px; }
+.connection p,.reflection p:not(.draft-note) { font-size: 16px; line-height: 1.95; margin-top: 10px; }
+.practice { border-block: 1px solid var(--color-line); margin-top: 30px; }
+.practice > summary {
+  display: flex; gap: 10px; align-items: center; padding: 17px 4px;
+  list-style: none; color: var(--ink); font-weight: 700; font-size: 17px;
+}
+.practice > summary::-webkit-details-marker { display: none; }
+.practice > summary svg { color: var(--color-accent); flex: none; }
+.practice > summary span { font-size: 12px; padding: 2px 8px; background: var(--highlight); color: #123d69; border-radius: 3px; }
+.practice > summary svg:last-child { margin-left: auto; }
+.practice[open] > summary svg:last-child { transform: rotate(180deg); }
+.practice > summary:hover { color: var(--color-accent); }
+.practice > section { padding-block: 14px 28px; }
+.reflection summary { padding-top: 15px; }
+.connection,.notes { border-top: 1px solid var(--ink); margin-top: 34px; padding-top: 28px; }
 .situation { margin-top: 16px; padding: 19px 23px; background: var(--pale); color: var(--ink); border-left: 3px solid var(--guide); }
 fieldset { margin-top: 29px; }
 .option { width: 100%; display: grid; grid-template-columns: auto 1fr auto; gap: 13px; align-items: center; border: 1px solid var(--color-line); border-radius: 5px; margin-top: 10px; padding: 14px 17px; color: var(--ink); font-size: 15px; line-height: 1.75; text-align: left; }

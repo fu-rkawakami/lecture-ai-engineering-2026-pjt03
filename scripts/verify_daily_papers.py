@@ -10,7 +10,7 @@ from time import perf_counter
 
 from moto import mock_aws
 from playwright.sync_api import expect
-from verify_daily_reader import choose, local_page, with_browser
+from verify_daily_reader import choose, local_page, open_check, with_browser
 
 from pjt03.common.clock import JST, FixtureClock, millis
 from pjt03.common.config import Hold
@@ -105,7 +105,7 @@ def exercise(browser, origin, admin_origin, password, desk, drafts, stats, curre
         page.reload()
         expect(page.locator(".story-card")).to_have_count(count)
         page.get_by_role("link", name=row["article"]["title"]).click()
-        expect(page.locator(".quiz")).to_be_visible()
+        open_check(page)
         stats["publish_to_quiz_ms"] += round((perf_counter() - started) * 1000)
         expect(page.locator(".source a")).to_have_attribute("href", event.lead.url)
         expect(page.locator(".outcome, .notes")).to_have_count(0)
@@ -125,7 +125,7 @@ def exercise(browser, origin, admin_origin, password, desk, drafts, stats, curre
     page.get_by_label("記事を検索").fill(title)
     expect(page.locator(".story-card")).to_have_count(1)
     page.get_by_role("link", name=title).click()
-    expect(page.locator(".quiz")).to_be_visible()
+    open_check(page)
     submit = choose(page)
     link = page.url
     operator.reload()

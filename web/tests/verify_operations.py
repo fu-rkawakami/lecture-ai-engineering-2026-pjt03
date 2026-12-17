@@ -230,6 +230,20 @@ def check_discovery(page, reads, posts):
     assert reads.count(DISCOVERY) == 4
 
 
+def check_optional(page):
+    expect(page.get_by_role("heading", name="講義とのつながり")).to_be_visible()
+    expect(page.locator(".source a").first).to_be_visible()
+    expect(page.locator(".back")).to_have_count(2)
+    toggle = page.locator(".practice > summary")
+    expect(toggle).to_contain_text("理解度チェック")
+    expect(toggle).to_contain_text("任意")
+    expect(page.locator(".practice[open], .outcome, .notes")).to_have_count(0)
+    expect(page.locator(".practice > section")).not_to_be_visible()
+    toggle.press("Enter")
+    expect(page.locator(".practice > section")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+
 def check_sample(page, empty):
     results = page.locator(".result-count")
     titles = page.locator(".story-card h2 a")
@@ -308,7 +322,7 @@ def check_paging(page, width, cursors):
     assert cursors == [None]
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     titles.first.click()
-    page.get_by_role("button", name="一覧に戻る").click()
+    page.get_by_role("button", name="一覧に戻る").first.click()
     expect(titles).to_have_text(expected[10:20])
     expect(titles.first).to_be_focused()
     next_button.click()
@@ -603,6 +617,13 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     "/api/v1/news": dict(empty, status="PUBLISHED", items=[paper])
                     if early and published and not u.query
                     else empty,
+                    "/api/v1/news/" + paper["entry_id"]: dict(
+                        kind="article",
+                        article=paper,
+                        sources=[dict(issuer="研究所", url=HOME)],
+                        commentary=dict(relation="実践", **lesson),
+                        record_events=False,
+                    ),
                     "/api/v1/news/product": dict(
                         kind="article",
                         article=dict(
@@ -704,18 +725,33 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(kinds).to_have_text(["製品ニュース"])
                 nav.get_by_role("button", name="記事一覧", exact=True).click()
                 expect(kinds).to_have_text(mixed)
+                page.get_by_role("link", name=paper["title"]).click()
+                check_optional(page)
+                expect(page.locator(".connection")).to_contain_text(lesson["explanation"])
+                expect(page.locator(".reflection")).to_contain_text(lesson["discussion"])
+                expect(page.get_by_text(lesson["focus"], exact=True)).not_to_be_visible()
+                page.get_by_text("着眼点を見る", exact=True).click()
+                expect(page.get_by_text(lesson["focus"], exact=True)).to_be_visible()
+                page.locator(".back").last.click()
+                expect(kinds).to_have_text(mixed)
                 search = page.get_by_role("searchbox", name="記事を検索")
                 search.fill("特集例")
                 expect(kinds).to_have_text(["製品ニュース"])
                 page.get_by_role("link", name="製品の特集例").click()
                 expect(page.locator(".save")).to_have_attribute("aria-pressed", "true")
                 expect(page.get_by_text("検証の根拠")).to_have_count(0)
-                page.get_by_role("radio").nth(0).check()
-                page.get_by_role("radio").nth(4).check()
+                check_optional(page)
+                expect(page.get_by_text("講義と関連", exact=True)).to_have_count(0)
+                page.get_by_role("radio").nth(0).click()
+                page.get_by_role("radio").nth(4).click()
                 page.get_by_role("button", name="採点して解説を読む").click()
                 expect(page.get_by_text("検証の根拠")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                page.get_by_role("button", name="一覧に戻る").click()
+                expect(page.locator(".right")).to_have_count(2)
+                expect(page.locator(".notes")).to_contain_text("講義と関連")
+                page.get_by_role("button", name="もう一度解く").click()
+                expect(page.locator(".outcome, .notes")).to_have_count(0)
+                page.get_by_role("button", name="一覧に戻る").last.click()
                 expect(search).to_have_value("特集例")
                 expect(kinds).to_have_text(["製品ニュース"])
                 page_papers.extend(

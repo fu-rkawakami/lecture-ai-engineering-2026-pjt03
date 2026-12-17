@@ -60,6 +60,7 @@ def verify(browser, origin, width, height, pictures):
     expect(cards).to_have_count(n)
     for i in range(n):
         cards.nth(i).locator("h2 a").click()
+        page.locator(".practice > summary").click()
         page.locator(".quiz").wait_for()
         assert urlsplit(page.url).query.startswith("entry=")
         if i == 0:
@@ -86,6 +87,7 @@ def verify(browser, origin, width, height, pictures):
                 "operation_expires_at",
             }
             page.reload()
+            page.locator(".practice > summary").click()
             page.locator(".quiz").wait_for()
             expect(page.locator('[role=radio][aria-checked="true"]')).to_have_count(0)
             numbered(0).first.click()
