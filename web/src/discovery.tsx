@@ -76,7 +76,6 @@ const reasons = new Map([
   ["BILLING_BLOCKED", "支払い条件を確認してください。"],
   ["INVALID_RESPONSE", "応答の形式を確認できません。"],
   ["UNCONFIRMED", "取得結果が確定していません。"],
-  ["VERIFIED_DRAFT", "一次資料を確認済み。選定中です。"],
   ["OUTCOME_UNKNOWN", "実行結果の照合が必要です。"],
   ["TEMPORARY_FAILURE", "一時的に取得できませんでした。"],
 ]);
@@ -107,6 +106,10 @@ function SourceLink({ item }: { item: Candidate }) {
   return <span className={styles.raw}>未確認のURL　<bdi>{item.url}</bdi></span>;
 }
 
+function normalizeQuery(value: string) {
+  return value.normalize("NFKC").toLowerCase().trim();
+}
+
 function Candidates({ report, register }: { report: DiscoveryReport; register: Register }) {
   const [selected, setSelected] = useState<Candidate[]>([]);
   const reviewable = (item: Candidate) =>
@@ -114,7 +117,12 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
     item.reason !== "AWAITING_VERIFICATION" && !item.routes.includes("arxiv");
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(10);
-  const shown = report.items.filter((item) => !filter || item.routes.includes(filter));
+  const [query, setQuery] = useState("");
+  const keyword = normalizeQuery(query);
+  const shown = report.items.filter((item) =>
+    (!filter || item.routes.includes(filter)) &&
+    (!keyword || normalizeQuery(item.title).includes(keyword) || normalizeQuery(item.url ?? "").includes(keyword))
+  );
   const curve = report.routes.find((route) => route.id === "durability");
 
   return (
@@ -137,6 +145,11 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
           );
         })}
       </dl>
+      {report.draft_until && (
+        <p className={styles.muted}>
+          {report.can_draft ? "論文と一緒に選定する製品発表は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
+        </p>
+      )}
       {!report.items.length ? (
         <p>表示できる候補はありません。</p>
       ) : (
@@ -152,6 +165,23 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
               {report.routes.map(({ id }) => <option key={id} value={id}>{names.get(id) ?? id}</option>)}
             </select>
           </div>
+          <div className={styles.search}>
+            <input
+              type="search"
+              aria-label="候補名・URLで検索"
+              placeholder="候補名・URLで検索"
+              maxLength={160}
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setLimit(10); }}
+            />
+            <span role="status">{shown.length}件が該当</span>
+            {(filter || query) && (
+              <Button variant="outline" type="button"
+                onClick={() => { setQuery(""); setFilter(""); setLimit(10); }}>
+                絞り込みを解除
+              </Button>
+            )}
+          </div>
           <p className={styles.muted}>
             同じ発表をまとめ、一次資料を確認できた候補にリンクを表示します。
             {report.total > report.items.length && "絞り込みの対象は取得した" + report.items.length + "件です。"}
@@ -161,7 +191,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
               同じ発表を指す候補を最大5件選ぶと、一覧の下で公式発表を登録できます。選択中 {selected.length}件
             </p>
           )}
-          {!shown.length && <p role="status">表示範囲にこの経路の候補はありません。</p>}
+          {!shown.length && <p>{keyword ? "検索条件に合う候補はありません。" : "表示範囲にこの経路の候補はありません。"}</p>}
           <ul className={styles.items}>
             {shown.slice(0, limit).map((item) => (
               <li key={item.id}>
@@ -195,11 +225,6 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
               あと{Math.min(10, shown.length - limit)}件を表示
             </Button>}
         </>
-      )}
-      {report.draft_until && (
-        <p className={styles.muted}>
-          {report.can_draft ? "論文と一緒に選定する製品発表は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
-        </p>
       )}
       {selected.length > 0 && report.can_register === true && (
         <PrimaryRegistration

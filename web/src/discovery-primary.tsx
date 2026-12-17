@@ -52,6 +52,12 @@ export function PrimaryRegistration({ day, selected, register, canDraft }: {
       <label>公式発表のURL
         <input name="official" {...https} required placeholder="https://" />
       </label>
+      <details>
+        <summary>照合できる資料の形式</summary>
+        <p>見出しに製品名と版があり、発表日が一致する資料を選びます。モデル一覧や検索結果は、公式発表を探す手がかりに使います。</p>
+        <p>公式RSSはRSS 2.0で、記事URLが一致し、説明文がプレーンテキストのものに対応します。HTMLは記事・見出し・日時が各1つで、スタイル指定のない簡易なページに限ります。</p>
+        <p>モデルのライセンスと、発表文の取得・保存・AIへの送信・掲載の条件をそれぞれ確認してください。</p>
+      </details>
       <label>公式RSSのURL（任意）
         <input name="feed" {...https} placeholder="空欄の場合は公式発表のページを照合" />
       </label>

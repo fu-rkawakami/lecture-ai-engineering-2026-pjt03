@@ -107,9 +107,15 @@ _COUNT_NOUNS = {
     "システム": (r"(?:evaluated )?system", r"(?:evaluated )?systems"),
 }
 _COUNT_PHRASE = re.compile(
-    r"(?<![a-z0-9.,+/-])([1-9]|1[0-2])(?:つ|種類)の("
+    r"(?<![a-z0-9.,+/-])([1-9]|1[0-2])(?:つ|種類?)の("
     + "|".join(_COUNT_NOUNS)
     + r")(?![一-龯々ァ-ヿーa-z0-9])"
+)
+# Do not translate a qualified quantity as an absolute total.
+_QUALIFIED_COUNT = re.compile(
+    r"(?:約|およそ|ほぼ|少なくとも|(?:多く|少なく)て(?:も)?|おおむね|概ね|第|各|"
+    r"(?:最大|最小|最低|最高|平均|上限|下限)(?:で|は|が|でも)?|"
+    r"あたり|当たり|につき|ごとに|毎に|から|[-+~〜～–—±<>≤≥≦≧]|[0-9]、)\s*$"
 )
 # Require a complete count phrase, not the tail of 'twenty five', a
 # range, an approximation, a rate, or a compound such as 'dataset splits'.
@@ -151,6 +157,8 @@ def unmatched_facts(text: str, basis: str) -> set:
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()
         if (n, "") not in missing or claim.count(n) != 1:
+            continue
+        if _QUALIFIED_COUNT.search(claim[: match.start()]):
             continue
         word = _COUNT_WORDS[int(n)]
         english = _COUNT_NOUNS[noun][n != "1"]

@@ -128,3 +128,41 @@ def test_review_rejects_approximations_rates_and_dates(claim, basis):
 
 def test_count_followed_by_a_verb():
     assert not unmatched_facts("5つのデータセット。", "Tests on five datasets show gains.")
+
+
+@pytest.mark.parametrize("counter", ["つ", "種類", "種"])
+def test_count_aliases_keep_the_object(counter):
+    claim = f"6{counter}の大規模言語モデルと3{counter}の検索戦略を比較した。"
+    assert not unmatched_facts(claim, "We compared three retrieval strategies across six LLMs.")
+    assert unmatched_facts(claim, "We compared six retrieval strategies across three LLMs.")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "約3種の検索戦略",
+        "2〜3種の検索戦略",
+        "最大3種の検索戦略",
+        "最大で3種の検索戦略",
+        "多くて3種の検索戦略",
+        "平均3種の検索戦略",
+        "最低3種の検索戦略",
+        "各3種の検索戦略",
+        "≤3種の検索戦略",
+        "第3種の検索戦略",
+        "少なくとも 3種類の検索戦略",
+        "1案件あたり3種の検索戦略",
+        "モデルごとに3種の検索戦略",
+        "3種の検索戦略群",
+        "3種の画像検索戦略",
+    ],
+)
+def test_no_absolute_count_for_qualified_phrase(text):
+    assert ("3", "") in unmatched_facts(text, "We evaluated three retrieval strategies.")
+
+
+def test_qualifiers_on_the_object_are_not_silently_discarded():
+    assert unmatched_facts("5種の検索・回答システム", "Across five evaluated systems.")
+    assert unmatched_facts(
+        "40件の8桁分類課題", "We evaluated 40 classification tasks spanning 8-digit codes."
+    )
