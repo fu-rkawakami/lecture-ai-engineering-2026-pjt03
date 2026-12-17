@@ -16,7 +16,7 @@
 | M-4 検索付きWeb　T03・T08 | [端末内の通し試験](../detailed-design/11-testing.md#pilot-replay)で検索・採点・取り下げを確認。[本人限定AWS](../detailed-design/11-testing.md#early)で入口と未認証時の拒否を確認。 | 受講生の実アカウントで検索・回答・取り下げ後の非表示を確かめる。追加経路のSlack投稿・訂正は未実装。 |
 | M-5 定期実行と復旧　T01・T05・T08・T10 | [隔離したAWS環境](../detailed-design/11-testing.md#drill-results)で架空記事の復旧を検証。架空記事デモの12月16日分は手動準備と定時掲載が混在し、成功日数に含めなかった。本人限定の12月17日朝は3件を掲載し、Web照合・監視を含む[日次判定](../../src/pjt03/operations/early_report.py)は `OK`。 | 12月18〜27日の承認・掲載・監視を引き続き実測。通常配信では[追加経路の失敗と起動漏れ](../detailed-design/README.md#open-gaps)を検証する。2月8〜21日の定時完了目標は14日中13日以上で、12月分を合算しない。 |
 | M-6 利用条件と転載防止　T04・T07 | [許可の失効](../../tests/test_revocation_race.py)と[長文一致の境界](../../tests/test_editorial.py)を模擬試験。開発用の完成原稿2件は長文一致の警告0件。 | 取得元ごとに利用範囲を再確認し、要旨の期限後の消去、取り下げの反映、提出物の引用範囲を点検する。 |
-| M-7 効果の確認　T07・T11 | [開発用20例](judge-comparison.md)で固定応答の改善差と実モデルの判定を区別。[試読の進行](../../tests/test_operations_trial.py)は模擬参加者で検証。 | [正式評価](../requirements.md#sec07)の独立例、実記事、人の作業時間、[7日後の応用](../requirements.md#sec08)を測る。 |
+| M-7 効果の確認　T07・T11 | [開発用20例](judge-comparison.md)で固定応答の改善差と実モデルの判定を区別。[LLM-as-a-Judge の実論文4件](llm-as-a-judge.md)で照合到達と保留理由を記録。[試読の進行](../../tests/test_operations_trial.py)は模擬参加者で検証。 | [正式評価](../requirements.md#sec07)の独立例、実記事、人の作業時間、[7日後の応用](../requirements.md#sec08)を測る。 |
 | M-8 機密情報　T05・T07・T10 | [運営API](../../src/pjt03/operations/api.py)で役割を制限。[提出前検査](../../scripts/check_submission.py)でHEADからたどれる履歴とステージ済みファイルの既知の鍵形式・ファイル名を確認。 | 実ログと提出する画像・説明資料を目視し、自動検査が扱わない個人情報や非公開資料の混入を確認する。 |
 | M-9 README　T07 | [README](../../README.md)に重点課題、実装・検証、起動・定期実行、利用条件、工夫した点を記載。検査で必須語句を確認。 | 公開ファイルのみでNext.jsのビルド、ブラウザ試験、簡易版の生成を確認。提出前に定期実行を再現し、[納品条件](../requirements.md#delivery)を最終照合する。 |
 
