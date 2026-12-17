@@ -32,19 +32,21 @@ export type DiscoveryReport = {
   day: string;
   enabled: boolean;
   can_register: boolean;
+  draft_until?: string;
+  can_draft?: boolean;
   routes: Route[];
   total: number;
   items: Candidate[];
 };
 
-const names = new Map([
+export const names = new Map([
   ["web_search", "OpenAI Web Search"],
   ["durability", "The Durability Curve"],
   ["hf_hub", "Hugging Face Hub"],
   ["arxiv", "arXiv"],
 ]);
 
-const states = new Map([
+export const states = new Map([
   ["DISABLED", "無効"],
   ["PENDING", "取得待ち"],
   ["DONE", "取得済み"],
@@ -73,6 +75,8 @@ const reasons = new Map([
   ["BUDGET_BLOCKED", "予算を確保できません。"],
   ["BILLING_BLOCKED", "支払い条件を確認してください。"],
   ["INVALID_RESPONSE", "応答の形式を確認できません。"],
+  ["UNCONFIRMED", "取得結果が確定していません。"],
+  ["VERIFIED_DRAFT", "一次資料を確認済み。選定中です。"],
   ["OUTCOME_UNKNOWN", "実行結果の照合が必要です。"],
   ["TEMPORARY_FAILURE", "一時的に取得できませんでした。"],
 ]);
@@ -86,7 +90,7 @@ const stamp = new Intl.DateTimeFormat("ja-JP", {
   hourCycle: "h23",
 });
 
-function reason(code: string) {
+export function reason(code: string) {
   return reasons.get(code) ?? (code ? "確認が必要です（" + code + "）。" : "一次資料の確認が必要です。");
 }
 
@@ -192,10 +196,16 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             </Button>}
         </>
       )}
+      {report.draft_until && (
+        <p className={styles.muted}>
+          {report.can_draft ? "論文と一緒に選定する製品発表は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
+        </p>
+      )}
       {selected.length > 0 && report.can_register === true && (
         <PrimaryRegistration
           key={selected.map((item) => item.id).join(":")}
           day={report.day}
+          canDraft={report.can_draft === true}
           selected={selected}
           register={register}
         />

@@ -1,0 +1,87 @@
+"""Persist aggregate discovery results before the candidate board expires at 06:45."""
+
+from pjt03.common.config import OperationsLedger, digest, encoded
+
+COMPLETE = {"DONE", "EMPTY"}
+_INTERNAL = {"BUDGET_BLOCKED", "MISSING_KEY", "INTERVAL", "RESERVATION_CONFLICT"}
+_REASONS = _INTERNAL | {
+    "BILLING_BLOCKED",
+    "AUTH_BLOCKED",
+    "ROUTE_BLOCKED",
+    "OUTCOME_UNKNOWN",
+    "TEMPORARY_FAILURE",
+    "INVALID_RESPONSE",
+    "PERMISSION_DENIED",
+    "FETCH_CONFIG_ERROR",
+    "FETCH_REFUSED",
+    "WINDOW_CLOSED",
+}
+
+
+def _summary(row):
+    status, count = row.get("status"), row.get("count")
+    if (
+        not isinstance(status, str)
+        or status not in COMPLETE | {"PARTIAL", "HELD"}
+        or type(count) is not int
+        or count < 0
+        or (status == "EMPTY" and count)
+        or (status == "DONE" and not count)
+    ):
+        return dict(status="PENDING", count=None, reason="UNCONFIRMED")
+    reason = row.get("reason")
+    if status in COMPLETE:
+        reason = ""
+    elif not isinstance(reason, str) or reason not in _REASONS:
+        reason = "UNCONFIRMED"
+    return dict(status=status, count=None if status == "HELD" else count, reason=reason)
+
+
+def capture(store, run):
+    """Never treat a disabled route as required or an unobserved one as empty."""
+    if not isinstance(store.settings, OperationsLedger):
+        return
+    binding = store.get("SETUP", "READY")
+    plan = binding.get("discovery_plan")
+    if not plan:
+        return
+    from pjt03.operations.discovery import BOARD
+
+    fingerprint = digest(encoded(plan))
+    board = store.get(BOARD, run["sk"])
+    view = board.get("view") or {}
+    if (
+        board.get("grant") == binding.get("grant") == run["grant"]
+        and board.get("plan") == fingerprint
+        and isinstance(view, dict)
+        and view.get("day") == run["sk"]
+        and isinstance(view.get("routes"), list)
+    ):
+        index = {
+            r["id"]: r
+            for r in view["routes"]
+            if isinstance(r, dict) and isinstance(r.get("id"), str)
+        }
+        run["route_outcomes"] = {r: _summary(index.get(r, {})) for r in plan["routes"]}
+        run["route_plan"] = fingerprint
+    elif (
+        run.get("route_plan") != fingerprint
+        or board
+        or binding.get("grant") != run["grant"]
+        or set(run.get("route_outcomes", {})) != set(plan["routes"])
+    ):
+        run.pop("route_plan", None)
+        run["route_outcomes"] = {r: _summary({}) for r in plan["routes"]}
+    if run["state"] == "DONE" and failure_causes(run):
+        run.update(state="PARTIAL", reason="DISCOVERY_PARTIAL")
+
+
+def failure_causes(run):
+    # A refused fetch alone does not establish which party was at fault.
+    return sorted(
+        {
+            "internal" if row["reason"] in _INTERNAL else "unknown"
+            for row in run.get("route_outcomes", {}).values()
+            if row["status"] not in COMPLETE
+        }
+    )

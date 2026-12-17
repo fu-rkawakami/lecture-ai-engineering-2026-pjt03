@@ -8,10 +8,13 @@ from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, Clock, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
+from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START
 from pjt03.run_control.costs import ROUTES, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
+
+from .primary import early_window
 
 ROUTE = ROUTES["select"]
 TOOL_MICROS = 10_000
@@ -91,6 +94,49 @@ def _outcome(reply, at):
     return Decision("DONE", ""), usage, count
 
 
+def check_access(store, day, now, grant, *, denied="PURPOSE_DENIED"):
+    """One gate for the paid search and public list readers, including rechecks."""
+    settings = store.settings
+    if (
+        type(settings) is not OperationsLedger
+        or settings.purpose not in ("early", "daily")
+        or store.table != OperationsLedger.table
+        or not grant
+    ):
+        raise Hold(denied)
+    purpose = settings.purpose
+    if purpose == "early":
+        if not early_window(now) or day != early.issue_date(now, purpose):
+            raise Hold("WINDOW_CLOSED")
+    elif not (
+        DAILY_START <= now < DAILY_START + timedelta(days=14, hours=18)
+        and day > DAILY_START.date()
+        and minute(day - timedelta(days=1), 18) <= now < minute(day, 6, 45)
+    ):
+        raise Hold("WINDOW_CLOSED")
+    binding = store.get("SETUP", "READY")
+    if (
+        binding.get("purpose") != purpose
+        or binding.get("grant") != grant
+        or "paused" in binding
+        or "revoked" in binding
+        or millis(now) >= binding.get("until", 0)
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    if purpose == "early":
+        plan = binding.get("discovery_plan")
+        if (
+            type(plan) is not dict
+            or plan.get("metadata") is not True
+            or type(plan.get("routes")) is not list
+            or not plan["routes"]
+            or type(plan.get("until")) is not int
+            or not millis(now) < plan["until"] <= binding["until"]
+        ):
+            raise Hold("PERMISSION_CHANGED")
+    return binding
+
+
 @dataclass(frozen=True)
 class Search:
     store: Store
@@ -104,42 +150,34 @@ class Search:
 
     def _check(self):
         policy = self.policy
-        if (
-            self.store.settings != OperationsLedger("daily")
-            or self.store.table != OperationsLedger.table
-            or not self.grant
-            or type(policy) is not SearchPolicy
-            or policy.bounds_verified is not True
-        ):
+        if type(policy) is not SearchPolicy or policy.bounds_verified is not True:
             raise Hold("PERMISSION_DENIED")
-        # Daily has one aggregate ledger. Capping all providers together is conservative.
+        now = self.clock.now().astimezone(JST)
+        binding = check_access(self.store, self.day, now, self.grant, denied="PERMISSION_DENIED")
+        is_early = binding["purpose"] == "early"
+        # The early ledger also funds Gemini. OpenAI still has its own lower cap.
         if (
             type(self.limit_micro_usd) is not int
-            or not 0 < self.limit_micro_usd <= 3_000_000
+            or not 0 < self.limit_micro_usd <= (4_000_000 if is_early else 3_000_000)
             or type(policy.max_inputs) is not int
             or policy.max_inputs <= 0
         ):
             raise Hold("BUDGET_BLOCKED")
-        binding = self.store.get("SETUP", "READY")
-        now = self.clock.now().astimezone(JST)
         if (
-            binding.get("purpose") != "daily"
-            or binding.get("grant") != self.grant
-            or binding.get("limit") != self.limit_micro_usd
-            or "paused" in binding
-            or "revoked" in binding
+            binding.get("limit") != self.limit_micro_usd
             or type(policy.until) is not int
             or millis(now) >= policy.until
-            or millis(now) >= binding.get("until", 0)
             or binding.get("web_search") != policy.fingerprint
         ):
             raise Hold("PERMISSION_CHANGED")
-        if not (
-            DAILY_START <= now < DAILY_START + timedelta(days=14, hours=18)
-            and self.day > DAILY_START.date()
-            and minute(self.day - timedelta(days=1), 18) <= now < minute(self.day, 6, 45)
-        ):
-            raise Hold("WINDOW_CLOSED")
+        if is_early:
+            plan = binding["discovery_plan"]
+            if (
+                "web_search" not in plan["routes"]
+                or plan.get("search_bounds_verified") is not True
+                or policy.until != plan["until"]
+            ):
+                raise Hold("PERMISSION_CHANGED")
         return now
 
     def _reserve(self, language, body):
@@ -183,7 +221,9 @@ class Search:
             cost_day=cost_day,
             reserved_at=millis(now),
             request_hash=digest(
-                encoded(["daily", pk, sk, self.grant, self.policy.fingerprint, body])
+                encoded(
+                    [self.store.settings.purpose, pk, sk, self.grant, self.policy.fingerprint, body]
+                )
             ),
             reserved_micro_usd=amount,
             status="RESERVED",

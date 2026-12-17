@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from urllib.parse import urlsplit
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
@@ -14,7 +13,7 @@ from pjt03.daily.policy import Permit
 from pjt03.daily.scope import source_event
 from pjt03.editorial.events import Event
 
-from .primary import Primary, Refused, evidence_hash, evidence_version, resolve
+from .primary import Primary, Refused, evidence_hash, evidence_version, protected_domain, resolve
 from .runs import REQUESTS, Policy, Result, Runs, hit_key
 from .types import Hit, Invalid
 
@@ -66,11 +65,6 @@ class Batch:
     paper_holds: int
 
 
-def _protected_domain(url):
-    host = urlsplit(url or "").hostname or ""
-    return host == "arxiv.org" or host.endswith(".arxiv.org")
-
-
 @dataclass
 class Journal:
     runs: Runs
@@ -78,7 +72,10 @@ class Journal:
     policies: tuple[Policy, ...] = ()
 
     def _check(self):
-        if self.permit.purpose != "daily" or self.permit.grant != self.runs.grant:
+        if (
+            self.permit.purpose != self.runs.store.settings.purpose
+            or self.permit.grant != self.runs.grant
+        ):
             raise Hold("PURPOSE_DENIED")
         self.permit.check(self.runs.clock.now(), self.runs.grant)
         return self.runs.check()
@@ -94,8 +91,8 @@ class Journal:
             raise Hold("PERMISSION_DENIED")
         if (
             not approval.refs
-            or _protected_domain(approval.primary.announcement.official)
-            or _protected_domain(approval.primary.source.feed_url)
+            or protected_domain(approval.primary.announcement.official)
+            or protected_domain(approval.primary.source.feed_url)
         ):
             raise Hold("PURPOSE_DENIED")
         if self.permit.excluded.intersection((approval.event_id, *approval.related_ids)):
@@ -115,7 +112,7 @@ class Journal:
                     self.runs.store.get(pk, "RUN#" + slot).get("status") == "DONE"
                     for slot in row["requests"]
                 )
-                or any(_protected_domain(d["url"]) for d in row["requests"].values())
+                or any(protected_domain(d["url"]) for d in row["requests"].values())
             ):
                 raise Hold("PERMISSION_CHANGED")
 
@@ -147,13 +144,20 @@ class Journal:
             self.runs.store.commit(cursor, active_grant=self.runs.grant)
             raise
 
-    def resolve_evidence(self, approval, *, expected_version=None):
-        return self._resolve(approval, {}, expected_version)
+    def resolve_evidence(self, approval, *, expected_version=None, cache=None):
+        return self._resolve(approval, cache if cache is not None else {}, expected_version)
 
     def _resolve(self, approval, cache, expected_version=None):
         # Retain a bounded document only for this pass and this source permission.
         source = approval.primary.source
-        key = (source.feed_url, source.fingerprint, approval.primary.kind)
+        key = (
+            self.permit.purpose,
+            self.runs.grant,
+            self.runs.day,
+            source.feed_url,
+            source.fingerprint,
+            approval.primary.kind,
+        )
 
         def authorize(_):
             self._allow(approval)
@@ -279,7 +283,7 @@ class Journal:
             papers = load_papers(
                 self.runs.store,
                 self.runs.clock.now(),
-                purpose="daily",
+                purpose=self.permit.purpose,
                 grant=self.runs.grant,
                 revalidate=self._check,
             )
@@ -339,7 +343,7 @@ class Journal:
         hits = {reference(h): h for r in results if r.route != "arxiv" for h in r.items}
         for ref, h in hits.items():
             held[ref] = "EVIDENCE_REQUIRED"
-            if h.route == "web_search" and _protected_domain(h.url):
+            if h.route == "web_search" and protected_domain(h.url):
                 try:
                     eid = source_event(h.url)
                 except Hold:

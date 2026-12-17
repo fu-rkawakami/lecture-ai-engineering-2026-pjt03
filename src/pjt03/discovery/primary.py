@@ -22,6 +22,7 @@ from pjt03.adapters.feed_http import RESPONSE_SECONDS, _interrupt
 from pjt03.collection.feed import MAX_RSS_BYTES, normalize
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Source, digest, encoded
+from pjt03.daily import early
 from pjt03.editorial.events import Announcement, Story
 from pjt03.run_control.policy import http_failure, retry_after_ms
 
@@ -219,6 +220,20 @@ def _rss(data, url):
     return _field(item, "title"), parsedate_to_datetime(_field(item, "pubDate")), [description]
 
 
+def early_window(now: datetime) -> bool:
+    local = now.astimezone(JST)
+    return early.FIRST_RUN <= local < early.LAST.replace(hour=6, minute=45) and (
+        local.time() >= early.OPEN or (local.hour, local.minute) < (6, 45)
+    )
+
+
+def protected_domain(url):
+    host = (urlsplit(url or "").hostname or "").lower().rstrip(".")
+    return any(
+        host == site or host.endswith("." + site) for site in ("arxiv.org", "x.com", "twitter.com")
+    )
+
+
 def resolve(
     primary: Primary,
     now: datetime,
@@ -232,7 +247,9 @@ def resolve(
     source, event, kind = primary.source, primary.announcement, primary.kind
     url = event.official
     if (
-        purpose != "daily"
+        purpose not in ("daily", "early")
+        or purpose == "early"
+        and (source.source_id != "official" or not early_window(now))
         or not source.permitted(millis(now), now.astimezone(JST).date())
         or source.expires_at is None
         or (
@@ -255,8 +272,7 @@ def resolve(
     ):
         raise Invalid()
     for endpoint in (source.feed_url, url):
-        host = urlsplit(endpoint).hostname.rstrip(".").lower()
-        if any(host == site or host.endswith("." + site) for site in ("x.com", "twitter.com")):
+        if protected_domain(endpoint):
             raise Invalid()
     if authorize(primary) is not True:
         raise Invalid()

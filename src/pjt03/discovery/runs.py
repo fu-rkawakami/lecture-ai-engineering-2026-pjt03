@@ -3,17 +3,15 @@
 import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import date, timedelta
+from datetime import date
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, Clock, millis
-from pjt03.common.config import Hold, OperationsLedger, digest, encoded
-from pjt03.daily.desk import minute
-from pjt03.daily.harvest import DAILY_START
+from pjt03.common.config import Hold, digest, encoded
 
 from .parsers import citations, durability, hub
 from .primary import Refused, safe_get
-from .search import Search
+from .search import Search, check_access
 from .types import Hit, Invalid
 
 CURVE = "https://durabilitycurve.com/chart/releases.json"
@@ -68,29 +66,7 @@ class Runs:
     search: Search | None = None
 
     def check(self):
-        if (
-            self.store.settings != OperationsLedger("daily")
-            or self.store.table != OperationsLedger.table
-            or not self.grant
-        ):
-            raise Hold("PURPOSE_DENIED")
-        now = self.clock.now().astimezone(JST)
-        if not (
-            DAILY_START <= now < DAILY_START + timedelta(days=14, hours=18)
-            and self.day > DAILY_START.date()
-            and minute(self.day - timedelta(days=1), 18) <= now < minute(self.day, 6, 45)
-        ):
-            raise Hold("WINDOW_CLOSED")
-        setup = self.store.get("SETUP", "READY")
-        if (
-            setup.get("purpose") != "daily"
-            or setup.get("grant") != self.grant
-            or "paused" in setup
-            or "revoked" in setup
-            or millis(now) >= setup.get("until", 0)
-        ):
-            raise Hold("PERMISSION_CHANGED")
-        return setup
+        return check_access(self.store, self.day, self.clock.now().astimezone(JST), self.grant)
 
     def check_policy(self, p):
         setup = self.check()
@@ -104,6 +80,15 @@ class Runs:
             or setup.get("discovery", {}).get(p.route) != p.fingerprint
         ):
             raise Hold("PERMISSION_DENIED")
+        if setup["purpose"] == "early":
+            plan = setup["discovery_plan"]
+            if (
+                p.route not in plan["routes"]
+                or p.policy_id != plan.get("policy_id")
+                or p.min_interval_s != plan.get("min_interval_s")
+                or p.until != plan["until"]
+            ):
+                raise Hold("PERMISSION_DENIED")
         if p.route == "web_search":
             s = self.search
             if (

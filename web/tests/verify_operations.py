@@ -42,7 +42,14 @@ DESK = dict(
         days=[
             dict(
                 day=f"2027-02-{i + 3:02d}",
-                state="DONE",
+                state="WAITING" if i == 6 else "DONE",
+                awaiting_primary=i == 6,
+                route_outcomes=dict(
+                    hf_hub=dict(status="PARTIAL", count=2, reason="TEMPORARY_FAILURE"),
+                    web_search=dict(status="EMPTY", count=0, reason=""),
+                )
+                if i == 6
+                else None,
                 monitor="OK",
                 received=12 + i,
                 eligible=8,
@@ -103,6 +110,8 @@ CANDIDATES = dict(
     day="2027-02-09",
     enabled=True,
     can_register=True,
+    can_draft=True,
+    draft_until="2027-02-07T19:00:00+09:00",
     routes=[
         dict(
             id=route,
@@ -590,7 +599,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
 
     page.on("dialog", accept)
 
-    early_desk = dict(DESK, early=True, control=dict(DESK["control"], source="arXiv cs.IR"))
+    discovery_enabled = early and not preview
+    early_desk = dict(DESK, early=True, discovery_enabled=discovery_enabled, control=dict(DESK["control"], source="arXiv cs.IR"))
     inspection = dict(
         day="2026-12-17",
         status="pending",
@@ -751,7 +761,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
                 )
             if path == DISCOVERY:
-                assert role == "operator" and not early and not preview
+                assert role == "operator" and not preview
+                if discovery_enabled:
+                    return r.fulfill(json=dict(CANDIDATES, draft_until="2026-12-18T18:00:00+09:00"))
                 if reads.count(path) == 1:
                     return r.fulfill(status=503)
                 if reads.count(path) == 3:
@@ -955,10 +967,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
             footer.get_by_role("button", name="運営画面へ").press("Enter")
             check_menu(page)
             expect(page.get_by_text("収集から掲載まで")).to_be_visible()
+            expect(page.get_by_text("一次資料の確認待ち")).to_be_visible()
+            expect(
+                page.get_by_text("一部取得　2 件　一時的に取得できませんでした。")
+            ).to_be_visible()
+            expect(page.get_by_text("該当なし　0 件")).to_be_visible()
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("$0.095000", exact=True)).to_be_visible()
+            expect(page.get_by_text("追加情報源の取得状況")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             create = page.get_by_role("button", name="レポートを作成", exact=True)
             if early:
@@ -1032,8 +1050,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
             )
             if early:
                 expect(page.get_by_text("arXiv cs.IR", exact=False)).to_be_visible()
-                for name in ("情報源", "試読"):
-                    expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
+                expect(page.get_by_role("button", name="試読", exact=True)).to_have_count(0)
+                tab = page.get_by_role("button", name="情報源", exact=True)
+                if discovery_enabled:
+                    tab.click()
+                    expect(page.get_by_text("ニュース候補", exact=False).first).to_be_visible()
+                    expect(page.get_by_text("論文と一緒に選定する", exact=False)).to_be_visible()
+                    expect(page.get_by_text("情報源を追加")).to_have_count(0)
+                    page.get_by_role("button", name="原稿", exact=True).click()
+                else:
+                    expect(tab).to_have_count(0)
                 # A saved revision must remount the review, including the clock and human label.
                 page.locator("summary").filter(has_text=DRAFT["title"]).click()
                 human = page.get_by_label("修正前の原稿の事実確認")
@@ -1188,8 +1214,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
             expect(link).to_contain_text(product["source"])
             expect(link).to_have_attribute("href", product["url"])
             expect(link).to_have_attribute("rel", "noopener noreferrer")
-    if early or preview or role != "operator":
+    if preview or role != "operator":
         assert DISCOVERY not in reads
+    elif discovery_enabled:
+        assert DISCOVERY in reads
     if role != "operator":
         assert not page.get_by_text("運営画面へ").count()
     assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")

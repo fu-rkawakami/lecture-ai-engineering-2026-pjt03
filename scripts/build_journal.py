@@ -71,6 +71,7 @@ def bundle(deps, out, web, *, operations=False):
 sys.path.insert(0,"/var/task/src")
 from pjt03.operations.api import web, admin
 from pjt03.operations.worker import job, morning
+from pjt03.operations.watch import handler as watch
 """,
             )
         return

@@ -101,7 +101,7 @@ class Desk:
         release = row["release"]
         rights = release["rights"]
         return (
-            self.permit.purpose == "daily"
+            self.permit.purpose in ("daily", "early")
             and rights["event"] == row["sk"]
             and rights["day"] == row["due"]
             and rights["review_until"] == row["review_until"]
@@ -132,7 +132,7 @@ class Desk:
         self.check(self.now())
         story = event.lead
         eid = event.event_id
-        if self.permit.purpose == "daily" and bool(release) != (
+        if self.permit.purpose in ("daily", "early") and bool(release) != (
             story.source.source_id == "official"
         ):
             raise Hold("PURPOSE_DENIED")

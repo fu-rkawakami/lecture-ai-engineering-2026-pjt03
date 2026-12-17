@@ -68,6 +68,7 @@ type Desk = {
   articles: Draft[];
   preview?: boolean;
   early?: boolean;
+  discovery_enabled?: boolean;
   review_count?: number;
   inspection?: Inspection;
   control: Control | null;
@@ -622,7 +623,9 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
   const control = desk?.control;
   const limited = privateFeatures || desk?.early;
   const sections = tabs.filter((t) => t==="運転実績" || t==="AI評価"
-    ? Boolean(desk?.insights) : !limited || t === "原稿" || (t === "設定" && !archive));
+    ? Boolean(desk?.insights) : !limited || t === "原稿" ||
+      (t === "情報源" && desk?.discovery_enabled && !archive && !desk.preview) ||
+      (t === "設定" && !archive));
   return (
     <main className={"shell " + styles.page}>
       <div className={styles.heading}>
@@ -717,7 +720,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
           {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
           {section === "原稿" && (
             <>
-              <ReviewQueue desk={desk} batch={batch} send={send} daily={!limited && !desk.preview} />
+              <ReviewQueue desk={desk} batch={batch} send={send} daily={(!limited || !!desk.discovery_enabled) && !desk.preview} />
               {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
               {desk.reviews.length > 0 && (
                 <details>
@@ -736,12 +739,13 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
           )}
           {section === "情報源" && (
             <>
-              {!limited && !pilot && !desk.preview && !busy && (
+              {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                 <Discovery
                   load={loadDiscovery}
                   register={(data, confirmation) => send("discovery/primary", data, confirmation)}
                 />
               )}
+              {!limited && <>
               <h2>情報源の審査台帳</h2>
               <Explanation>
                 この台帳で有効にしただけでは取得やAIへの送信は始まりません。
@@ -750,6 +754,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
                 <SourceEditor key={s.id + ":" + s.revision} source={s} send={send} />
               ))}
               <SourceEditor send={send} />
+              </>}
             </>
           )}
           {section === "試読" && (

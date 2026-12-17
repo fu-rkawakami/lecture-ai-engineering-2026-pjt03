@@ -184,3 +184,27 @@ def test_same_table_separate_grants_and_scoped_purge(isolated, monkeypatch):
     assert not daily.get("NEWS", "same") and "reason" not in daily.get("DECISION", "same#V#1")
     assert old.get("NEWS", "same")["scope"] == "early"
     assert old.get("DECISION#same", "V#1")["reason"] == "private"
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_empty_feed_waits_then_settles_once(isolated, monkeypatch, fresh):
+    store, clock = isolated
+
+    def item(at, **fields):
+        return ir(at=at, **fields) if fresh and at.minute == 45 else ""
+
+    calls = mock_services(isolated, monkeypatch, item)
+    pk = "INBOX#cs.IR"
+    assert wake(isolated) == "WAITING"
+    first = store.get(pk, "TRY#2026-12-16#1")
+    assert first["feed_counts"]["received"] == 0 and first["reason"] == "EMPTY_UNCONFIRMED"
+    assert not list(store.query(pk, "ITEM#"))
+    assert wake(isolated) == "DUPLICATE" and calls == ["rss"]
+
+    clock.advance(900)
+    assert wake(isolated) == "DONE"
+    assert store.get(pk, "TRY#2026-12-16#2")["feed_counts"]["received"] == int(fresh)
+    assert store.get(pk, "RUN#2026-12-16")["count"] == int(fresh)
+    clock.advance(18 * 60)
+    assert wake(isolated) == "DONE"
+    assert calls == ["rss", "rss"] + (["select", "article", "check", "question"] if fresh else [])

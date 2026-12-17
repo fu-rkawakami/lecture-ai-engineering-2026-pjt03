@@ -1,6 +1,7 @@
 """Optional daily discovery. Only the night job makes network requests."""
 
 import re
+from dataclasses import replace
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
@@ -8,8 +9,9 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, Source, digest, encoded
+from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
-from pjt03.daily.early import issue_date
+from pjt03.daily.early import issue_date, opening
 from pjt03.daily.harvest import HarvestError
 from pjt03.discovery.board import project, token
 from pjt03.discovery.pipeline import Approval, Batch, Journal
@@ -35,7 +37,7 @@ def configure(binding, data):
     exact(data, "routes policy_id until min_interval_s metadata search_bounds_verified")
     routes = data["routes"]
     if (
-        binding["purpose"] != "daily"
+        binding["purpose"] not in ("daily", "early")
         or type(routes) is not list
         or not routes
         or any(type(r) is not str or r not in REQUESTS for r in routes)
@@ -59,15 +61,20 @@ def configure(binding, data):
         binding["web_search"] = SearchPolicy(131072, data["until"], True).fingerprint
 
 
-def _window(day, now):
-    return minute(day - timedelta(days=1), 18) <= now < minute(day, 6, 45)
+def _deadline(day, purpose):
+    return minute(day - timedelta(days=1), 18 if purpose == "early" else 19)
+
+
+def _window(day, now, purpose):
+    start = opening(purpose)
+    return minute(day - timedelta(days=1), start.hour, start.minute) <= now < minute(day, 6, 45)
 
 
 def _plan(binding, now):
     plan = binding.get("discovery_plan")
     if (
         not plan
-        or binding.get("purpose") != "daily"
+        or binding.get("purpose") not in ("daily", "early")
         or "paused" in binding
         or "revoked" in binding
         or millis(now) >= min(binding["until"], plan["until"])
@@ -175,15 +182,18 @@ def discover(desk, day, papers):
 
 def dashboard(store, clock):
     now = clock.now().astimezone(JST)
-    day = issue_date(now, "daily")
+    day = issue_date(now, store.settings.purpose)
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, now)
-    if plan and _window(day, now):
+    if plan and _window(day, now, store.settings.purpose):
         runtime.active(store, now)
         row = store.get(BOARD, day.isoformat())
         if _current(row, binding, plan, now):
             return dict(
-                row["view"], can_register=not row["refresh_papers"] and len(row["requests"]) < 10
+                row["view"],
+                draft_until=_deadline(day, store.settings.purpose).isoformat(),
+                can_draft=now < _deadline(day, store.settings.purpose) and not row.get("ranked"),
+                can_register=not row["refresh_papers"] and len(row["requests"]) < 10,
             )
         return dict(project(EMPTY, day, plan["routes"]), can_register=False)
     return dict(project(EMPTY, day, ()), can_register=False)
@@ -262,10 +272,10 @@ def _validate(data, day, refs):
 
 def register(store, clock, data):
     now = clock.now().astimezone(JST)
-    day = issue_date(now, "daily")
+    day = issue_date(now, store.settings.purpose)
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, now)
-    if not plan or not _window(day, now):
+    if not plan or not _window(day, now, store.settings.purpose):
         raise Hold("WINDOW_CLOSED")
     permit = runtime.active(store, now)
     row = store.get(BOARD, day.isoformat())
@@ -280,6 +290,8 @@ def register(store, clock, data):
     ):
         raise Hold("PURPOSE_DENIED")
     if data.get("draft"):
+        if now >= _deadline(day, permit.purpose) or row.get("ranked"):
+            raise Hold("WINDOW_CLOSED")
         from pjt03.operations.releases import grant_draft
 
         grant_draft(binding, req, a, plan, day, permit)
@@ -303,7 +315,9 @@ def verify_pending(desk, day):
     row = store.get(BOARD, day.isoformat())
     if not _current(row, binding, plan, desk.now()):
         return
-    request = next((r for r in row["requests"] if r["status"] == "PENDING"), None)
+    request = next(
+        (r for r in row["requests"] if r["status"] == "PENDING" and not r.get("draft")), None
+    )
     if not request:
         return
     journal = _journal(store, desk.clock, day, desk.permit, plan)
@@ -322,11 +336,6 @@ def verify_pending(desk, day):
     except (Hold, Invalid, OSError) as exc:
         reason = exc.reason if isinstance(exc, Hold) else "INVALID_PRIMARY"
         event = None
-    draft_status = ""
-    if event and request.get("draft"):
-        from pjt03.operations.releases import draft_release
-
-        draft_status = draft_release(desk, day, journal, event, a, request)
     # Merge any other registrations made during the fetch. Only retry the database write.
     for _ in range(3):
         desk.permit.check(desk.now())
@@ -336,7 +345,7 @@ def verify_pending(desk, day):
         current = next((r for r in row["requests"] if r == request), None)
         if current is None:
             return
-        _finish(row["view"], current, event, reason, a, draft_status)
+        _finish(row["view"], current, event, reason, a, "")
         try:
             store.commit(row, active_grant=desk.permit.grant)
             return
@@ -370,3 +379,107 @@ def _finish(view, request, event, reason, a, draft_status):
             )
         ] + [i for i in view["items"] if i not in matches]
         view["total"] -= len(matches) - 1
+
+
+def collect_releases(desk, day, papers):
+    """One selection window. Never fetch an official page solely from a discovery hit."""
+    from pjt03.operations.releases import ReleaseCalls
+
+    store = desk.store
+    binding = store.get("SETUP", "READY")
+    plan = _plan(binding, desk.now())
+    if not plan:
+        return [], {}
+    board = store.get(BOARD, day.isoformat())
+    if not _current(board, binding, plan, desk.now()):
+        return [], {}
+    cutoff = _deadline(day, desk.permit.purpose)
+    if desk.now() < cutoff and (
+        any(i["reviewable"] for i in board["view"]["items"]) or board["requests"]
+    ):
+        raise Pause("AWAITING_PRIMARY", millis(cutoff))
+
+    # Snapshot resume reconstructs the paper from saved evidence only. Retain the
+    # validated cross-route signal without copying search text into model input.
+    routes = {
+        i["id"]: tuple(i["routes"])
+        for i in board["view"]["items"]
+        if i.get("verified") and "arxiv" in i["routes"]
+    }
+    for index, paper in enumerate(papers):
+        if paper.event_id in routes:
+            papers[index] = replace(paper, routes=routes[paper.event_id])
+
+    journal = _journal(store, desk.clock, day, desk.permit, plan)
+    products, calls, cache = [], {}, {}
+    for req in board["requests"]:
+        if not req.get("draft") or req["status"] not in ("PENDING", "VERIFIED_DRAFT"):
+            continue
+        a = _approval(req, board["refs"])
+        if store.get("NEWS", a.event_id):
+            continue
+        pending = req["status"] == "PENDING"
+        pin = store.get(f"EVIDENCE#{day}", a.event_id) if not pending else {}
+        if pending:
+            req["status"] = "STARTED"
+            for item in board["view"]["items"]:
+                if item["id"] in req["ids"]:
+                    item["reason"] = "OUTCOME_UNKNOWN"
+            store.commit(board, active_grant=desk.permit.grant)
+        try:
+            if not pending and not pin.get("version"):
+                raise Hold("EVIDENCE_REQUIRED")
+            event = journal.resolve_evidence(a, cache=cache, expected_version=pin.get("version"))
+            invoke = ReleaseCalls(desk, day, journal, a, req["rights"])
+            invoke.validate(event, desk.now())
+        except (Hold, Invalid, OSError) as exc:
+            reason = exc.reason if isinstance(exc, Hold) else "INVALID_PRIMARY"
+            if pending:
+                _finish(board["view"], req, None, reason, a, "")
+                req["status"] = "HELD"
+            else:
+                _outcome(board, req, "DRAFT_HELD")
+        else:
+            if pending:
+                _finish(board["view"], req, event, "", a, "VERIFIED_DRAFT")
+            products.append(event)
+            calls[event.event_id] = invoke
+        store.commit(board, active_grant=desk.permit.grant)
+    return products, calls
+
+
+def _outcome(board, req, status):
+    req["status"] = status
+    for item in board["view"]["items"]:
+        if item["id"] == req["rights"]["event"]:
+            item["reason"] = status
+
+
+def finish_batch(desk, day, rows):
+    board = desk.store.get(BOARD, day.isoformat())
+    if board.get("grant") != desk.permit.grant:
+        return 0
+    unresolved = 0
+    results = {r["event_id"]: r for r in rows}
+    for req in board["requests"]:
+        if req.get("draft") and req["status"] in ("STARTED", "HELD"):
+            # A previous worker may have died after claiming the external call.
+            # Keep OUTCOME_UNKNOWN visible. Never issue another request for it.
+            unresolved += 1
+        if req["status"] != "VERIFIED_DRAFT":
+            continue
+        eid = req["rights"]["event"]
+        r = results.get(eid, {})
+        if desk.store.get("NEWS", eid).get("due") == day.isoformat():
+            status = "DRAFT_REVIEW"
+        elif r.get("reason") == "DRAFT_LIMIT":
+            status = "DRAFT_LIMIT"
+        elif r.get("status") == "EXCLUDED":
+            status = "DRAFT_EXCLUDED"
+        else:
+            status = "DRAFT_HELD"
+        _outcome(board, req, status)
+    if not board.get("ranked"):
+        board["ranked"] = True
+        desk.store.commit(board, active_grant=desk.permit.grant)
+    return unresolved

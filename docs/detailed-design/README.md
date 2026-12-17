@@ -1,10 +1,10 @@
 # PJT03 詳細設計書
 
-**v1.34.0**　2026年12月17日 更新　｜　[版管理](../../README.md#versioning)
+**v1.35.0**　2026年12月17日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
-**通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。通常用の夜の処理に追加3経路を接続し、[候補一覧からの出典登録](09-web-admin.md#discovery)を実装した。[製品ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。製品ニュースの掲載・撤回は模擬応答で確認し、[本人限定の定時掲載](11-testing.md#early)にはarXivだけを使った。
+**本人限定運転と通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。日次の取得処理に追加3経路を接続し、[候補一覧からの出典登録](09-web-admin.md#discovery)を実装した。[製品ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。製品ニュースの掲載・撤回は模擬応答で確認し、[本人限定の定時掲載](11-testing.md#early)にはarXivだけを使った。
 
 **本人限定の特集**　[公開一覧の実測と原稿の確認](11-testing.md#product-check) → [承認・閲覧と採点](09-web-admin.md#products)。論文と製品特集を同じ原稿一覧で審査し、承認後は本人の記事一覧で一緒に表示する。特集の掲載処理と集計は日次から分離する。
 
@@ -57,9 +57,9 @@
 
 | 対象 | 現行の動作 | 受入時に確認すること |
 | --- | --- | --- |
-| F01・F05・T05　取得失敗 | [追加経路の実行結果](../../src/pjt03/operations/discovery.py)と論文の取得結果が別に残り、[日次集計](../../src/pjt03/daily/export.py)だけでは追加経路の失敗を判別できない。 | 有効な経路の一部を失敗させ、正常な新着0件と区別し、[14日間の判定](../requirements.md#delivery-rates)にも反映する。 |
-| F05・T05　監視の独立性 | [定時処理](../../src/pjt03/operations/worker.py)と同じ起動経路で朝の掲載を再確認する。観測用の独立監視は日次配信を監視しない。 | 配信側を起動できない場合にも18時15分の起動漏れと翌朝7時15分の未完了を別経路で検出する。 |
-| F02・T02　候補の順位 | [論文](../../src/pjt03/daily/jobs.py)と[製品発表](../../src/pjt03/operations/releases.py)は別々に原稿化する。着手は合計4件、朝の掲載は最大3件だが、4件目を補充だけに限定できていない。 | 全経路を一緒に順位付けし、確認待ちと承認済みの合計を3件までにする。不足した場合だけ4位を原稿化する。 |
+| F01・F05・T05　取得失敗 | [経路別の記録](../../src/pjt03/daily/route_outcomes.py)で正常な0件と一部失敗を区別し、日次・14日間の判定に反映する。 | 実際の各経路の成否と運転実績を照らし合わせる。 |
+| F05・T05　監視の独立性 | [独立監視](../../src/pjt03/operations/watch.py)が起動漏れと朝の掲載・確認漏れを検出する。 | 別のSchedulerと読取専用関数の実行記録を確認する。 |
+| F02・T02　候補の順位 | [日次処理](../../src/pjt03/daily/jobs.py)で一括選定。共通3枠に不足が出た場合だけ4位を使う。 | 利用許可を確認した製品発表と論文を実際に同日に選定し、本人承認後の掲載を確認する。 |
 | F06・T08　承認締切 | [製品ニュースの承認](../../src/pjt03/daily/desk.py)は6時45分00秒ちょうどに拒否される。 | 記事の種類を問わず締切時刻を含めて承認し、直後は拒否する。 |
 | F06・T08　設問の追加 | [記事だけを承認](../../src/pjt03/daily/desk.py)した後、設問を追加承認できるのは掲載前まで。 | 公開後に承認した設問を次回の定時更新で反映し、記事を重複掲載しない。 |
 | F05・T05　朝の実行時間 | [Lambda設定](../../infra/operations/runtime.tf)は通常配信の朝が240秒、先行運転の共用関数は720秒。[起動枠の重複防止](../../src/pjt03/operations/worker.py)と実行権の期限は別の条件。 | 通常配信の朝は処理90秒、タイムアウト120秒、実行権180秒に合わせ、次の起動時に処理が重ならないことを試す。 |

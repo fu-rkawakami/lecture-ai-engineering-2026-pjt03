@@ -172,6 +172,10 @@ def aggregate(store, dates, grant, *, detail=None):
             seconds=_measure(drafts[day] + scores[day], quality),
             **summary,
         )
+        if night.get("route_outcomes"):
+            daily["route_outcomes"] = night["route_outcomes"]
+        if night.get("state") == "WAITING" and night.get("reason") == "AWAITING_PRIMARY":
+            daily["awaiting_primary"] = True
         if detail:
             daily.update({k: quality[k] - previous[k] for k in zeros})
             detail(daily, night, issue, monitor, attempts)

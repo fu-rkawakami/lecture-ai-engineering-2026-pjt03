@@ -402,3 +402,138 @@ def test_revoke_in_paper_collection_aborts_whole_pass(journal):
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         journal.prepare([APPROVAL], load_papers=revoked)
     assert journal.runs.get.call_count == 3
+
+
+@pytest.fixture
+def early_journal(journal):
+    runs = journal.runs
+    runs.store = Store(runs.store.client, OperationsLedger("early"))
+    runs.day = date(2026, 12, 17)
+    runs.clock = FixtureClock(datetime(2026, 12, 16, 14, 30, tzinfo=JST))
+    until = millis(datetime(2026, 12, 28, tzinfo=JST))
+    journal.permit.purpose = "early"
+    journal.permit.until = until
+    journal.policies = tuple(replace(p, until=until) for p in journal.policies)
+    runs.search = replace(
+        runs.search,
+        store=runs.store,
+        clock=runs.clock,
+        day=runs.day,
+        limit_micro_usd=4_000_000,
+        policy=replace(runs.search.policy, until=until),
+    )
+    runs.store.commit(
+        dict(
+            pk="SETUP",
+            sk="READY",
+            purpose="early",
+            grant="g",
+            until=until,
+            limit=4_000_000,
+            discovery_plan=dict(
+                metadata=True,
+                routes=[p.route for p in journal.policies],
+                until=until,
+                policy_id="policy-v1",
+                min_interval_s=10,
+                search_bounds_verified=True,
+            ),
+            discovery={p.route: p.fingerprint for p in journal.policies},
+            web_search=runs.search.policy.fingerprint,
+        )
+    )
+    return journal
+
+
+def test_early_opt_in_keeps_paper_scope_and_shares_provider_budget(early_journal):
+    journal = early_journal
+    runs = journal.runs
+    original = papers(purpose="daily")[0]
+    wrong_source = replace(
+        original, stories=(replace(original.lead, published_at=millis(runs.clock.now())),)
+    )
+    load = Mock(return_value=Harvest([wrong_source], 0))
+    batch = journal.prepare(load_papers=load)
+    assert load.call_args.kwargs["purpose"] == "early"
+    assert not batch.events and batch.paper_holds == 1
+    assert runs.search.send.call_count == 2
+    total = runs.store.get("PROBE_DAY#2026-12-16", "TOTAL")
+    assert total["providers"]["openai"]["spent"] == total["spent_micro_usd"] == 20040
+    assert total["limit_micro_usd"] == 4_000_000
+
+
+@pytest.mark.parametrize("field", ["purpose", "plan", "expired", "route", "table"])
+def test_early_gate_before_io(early_journal, field):
+    runs = early_journal.runs
+    setup = runs.store.get("SETUP", "READY")
+    if field == "purpose":
+        setup["purpose"] = "daily"
+    elif field == "plan":
+        del setup["discovery_plan"]
+    elif field == "expired":
+        setup["discovery_plan"]["until"] = millis(runs.clock.now())
+    elif field == "route":
+        setup["discovery_plan"]["routes"] = ["hf_hub"]
+    runs.store.commit(setup)
+    if field == "table":
+        runs.store.table += "-other"
+    with pytest.raises(Hold):
+        runs.discover(early_journal.policies[0], "releases")
+    with pytest.raises(Hold):
+        runs.search("ja")
+    runs.get.assert_not_called()
+    runs.search.key.assert_not_called()
+
+
+def test_early_ledger_keeps_separate_openai_cap(early_journal):
+    runs = early_journal.runs
+    runs.store.commit(
+        dict(
+            pk="PROBE_DAY#2026-12-16",
+            sk="TOTAL",
+            spent_micro_usd=2_990_000,
+            reserved_micro_usd=0,
+            limit_micro_usd=4_000_000,
+            providers={"openai": dict(spent=2_990_000, reserved=0)},
+        )
+    )
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        runs.search("ja")
+    runs.search.key.assert_not_called()
+
+
+def test_early_discovery_issue_window(early_journal):
+    runs = early_journal.runs
+    for day, hour, minute, issue, allowed in (
+        (15, 18, 0, 16, False),
+        (16, 14, 29, 17, False),
+        (16, 14, 30, 17, True),
+        (17, 6, 44, 18, False),
+        (17, 6, 45, 17, False),
+        (26, 14, 30, 27, True),
+        (27, 6, 44, 27, True),
+        (27, 6, 45, 27, False),
+        (27, 14, 30, 28, False),
+    ):
+        runs.clock = FixtureClock(datetime(2026, 12, day, hour, minute, tzinfo=JST))
+        runs.day = date(2026, 12, issue)
+        search = replace(runs.search, clock=runs.clock, day=runs.day)
+        for check in (runs.check, search._check):
+            if allowed:
+                check()
+            else:
+                with pytest.raises(Hold, match="WINDOW_CLOSED"):
+                    check()
+
+
+def test_pass_cache_shares_rss_without_bypassing_revocation(journal):
+    journal.prepare(load_papers=papers)
+    cache = {}
+    first = journal.resolve_evidence(APPROVAL, cache=cache)
+    assert journal.resolve_evidence(APPROVAL, cache=cache) == first
+    assert journal.runs.get.call_count == 4
+    store = journal.runs.store
+    store.commit(dict(store.get("SETUP", "READY"), primary_approvals=[]))
+    with pytest.raises(Hold, match="PERMISSION_DENIED"):
+        journal.resolve_evidence(APPROVAL, cache=cache)
+    assert journal.runs.get.call_count == 4

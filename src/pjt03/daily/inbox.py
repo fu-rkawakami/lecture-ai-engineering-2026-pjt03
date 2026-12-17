@@ -149,7 +149,7 @@ def _finish_error(store, state, run, attempt, exc, guard) -> Never:
     )
     retry = next_tick(at, state["next_allowed_at"])
     again = (
-        exc.reason in ("TEMPORARY_FAILURE", "STALE_ISSUE")
+        exc.reason in ("TEMPORARY_FAILURE", "STALE_ISSUE", "EMPTY_UNCONFIRMED")
         and not stop
         and run["attempt_no"] < MAX_ATTEMPTS
         and retry < run["deadline"]
@@ -250,6 +250,17 @@ class _Request:
             self.check_permission()
             if self.current() >= run["deadline"]:
                 raise HarvestError("WINDOW_CLOSED")
+            if (
+                self.purpose == "early"
+                and isinstance(events, Harvest)
+                and events.feed_counts is not None
+            ):
+                attempt["feed_counts"] = events.feed_counts
+                if events.confirm_empty and "empty_attempt" not in run:
+                    # Defer to the next scheduled wake-up, on the same retry
+                    # budget as stale issues and HTTP errors. Never reopen DONE.
+                    run["empty_attempt"] = run["attempt_no"]
+                    raise HarvestError("EMPTY_UNCONFIRMED")
         except HarvestError as exc:
             _finish_error(self.store, state, run, attempt, exc, guard())
 
@@ -365,12 +376,6 @@ class _Request:
         if self.purpose in ("rehearsal", "early"):
             # Retain only the version-free exclusion keys until this purpose is revoked.
             run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
-        if (
-            self.purpose == "early"
-            and isinstance(events, Harvest)
-            and events.feed_counts is not None
-        ):
-            attempt["feed_counts"] = events.feed_counts
         attempt.update(status="SETTLED", reason="DONE")
         state["active"] = ""
         self.store.commit(

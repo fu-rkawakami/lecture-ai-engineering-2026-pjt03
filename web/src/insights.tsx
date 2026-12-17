@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { scores, type Matrix } from "./scores";
 import { duration } from "./review";
+import { names, states as routeStates, reason } from "./discovery";
 import { Trend } from "./trend";
 import ui from "./insights.module.css";
 
@@ -10,6 +11,8 @@ type Day = {
   day: string;
   state: string | null;
   monitor: string | null;
+  awaiting_primary?: boolean;
+  route_outcomes?: Record<string,{status:string; count:number|null; reason:string}>;
 } & Record<"received"|"eligible"|"related"|"drafts"|"approved"|"published"|"edited"|
   "held"|"questions"|"approved_questions"|"seconds"|"cost", number | null>;
 
@@ -56,7 +59,7 @@ export function Performance({data}:{data:Insights}) {
       </select>
     </div>
     <p className={ui.note}>
-      夜間処理　{d.state ? states[d.state] ?? d.state : "記録なし"}　　 朝の監視　{d.monitor ? states[d.monitor] ?? d.monitor : "記録なし"}
+      夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : d.state ? states[d.state] ?? d.state : "記録なし"}　　 朝の監視　{d.monitor ? states[d.monitor] ?? d.monitor : "記録なし"}
     </p>
     <dl className={ui.flow}>
       {stages.map(([k,title])=><div key={k}><dt>{title}</dt><dd>{d[k]??"—"}</dd></div>)}
@@ -74,6 +77,15 @@ export function Performance({data}:{data:Insights}) {
         ["掲載1件あたり",d.published && d.cost!==null ? money(d.cost/d.published) : "未測定"],
       ]}/>
     </div>
+    {d.route_outcomes && <section className={ui.group}>
+      <h3>追加情報源の取得状況</h3>
+      <Pairs rows={Object.entries(d.route_outcomes).map(([id,row]) => [
+        names.get(id) ?? id,
+        [routeStates.get(row.status) ?? "未確認", row.count===null ? "" : row.count+" 件",
+          row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
+      ])}/>
+      <p className={ui.note}>各情報源の取得件数には、ほかの情報源と重複する候補も含みます。</p>
+    </section>}
     <h2>直近の7配信日</h2>
     <p className={ui.note}>監視結果が正常だった割合　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
     <Trend days={days}/>

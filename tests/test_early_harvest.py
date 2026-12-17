@@ -178,13 +178,14 @@ def test_delayed_issue_never_finalizes_as_empty(replies, fresh):
     assert not replies
 
 
-def test_empty_current_issue_is_valid(replies):
+def test_empty_weekday_requires_confirmation(replies):
     replies.append(issue(at=OPEN.replace(hour=14, minute=0)))
-    assert not fetch_early()
+    result = fetch_early()
+    assert not result and result.confirm_empty
     assert not replies
 
 
-@pytest.mark.parametrize("kind", ["empty", "excluded", "mixed"])
+@pytest.mark.parametrize("kind", ["weekend", "excluded", "mixed"])
 @mock_aws
 def test_early_receipt_counts_only_and_no_second_get(replies, kind):
     db = fixture_client()
@@ -194,7 +195,9 @@ def test_early_receipt_counts_only_and_no_second_get(replies, kind):
     store = Store(db, settings)
     create_fixture_table(db, store.table)
     items = []
-    rejected = int(kind != "empty")
+    slot = OPEN.replace(day=19) if kind == "weekend" else OPEN
+    day = slot.date().isoformat()
+    rejected = int(kind != "weekend")
     mixed = int(kind == "mixed")
     if rejected:
         items.extend(
@@ -208,11 +211,11 @@ def test_early_receipt_counts_only_and_no_second_get(replies, kind):
         )
     if mixed:
         items.extend([ir(), ir(), ir("2612.90104"), ir("2612.90106", abstract="")])
-    replies.append(issue(*items, at=OPEN))
+    replies.append(issue(*items, at=slot))
     pk = pk_for("early")
-    for at in [OPEN, OPEN + timedelta(minutes=15)]:
+    for at in [slot, slot + timedelta(minutes=15)]:
         events = collect(store, at, purpose="early", grant=GRANT)
-        receipt = store.get(pk, "TRY#2026-12-16#1")
+        receipt = store.get(pk, f"TRY#{day}#1")
         counts = receipt["feed_counts"]
         assert counts == dict(
             received=len(items),
@@ -226,8 +229,8 @@ def test_early_receipt_counts_only_and_no_second_get(replies, kind):
             accepted=mixed,
         )
         assert all(type(value) is int for value in counts.values())
-        assert store.get(pk, "RUN#2026-12-16")["count"] == len(events) == mixed
-        assert not store.get(pk, "TRY#2026-12-16#2") and not replies
+        assert store.get(pk, f"RUN#{day}")["count"] == len(events) == mixed
+        assert not store.get(pk, f"TRY#{day}#2") and not replies
 
 
 def test_count_conflicting_versions_separately_from_vetoed_and_duplicates(replies):
@@ -257,3 +260,43 @@ def test_count_conflicting_versions_separately_from_vetoed_and_duplicates(replie
         duplicate_or_vetoed=2,
         accepted=1,
     )
+
+
+@pytest.mark.parametrize("case", ["two_empty", "last_attempt", "late"])
+@mock_aws
+def test_empty_confirmation_shares_fetch_budget_and_deadline(replies, case):
+    db = fixture_client()
+    store = Store(
+        db,
+        SimpleNamespace(
+            purpose="early", env="local", fetch_enabled=False, table="pjt03-local-early"
+        ),
+    )
+    create_fixture_table(db, store.table)
+    pk = pk_for("early")
+    empty = issue(at=OPEN)
+    failure = Reply(503)
+    if case == "late":
+        replies.append(empty)
+        offsets = [558]  # 23:48 JST, next wake-up is after midnight.
+    else:
+        replies.extend([failure, failure if case == "last_attempt" else empty, empty])
+        offsets = [0, 15, 33]
+    for delay in offsets:
+        now = OPEN + timedelta(minutes=delay)
+        if case == "two_empty" and delay == 33:
+            assert not collect(store, now, purpose="early", grant=GRANT)
+            continue
+        reason = "TEMPORARY_FAILURE" if replies[0] is failure else "EMPTY_UNCONFIRMED"
+        with pytest.raises(HarvestError, match=reason) as exc:
+            collect(store, now, purpose="early", grant=GRANT)
+        if delay < 33:
+            assert exc.value.retry_at > millis(now)
+            with pytest.raises(HarvestError, match="WAITING"):
+                collect(store, now + timedelta(seconds=1), purpose="early", grant=GRANT)
+        else:
+            assert exc.value.retry_at == 0
+    run = store.get(pk, "RUN#2026-12-16")
+    assert run["status"] == ("DONE" if case == "two_empty" else "FAILED")
+    assert run["attempt_no"] == len(offsets) and not replies
+    assert not list(store.query(pk, "ITEM#"))

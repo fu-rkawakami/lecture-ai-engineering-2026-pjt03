@@ -75,6 +75,8 @@ def dashboard(store, clock):
         ],
     )
     early = store.settings.purpose == "early"
+    if binding.get("discovery_plan"):
+        result["discovery_enabled"] = True
     if early:
         result["early"] = True
         if not binding:
@@ -114,13 +116,21 @@ def route(store, clock, path, method, data):
         from pjt03.operations.early_report import report
 
         return report(store, clock, active(store, clock.now()))
-    if store.settings.purpose == "early" and path not in (
-        "desk",
-        "decision",
-        "inspection",
-        "edit",
-        "resolve",
-        "control",
+    if (
+        store.settings.purpose == "early"
+        and path
+        not in (
+            "desk",
+            "decision",
+            "inspection",
+            "edit",
+            "resolve",
+            "control",
+        )
+        and not (
+            path in ("discovery", "discovery/primary", "release/revoke")
+            and store.get("SETUP", "READY").get("discovery_plan")
+        )
     ):
         raise ApiError(403, "FORBIDDEN")
     if method == "GET":

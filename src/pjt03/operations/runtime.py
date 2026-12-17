@@ -59,7 +59,7 @@ def credential(provider):
     if provider == "search":
         arn = os.environ.get("SEARCH_SECRET_ARN", "")
         if (
-            ledger().purpose != "daily"
+            ledger().purpose not in ("daily", "early")
             or not re.fullmatch(
                 r"arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:pjt03-course-editorial/search-api-key-[a-zA-Z0-9]{6}",
                 arn,

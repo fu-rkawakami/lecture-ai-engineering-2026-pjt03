@@ -1,0 +1,108 @@
+# No provider credentials, no user invitations, no actual archive or schedule.
+mock_provider "aws" {
+  override_during = plan
+  mock_resource "aws_dynamodb_table" {
+    defaults = { arn = "arn:aws:dynamodb:us-east-1:000000000000:table/mock" }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:us-east-1:000000000000:log-group:mock" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::000000000000:role/mock" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-east-1:000000000000:function:mock" }
+  }
+  mock_resource "aws_apigatewayv2_api" {
+    defaults = { execution_arn = "arn:aws:execute-api:us-east-1:000000000000:mockapi" }
+  }
+  mock_resource "aws_cognito_user_pool" {
+    defaults = { id = "us-east-1_Test" }
+  }
+}
+
+variables {
+  account_id = "000000000000"
+  zip_path   = "main.tf"
+  until      = "2027-02-26T15:00:00Z"
+}
+
+run "opt_in_required" {
+  command = plan
+  assert {
+    condition = (
+      length(aws_lambda_function.watch) == 0 &&
+      length(aws_scheduler_schedule.watch) == 0 &&
+      length(aws_iam_role.watch) == 0 &&
+      length(aws_cloudwatch_metric_alarm.watch) == 0
+    )
+    error_message = "No delivery monitor is provisioned by default."
+  }
+}
+
+run "owner_watch" {
+  command = plan
+  variables {
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    early             = true
+    enabled           = true
+    watch_zip_path    = "watch.tf"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      length(aws_lambda_function.runtime) == 3 &&
+      aws_lambda_function.runtime["job"].filename == "main.tf" &&
+      aws_lambda_function.watch[0].filename == "watch.tf" &&
+      aws_lambda_function.watch[0].handler == "bootstrap.watch" &&
+      aws_lambda_function.watch[0].environment[0].variables["PURPOSE"] == "early" &&
+      length(aws_lambda_function.watch[0].environment[0].variables) == 4 &&
+      aws_scheduler_schedule.watch["start"].schedule_expression == "cron(45 14 * * ? *)" &&
+      aws_scheduler_schedule.watch["delivery"].schedule_expression == "cron(15,18 7 * * ? *)" &&
+      alltrue([for task in aws_scheduler_schedule.watch : (
+        task.state == "ENABLED" && task.schedule_expression_timezone == "Asia/Tokyo" &&
+        task.group_name == aws_scheduler_schedule_group.watch[0].name &&
+        task.target[0].arn == aws_lambda_function.watch[0].arn &&
+        task.target[0].role_arn == aws_iam_role.watch_scheduler[0].arn &&
+        task.target[0].retry_policy[0].maximum_retry_attempts == 0 &&
+        task.start_date == null && task.end_date == "2026-12-26T22:21:00Z" &&
+        jsondecode(task.target[0].input).scheduled_at == "<aws.scheduler.scheduled-time>"
+      )]) &&
+      aws_lambda_function_event_invoke_config.watch[0].maximum_retry_attempts == 0 &&
+      length(aws_cloudwatch_metric_alarm.watch) == 0
+    )
+    error_message = "Keep the owner worker unchanged and give the watcher its own schedule."
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role_policy.watch[0].policy).Statement) == 2 &&
+      jsondecode(aws_iam_role_policy.watch[0].policy).Statement[1].Action == "dynamodb:GetItem" &&
+      jsondecode(aws_iam_role_policy.watch[0].policy).Statement[1].Resource == local.database &&
+      jsondecode(aws_iam_role_policy.watch[0].policy).Statement[1].Condition.DateLessThan["aws:CurrentTime"] == local.watch_stop &&
+      toset(jsondecode(aws_iam_role_policy.watch[0].policy).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["SETUP", "NIGHT", "SCHEDULED", "ISSUE", "WEB_CHECK", "MONITOR"]) &&
+      one(jsondecode(aws_iam_role_policy.watch_scheduler[0].policy).Statement).Resource == aws_lambda_function.watch[0].arn
+    )
+    error_message = "No article content, writes, outbound requests or credentials for the watcher."
+  }
+}
+
+run "daily_watch" {
+  command = plan
+  variables {
+    watch_zip_path = "watch.tf"
+    watch_alarm    = true
+  }
+  assert {
+    condition = (
+      aws_scheduler_schedule.watch["start"].schedule_expression == "cron(15 18 * * ? *)" &&
+      aws_scheduler_schedule.watch["start"].state == "DISABLED" &&
+      aws_scheduler_schedule.watch["delivery"].end_date == "2027-02-20T22:21:00Z" &&
+      aws_lambda_function.watch[0].environment[0].variables["PURPOSE"] == "daily" &&
+      alltrue([for key in jsondecode(aws_iam_role_policy.watch[0].policy).Statement[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] : startswith(key, "DAILY#")]) &&
+      aws_cloudwatch_metric_alarm.watch[0].actions_enabled == false &&
+      aws_cloudwatch_metric_alarm.watch[0].dimensions.FunctionName == aws_lambda_function.watch[0].function_name
+    )
+    error_message = "Daily-only partitions. Disabled schedules and no outbound notifications."
+  }
+}

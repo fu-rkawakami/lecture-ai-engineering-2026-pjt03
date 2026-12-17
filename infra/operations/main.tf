@@ -93,14 +93,21 @@ variable "gemini_secret_arn" {
   }
 }
 
+variable "owner_discovery" {
+  description = "Explicit December owner-only opt-in. Does not authorize model input."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "search_enabled" {
   description = "Opt in to Web Search in the daily editing job only. Application permission and budget are separate."
   type        = bool
   default     = false
   nullable    = false
   validation {
-    condition     = !var.search_enabled || (!local.december && var.search_secret_arn != "")
-    error_message = "Search requires daily mode and the dedicated secret ARN."
+    condition     = !var.search_enabled || ((!local.december || var.owner_discovery) && var.search_secret_arn != "")
+    error_message = "Search requires a dedicated secret ARN and explicit opt-in for December."
   }
 }
 
@@ -116,7 +123,7 @@ variable "search_secret_arn" {
 }
 
 locals {
-  search_active = var.enabled && var.search_enabled && !local.december
+  search_active = var.enabled && var.search_enabled && (!local.december || var.owner_discovery)
   december      = timecmp(local.stop, local.early_stop) <= 0
   early_start   = "2026-12-16T05:30:00Z"
   early_stop    = "2026-12-27T15:00:00Z"

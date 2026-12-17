@@ -9,6 +9,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.daily.harvest import EXTENDED_END, HarvestError
 from pjt03.daily.inbox import candidate_metadata
 from pjt03.daily.policy import Permit
+from pjt03.daily.route_outcomes import failure_causes
 from pjt03.daily.scope import coverage
 
 
@@ -69,10 +70,14 @@ def candidate_input(store: Store, permit: Permit, now: datetime) -> dict:
     )
 
 
-def _failures(issue, monitor, count):
+def _failures(issue, monitor, count, night):
     """Keep confirmed local faults even when an additional upstream failure is unresolved."""
-    failures = []
-    if issue.get("partial", True):
+    failures = failure_causes(night)
+    if (
+        issue.get("partial", True)
+        and "unknown" not in failures
+        and (night.get("reason") != "DISCOVERY_PARTIAL" or not failures)
+    ):
         failures.append("unknown")
     if monitor.get("state") != "OK" or monitor.get("published") != count:
         if monitor.get("reason") in {
@@ -84,7 +89,8 @@ def _failures(issue, monitor, count):
             "SEARCH_MISMATCH",
             "DETAIL_MISMATCH",
         }:
-            failures.append("internal")
+            if "internal" not in failures:
+                failures.append("internal")
         elif not failures:
             failures.append("unknown")
     return failures
@@ -112,7 +118,8 @@ def operations_input(store, permit, now):
         confirmed = confirmed_at(issue, check)
         monitor = store.get("MONITOR", day)
         attempts = list(store.query("PROBE#" + day, "TRY#"))
-        if not issue and not attempts and not monitor and not store.get("NIGHT", day):
+        night = store.get("NIGHT", day)
+        if not issue and not attempts and not monitor and not night:
             continue
         if not issue or "candidates" not in issue:
             ledger = False
@@ -135,7 +142,8 @@ def operations_input(store, permit, now):
             notified=False,
             duplicate=duplicate,
             errors=None,
-            failures=_failures(issue, monitor, len(ids)),
+            failures=_failures(issue, monitor, len(ids), night),
+            route_outcomes=night.get("route_outcomes", {}),
             cutoff=issue.get("cutoff"),
             candidate_count_known="candidates" in issue,
             publication_seals=issue.get("seals", []),

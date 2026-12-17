@@ -357,3 +357,21 @@ run "foreign_search_secret" {
   variables { search_secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:pjt03-course-editorial/search-api-key-ABCdef" }
   expect_failures = [var.search_secret_arn]
 }
+
+run "owner_discovery_opt_in" {
+  command = plan
+  variables {
+    owner_discovery   = true
+    enabled           = true
+    early             = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    search_enabled    = true
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+    search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
+  }
+  assert {
+    condition     = local.search_active && aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == var.search_secret_arn && !contains(keys(aws_lambda_function.runtime["admin"].environment[0].variables), "SEARCH_SECRET_ARN") && local.search_stop == local.stop
+    error_message = "Owner discovery requires a time-limited job-only grant."
+  }
+}

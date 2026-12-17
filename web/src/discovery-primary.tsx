@@ -8,7 +8,8 @@ export type Register = (data: object, confirmation: string) => Promise<void>;
 
 const https = { type: "url", pattern: "https://.+", maxLength: 1024 };
 
-export function PrimaryRegistration({ day, selected, register }: {
+export function PrimaryRegistration({ day, selected, register, canDraft }: {
+  canDraft: boolean;
   day: string;
   selected: { id: string; title: string }[];
   register: Register;
@@ -26,7 +27,7 @@ export function PrimaryRegistration({ day, selected, register }: {
         if (selected.length < 1 || selected.length > 5) return;
         const form = new FormData(event.currentTarget);
         const read = (key: string) => String(form.get(key) ?? "").trim();
-        const allowDraft = draft && form.has("draft");
+        const allowDraft = canDraft && draft && form.has("draft");
         const scope = allowDraft ? "原稿作成も許可します。" : "原稿作成は許可しません。";
         void register({
           day,
@@ -76,7 +77,7 @@ export function PrimaryRegistration({ day, selected, register }: {
       </p>
       <div className={styles.permission}>
         <label className={styles.confirm}>
-          <input type="checkbox" name="draft" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
+          <input type="checkbox" name="draft" disabled={!canDraft} checked={canDraft && draft} onChange={(e) => setDraft(e.target.checked)} />
           <strong>原稿作成も許可する（任意）</strong>
         </label>
         <p className={styles.muted}>
@@ -87,7 +88,7 @@ export function PrimaryRegistration({ day, selected, register }: {
           <li>照合用の資料を非公開で保管し、配信日の午前7時15分（日本時間）に削除する。</li>
           <li>運営が承認した記事を、通常配信と追加経路の許可期限のうち早い方まで掲載する。</li>
         </ul>
-        {draft && (
+        {canDraft && draft && (
           <label>原稿作成・保管・掲載を許可するライセンスのURL
             <input name="draft_basis" {...https} required placeholder="https://" />
           </label>

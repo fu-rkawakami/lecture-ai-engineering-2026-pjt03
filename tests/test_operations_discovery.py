@@ -71,7 +71,7 @@ def proposal(view):
 def test_merge_and_verify(env, monkeypatch):
     store, clock = env
     get, search = setup(env, monkeypatch)
-    assert run(env) == "DONE"
+    assert run(env) == "WAITING"
     view = call(env, "admin/discovery")
     assert view["can_register"]
     assert [r["status"] for r in view["routes"]] == ["DONE"] * 4, view["routes"]
@@ -134,7 +134,7 @@ def test_separate_lanes(env, monkeypatch):
     get, search = setup(env, monkeypatch)
     assert run(env, "morning") == "REJECTED"
     assert run(env, "morning") == "REJECTED"
-    assert run(env) == "DONE"
+    assert run(env) == "WAITING"
     env[1].at = MORNING
     assert run(env) == "REJECTED"
     assert run(env, "morning") == "NO_PUBLICATION"
@@ -185,7 +185,7 @@ def test_another_registration_during_official_fetch(env, monkeypatch):
 
     get.side_effect = fetch
     env[1].at += timedelta(minutes=15)
-    assert run(env) == "DONE"
+    assert run(env) == "WAITING"
     rows = call(env, "admin/discovery")["items"]
     assert any(i["verified"] and i["url"] == URL for i in rows)
     assert any(i["id"] == other and i["reason"] == "AWAITING_VERIFICATION" for i in rows)
@@ -236,7 +236,7 @@ def test_draft_proposal_validation(env, monkeypatch):
         return orig_send(route, instruction, data, max_outputs, api_key=api_key)
 
     monkeypatch.setattr(models, "send_once", spy_send)
-    assert run(env) == "DONE"
+    assert run(env) == "WAITING"
     view = call(env, "admin/discovery")
     data = proposal(view)
     for patch in [
@@ -256,7 +256,7 @@ def test_draft_proposal_validation(env, monkeypatch):
     assert not any(
         i["reason"] == "AWAITING_VERIFICATION" for i in call(env, "admin/discovery")["items"]
     )
-    assert len(sent) == 4
+    assert not sent
 
 
 def test_preapproved_draft_blocked_when_primary_approvals_removed(env, monkeypatch):
@@ -272,7 +272,7 @@ def test_preapproved_draft_blocked_when_primary_approvals_removed(env, monkeypat
         return orig_send(route, instruction, data, max_outputs, api_key=api_key)
 
     monkeypatch.setattr(models, "send_once", spy_send)
-    assert run(env) == "DONE"
+    assert run(env) == "WAITING"
     view = call(env, "admin/discovery")
     call(
         env,
@@ -283,7 +283,7 @@ def test_preapproved_draft_blocked_when_primary_approvals_removed(env, monkeypat
     assert "primary_approvals" in ready
     ready.pop("primary_approvals")
     store.commit(ready)
-    clock.at += timedelta(minutes=15)
+    clock.at += timedelta(hours=1)
     run(env)
     assert len(sent) == 4
     assert all("release" not in item for item in store.query("NEWS", ""))
@@ -297,7 +297,7 @@ def prepare_release(env, monkeypatch):
 
     store, clock = env
     get, search = setup(env, monkeypatch)
-    assert run(env) == "DONE"
+    assert run(env) == "WAITING"
     view = call(env, "admin/discovery")
     data = dict(proposal(view), feed="", draft=True, draft_basis="https://lab.example.org/terms")
     call(env, "admin/discovery/primary", data)
@@ -310,7 +310,7 @@ def prepare_release(env, monkeypatch):
         + "".join(f"<p>{line}</p>" for line in facts)
         + "</article>"
     ).encode()
-    clock.at += timedelta(minutes=15)
+    clock.at += timedelta(hours=1)
     assert run(env) == "DONE"
     assert search.call_count == 2 and get.call_count == 4
     item = next(i for i in call(env, "admin/discovery")["items"] if i["url"] == URL)

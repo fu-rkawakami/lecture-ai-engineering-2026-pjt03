@@ -8,7 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
-from pjt03.daily import early, quality
+from pjt03.daily import early, quality, route_outcomes
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import MAX_AGE, Desk, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -79,16 +79,17 @@ def _night(desk, day):
                 revalidate=lambda: _permit_active(store, permit, desk.clock),
             )
 
-        if permit.purpose == "daily" and type(store.settings) is OperationsLedger:
-            from pjt03.operations.discovery import discover
+        if type(store.settings) is OperationsLedger:
+            from pjt03.operations.discovery import collect_releases, discover, finish_batch
 
             events = discover(desk, day, papers)
+            products, calls = collect_releases(desk, day, events)
         else:
-            events = papers()
+            events, products, calls = papers(), [], {}
         release = minute(day, 7)
         eligible = {
             e.event_id: e
-            for e in events
+            for e in (*events, *products)
             if e.event_id not in permit.excluded
             and 0 <= millis(release) - e.lead.published_at <= MAX_AGE
             and not store.get("NEWS", e.event_id)
@@ -103,8 +104,8 @@ def _night(desk, day):
         article_cost = Fraction(64641 + 46094, 3) + Fraction(52575, 2)
         if not run.get("started"):
             run.update(
-                received=len(events),
-                skipped=len(events) - count,
+                received=len(events) + len(products),
+                skipped=len(events) + len(products) - count,
                 invalid=events.held,
                 forecast_micro_usd=round(select_cost + article_cost * min(count, 3)),
                 max_micro_usd=reservations["select"] * count + per_article * min(count, 4),
@@ -125,17 +126,27 @@ def _night(desk, day):
             if copied("\n".join(event.lead.facts), row["selection"]["reason"]):
                 row.update(status="HELD", reason="COPY_REVIEW")
                 return
-            desk.enqueue(day, event, row)
+            if handler := calls.get(event.event_id):
+                handler.validate(event, desk.now())
+                release_info = dict(rights=handler.rights, version=event.lead.version)
+                desk.enqueue(day, event, row, release=release_info)
+            else:
+                desk.enqueue(day, event, row)
+
+        paper_calls = Calls(desk, day)
+
+        def invoke(event, stage, **fields):
+            return calls.get(event.event_id, paper_calls)(event, stage, **fields)
 
         def capture(event, draft, selection, reason):
-            if type(store.settings) is OperationsLedger:
+            if type(store.settings) is OperationsLedger and event.event_id not in calls:
                 quality.save_hold(desk, day, event, draft, selection, reason)
 
         rows = edit_events(
             eligible.values(),
             permit.grant,
             release,
-            Calls(desk, day),
+            invoke,
             refill=True,
             on_draft=checkpoint,
             on_hold=capture,
@@ -143,7 +154,7 @@ def _night(desk, day):
             banned=permit.banned,
         )
         counts = Counter(DRAFT=saved)
-        failures = 0
+        failures = finish_batch(desk, day, rows) if type(store.settings) is OperationsLedger else 0
         for row in rows:
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
@@ -158,7 +169,7 @@ def _night(desk, day):
             counts[row["status"]] += 1
             if row.get("reason") in TECHNICAL or row.get("question_issue") in TECHNICAL:
                 failures += 1
-            if row["status"] != "DRAFT":
+            if row["status"] != "DRAFT" and event.event_id not in calls:
                 review = store.get("REVIEW", event.event_id) or dict(pk="REVIEW", sk=event.event_id)
                 review.pop("number_check", None)
                 if "number_check" in row:
@@ -191,6 +202,7 @@ def _night(desk, day):
         )
     except Pause as exc:
         run.update(state="WAITING", reason=exc.reason, retry_at=exc.retry_at)
+    route_outcomes.capture(store, run)
     run.update(until=0, finished=millis(desk.now()))
     store.commit(run)
     return run
@@ -297,7 +309,7 @@ def _tick(store, clock, permit, *, scheduled_start=None):
         if now.time() >= early.opening(permit.purpose) or now.time() < time(6, 45):
             day = early.issue_date(now, permit.purpose)
             result = recheck(desk, day) or _night(desk, day)
-            if permit.purpose == "daily" and type(store.settings) is OperationsLedger:
+            if type(store.settings) is OperationsLedger:
                 from pjt03.operations.discovery import verify_pending
 
                 try:

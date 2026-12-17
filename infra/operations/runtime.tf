@@ -97,7 +97,7 @@ locals {
       local.search_active ? [{
         Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.search_secret_arn]
         Condition = merge(local.current_secret, {
-          DateGreaterThanEquals = { "aws:CurrentTime" = "2027-02-07T09:00:00Z" }
+          DateGreaterThanEquals = { "aws:CurrentTime" = local.december ? local.early_start : "2027-02-07T09:00:00Z" }
           DateLessThan          = { "aws:CurrentTime" = local.search_stop }
         })
       }] : []
@@ -147,7 +147,7 @@ locals {
       LIVE_ENABLED      = tostring(var.enabled)
       OPENAI_SECRET_ARN = var.enabled ? var.openai_secret_arn : ""
       GEMINI_SECRET_ARN = var.enabled ? var.gemini_secret_arn : ""
-    }, local.december ? {} : { SEARCH_SECRET_ARN = local.search_active ? var.search_secret_arn : "" })
+    }, local.december && !local.search_active ? {} : { SEARCH_SECRET_ARN = local.search_active ? var.search_secret_arn : "" })
   }
 }
 

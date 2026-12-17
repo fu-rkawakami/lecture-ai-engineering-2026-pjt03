@@ -24,7 +24,7 @@ from pjt03.collection.feed import (
     normalize,
 )
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL, extract_arxiv_abstract
-from pjt03.collection.snapshot import missing_issue
+from pjt03.collection.snapshot import eastern_day, missing_issue
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, utc
 from pjt03.common.config import ConfigError, Hold, Source, digest, encoded
 from pjt03.daily import early
@@ -46,10 +46,18 @@ class HarvestError(Hold):
 
 
 class Harvest(list[Event]):
-    def __init__(self, events, held: int, *, feed_counts: dict[str, int] | None = None):
+    def __init__(
+        self,
+        events,
+        held: int,
+        *,
+        feed_counts: dict[str, int] | None = None,
+        confirm_empty: bool = False,
+    ):
         super().__init__(events)
         self.held = held
         self.feed_counts = feed_counts
+        self.confirm_empty = confirm_empty
 
 
 def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Source:
@@ -288,4 +296,9 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
         ),
         held,
         feed_counts=counts,
+        # An issue with only excluded entries is complete. A weekday feed with
+        # no RSS items at all can be a placeholder even with today's pubDate.
+        confirm_empty=(
+            purpose == "early" and not items and eastern_day(at).weekday() in source.issue_weekdays
+        ),
     )

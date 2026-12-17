@@ -204,3 +204,22 @@ def test_json_single_hop_and_response_limits(monkeypatch, status, mime, body, ok
 def test_css_hidden_evidence_is_not_used(change):
     with pytest.raises(Invalid):
         approved(PAGE, HTML.replace(b"<p>Evidence", change + b"Evidence"))
+
+
+def test_early_approved_official_only():
+    at = datetime(2026, 12, 16, 14, 30, tzinfo=JST)
+    source = replace(SOURCE, source_id="official", expires_at=millis(at) + 3000)
+    record = replace(RSS, source=source)
+    get = MagicMock(return_value=XML)
+    for invalid in (
+        replace(record, source=replace(source, source_id="arxiv_cs_cl")),
+        replace(record, source=replace(source, feed_url="https://rss.arxiv.org/rss/cs.CL")),
+        replace(record, announcement=replace(RELEASE, official="https://arxiv.org/abs/1234.56789")),
+        replace(record, announcement=replace(RELEASE, official="https://www.x.com/post")),
+    ):
+        with pytest.raises(Invalid):
+            resolve(invalid, at, purpose="early", authorize=lambda _: True, get=get)
+    get.assert_not_called()
+    story = resolve(record, at, purpose="early", authorize=lambda _: True, get=get)
+    assert story.url == URL
+    get.assert_called_once()
