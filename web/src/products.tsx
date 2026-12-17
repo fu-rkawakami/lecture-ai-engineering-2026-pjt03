@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import { Lecture, Save, type Saved } from "./meta";
+import { productCard, type ProductCardInput } from "./product-feed";
 import { admin } from "./operations";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
@@ -9,13 +12,36 @@ type Notes = { rationale: string; answer: [number, number]; conditions: string[]
 type Lesson = { explanation: string; focus: string; discussion: string };
 type Result = Notes & Lesson & { choice?: boolean; reason?: boolean };
 type Item = {
-  id: string; name: string; date: string; route: string; primary: number;
+  id: string; name: string; date: string; route: string; primary: ProductCardInput["primary"];
   state?: "READY" | "PUBLISHED" | "HIDDEN" | "REJECTED";
   sources: Record<string, string>;
   article: { title: string; summary: string } & Partial<Lesson>;
   q: { situation: string; choices: string[]; reasons: string[] } & Partial<Notes>;
 };
 type Batch = { items: Item[]; version: number };
+export type Feature = Item & ProductCardInput;
+
+export function ProductDetail({ item, version, back, saved, reload }: {
+  item: Feature; version: number; saved: Saved; back: () => void; reload: () => void;
+}) {
+  return (
+    <article className="reading">
+      <button className="back" onClick={back}><ArrowLeft size={18} />一覧に戻る</button>
+      <div className="sheet">
+        <div className="article-meta">
+          <Lecture card={productCard(item)} />
+          <span>製品ニュース</span>
+          <time dateTime={item.date}>発表日 {item.date}</time>
+          <Save saved={saved} />
+        </div>
+        <h1 id="article-title" tabIndex={-1}>{item.article.title}</h1>
+        <p className="abstract">{item.article.summary}</p>
+        <Story item={item} version={version} manage={false} refresh={reload} />
+      </div>
+    </article>
+  );
+}
+
 const labels = { READY: "確認待ち", PUBLISHED: "本人限定で掲載中", HIDDEN: "取り下げ済み", REJECTED: "却下済み" };
 const actions = { approve: "承認して本人用に掲載", reject: "却下", withdraw: "取り下げ" };
 
@@ -40,18 +66,19 @@ function Story({ item, version, refresh, manage }: {
         setGrade(await admin<Result>("products/answer", { ...ref, choice, reason }));
       }
     } catch {
-      setError("最新の状態を確認できません。上の「更新」で読み直してください。");
+      setError("最新の状態を確認できません。「更新」で読み直してください。");
     } finally { setBusy(false); }
   }
   const notes = grade || (manage && state ? { ...a, ...q } as Result : undefined);
   return (
-    <article className="border-t border-black py-7 space-y-5 text-base leading-7 wrap-anywhere">
+    <div className="border-t border-black py-7 space-y-5 text-base leading-7 wrap-anywhere">
+      {manage && <>
       <div className="flex flex-wrap gap-3 items-center text-sm">
         <span className="bg-[#eaf3ff] text-accent font-semibold px-2">第{item.primary}回</span>
         <span>発表日 {item.date}</span>{state && <strong>{labels[state]}</strong>}
       </div>
       <h2 className="font-serif font-bold text-2xl leading-snug">{a.title}</h2>
-      <p>{a.summary}</p>
+      <p>{a.summary}</p></>}
       <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
         {Object.entries(item.sources).map(([name, url]) => sourceUrl(url) &&
           <a key={name} className="text-accent underline underline-offset-4" href={url}
@@ -88,35 +115,33 @@ function Story({ item, version, refresh, manage }: {
         </>}
         {state === "PUBLISHED" && <Button disabled={busy || !!error} variant="outline" onClick={() => submit("withdraw")}>取り下げ</Button>}
       </div>}
-      {error && <p role="alert">{error}</p>}
-    </article>
+      {error && <p role="alert">{error}{!manage && <Button variant="ghost" onClick={refresh}>更新</Button>}</p>}
+    </div>
   );
 }
 
-export function Products({ manage }: { manage: boolean }) {
+export function ProductDesk() {
   const [batch, setBatch] = useState<Batch>();
   const [error, setError] = useState(false);
   const [generation, reload] = useState(0);
   const refresh = () => { setBatch(undefined); setError(false); reload(g => g + 1); };
   useEffect(() => {
     let active = true;
-    admin<Batch>("products/" + (manage ? "desk" : "read"))
+    admin<Batch>("products/desk")
       .then(b => { if (active) setBatch(b); }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [manage, generation]);
+  }, [generation]);
   return (
     <main className="mx-auto max-w-3xl px-5 pb-12">
       <div className="flex items-center justify-between mt-8">
-        <h1 className="font-serif font-bold text-3xl">製品ニュース{manage && "の確認"}</h1>
+        <h1 className="font-serif font-bold text-3xl">製品ニュースの確認</h1>
         <Button variant="ghost" onClick={refresh}>更新</Button>
       </div>
-      <p className="my-5 text-sm text-slate-600">本人限定の特集 · 12月27日まで　{manage
-        ? "出典と設問を確認してください。承認した記事と設問はこの特集にすぐ掲載されます。"
-        : "日次の新着とは別に、発表日を添えて紹介します。"}</p>
+      <p className="my-5 text-sm text-slate-600">本人限定 · 12月27日まで　出典と設問を確認してください。承認すると記事一覧にすぐ掲載されます。</p>
       {error ? <p role="alert">製品ニュースを取得できませんでした。</p> : !batch ? <p>読み込み中…</p>
-        : !batch.items.length ? <p>掲載中の記事はありません。運営画面で原稿を確認できます。</p>
+        : !batch.items.length ? <p>確認する製品ニュースはありません。</p>
         : batch.items.map(item => <Story key={item.id + batch.version} item={item}
-          version={batch.version} manage={manage} refresh={refresh} />)}
+          version={batch.version} manage refresh={refresh} />)}
     </main>
   );
 }

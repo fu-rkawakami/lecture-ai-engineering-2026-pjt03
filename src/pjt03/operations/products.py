@@ -1,6 +1,6 @@
 """Private, manually curated release features, independent of scheduled issues."""
 
-from datetime import date
+from datetime import date, datetime
 
 from pjt03.common.clock import JST
 from pjt03.common.config import OperationsLedger, digest, encoded
@@ -85,6 +85,7 @@ def route(store, clock, owner, method, path, body):
                         id=key,
                         name=item["name"],
                         date=item["date"],
+                        listed=datetime.fromisoformat(rec["at"]).astimezone(JST).date().isoformat(),
                         sources=item["sources"],
                         primary=item["primary"],
                         route=item["route"],

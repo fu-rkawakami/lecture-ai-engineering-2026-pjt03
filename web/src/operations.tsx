@@ -119,14 +119,14 @@ const questionFields = {
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
-export async function admin<T>(path: string, body?: object): Promise<T> {
+export async function admin<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const r = await fetch("/api/admin/" + path, {
     method: body ? "POST" : "GET",
     headers: { ...ownerHeaders(), ...(body && { "Content-Type": "application/json" }) },
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
-    signal: AbortSignal.timeout(30000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(30000),
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!r.ok) throw r.status;

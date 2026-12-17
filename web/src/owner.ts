@@ -30,7 +30,7 @@ export async function login() {
   const target =
     process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1" &&
     entry &&
-    /^[a-f0-9]{64}$/.test(entry) &&
+    /^(?:product-)?[a-f0-9]{64}$/.test(entry) &&
     params.getAll("entry").length === 1
       ? { entry, via }
       : null;
@@ -96,7 +96,7 @@ export async function finish() {
   )
     throw Error();
   access = token.access_token;
-  if (target && /^[a-f0-9]{64}$/.test(target.entry)) {
+  if (target && /^(?:product-)?[a-f0-9]{64}$/.test(target.entry)) {
     const url = new URL(redirect_uri);
     url.searchParams.set("entry", target.entry);
     if (target.via && /^[a-zA-Z0-9_-]{1,128}$/.test(target.via)) url.searchParams.set("via", target.via);

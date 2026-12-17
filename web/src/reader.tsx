@@ -15,6 +15,9 @@ import {
 } from "lucide-react";
 
 import { dateLabel, detail, list, message, type Detail, type Filter, type PageData } from "./api";
+import { mergeCards } from "./product-feed";
+import { ProductDetail, type Feature } from "./products";
+import { admin } from "./operations";
 import { Article } from "./article";
 import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Button } from "./ui/button";
@@ -36,7 +39,27 @@ const statusText = {
   FAILED: "本日の更新は未完了です",
 };
 type Location = { entry?: string; via?: string; invalid?: boolean };
-type View = { data?: PageData; item?: Detail; error?: string };
+type View = {
+  data?: PageData; item?: Detail; error?: string; warning?: string;
+  feature?: { item: Feature; version: number };
+};
+
+async function combined(filters: Filter, signal: AbortSignal, entry?: string): Promise<View> {
+  const products = () => admin<{ items: Feature[]; version: number }>("products/read", undefined, signal);
+  if (entry) {
+    const batch = await products();
+    const item = batch.items.find(p => "product-" + p.id === entry);
+    return item ? { feature: { item, version: batch.version } }
+      : { error: "現在この記事は閲覧できません。" };
+  }
+  const [papers, features] = await Promise.allSettled([list(filters, signal), products()]);
+  if (papers.status === "rejected" && features.status === "rejected") throw papers.reason;
+  const page: PageData = papers.status === "fulfilled" ? papers.value
+    : { items: [], status: "FAILED", next_cursor: null, updated_at: null };
+  const items = mergeCards(page.items, features.status === "fulfilled" ? features.value.items : [], filters);
+  const missing = features.status === "rejected" ? "製品ニュース" : papers.status === "rejected" ? "論文" : "";
+  return { data: { ...page, items }, warning: missing && (missing + "を取得できませんでした。") };
+}
 
 function route(): Location {
   const p = new URLSearchParams(window.location.search);
@@ -304,6 +327,7 @@ export function Reader({
 }) {
   const [edition, setEdition] = useState<Edition | null>(null);
   const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
+  const unified = early && !pilot;
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, setFilters] = useState<Filter>({});
   const [view, setView] = useState<View>({});
@@ -360,9 +384,11 @@ export function Reader({
     const signal = controller.signal;
     const load = async () => {
       try {
-        const value = location.entry
-          ? { item: await detail(location.entry, signal, location.via) }
-          : { data: await list(filters, signal) };
+        const value = unified && (!location.entry || location.entry.startsWith("product-"))
+          ? await combined(filters, signal, location.entry)
+          : location.entry
+            ? { item: await detail(location.entry, signal, location.via) }
+            : { data: await list(filters, signal) };
         if (!signal.aborted) setView(value);
       } catch (err) {
         if (!signal.aborted) setView({ error: message(err) });
@@ -371,10 +397,10 @@ export function Reader({
     setView({});
     load();
     return () => controller.abort();
-  }, [location, filters, revision]);
+  }, [location, filters, revision, unified]);
 
   useEffect(() => {
-    if (view.item) {
+    if (view.item || view.feature) {
       window.scrollTo(0, 0);
       document.getElementById("article-title")?.focus({ preventScroll: true });
     } else if (view.data) {
@@ -407,6 +433,7 @@ export function Reader({
     };
   }
   const rows = view.data?.items.filter((c) => !savedTab || stored.includes(c.entry_id)) ?? [];
+  const productCount = unified ? rows.filter(c => c.entry_id.startsWith("product-")).length : 0;
   const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
   const detailView = Boolean(location?.entry || location?.invalid);
   const clear = (focusSearch = false) => {
@@ -470,7 +497,9 @@ export function Reader({
               <div role="status" className="result-count">
                 {view.data && (
                   <>
-                    {daily && <span>{statusText[view.data.status]}</span>}
+                    {unified && rows.length > 0 && !view.warning ? (
+                      <span>製品ニュース {productCount}件・論文 {rows.length - productCount}件</span>
+                    ) : daily && <span>{unified && "論文 · "}{statusText[view.data.status]}</span>}
                     {!daily && rows.length > 0 && (
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
                     )}
@@ -512,13 +541,18 @@ export function Reader({
               </div>
             )}
             {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
+            {unified && rows.length > 0 && !view.warning && view.data && view.data.status !== "PUBLISHED" && (
+              <p className="saved-note">論文 · {statusText[view.data.status]}</p>
+            )}
+            {view.warning && <p role="alert">{view.warning}<Button variant="ghost" onClick={reload}>再読み込み</Button></p>}
             <div className="stories">
               {rows.map((c) => (
                 <article key={c.entry_id} className="story-card">
                   <div className="meta">
+                    {unified && <span className="news-kind">{c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}</span>}
                     <Lecture card={c} />
                     {daily ? (
-                      <time dateTime={c.date}>{dateLabel(c.date)} 配信</time>
+                      <time dateTime={c.date}>{dateLabel(c.date)} {unified ? "掲載" : "配信"}</time>
                     ) : (
                       <span className="source-name">arXiv</span>
                     )}
@@ -547,7 +581,7 @@ export function Reader({
                 </article>
               ))}
             </div>
-            {view.data && !rows.length && (
+            {view.data && !view.warning && !rows.length && (
               <section className="empty">
                 <SearchX />
                 <h2>
@@ -588,7 +622,11 @@ export function Reader({
             unavailable={(error) => setView({ error })}
           />
         )}
-        {!view.item && !view.data && !view.error && (
+        {view.feature && (
+          <ProductDetail {...view.feature} back={() => go()} reload={reload}
+            saved={saveProps("product-" + view.feature.item.id)} />
+        )}
+        {!view.feature && !view.item && !view.data && !view.error && (
           <div className="busy" role="status">
             記事を読み込んでいます…
           </div>

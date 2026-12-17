@@ -54,6 +54,8 @@ def test_private_feature(isolated):
     with pytest.raises(Hold):
         call(isolated, BASE + "decision", decision)
     article = call(isolated, BASE + "read")["items"][0]
+    assert article["date"] == ITEM["date"]
+    assert article["listed"] == isolated[1].now().astimezone(early.JST).date().isoformat()
     assert set(article["article"]) == {"title", "summary"}
     assert set(article["q"]) == {"choices", "reasons", "situation"}
     answer = dict(ref, version=2, choice=1, reason=0)

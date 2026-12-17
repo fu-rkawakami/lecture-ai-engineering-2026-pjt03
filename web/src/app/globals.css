@@ -135,6 +135,7 @@ main { flex: 1; }
 }
 .story-card + .story-card { border-top: 1px solid var(--color-line); }
 .meta { grid-area: meta; flex-direction: column; align-items: start; gap: 10px; padding-top: 4px; }
+.news-kind { font-size: 13px; line-height: 1.5; font-weight: 700; letter-spacing: .04em; color: var(--ink); }
 .meta time,.source-name { white-space: nowrap; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lecture {
   gap: .55em; font-size: 14px; line-height: 1.5; font-weight: 650;

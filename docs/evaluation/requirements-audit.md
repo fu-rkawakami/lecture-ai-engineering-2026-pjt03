@@ -4,7 +4,7 @@
 
 [通常配信の4経路](../requirements.md#discovery)の収集と重複の統合、製品ニュースの原稿作成から承認・掲載・撤回までは[模擬試験](../detailed-design/11-testing.md#discovery)で確認した。実データを使った経路と、[通常配信に向けた設計と実装の差](../detailed-design/README.md#open-gaps)を区別する。
 
-**自動収集の評価対象外**　[本人限定の製品特集](../detailed-design/09-web-admin.md#products)は編集済み2件を承認待ちで登録し、日次とは別に検証する。[単発検索](../detailed-design/11-testing.md#search-probe)では4リンク中3件が個別の公式発表だった。検索ツールの呼び出し上限は単発検証で3回、通常配信で1回。通常配信の設定での実検索は未確認。
+**自動収集の評価対象外**　[本人限定の製品特集](../detailed-design/09-web-admin.md#products)は編集済み2件を承認後に論文と同じ一覧に掲載し、日次とは別に集計する。[単発検索](../detailed-design/11-testing.md#search-probe)では4リンク中3件が個別の公式発表だった。検索ツールの呼び出し上限は単発検証で3回、通常配信で1回。通常配信の設定での実検索は未確認。
 
 | 要件・試験 | 実装と確認できた範囲 | 残る確認・未接続の機能 |
 | --- | --- | --- |

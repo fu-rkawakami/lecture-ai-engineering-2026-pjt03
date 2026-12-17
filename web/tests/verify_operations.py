@@ -337,8 +337,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
         flags=[],
     )
     feature = dict(
-        id="sample",
+        id="f" * 64,
         name="製品例",
+        listed="2026-12-17",
         date="2026-12-14",
         route="取得経路",
         primary=6,
@@ -348,6 +349,15 @@ def check(browser, out, role, width, *, early=False, preview=False):
     )
     marks = dict(answer=[0, 1], rationale="検証の根拠", conditions=["例甲", "例乙", "例丙"])
     lesson = dict(explanation="講義と関連", focus="要点", discussion="討論")
+    paper = dict(
+        entry_id="c" * 64,
+        entry_version="e" * 64,
+        title="論文の例",
+        summary="試験",
+        primary=4,
+        related=[],
+        date="2026-12-17",
+    )
     published = []
     daily_desk = dict(DESK, articles=[*DESK["articles"], product])
 
@@ -376,7 +386,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 action = path.split("/")[-1]
                 if action == "decision":
                     assert req.post_data_json == dict(
-                        id="sample", version=1, action="approve", confirmed=True
+                        id="f" * 64, version=1, action="approve", confirmed=True
                     )
                     published.append(feature)
                     return r.fulfill(json=dict(ok=True))
@@ -389,7 +399,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
                     return r.fulfill(json=dict(version=1 + len(published), items=[draft]))
                 if action == "answer":
-                    assert req.post_data_json == dict(id="sample", version=2, choice=0, reason=1)
+                    assert req.post_data_json == dict(id="f" * 64, version=2, choice=0, reason=1)
                     return r.fulfill(json=dict(choice=True, reason=True, **marks, **lesson))
                 assert action == "read"
                 return r.fulfill(json=dict(version=1 + len(published), items=published))
@@ -424,7 +434,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             return r.fulfill(
                 json={
                     "/api/v1/session": dict(role=role, early=True) if early else dict(role=role),
-                    "/api/v1/news": empty,
+                    "/api/v1/news": dict(empty, status="PUBLISHED", items=[paper])
+                    if early and published and not u.query
+                    else empty,
                     "/api/v1/news/product": dict(
                         kind="article",
                         article=dict(
@@ -503,20 +515,41 @@ def check(browser, out, role, width, *, early=False, preview=False):
             if not preview:
                 expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
             if early:
-                footer.get_by_role("button", name="製品ニュース", exact=True).click()
-                expect(page.get_by_text("掲載中の記事はありません", exact=False)).to_be_visible()
-                page.get_by_role("button", name="運営画面へ").click()
+                expect(footer.get_by_role("button", name="製品ニュース", exact=True)).to_have_count(
+                    0
+                )
+                footer.get_by_role("button", name="運営画面へ").click()
+                page.get_by_role("button", name="製品ニュース", exact=True).click()
                 page.get_by_role("button", name="承認して本人用に掲載").click()
                 expect(page.get_by_text("本人限定で掲載中")).to_be_visible()
                 page.get_by_role("button", name="← 記事一覧へ").click()
-                expect(page.get_by_text("製品の特集例")).to_be_visible()
+                expect(page.get_by_text("製品ニュース 1件・論文 1件")).to_be_visible()
+                kinds = page.locator(".story-card .news-kind")
+                expect(kinds).to_have_text(["製品ニュース", "論文"])
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.locator(".story-card .save").first.click()
+                nav = page.get_by_role("navigation", name="記事の表示")
+                nav.get_by_role("button", name="あとで読む").click()
+                expect(kinds).to_have_text(["製品ニュース"])
+                nav.get_by_role("button", name="記事一覧", exact=True).click()
+                expect(kinds).to_have_text(["製品ニュース", "論文"])
+                search = page.get_by_role("searchbox", name="記事を検索")
+                search.fill("特集例")
+                expect(kinds).to_have_text(["製品ニュース"])
+                page.get_by_role("link", name="製品の特集例").click()
+                expect(page.locator(".save")).to_have_attribute("aria-pressed", "true")
                 expect(page.get_by_text("検証の根拠")).to_have_count(0)
                 page.get_by_role("radio").nth(0).check()
                 page.get_by_role("radio").nth(4).check()
                 page.get_by_role("button", name="採点して解説を読む").click()
                 expect(page.get_by_text("検証の根拠")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                page.get_by_role("button", name="日次記事へ").click()
+                page.get_by_role("button", name="一覧に戻る").click()
+                expect(search).to_have_value("特集例")
+                expect(kinds).to_have_text(["製品ニュース"])
+                published.clear()
+                page.get_by_role("button", name="条件をクリア", exact=True).click()
+                expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
                 confirmations.clear()
             check_filters(page)
             footer.get_by_role("button", name="運営画面へ").press("Enter")
