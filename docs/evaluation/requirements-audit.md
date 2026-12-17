@@ -4,11 +4,11 @@
 
 [通常配信の4経路](../requirements.md#discovery)の収集と重複の統合、製品ニュースの原稿作成から承認・掲載・撤回までは[模擬試験](../detailed-design/11-testing.md#discovery)で確認した。実データを使った経路と、[通常配信に向けた設計と実装の差](../detailed-design/README.md#open-gaps)を区別する。
 
-**自動収集の評価対象外**　[単発検索](../detailed-design/11-testing.md#search-probe)では4リンク中3件が個別の公式発表だった。検索ツールの呼び出し上限は単発検証で3回、通常配信で1回。通常配信の設定での実検索は未確認。
+**自動収集の評価対象外**　[本人限定の製品特集](../detailed-design/09-web-admin.md#products)は編集済み2件を承認待ちで登録し、日次とは別に検証する。[単発検索](../detailed-design/11-testing.md#search-probe)では4リンク中3件が個別の公式発表だった。検索ツールの呼び出し上限は単発検証で3回、通常配信で1回。通常配信の設定での実検索は未確認。
 
 | 要件・試験 | 実装と確認できた範囲 | 残る確認・未接続の機能 |
 | --- | --- | --- |
-| M-1 自動収集　T01 | [収集処理](../../src/pjt03/daily/harvest.py)を用途別に分離。講座AWSの比較用 cs.CL は初回149件。本人用 cs.IR は初回0件、[手動で再開した後の定時取得](../detailed-design/11-testing.md#early)で33件中11件を保存。 | 初回0件の理由は不明。通常配信の検索上限、公開記録とHubの実接続は未確認。以後は成功した試行の内訳と、観測終了後の[評価候補への切り替え](../../infra/candidate/README.md)を確認する。AWSの情報源候補の登録だけでは取得先は変わらない。 |
+| M-1 自動収集　T01 | [収集処理](../../src/pjt03/daily/harvest.py)を用途別に分離。講座AWSの比較用 cs.CL は初回149件。本人用 cs.IR は初回0件、[手動で再開した後の定時取得](../detailed-design/11-testing.md#early)で33件中11件を保存。 | 初回0件の理由は不明。[公開記録とHubの単発取得](../detailed-design/11-testing.md#product-check)は確認済み。通常配信の検索上限と定期取得は未確認。以後は成功した試行の内訳と、観測終了後の[評価候補への切り替え](../../infra/candidate/README.md)を確認する。AWSの情報源候補の登録だけでは取得先は変わらない。 |
 | M-2 講義との関連　T02・T03 | [選定](../../src/pjt03/editorial/selection.py)を開発用実論文10件で実行。関連あり8件、対象外1件、HTTP 400で保留1件。[除外点検](../detailed-design/09-web-admin.md#exclusion-check)の抽出・記録・集計は架空データで検証。 | 本人用の新着で点検し、誤除外と作業時間を記録する。正式評価では人手による正解と照合する。 |
 | M-3 要約と解説　T02 | [開発試験](../detailed-design/11-testing.md#paper-results)で3件を生成。2件が照合を通過し、1件は数値検査で保留。[先行運転初日](../detailed-design/11-testing.md#early)は初稿4件を保留。3件の改稿と1件の数詞照合の修正後、4件を承認画面に表示。操作テストで3件を承認、1件を却下した。[架空4例の再検査](../detailed-design/11-testing.md#summary-pairs)では数値・単位を照合できた例が1件から3件に増えた。 | 要約と解説を別々に人が採点し、数値の誤りと検査の誤判定を切り分ける。 |
 | M-4 検索付きWeb　T03・T08 | [端末内の通し試験](../detailed-design/11-testing.md#pilot-replay)で検索・採点・取り下げを確認。[本人限定AWS](../detailed-design/11-testing.md#early)で入口と未認証時の拒否を確認。 | 受講生の実アカウントで検索・回答・取り下げ後の非表示を確かめる。追加経路のSlack投稿・訂正は未実装。 |

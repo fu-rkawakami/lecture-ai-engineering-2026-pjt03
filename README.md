@@ -9,7 +9,7 @@ AIE Journalは、AIエンジニアリング実践講座の受講生が、気に�
 
 設問のある記事では、解説を開く前に**「自分ならどうするか」と「なぜそう判断するか」**を選びます。回答後は、別の選択肢が役立つ条件も読み比べられます。
 
-**[架空の記事でデモを試せます](#demo)。** 開発者本人向けの先行運転では、新着論文を扱っています。受講生への配信はまだ始めていません。
+**[架空の記事でデモを試せます](#demo)。** 開発者本人向けには、新着論文の日次配信と、話題の製品発表を講義に結びつける特集を試しています。受講生への配信はまだ始めていません。
 
 [記事の読み方](#screens) · [工夫した点](#features) · [検証状況](#verified) · [情報源と利用条件](#licenses) · [設計書と版管理](#versioning)
 
@@ -74,7 +74,7 @@ make daily-reader
 | 対象 | 確認できたこと |
 | --- | --- |
 | 新着論文 | 本人用AWSでarXivの初回取得が0件だったため、手動で処理を再開しました。次の定時取得から作った原稿4件はすべて一度保留されました。改稿と照合処理の修正を経て、操作テストで承認した3件を[翌朝に自動掲載](docs/detailed-design/11-testing.md#early)しました。 |
-| 製品ニュース | [単発のWeb検索](infra/search-once/README.md)で得たリンク4件のうち、3件が個別の公式発表でした。通常配信の検索は未稼働です。製品ニュースの原稿・設問作成から承認、掲載、撤回までは[模擬試験](tests/test_operations_discovery.py)で確認しました。 |
+| 製品ニュース | [Web検索](infra/search-once/README.md)、モデル公開記録、注目・新着モデル一覧を実際に取得しました。公式発表をもとに特集原稿と設問を2件作り、[本人用AWSに承認待ちで登録](docs/detailed-design/11-testing.md#product-check)しました。製品ニュースの自動配信は未開始です。 |
 | 読者・運営画面 | 架空記事と[開発用の実論文から作った原稿](docs/detailed-design/11-testing.md#pilot-replay)で、検索・回答・採点・取り下げを確認しました。 |
 
 [要件別の実装状況と残る確認](docs/evaluation/requirements-audit.md) · [出典との照合を改善した記録](docs/evaluation/judge-comparison.md)
@@ -96,8 +96,8 @@ make daily-reader
 | 情報源 | 用途と確認状況 | 利用条件 |
 | --- | --- | --- |
 | [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索結果に基づく記述には引用リンクを付け、リンク先の条件も確認します。 |
-| [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。模擬試験済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示します。 |
-| [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。模擬試験済み | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認します。 |
+| [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示します。 |
+| [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。両方の一覧を取得済み | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認します。 |
 | [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。先行運転は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱います。論文本文・PDFは対象外です。 |
 
 自作コードのライセンスは [Apache License 2.0](LICENSE) です。実際の論文、配布教材、非公開の評価データ、APIキー、依存パッケージを含むLambda用ZIPは配布しません。

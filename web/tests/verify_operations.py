@@ -336,6 +336,19 @@ def check(browser, out, role, width, *, early=False, preview=False):
         judge="pass",
         flags=[],
     )
+    feature = dict(
+        id="sample",
+        name="製品例",
+        date="2026-12-14",
+        route="取得経路",
+        primary=6,
+        sources={"例": HOME},
+        article=dict(title="製品の特集例", summary="説明"),
+        q=dict(situation="どの方法？", choices=["甲", "乙", "丙"], reasons=["一", "二", "三"]),
+    )
+    marks = dict(answer=[0, 1], rationale="検証の根拠", conditions=["例甲", "例乙", "例丙"])
+    lesson = dict(explanation="講義と関連", focus="要点", discussion="討論")
+    published = []
     daily_desk = dict(DESK, articles=[*DESK["articles"], product])
 
     def route(r):
@@ -358,6 +371,28 @@ def check(browser, out, role, width, *, early=False, preview=False):
             return r.fulfill(json=dict(login=AUTH, client="synthetic"))
         if path.startswith("/api/"):
             assert req.headers["authorization"] == "Bearer synthetic"
+            if path.startswith("/api/admin/products/"):
+                assert role == "operator" and early
+                action = path.split("/")[-1]
+                if action == "decision":
+                    assert req.post_data_json == dict(
+                        id="sample", version=1, action="approve", confirmed=True
+                    )
+                    published.append(feature)
+                    return r.fulfill(json=dict(ok=True))
+                if action == "desk":
+                    draft = dict(
+                        feature,
+                        state="PUBLISHED" if published else "READY",
+                        article={**feature["article"], **lesson},
+                        q={**feature["q"], **marks},
+                    )
+                    return r.fulfill(json=dict(version=1 + len(published), items=[draft]))
+                if action == "answer":
+                    assert req.post_data_json == dict(id="sample", version=2, choice=0, reason=1)
+                    return r.fulfill(json=dict(choice=True, reason=True, **marks, **lesson))
+                assert action == "read"
+                return r.fulfill(json=dict(version=1 + len(published), items=published))
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
                 if path == "/api/admin/release/revoke":
@@ -467,6 +502,22 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("本人限定・先行運転")).to_be_visible()
             if not preview:
                 expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
+            if early:
+                footer.get_by_role("button", name="製品ニュース", exact=True).click()
+                expect(page.get_by_text("掲載中の記事はありません", exact=False)).to_be_visible()
+                page.get_by_role("button", name="運営画面へ").click()
+                page.get_by_role("button", name="承認して本人用に掲載").click()
+                expect(page.get_by_text("本人限定で掲載中")).to_be_visible()
+                page.get_by_role("button", name="← 記事一覧へ").click()
+                expect(page.get_by_text("製品の特集例")).to_be_visible()
+                expect(page.get_by_text("検証の根拠")).to_have_count(0)
+                page.get_by_role("radio").nth(0).check()
+                page.get_by_role("radio").nth(4).check()
+                page.get_by_role("button", name="採点して解説を読む").click()
+                expect(page.get_by_text("検証の根拠")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.get_by_role("button", name="日次記事へ").click()
+                confirmations.clear()
             check_filters(page)
             footer.get_by_role("button", name="運営画面へ").press("Enter")
             check_menu(page)

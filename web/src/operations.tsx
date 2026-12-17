@@ -119,7 +119,7 @@ const questionFields = {
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
-async function admin<T>(path: string, body?: object): Promise<T> {
+export async function admin<T>(path: string, body?: object): Promise<T> {
   const r = await fetch("/api/admin/" + path, {
     method: body ? "POST" : "GET",
     headers: { ...ownerHeaders(), ...(body && { "Content-Type": "application/json" }) },

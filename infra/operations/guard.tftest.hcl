@@ -145,6 +145,22 @@ run "retain_early_after_switch" {
   }
 }
 
+run "separate_owner_bundle" {
+  command = plan
+  variables {
+    early          = true
+    owner_sub      = "00000000-0000-0000-0000-000000000000"
+    owner_zip_path = "runtime.tf"
+  }
+  assert {
+    condition = (
+      aws_lambda_function.runtime["job"].filename == var.zip_path &&
+      alltrue([for k in ["web", "admin"] : aws_lambda_function.runtime[k].filename == var.owner_zip_path])
+    )
+    error_message = "Owner feature builds must not replace the scheduled worker."
+  }
+}
+
 run "early_without_owner" {
   command = plan
   variables { early = true }

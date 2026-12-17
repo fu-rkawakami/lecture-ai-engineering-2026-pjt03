@@ -23,6 +23,12 @@ variable "zip_path" {
   nullable = false
 }
 
+variable "owner_zip_path" {
+  description = "Optional web/admin bundle for the early owner trial. Never replaces the scheduled worker."
+  type        = string
+  default     = null
+}
+
 variable "enabled" {
   description = "Explicit opt-in for scheduled jobs and their time-limited secret read permissions."
   type        = bool

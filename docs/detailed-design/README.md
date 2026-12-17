@@ -1,10 +1,12 @@
 # PJT03 詳細設計書
 
-**v1.22.1**　2026年12月17日 更新　｜　[版管理](../../README.md#versioning)
+**v1.23.0**　2026年12月17日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
 **通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。通常用の夜の処理に追加3経路を接続し、[候補一覧からの出典登録](09-web-admin.md#discovery)を実装した。[製品ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。製品ニュースの掲載・撤回は模擬応答で確認し、[本人限定の定時掲載](11-testing.md#early)にはarXivだけを使った。
+
+**本人限定の特集**　[公開一覧の実測と原稿の確認](11-testing.md#product-check) → [承認・閲覧と採点](09-web-admin.md#products)。日次の新着とは別の経路で扱う。
 
 ## 設計と実装の状況
 

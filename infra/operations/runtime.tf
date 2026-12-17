@@ -143,8 +143,8 @@ resource "aws_lambda_function" "runtime" {
   runtime          = "python3.14"
   architectures    = ["x86_64"]
   handler          = "bootstrap.${each.key}"
-  filename         = var.zip_path
-  source_code_hash = filebase64sha256(var.zip_path)
+  filename         = var.early && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path
+  source_code_hash = filebase64sha256(var.early && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
   memory_size      = 512
   timeout          = each.key == "job" ? 720 : each.key == "morning" ? 240 : 25
   environment {

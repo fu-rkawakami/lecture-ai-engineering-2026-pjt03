@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Reader } from "./reader";
 import { TrialPanel } from "./trial";
+import { Products } from "./products";
 import { Operations } from "./operations";
 import { login, finish, logout } from "./owner";
 import { ownerPreview, request, setPreview } from "./api";
@@ -15,6 +16,7 @@ export function OperationsGate() {
   const [early, setEarly] = useState(false);
   const [canSwitch, setCanSwitch] = useState(false);
   const [pilot, setPilot] = useState(false);
+  const [products, setProducts] = useState(false);
   const [manage, setManage] = useState(false);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
@@ -25,6 +27,7 @@ export function OperationsGate() {
     setPilot(false);
     setRole(undefined);
     setManage(false);
+    setProducts(false);
     setWorking(true);
     setStatus("ログアウトしています…");
     void logout();
@@ -97,7 +100,7 @@ export function OperationsGate() {
         <Button
           variant="ghost"
           onClick={() => {
-            if (manage) history.replaceState(null, "", "/");
+            if (manage || products) history.replaceState(null, "", "/");
             setManage(!manage);
             window.scrollTo(0, 0);
           }}
@@ -105,7 +108,16 @@ export function OperationsGate() {
           {manage ? "← 記事一覧へ" : "運営画面へ"}
         </Button>
       )}
-      {!manage && canSwitch && (
+      {role === "operator" && early && !pilot && (
+        <Button variant="ghost" onClick={() => {
+          history.replaceState(null, "", "/");
+          setProducts(!products);
+          window.scrollTo(0, 0);
+        }}>
+          {products ? (manage ? "日次原稿へ" : "日次記事へ") : "製品ニュース"}
+        </Button>
+      )}
+      {!manage && !products && canSwitch && (
         <Button
           variant="ghost"
           onClick={() => {
@@ -123,11 +135,11 @@ export function OperationsGate() {
       </Button>
     </>
   );
-  if (role === "trial" || (role === "operator" && manage)) {
+  if (role === "trial" || (role === "operator" && (manage || products))) {
     return (
       <>
-        <div className="shell flex items-center gap-3 pt-2 text-sm">{actions}</div>
-        {role === "trial" ? <TrialPanel /> : <Operations early={early} pilot={pilot} />}
+        <div className="shell flex flex-wrap items-center gap-2 pt-2 text-sm">{actions}</div>
+        {role === "trial" ? <TrialPanel /> : products ? <Products key={String(manage)} manage={manage} /> : <Operations early={early} pilot={pilot} />}
       </>
     );
   }

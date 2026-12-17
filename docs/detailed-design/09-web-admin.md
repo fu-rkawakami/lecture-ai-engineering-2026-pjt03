@@ -6,7 +6,17 @@
 
 ## 本人限定の先行運転
 
-`GET /api/v1/session` が `role=operator` と `early=true` を返す。本人以外のJWTは閲覧グループ所属でも403。監視用IAM認証は表示確認専用。運営APIは新着の一覧・判断・修正・除外点検・不明結果の照合・停止再開、[先行運転レポート](#early-report)と、過去2原稿の専用経路に限る。初期設定・試読・情報源変更は受け付けない。翌6時45分を過ぎた新着の承認は `WINDOW_CLOSED`。
+`GET /api/v1/session` が `role=operator` と `early=true` を返す。本人以外のJWTは閲覧グループ所属でも403。監視用IAM認証は表示確認専用。運営APIは新着の一覧・判断・修正・除外点検・不明結果の照合・停止再開、[先行運転レポート](#early-report)、過去2原稿と製品特集の専用経路に限る。初期設定・試読・情報源変更は受け付けない。翌6時45分を過ぎた新着の承認は `WINDOW_CLOSED`。
+
+<a name="products"></a>
+
+### 製品ニュースの本人用特集
+
+[画面](../../web/src/products.tsx)は先行運転の本人にだけ「製品ニュース」を表示する。[専用API](../../src/pjt03/operations/products.py)は本人のJWT、先行運転の用途・有効な許可・期間を確認する。12月28日0時（日本時間）で利用を止め、同時刻をTTLに設定する。物理削除は非同期。
+
+- 信頼済みの投入処理で `batch` に一次資料のリンク、発表日、取得経路、原稿と設問を渡す。最大3件、同じ製品名と重複URLは拒否。先行運転表で `OWNER_PRODUCTS / 2026-12` に条件付きで新規保存し、既存行を上書きしない。原文・秘密情報は入れない。原稿ごとの内容ハッシュをIDとして再検査する。
+- `/api/admin/products/` 以下の `GET desk` で出典・答え・解説を審査。確認した上で `POST decision` に `id, version, action, confirmed=true` を渡す。確認待ちから `approve` で本人用掲載、`reject` で却下、掲載中から `withdraw` で取り下げ。更新時は表の版と有効な許可を同時に照合する。
+- `GET read` は掲載中の要約と選択肢まで。解説と正答は `POST answer` に `id, version, choice, reason` を渡した後で返す。回答履歴を残さない。日次のNEWS、ISSUE、読者の集計には書き込まない。
 
 <a name="discovery"></a>
 

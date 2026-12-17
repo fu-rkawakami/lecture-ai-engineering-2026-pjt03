@@ -166,6 +166,13 @@ def dispatch(store, clock, event, operator=False):
     if operator:
         if sid != os.environ["OWNER_SUB"] or role != "operator":
             deny()
+        if path.startswith("/api/admin/products/") and not query:
+            from pjt03.operations.products import route as products
+
+            data = request_body(event, 2048) if method == "POST" else {}
+            return products(
+                store, clock, sid, method, path.removeprefix("/api/admin/products/"), data
+            )
         if path.startswith("/api/admin/pilot/"):
             from pjt03.operations.preview import route
 
