@@ -105,6 +105,11 @@ def dashboard(store, clock):
         result["insights"] = insights(store, now, desk.permit.grant)
         desk.check(desk.now())
         result["inspection"], reviews = inspection.dashboard(desk)
+        if result.get("discovery_enabled"):
+            from pjt03.operations.discovery import held_reviews
+
+            result["product_holds"] = held_reviews(store, clock)
+            desk.check(desk.now())
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
         metrics["published"] = sum(r["state"] == "PUBLISHED" for r in articles)
     return result

@@ -64,6 +64,30 @@ export type Draft = Partial<StoryBody> & {
   with_question: boolean;
   question?: Question;
 };
+type ReviewRecord = {
+  day: string;
+  title: string;
+  state: string;
+  reason: string;
+  check_origin?: "judge" | "validation";
+};
+
+function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
+  return (
+    <details>
+      <summary>{label}</summary>
+      {rows.map((r, i) => (
+        <p key={i}>
+          {r.day}　{r.title}　{r.state}
+          {r.check_origin === "judge" && "　照合AIの判定"}
+          {r.check_origin === "validation" && "　プログラムの検査"}
+          　{r.reason}
+        </p>
+      ))}
+    </details>
+  );
+}
+
 type Desk = {
   insights?: Insights;
   articles: Draft[];
@@ -74,7 +98,8 @@ type Desk = {
   inspection?: Inspection;
   control: Control | null;
   sources: Source[];
-  reviews: { day: string; title: string; state: string; reason: string }[];
+  reviews: ReviewRecord[];
+  product_holds?: ReviewRecord[];
   metrics: {
     published: number;
     views: number;
@@ -750,18 +775,17 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
             <>
               <ReviewQueue desk={desk} batch={batch} send={send} daily={(!limited || !!desk.discovery_enabled) && !desk.preview} />
               {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
+              {!!desk.product_holds?.length && (
+                <ReviewLog
+                  label={`製品ニュースの照合保留（今回${desk.product_holds.length}件）`}
+                  rows={desk.product_holds}
+                />
+              )}
               {desk.reviews.length > 0 && (
-                <details>
-                  <summary>
-                    除外・保留の記録（最新{desk.reviews.length}件 / 全
-                    {desk.review_count ?? desk.reviews.length}件）
-                  </summary>
-                  {desk.reviews.map((r, i) => (
-                    <p key={i}>
-                      {r.day}　{r.title}　{r.state}　{r.reason}
-                    </p>
-                  ))}
-                </details>
+                <ReviewLog
+                  label={`論文の除外・保留の記録（最新${desk.reviews.length}件 / 全${desk.review_count ?? desk.reviews.length}件）`}
+                  rows={desk.reviews}
+                />
               )}
             </>
           )}

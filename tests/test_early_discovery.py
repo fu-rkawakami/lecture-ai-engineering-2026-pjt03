@@ -1,6 +1,7 @@
 """Owner-only four-route selection. Fixtures never call a provider or public feed."""
 
 import json
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -220,3 +221,59 @@ def test_detailed_product_reaches_owner_only_after_full_check(isolated, monkeypa
     assert news["state"] == "READY" and news["release"]
     assert {"detail", "significance", "example"} <= {c["field"] for c in news["evidence"]["claims"]}
     assert not call(isolated, "v1/news")["items"]
+
+
+@pytest.mark.parametrize(("verdict", "origin"), [("不足", "judge"), ("一致", "validation")])
+def test_product_check_origin_without_approval(isolated, monkeypatch, verdict, origin):
+    store, clock = isolated
+    calls, _, search = services(isolated, monkeypatch, empty=True)
+    assert wake(isolated) == "WAITING"
+    clock.advance(900)
+    assert wake(isolated) == "WAITING"
+    request_draft(isolated, call(isolated, "admin/discovery"))
+    clock.at = early.START.replace(hour=18, minute=3)
+    send = models.send_once
+
+    def missing_evidence(*args, **kwargs):
+        reply = send(*args, **kwargs)
+        if calls[-1] == "check":
+            body = json.loads(reply.body["text"])
+            body["claims"][0].update(verdict=verdict, evidence=[])
+            reply.body["text"] = json.dumps(body)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", missing_evidence)
+    assert wake(isolated) == "DONE"
+    desk = call(isolated, "admin/desk")
+    assert not desk["reviews"] and desk["review_count"] == 0
+    (review,) = desk["product_holds"]
+    assert review["reason"] == "EVIDENCE_REQUIRED"
+    assert review["check_origin"] == origin
+    assert not list(store.query("REVIEW", ""))
+    assert search.call_count == 2 and calls.count("check") == 1
+    assert not list(store.query("NEWS", ""))
+    assert not call(isolated, "v1/news")["items"]
+    if origin == "judge":
+        setup = store.get("SETUP", "READY")
+        setup["revoked"] = millis(clock.now())
+        store.commit(setup)
+        assert not call(isolated, "admin/desk").get("product_holds")
+    else:
+        clock.at = early.START.replace(hour=6, minute=45) + timedelta(days=1)
+        assert not call(isolated, "admin/desk")["product_holds"]
+
+
+def test_no_product_material_or_model_call_without_consent(isolated, monkeypatch):
+    store, clock = isolated
+    calls, get, search = services(isolated, monkeypatch, empty=True)
+    assert wake(isolated) == "WAITING"
+    clock.advance(900)
+    assert wake(isolated) == "WAITING"
+    view = call(isolated, "admin/discovery")
+    assert view["can_draft"] and any(item["reviewable"] for item in view["items"])
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert not call(isolated, "admin/discovery")["can_draft"]
+    assert search.call_count == 2 and calls == ["rss", "rss"]
+    assert all(req.args[0] != URL for req in get.call_args_list)
+    assert not list(store.query("NEWS", ""))

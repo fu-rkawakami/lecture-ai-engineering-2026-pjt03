@@ -95,19 +95,50 @@ def evidence_quantities(text: str) -> set:
     return values
 
 
-# Count words are not a generic supply of numbers. Match both the number
-# and the counted object in this particular claim and its cited source.
+# A translated count is valid only inside the cited fact. Never turn a
+# number word into general-purpose evidence for other claims or inferences.
 _COUNT_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
 _COUNT_NOUNS = {
-    "データセット": r"dataset",
-    "推薦モデル": r"recommender (?:architecture|model)",
-    "手法": r"method",
+    "データセット": ("dataset", "datasets"),
+    "推薦モデル": (r"recommender (?:architecture|model)", r"recommender (?:architectures|models)"),
+    "手法": ("method", "methods"),
+    "検索戦略": ("retrieval strategy", "retrieval strategies"),
+    "大規模言語モデル": (r"(?:llm|large language model)", r"(?:llms|large language models)"),
+    "システム": (r"(?:evaluated )?system", r"(?:evaluated )?systems"),
 }
 _COUNT_PHRASE = re.compile(
     r"(?<![a-z0-9.,+/-])([1-9]|1[0-2])(?:つ|種類)の("
     + "|".join(_COUNT_NOUNS)
     + r")(?![一-龯々ァ-ヿーa-z0-9])"
 )
+# Require a complete count phrase, not the tail of 'twenty five', a
+# range, an approximation, a rate, or a compound such as 'dataset splits'.
+_COUNT_LEAD = (
+    r"(?:^|\b(?:across|using|compares?|compared|with|on|tested|in|evaluate[ds]?|"
+    r"answered|contains?|included|includes|lifted|a) |"
+    r"\b(?:datasets|architectures|models|methods|llms) and )"
+)
+_COUNT_END = r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using)\b)"
+
+
+def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
+    if not re.fullmatch("[1-9][0-9]*", n) or claim.count(n) != 1:
+        return False
+    if unit == "日":
+        # A 14-day trial, not an interval such as 7-14 days.
+        if re.search(rf"(?:月|年|/|毎|第|[-~〜])\s*{n}\s*日|{n}\s*日(?:目|付|ごと|あたり)", claim):
+            return False
+        return bool(re.search(rf"{_COUNT_LEAD}{n}-day (?=[a-z])", source))
+    if unit == "問":
+        if re.search(rf"(?:毎.|当たり|あたり|につき)\s*{n}問|{n}問(?:ずつ|ごと)", claim):
+            return False
+        noun = "question"
+    elif unit == "件" and re.search(rf"{n}件の(?:分類)?課題(?![一-龯々ァ-ヿーa-z0-9])", claim):
+        noun = "classification task"
+    else:
+        return False
+    suffix = "" if n == "1" else "s"
+    return bool(re.search(rf"{_COUNT_LEAD}{n} {noun}{suffix}{_COUNT_END}", source))
 
 
 def unmatched_facts(text: str, basis: str) -> set:
@@ -116,18 +147,14 @@ def unmatched_facts(text: str, basis: str) -> set:
         return missing
     source = fold(basis)
     claim = fold(text)
+    missing = {(n, u) for n, u in missing if not _translated_measure(claim, source, n, u)}
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()
         if (n, "") not in missing or claim.count(n) != 1:
             continue
         word = _COUNT_WORDS[int(n)]
-        # A suffix in "twenty five" or "one hundred and five" is not 5.
-        lead = (
-            r"(?:^|\b(?:across|using|compare|compared|with|on|over|tested|in) "
-            r"|\b(?:datasets|architectures|models|methods) and )"
-        )
-        suffix = "" if n == "1" else "s"
-        if re.search(rf"{lead}{word} {_COUNT_NOUNS[noun]}{suffix}(?![\w-])", source):
+        english = _COUNT_NOUNS[noun][n != "1"]
+        if re.search(rf"{_COUNT_LEAD}{word} {english}{_COUNT_END}", source):
             missing.remove((n, ""))
     return missing
 

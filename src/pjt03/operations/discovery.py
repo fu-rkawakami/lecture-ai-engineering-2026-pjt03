@@ -448,11 +448,35 @@ def collect_releases(desk, day, papers):
     return products, calls
 
 
-def _outcome(board, req, status):
+def _outcome(board, req, status, result=None):
     req["status"] = status
     for item in board["view"]["items"]:
         if item["id"] == req["rights"]["event"]:
             item["reason"] = status
+            if (
+                status == "DRAFT_HELD"
+                and result
+                and result.get("check_origin") in ("judge", "validation")
+            ):
+                item.update(check_origin=result["check_origin"], check_reason=result["reason"])
+
+
+def held_reviews(store, clock):
+    """Read only the current, permitted board. Do not add products to paper audits."""
+    board = dashboard(store, clock)
+    return [
+        dict(
+            day=board["day"],
+            title=item["title"],
+            state="HELD",
+            reason=item["check_reason"],
+            check_origin=item["check_origin"],
+        )
+        for item in board["items"]
+        if item.get("reason") == "DRAFT_HELD"
+        and item.get("check_reason")
+        and item.get("check_origin") in ("judge", "validation")
+    ]
 
 
 def finish_batch(desk, day, rows):
@@ -478,7 +502,7 @@ def finish_batch(desk, day, rows):
             status = "DRAFT_EXCLUDED"
         else:
             status = "DRAFT_HELD"
-        _outcome(board, req, status)
+        _outcome(board, req, status, r)
     if not board.get("ranked"):
         board["ranked"] = True
         desk.store.commit(board, active_grant=desk.permit.grant)

@@ -156,8 +156,17 @@ def test_missing_reference_is_not_by_itself_a_negative_verdict(isolated, monkeyp
     assert wake(isolated) == "DONE"
     assert not list(store.query("NEWS", ""))
     assert len(list(store.query("QA_HOLD", ""))) == int(verdict == "不足")
+    expected = "judge" if verdict == "不足" else "validation"
+    (review,) = store.query("REVIEW", "")
+    assert review["reason"] == "EVIDENCE_REQUIRED"
+    assert review["check_origin"] == expected
+    assert desk(isolated)["reviews"][0]["check_origin"] == expected
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         save(isolated, dict(id="f" * 64, version=1), "assess")
+    review.update(state="DRAFT", reason="REVIEW_REQUIRED")
+    store.commit(review)
+    result = desk(isolated)
+    assert result["reviews"] == [] and result["review_count"] == 0
 
 
 @pytest.mark.parametrize("elapsed,expected", [(0, 4), (450, 1)])

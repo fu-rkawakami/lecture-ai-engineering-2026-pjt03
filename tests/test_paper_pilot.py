@@ -239,6 +239,7 @@ def test_number_hold_is_explainable_without_the_text(env, monkeypatch, change, c
     monkeypatch.setattr(models, "send_once", altered)
     row = env.invoke()["rows"][0]
     assert row["status"] == "HELD" and row["reason"] == "NUMBER_MISMATCH"
+    assert row["check_origin"] == "validation"
     assert row["number_check"] == dict(field="summary", sentence=2, kind="fact", category=category)
     assert not {"article", "question", "proof"}.intersection(row)
 
@@ -298,3 +299,13 @@ def test_expired_or_changed_permission_prevents_next_send(env, monkeypatch):
     monkeypatch.setattr(models, "send_once", revoke)
     result = env.invoke()
     assert len(env.sent) == 1 and result["rows"][1]["reason"] == "WINDOW_CLOSED"
+
+
+def test_daily_article_instructions_do_not_change_the_judge_or_pilot():
+    extra = (pilot.ROOT / "prompts/daily-article.txt").read_text().strip()
+    assert extra and extra in pilot.instruction("article", daily=True)
+    for stage in ("select", "article", "question", "check"):
+        assert extra not in pilot.instruction(stage)
+        assert extra not in pilot.instruction(stage, daily=True, release=True)
+        if stage != "article":
+            assert extra not in pilot.instruction(stage, daily=True)

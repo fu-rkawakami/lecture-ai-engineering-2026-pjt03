@@ -172,6 +172,8 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 
 ## 運営者の判断と保留初稿
 
+論文の `REVIEW` は照合時の保留理由 `reason` に任意の `check_origin` を添える。主張の照合で明示的に保留を返した `JudgeHold` は `judge`、同じ検査内のその他の `Hold` は `validation`。再処理時は古い判定元と数値の診断を引き継がない。製品は `DISCOVERY_BOARD.view.items[]` に `reason=DRAFT_HELD` と `check_reason`・`check_origin` を記録し、論文の点検表に追加しない。
+
 [記録処理](../../src/pjt03/daily/quality.py)は現行の許可と版を照合する。許可ごとに配信表の区画を分ける。
 
 | pk / sk | 内容と境界 |

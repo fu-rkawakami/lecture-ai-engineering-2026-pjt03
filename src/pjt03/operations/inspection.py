@@ -129,8 +129,14 @@ def dashboard(desk):
             title=r["title"],
             state=r["state"],
             reason=r["selection"]["reason"] if _eligible(r) else r["reason"],
+            **(
+                {"check_origin": r["check_origin"]}
+                if r.get("check_origin") in ("judge", "validation")
+                else {}
+            ),
         )
         for r in sorted(rows, key=lambda r: r["day"], reverse=True)
+        if r["state"] != "DRAFT"  # A retained retry record is no longer a hold.
     ]
     return summary, reviews
 

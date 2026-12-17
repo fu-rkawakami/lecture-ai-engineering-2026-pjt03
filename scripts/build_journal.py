@@ -37,6 +37,7 @@ def bundle(deps, out, web, *, operations=False):
             "paper",
             "release",
             "release-article",
+            "daily-article",
         ):
             path = f"prompts/{stage}.txt"
             files[path] = path

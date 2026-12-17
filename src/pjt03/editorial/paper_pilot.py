@@ -114,6 +114,8 @@ def instruction(stage, *, daily=False, release=False):
     prompt = (folder / f"{template}.txt").read_text(encoding="utf-8")
     if release:
         return prompt + "\n" + (folder / "release.txt").read_text(encoding="utf-8")
+    if daily and stage == "article":
+        prompt += "\n" + (folder / "daily-article.txt").read_text(encoding="utf-8")
     supplement = (folder / "paper.txt").read_text(encoding="utf-8")
     prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
     return prompt
@@ -185,8 +187,10 @@ def edit_events(
             )
             try:
                 proof = verify_claims(draft, sel, (grant,), result)
-            except JudgeHold as exc:
-                if on_hold:
+            except Hold as exc:
+                # Only an explicit verdict, never a malformed reference, is a judge hold.
+                row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
+                if isinstance(exc, JudgeHold) and on_hold:
                     on_hold(event, draft, sel, exc.reason)
                 raise
         except Hold as exc:

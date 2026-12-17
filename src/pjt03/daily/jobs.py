@@ -173,9 +173,10 @@ def _night(desk, day):
                 failures += 1
             if row["status"] != "DRAFT" and event.event_id not in calls:
                 review = store.get("REVIEW", event.event_id) or dict(pk="REVIEW", sk=event.event_id)
-                review.pop("number_check", None)
-                if "number_check" in row:
-                    review["number_check"] = row["number_check"]
+                for key_name in ("number_check", "check_origin"):
+                    review.pop(key_name, None)
+                    if key_name in row:
+                        review[key_name] = row[key_name]
                 review.update(
                     day=key,
                     grant=permit.grant,

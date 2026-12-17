@@ -81,7 +81,32 @@ DESK = dict(
             profiles={"fixture": dict(tp=3, fn=1, fp=2, tn=4)},
         ),
     ),
-    reviews=[],
+    product_holds=[
+        dict(
+            day="2026-12-17",
+            title="製品例",
+            state="HELD",
+            reason="CONTRADICTION",
+            check_origin="judge",
+        ),
+    ],
+    reviews=[
+        dict(
+            day="2026-12-17",
+            title="照合例",
+            state="HELD",
+            reason="EVIDENCE_REQUIRED",
+            check_origin="judge",
+        ),
+        dict(
+            day="2026-12-17",
+            title="検査例",
+            state="HELD",
+            reason="EVIDENCE_REQUIRED",
+            check_origin="validation",
+        ),
+        dict(day="2026-12-16", title="過去の記録", state="HELD", reason="EVIDENCE_REQUIRED"),
+    ],
     sources=[],
     metrics=dict(published=1, answers=2, views=5, last_monitor="OK", spent_micro_usd=500),
     control=dict(
@@ -888,6 +913,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
                 expect(inbox.get_by_text("確認待ち 2件")).to_be_visible()
+                product_log = page.locator("details").filter(has_text="製品ニュースの照合保留（今回1件）")
+                product_log.locator("summary").click()
+                expect(product_log.get_by_text("製品例")).to_contain_text("照合AIの判定")
+                log = page.locator("details").filter(has=page.locator("summary").filter(has_text="除外・保留の記録"))
+                expect(log.get_by_text("製品例")).to_have_count(0)
+                log.locator("summary").click()
+                expect(log.get_by_text("照合例")).to_contain_text("照合AIの判定")
+                expect(log.get_by_text("検査例")).to_contain_text("プログラムの検査")
+                expect(log.get_by_text("過去の記録")).not_to_contain_text("照合AIの判定")
+                log.locator("summary").click()
                 assert "/api/admin/costs" not in reads
                 page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
                 costs = page.get_by_role("region", name="API費用の内訳")
