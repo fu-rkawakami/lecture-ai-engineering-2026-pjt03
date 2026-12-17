@@ -1,5 +1,7 @@
 "use client";
 
+import { StorySections } from "./story-sections";
+import type { StoryBody } from "./api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { sourceUrl } from "./source-url";
 import { Discovery, type DiscoveryReport } from "./discovery";
@@ -30,7 +32,7 @@ type Question = {
   rationale: string;
   answer: [number, number];
 };
-export type Draft = {
+export type Draft = Partial<StoryBody> & {
   judge?: "pass" | "hold" | "unknown";
   history?: { version: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
   id: string;
@@ -101,12 +103,18 @@ const state: Record<string, string> = {
   VERIFIED: "確認済み",
   REMOVED: "取り下げ",
 };
-const articleFields = {
+const baseFields = {
   title: "見出し",
   summary: "要約",
   explanation: "解説",
   focus: "着眼点",
   discussion: "議論の問い",
+};
+const articleFields = {
+  ...baseFields,
+  detail: "詳しい内容",
+  example: "活用例（架空）",
+  significance: "注目する理由と注意点",
 };
 const questionFields = {
   situation: "状況",
@@ -146,11 +154,11 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
   setDirty: (dirty: boolean) => void;
   blocked: boolean;
 }) {
-  const labels = quiz ? questionFields : articleFields;
+  const labels = quiz ? questionFields : item.detail ? articleFields : baseFields;
   const initial: FieldValues = Object.fromEntries(
     Object.keys(labels).map((key) => [
       key,
-      quiz ? item.question![key as keyof typeof questionFields] : item[key as keyof typeof articleFields],
+      quiz ? item.question![key as keyof typeof questionFields] : item[key as keyof typeof articleFields] ?? "",
     ]),
   );
   const [invalid, setInvalid] = useState("");
@@ -308,6 +316,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
             関連度 {item.strength}　{item.topic}　{item.why}
           </Explanation>
           <p>{item.summary}</p>
+          <StorySections body={item} />
           <h4>解説</h4>
           <p>{item.explanation}</p>
           <h4>着眼点</h4>

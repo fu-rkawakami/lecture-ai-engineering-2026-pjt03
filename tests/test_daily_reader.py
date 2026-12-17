@@ -107,3 +107,16 @@ def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
     assert more["next_cursor"] is None
     with pytest.raises(ApiError, match="INVALID_INPUT"):
         api.news(lecture_no=5, cursor=first["next_cursor"])
+
+
+def test_body_in_article_only(desk):
+    api = _api(desk)
+    body = dict(detail="追加の事実", significance="何が変わるか", example="架空の場面")
+    queue(desk, "long", body=body)
+    night(desk)
+    desk.decide("long", 1, "approve_both", "確認")
+    desk.clock.at = MORNING
+    desk.publish()
+    assert "追加の事実" not in str(api.news())
+    assert api.detail("long")["body"] == body
+    assert "追加の事実" not in str(api.news(q="追加の事実"))

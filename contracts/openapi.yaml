@@ -301,6 +301,14 @@ components:
       properties:
         operation_id: { $ref: '#/components/schemas/Id' }
         operation_expires_at: { type: string, format: date-time }
+    StoryBody:
+      type: object
+      additionalProperties: false
+      required: [detail, significance, example]
+      properties:
+        detail: { type: string, minLength: 1, maxLength: 300 }
+        significance: { type: string, minLength: 1, maxLength: 300 }
+        example: { type: string, minLength: 1, maxLength: 300 }
     NewsDetail:
       description: 設問待ちには設問も解説も含めない。復習と監視には閲覧用IDを発行しない。
       oneOf:
@@ -318,6 +326,7 @@ components:
       properties:
         kind: { type: string, const: exercise }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: true }
         event_token: { $ref: '#/components/schemas/Id' }
@@ -330,6 +339,7 @@ components:
       properties:
         kind: { type: string, const: exercise }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: false }
         question: { $ref: '#/components/schemas/Question' }
@@ -341,6 +351,7 @@ components:
       properties:
         kind: { type: string, const: read_only }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: false }
         question: { $ref: '#/components/schemas/Question' }
@@ -351,6 +362,7 @@ components:
       properties:
         kind: { type: string, const: article }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: true }
         event_token: { $ref: '#/components/schemas/Id' }
@@ -362,6 +374,7 @@ components:
       properties:
         kind: { type: string, const: article }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: false }
         commentary: { $ref: '#/components/schemas/Commentary' }
@@ -372,6 +385,7 @@ components:
       properties:
         kind: { type: string, const: pending }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: true }
         event_token: { $ref: '#/components/schemas/Id' }
@@ -382,6 +396,7 @@ components:
       properties:
         kind: { type: string, const: pending }
         article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/StoryBody' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: false }
     Submission:

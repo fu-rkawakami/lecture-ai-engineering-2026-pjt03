@@ -1,3 +1,5 @@
+import { StorySections } from "./story-sections";
+import type { StoryBody } from "./api";
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, ChevronDown, ExternalLink, PencilLine } from "lucide-react";
 import { sourceUrl } from "./source-url";
@@ -149,7 +151,7 @@ function Reflection({ notes }: { notes: Result["commentary"] }) {
 export function Article({ item, saved, back, reload, unavailable, daily }: Props) {
   return (
     <ArticleLayout card={item.article} sources={item.sources} saved={saved} back={back}
-      daily={daily} sample={item.kind === "sample"}>
+      body={"body" in item ? item.body : undefined} daily={daily} sample={item.kind === "sample"}>
       {item.kind === "exercise" && (
         <Learning card={item.article}>
           <PaperQuiz key={item.question.question_version} item={item} reload={reload} unavailable={unavailable} />
@@ -165,9 +167,9 @@ export function Article({ item, saved, back, reload, unavailable, daily }: Props
   );
 }
 
-export function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, children }: {
+export function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children }: {
   card: Card; sources: { issuer: string; url: string }[]; saved: Saved;
-  back: () => void; daily: boolean; sample?: boolean; announcement?: string; children: ReactNode;
+  back: () => void; daily: boolean; sample?: boolean; announcement?: string; body?: StoryBody; children: ReactNode;
 }) {
   return (
     <article className="reading">
@@ -225,6 +227,7 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
             </span>
           ))}
         </div>
+        <StorySections body={body} />
         {children}
       </div>
       <button className="back" onClick={back}>

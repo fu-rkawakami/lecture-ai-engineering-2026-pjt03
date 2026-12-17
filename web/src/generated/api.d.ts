@@ -191,12 +191,18 @@ export interface components {
             /** Format: date-time */
             operation_expires_at: string;
         };
+        StoryBody: {
+            detail: string;
+            significance: string;
+            example: string;
+        };
         /** @description 設問待ちには設問も解説も含めない。復習と監視には閲覧用IDを発行しない。 */
         NewsDetail: components["schemas"]["ExerciseDetail"] | components["schemas"]["ReviewExerciseDetail"] | components["schemas"]["ReadOnlyDetail"] | components["schemas"]["ArticleDetail"] | components["schemas"]["QuietArticleDetail"] | components["schemas"]["PendingDetail"] | components["schemas"]["QuietPendingDetail"];
         ExerciseDetail: {
             /** @constant */
             kind: "exercise";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -211,6 +217,7 @@ export interface components {
             /** @constant */
             kind: "exercise";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -224,6 +231,7 @@ export interface components {
             /** @constant */
             kind: "read_only";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -236,6 +244,7 @@ export interface components {
             /** @constant */
             kind: "article";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -249,6 +258,7 @@ export interface components {
             /** @constant */
             kind: "article";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -261,6 +271,7 @@ export interface components {
             /** @constant */
             kind: "pending";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -273,6 +284,7 @@ export interface components {
             /** @constant */
             kind: "pending";
             article: components["schemas"]["Card"];
+            body?: components["schemas"]["StoryBody"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]

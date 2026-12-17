@@ -77,7 +77,20 @@ def criteria(selection: Selection) -> list[dict]:
 
 def sentences(draft: Article) -> list[dict]:
     result = []
-    for field, value in asdict(draft).items():
+    fields = asdict(draft)
+    for field in (
+        "title",
+        "summary",
+        "detail",
+        "significance",
+        "example",
+        "explanation",
+        "focus",
+        "discussion",
+    ):
+        if field not in fields:
+            continue
+        value = fields[field]
         for text in re.findall(r"[^。！？!?]*[。！？!?]+|[^。！？!?]+$", value):
             result.append(dict(sentence=len(result), field=field, text=text))
     return result
@@ -164,7 +177,7 @@ def verify_claims(
         elif c["kind"] == "inference":
             if (
                 refs
-                or part["field"] in ("title", "summary")
+                or part["field"] in ("title", "summary", "detail")
                 or verdict not in ("妥当", "前提不足", "飛躍")
             ):
                 raise Hold()
@@ -182,7 +195,7 @@ def verify_claims(
         else:
             raise Hold()
         basis_values = evidence_quantities(basis) if c["kind"] == "fact" else quantities(basis)
-        if c["kind"] == "fact" and part["field"] in ("title", "summary"):
+        if c["kind"] == "fact" and part["field"] in ("title", "summary", "detail"):
             missing = unmatched_facts(text, basis)
         else:
             missing = quantities(text, measured_only=True) - basis_values

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, utc
 from pjt03.daily import early
-from pjt03.daily.revision import FIELDS, QUIZ
+from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
 
 # A positive is a factual error. Neither an approval nor an edit is a human label.
 _OUTCOMES = {
@@ -16,7 +16,7 @@ _OUTCOMES = {
     ("pass", "correct"): "tn",
 }
 _EDITS = {"edit_article", "edit_question"}
-_FIELDS = FIELDS.keys() | QUIZ.keys()
+_FIELDS = FIELDS.keys() | BODY_LABELS.keys() | QUIZ.keys()
 
 
 def _summary(rows):

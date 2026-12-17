@@ -5,6 +5,7 @@ from datetime import datetime
 from pjt03.common.clock import JST
 from pjt03.common.config import digest, encoded
 from pjt03.delivery.edition import Listing
+from pjt03.editorial.checks import story_body
 from pjt03.learning.practice import Grade, present
 from pjt03.reader.contract import validate
 from pjt03.reader.daily import DailyEntry
@@ -86,6 +87,8 @@ def detail(
         data["kind"] = "pending"
     else:
         data.update(kind="article", commentary=_commentary(item))
+    if body := story_body(report.article):
+        data["body"] = body
     validate("NewsDetail", data)
     return data
 

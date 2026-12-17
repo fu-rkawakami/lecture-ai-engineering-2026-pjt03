@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from pjt03.daily.revision import FIELDS, QUIZ
+from pjt03.daily.revision import BODY_LABELS, QUIZ, fields_for
 from pjt03.editorial.flags import LABELS
 from pjt03.learning.scoring import Feedback
 
@@ -178,6 +178,14 @@ def _feedback(q: dict, result: Feedback | None) -> str:
     <details><summary>理由の選択肢</summary><ol>{reasons}</ol></details></section>"""
 
 
+def _body(item):
+    return "".join(
+        f"<h3>{label}</h3><p>{_e(item[key])}</p>"
+        for key, label in BODY_LABELS.items()
+        if key in item
+    )
+
+
 def _commentary(item: dict) -> str:
     return f"""<section class="commentary"><h2>講義とのつながり</h2>
     <span class="tag">{_e(item["relation"])}</span>
@@ -197,7 +205,7 @@ def detail(item: dict, result: Feedback | None = None) -> str:
         f"""<div class="reader">
     <a href="/">← 記事一覧</a>
     <article class="panel">{_meta(item)}
-    <h1>{_e(item["title"])}</h1><p>{_e(item["summary"])}</p>
+    <h1>{_e(item["title"])}</h1><p>{_e(item["summary"])}</p>{_body(item)}
     <div class="by">{_source(item)}</div>
     {response}{"" if exercise else _commentary(item)}</article>
     {_exercise(item) if exercise else ""}
@@ -252,7 +260,7 @@ def _decision(item: dict, token: str) -> str:
     edit = ""
     confirm = ""
     if item.get("editable"):
-        edit = _editor(item, token, "article", FIELDS, item)
+        edit = _editor(item, token, "article", fields_for(item), item)
         if item.get("question"):
             edit += _editor(item, token, "question", QUIZ, item["question"])
     if item["state"] == "HELD":
@@ -301,7 +309,7 @@ def _review(item: dict, token: str) -> str:
     {alerts}<ol>{claims}</ol></section>
     <section><h2>原稿</h2>{_meta(item)}<p>選定理由（運営専用）　{_e(item["why"])}</p>
     <p>関連度　{_e(item["strength"])}　論点　{_e(item.get("topic") or "未設定")}</p>
-    <p>{_e(item["summary"])}</p>{_commentary(item)}{quiz}</section></div>
+    <p>{_e(item["summary"])}</p>{_body(item)}{_commentary(item)}{quiz}</section></div>
     {_decision(item, token)}</details>"""
 
 

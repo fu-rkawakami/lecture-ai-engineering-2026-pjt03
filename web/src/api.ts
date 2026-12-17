@@ -2,6 +2,7 @@ import { ownerHeaders } from "./owner";
 import type { components, operations } from "./generated/api";
 
 type Models = components["schemas"];
+export type StoryBody = Models["StoryBody"];
 export type Card = Models["Card"];
 export type PageData = Models["NewsPage"];
 export type Detail = Models["NewsDetail"];

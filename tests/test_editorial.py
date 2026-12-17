@@ -1,7 +1,7 @@
 """T02, T03, T04, T09 and T11. All references belong to authored examples."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from itertools import permutations
 
@@ -11,7 +11,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.collection.persistence import completed_items
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import ConfigError, digest
-from pjt03.editorial.checks import Article, copied, quantities
+from pjt03.editorial.checks import BODY_FIELDS, copied, parse_article, quantities, read_article
 from pjt03.editorial.claims import sentences
 from pjt03.editorial.events import Announcement, Decision, Event, Story, group
 from pjt03.editorial.selection import TOPICS, Hold, priority, select
@@ -65,8 +65,8 @@ def unanimous(draft, refs):
     """Deliberately permissive simulated judge for the independent guardrail tests."""
     claims = []
     pre = []
-    for i, f in enumerate(sentences(Article(**draft))):
-        fact = f["field"] in ("title", "summary")
+    for i, f in enumerate(sentences(read_article(draft))):
+        fact = f["field"] in ("title", "summary", "detail")
         if f["field"] == "summary":
             pre.append(i)
         claims.append(
@@ -762,3 +762,38 @@ def test_news_title_cannot_be_a_study_question(review, story, raw):
     result = review(story, raw)
     assert result.status == "HELD" and result.reason == "HEADLINE_REVIEW"
     assert result.article is None and len(result.calls) == 2
+
+
+SECTIONS = dict(
+    detail="質問を使って調べました。",
+    example="例えば案内所を想定します。",
+    significance="比較条件も確認しましょう。",
+)
+
+
+@pytest.mark.parametrize("mask", range(8))
+def test_article_shapes_preserve_existing_content(raw, mask):
+    data = raw["responses"]["article"]
+    data.update({k: SECTIONS[k] for i, k in enumerate(BODY_FIELDS) if mask & (1 << i)})
+    if mask in (0, 7):
+        assert asdict(parse_article(data)) == data
+    else:
+        with pytest.raises(Hold):
+            parse_article(data)
+
+
+def test_sections_are_checked_in_full(raw, review, story):
+    d = raw["responses"]
+    a = d["article"]
+    a.update(SECTIONS)
+    assert review(story, raw).status == "HELD"
+    d["check"] = unanimous(a, [0, 1])
+    r = review(story, raw)
+    assert r.status == "READY"
+    assert set(SECTIONS) <= {c.field for c in r.proof.claims}
+    pos = next(i for i, part in enumerate(sentences(r.article)) if part["field"] == "detail")
+    d["check"]["claims"][pos].update(kind="inference", verdict="妥当", evidence=[], premise_ids=[1])
+    assert review(story, raw).status == "HELD"
+    for invalid in ("", a["summary"], "長" * 301):
+        with pytest.raises(Hold):
+            parse_article(dict(a, detail=invalid))

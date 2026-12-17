@@ -347,3 +347,35 @@ summary { color: var(--color-accent); font-weight: 600; }
   .pager > button[aria-label], .pager > span[aria-hidden] { display: none; }
   .pager .page-position { display: inline; font-weight: 600; color: var(--ink); }
 }
+
+.story-body {
+  margin-block: 1.75rem;
+  overflow-wrap: anywhere;
+}
+.story-body section {
+  padding-block: 1.25rem;
+  border-top: 1px solid #d7dee7;
+}
+.story-body section h2 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .625rem;
+  align-items: center;
+  margin: 0 0 .625rem;
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.55;
+}
+.story-body h2 span {
+  background: #edf5ff;
+  color: #19559b;
+  font-size: .75rem;
+  padding: .1rem .5rem;
+  border-radius: .2rem;
+}
+.story-body section p {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.95;
+  white-space: pre-line;
+}

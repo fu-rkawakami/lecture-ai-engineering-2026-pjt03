@@ -8,6 +8,11 @@ from playwright.sync_api import expect, sync_playwright
 
 HOME = "https://journal.example.test/"
 AUTH = "https://login.example.test"
+STORY = dict(
+    detail="写真と文章の組み合わせを分類しました。",
+    example="仮に、写真から荷物の状態を確認するとします。",
+    significance="写真に写っていない箇所の扱いも決めておきます。",
+)
 DRAFT = dict(
     id="a" * 64,
     version=3,
@@ -231,6 +236,9 @@ def check_discovery(page, reads, posts):
 
 
 def check_optional(page):
+    expect(page.locator(".story-body section p")).to_have_text(list(STORY.values()))
+    expect(page.locator(".story-body span")).to_have_text("架空の例")
+    expect(page.locator(".abstract")).not_to_contain_text(STORY["detail"])
     expect(page.get_by_role("heading", name="講義とのつながり")).to_be_visible()
     expect(page.locator(".source a").first).to_be_visible()
     expect(page.locator(".back")).to_have_count(2)
@@ -500,6 +508,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
         flags=[],
     )
     feature = dict(
+        body=STORY,
         id="f" * 64,
         name="製品例",
         listed="2026-12-17",
@@ -559,7 +568,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     draft = dict(
                         feature,
                         state="PUBLISHED" if published else "READY",
-                        article={**feature["article"], **lesson},
+                        article={**feature["article"], **lesson, **STORY},
                         q={**feature["q"], **marks},
                     )
                     return r.fulfill(json=dict(version=1 + len(published), items=[draft]))
@@ -620,6 +629,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     "/api/v1/news/" + paper["entry_id"]: dict(
                         kind="article",
                         article=paper,
+                        body=STORY,
                         sources=[dict(issuer="研究所", url=HOME)],
                         commentary=dict(relation="実践", **lesson),
                         record_events=False,
@@ -725,6 +735,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(kinds).to_have_text(["製品ニュース"])
                 nav.get_by_role("button", name="記事一覧", exact=True).click()
                 expect(kinds).to_have_text(mixed)
+                expect(page.locator(".story-body")).to_have_count(0)
+                expect(page.locator(".story-card").first).not_to_contain_text(STORY["detail"])
                 page.get_by_role("link", name=paper["title"]).click()
                 check_optional(page)
                 expect(page.locator(".connection")).to_contain_text(lesson["explanation"])

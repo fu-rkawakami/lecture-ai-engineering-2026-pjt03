@@ -6,7 +6,13 @@ from pjt03.common.clock import JST
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.discovery.types import clean_url
-from pjt03.editorial.checks import Article, check_headline, triple
+from pjt03.editorial.checks import (
+    check_answer_hints,
+    parse_article,
+    read_article,
+    story_body,
+    triple,
+)
 from pjt03.editorial.selection import TOPICS, Hold, exact, plain
 from pjt03.learning.scoring import feedback
 from pjt03.operations.runtime import active
@@ -27,9 +33,7 @@ def validate(item, today):
         plain(name, jp=False)
         if clean_url(url) != url:
             raise Hold("INVALID_SOURCE")
-    for field in exact(item["article"], " ".join(Article.__dataclass_fields__)).values():
-        plain(field)
-    check_headline(item["article"]["title"])
+    draft = parse_article(item["article"])
     q = exact(item["q"], "topic situation choices reasons answer rationale conditions")
     if type(item["primary"]) is not int or item["primary"] not in TOPICS[q["topic"]]["lectures"]:
         raise Hold("INVALID_LECTURE")
@@ -38,6 +42,8 @@ def validate(item, today):
     for key in ("choices", "reasons", "conditions"):
         triple(q[key])
     feedback(q, 0, 0)
+    if story_body(draft):
+        check_answer_hints(draft, q["choices"][q["answer"][0]], q["reasons"][q["answer"][1]])
 
 
 def batch(items, owner, grant, now):
@@ -91,6 +97,11 @@ def route(store, clock, owner, method, path, body):
                         primary=item["primary"],
                         route=item["route"],
                         article={k: item["article"][k] for k in ("title", "summary")},
+                        **(
+                            {"body": sections}
+                            if (sections := story_body(read_article(item["article"])))
+                            else {}
+                        ),
                         q={k: item["q"][k] for k in ("situation", "choices", "reasons")},
                     )
                 )
@@ -123,7 +134,7 @@ def route(store, clock, owner, method, path, body):
     if not state or body["confirmed"] is not True:
         raise Hold("REVIEW_REQUIRED")
     if state == "PUBLISHED":
-        check_headline(rec["item"]["article"]["title"])
+        validate(rec["item"], now.astimezone(JST).date())
     permit.check(clock.now())
     rec.update(state=state, at=now.isoformat())
     store.commit(row, active_grant=permit.grant)

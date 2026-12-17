@@ -69,9 +69,21 @@ def practice(quiz):
 
 
 def card(event, row, policy):
+    from pjt03.editorial.checks import story_body
+
     story = event.lead
     paper = check_draft(event, row, policy)
     selected, draft, proof = paper.selection, paper.article, row["proof"]
+    body = story_body(draft)
+    sections = "".join(
+        f"<h3>{label}</h3><p>{escape(body[key])}</p>"
+        for key, label in (
+            ("detail", "詳しい内容"),
+            ("example", "活用例（架空）"),
+            ("significance", "注目する理由と注意点"),
+        )
+        if key in body
+    )
     facts = "".join(f"<li>{escape(text)}</li>" for text in story.facts)
     marks = []
     for claim in proof["claims"]:
@@ -90,7 +102,7 @@ def card(event, row, policy):
     return f"""<article id="r{int(row["rank"])}">
     <div class="meta"><span><span class="tag">第{selected.primary}回　{escape(selected.topic or "")}</span>
     {escape(topic)}</span> {link(story)}</div>
-    <h2>{escape(draft.title)}</h2><p class="lead">{escape(draft.summary)}</p>
+    <h2>{escape(draft.title)}</h2><p class="lead">{escape(draft.summary)}</p>{sections}
     <aside><h3>講義から考える</h3><p>{escape(draft.explanation)}</p>
     <p><strong>次に確かめること　</strong>{escape(draft.focus)}</p></aside>
     <h3>議論の問い</h3><p>{escape(draft.discussion)}</p>

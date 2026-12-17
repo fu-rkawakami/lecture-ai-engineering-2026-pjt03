@@ -1,5 +1,7 @@
 "use client";
 
+import { StorySections } from "./story-sections";
+import type { StoryBody } from "./api";
 import { useEffect, useState } from "react";
 import { Failure, type Index, type Result as Feedback } from "./api";
 import { ArticleLayout, Learning } from "./article";
@@ -17,11 +19,11 @@ type Item = {
   id: string; name: string; date: string; route: string; primary: ProductCardInput["primary"];
   state?: "READY" | "PUBLISHED" | "HIDDEN" | "REJECTED";
   sources: Record<string, string>;
-  article: { title: string; summary: string } & Partial<Lesson>;
+  article: { title: string; summary: string } & Partial<Lesson & StoryBody>;
   q: { situation: string; choices: string[]; reasons: string[] } & Partial<Notes>;
 };
 type Batch = { items: Item[]; version: number };
-export type Feature = Item & ProductCardInput;
+export type Feature = Item & ProductCardInput & { body?: StoryBody };
 
 export function ProductDetail({ item, version, back, saved, reload }: {
   item: Feature; version: number; saved: Saved; back: () => void; reload: () => void;
@@ -49,7 +51,7 @@ export function ProductDetail({ item, version, back, saved, reload }: {
     }
   }
   return (
-    <ArticleLayout card={card} sources={sources} saved={saved} back={back} announcement={item.date} daily>
+    <ArticleLayout body={item.body} card={card} sources={sources} saved={saved} back={back} announcement={item.date} daily>
       <Learning card={card}>
         <Quiz key={item.id + version} challenge={item.q} submitAnswer={submitAnswer} reload={reload} />
       </Learning>
@@ -86,6 +88,7 @@ function Story({ item, version, refresh }: {
       </div>
       <h2 className="font-serif font-bold text-2xl leading-snug">{a.title}</h2>
       <p>{a.summary}</p>
+      <StorySections body={a} />
       <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
         {Object.entries(item.sources).map(([name, url]) => sourceUrl(url) &&
           <a key={name} className="text-accent underline underline-offset-4" href={url}

@@ -35,7 +35,7 @@ def night(desk, day=DAY, state="DONE"):
     desk.store.commit(dict(pk="NIGHT", sk=day.isoformat(), state=state, grant=desk.permit.grant))
 
 
-def queue(desk, key, *, age=24, strength="強"):
+def queue(desk, key, *, age=24, strength="強", body=None):
     item = sample()
     lead = SimpleNamespace(
         title=item["original_title"],
@@ -62,6 +62,7 @@ def queue(desk, key, *, age=24, strength="強"):
         proof=dict(reference="authored", claims=item["claims"]),
         question=item["question"],
     )
+    record["article"].update(body or {})
     event = SimpleNamespace(event_id=key, lead=lead)
     assert desk.enqueue(DAY, event, record)
     assert not desk.enqueue(DAY, event, record)

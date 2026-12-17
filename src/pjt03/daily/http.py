@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.daily import pages
-from pjt03.daily.revision import FIELDS, QUIZ, edit
+from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ, edit, fields_for
 from pjt03.editorial.selection import Hold
 
 PORT = 8765
@@ -159,9 +159,13 @@ def server(desk, password: str, port: int = PORT):
             required = ("id", "version", "reason", *keys)
             if path == "/admin":
                 raw = body.decode()
-                meta = _fields(raw, (*required, *FIELDS, *QUIZ, "confirmed"), optional=True)
+                meta = _fields(
+                    raw, (*required, *FIELDS, *BODY_LABELS, *QUIZ, "confirmed"), optional=True
+                )
                 if meta.get("action") in ("edit_article", "edit_question"):
-                    required += tuple(FIELDS if meta["action"] == "edit_article" else QUIZ)
+                    required += tuple(
+                        fields_for(meta) if meta["action"] == "edit_article" else QUIZ
+                    )
                 elif "confirmed" in meta:
                     if meta["confirmed"] != "yes":
                         raise ValueError
@@ -180,7 +184,9 @@ def server(desk, password: str, port: int = PORT):
             reason = " ".join(data["reason"].strip().splitlines())
             action = data["action"]
             if action in ("edit_article", "edit_question"):
-                values = {k: data[k] for k in (FIELDS if action == "edit_article" else QUIZ)}
+                values = {
+                    k: data[k] for k in (fields_for(data) if action == "edit_article" else QUIZ)
+                }
                 if action == "edit_question":
                     for k in ("choices", "conditions", "reasons", "answer"):
                         values[k] = values[k].splitlines()

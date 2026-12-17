@@ -121,3 +121,22 @@ def test_no_daily(env):
         call(env, BASE + "desk")
     with pytest.raises(Hold):
         products.batch([ITEM, ITEM], "owner", "one", early.START)
+
+
+def test_owner_body_is_versioned_and_hidden_until_approval(isolated):
+    store, clock = isolated
+    body = dict(detail="分類の仕組み", example="架空の場面", significance="試す際の注意点")
+    item = dict(ITEM, article=dict(ITEM["article"], **body))
+    row = products.batch([item], "owner", store.get("SETUP", "READY")["grant"], clock.now())
+    store.commit(row)
+    decision = dict(id=next(iter(row["records"])), version=1, action="approve", confirmed=True)
+    assert not call(isolated, BASE + "read")["items"]
+    with pytest.raises(Hold):
+        call(
+            isolated, BASE + "decision", dict(decision, id=products.digest(products.encoded(ITEM)))
+        )
+    assert call(isolated, BASE + "decision", decision)["ok"]
+    entry = call(isolated, BASE + "read")["items"][0]
+    assert entry["body"] == body
+    assert set(entry["article"]) == {"title", "summary"}
+    assert "answer" not in entry["q"]

@@ -142,6 +142,45 @@ class Article:
 
 
 @dataclass(frozen=True)
+class DetailedArticle(Article):
+    detail: str
+    significance: str
+    example: str
+
+
+# Preserve the exact fields and hashes of previously approved short articles.
+BODY_FIELDS = ("detail", "significance", "example")
+ARTICLE_FIELDS = tuple(Article.__dataclass_fields__)
+
+
+def article_fields(row: dict) -> tuple[str, ...]:
+    return ARTICLE_FIELDS + BODY_FIELDS if any(k in row for k in BODY_FIELDS) else ARTICLE_FIELDS
+
+
+def read_article(row: dict) -> Article:
+    cls = DetailedArticle if "detail" in row else Article
+    return cls(**{name: row[name] for name in article_fields(row)})
+
+
+def story_body(draft: Article) -> dict[str, str]:
+    return {k: getattr(draft, k) for k in BODY_FIELDS} if isinstance(draft, DetailedArticle) else {}
+
+
+def parse_article(output: object) -> Article:
+    if type(output) is not dict:
+        raise Hold()
+    d = exact(output, " ".join(article_fields(output)))
+    data = {k: plain(v) for k, v in d.items()}
+    if "detail" in data:
+        sections = [fold(data[k]) for k in ("summary", *BODY_FIELDS)]
+        if len(set(sections)) != len(sections) or any(len(data[k]) > 300 for k in BODY_FIELDS):
+            raise Hold()
+    draft = read_article(data)
+    check_headline(draft.title)
+    return draft
+
+
+@dataclass(frozen=True)
 class Question:
     topic: str
     situation: str
@@ -175,9 +214,7 @@ def check_headline(title: str) -> None:
 def article(output: object, selection: Selection, banned: tuple[str, ...]) -> Article:
     if not selection.included:
         raise Hold("NOT_RELEVANT")
-    d = exact(output, "title summary explanation focus discussion")
-    draft = Article(**{key: plain(value) for key, value in d.items()})
-    check_headline(draft.title)
+    draft = parse_article(output)
     check_texts(selection, list(asdict(draft).values()), banned)
     return draft
 
@@ -223,10 +260,21 @@ def question(output: object, selection: Selection, banned: tuple[str, ...]) -> Q
 def check_hints(draft: Article, quiz: Question, selection: Selection) -> None:
     """An independent review threshold, unrelated to the source copying threshold."""
 
+    check_answer_hints(
+        draft, quiz.choices[quiz.answer[0]], quiz.reasons[quiz.answer[1]], selection.reason
+    )
+
+
+def check_answer_hints(
+    draft: Article, choice: str, reason: str, selection_reason: str = ""
+) -> None:
     def compact(value: str) -> str:
         return "".join(c for c in fold(value) if c.isalnum())
 
-    front = [compact(s) for s in (draft.explanation, draft.focus, selection.reason)]
-    for option in (quiz.choices[quiz.answer[0]], quiz.reasons[quiz.answer[1]]):
+    front = [
+        compact(s)
+        for s in (draft.explanation, draft.focus, selection_reason, *story_body(draft).values())
+    ]
+    for option in (choice, reason):
         if any(fragment in text for fragment in grams(compact(option), 10) for text in front):
             raise Hold("ANSWER_HINT")

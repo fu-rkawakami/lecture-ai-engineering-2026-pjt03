@@ -6,7 +6,7 @@ from datetime import datetime
 from pjt03.common.clock import JST
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import Desk
-from pjt03.editorial.checks import Article, Question
+from pjt03.editorial.checks import Article, Question, read_article
 from pjt03.reader.contract import ApiError, validate
 
 
@@ -80,7 +80,7 @@ class DailyShelf:
             Question(**{"topic": row["topic"], **row["question"]}) if row["question"] else None
         )
         report = Report(
-            Article(**{name: row[name] for name in Article.__dataclass_fields__}),
+            read_article(row),
             Byline(row["primary"], tuple(row["related"]), row["relation"]),
             question,
         )

@@ -18,6 +18,15 @@ from pjt03.editorial.selection import Hold, Selection, plain
 FIELDS = dict(
     title="見出し", summary="要約", explanation="解説", focus="着眼点", discussion="議論の問い"
 )
+BODY_LABELS = dict(
+    detail="詳しい内容", example="活用例（架空）", significance="注目する理由と注意点"
+)
+
+
+def fields_for(item):
+    return {**FIELDS, **BODY_LABELS} if any(k in item for k in BODY_LABELS) else FIELDS
+
+
 QUIZ = dict(
     situation="状況",
     choices="判断の選択肢",
@@ -60,7 +69,7 @@ def _context(desk, row):
 
 def _validate(desk, row, sel):
     item = row["item"]
-    draft = article({k: item[k] for k in FIELDS}, sel, desk.permit.banned)
+    draft = article({k: item[k] for k in fields_for(item)}, sel, desk.permit.banned)
     if item.get("question"):
         check_hints(draft, question(item["question"], sel, desk.permit.banned), sel)
     return draft
@@ -82,7 +91,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
     if desk.permit.purpose in ("daily", "early") and isinstance(values, dict) and original:
         fields = [k for k, v in values.items() if encoded(original.get(k)) != encoded(v)]
         quality.record(row, desk.now(), "edit_" + kind, review, fields=fields)
-    if kind == "article" and values.keys() == FIELDS.keys():
+    if kind == "article" and values.keys() == fields_for(item).keys():
         item.update(asdict(article(values, sel, desk.permit.banned)))
         row.update(state="RECHECK", with_question=False, review_version=version + 1, retry_at=0)
         row["evidence"].update(reference="", claims=[])
