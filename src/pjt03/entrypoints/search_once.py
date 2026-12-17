@@ -5,6 +5,7 @@ import re
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
+from pjt03.adapters import models
 from pjt03.common.clock import Clock
 from pjt03.discovery.parsers import citations
 from pjt03.discovery.search import (
@@ -28,11 +29,56 @@ QUERY = (
 RESERVE = TOOL_MICROS + ROUTE.micros(131072, OUTPUT_LIMIT)
 
 
+def _diagnosis(result):
+    """Only local enums and counters. Never retain a failed response or its citations."""
+    report = dict(state="UNCONFIRMED", http=result.status, reason="HTTP_FAILURE")
+    if result.status != 200:
+        return report
+    body = result.body
+    if not isinstance(body, dict):
+        return dict(report, reason="OUTPUT_SHAPE")
+    output = body.get("output")
+    if not isinstance(output, list) or not all(isinstance(x, dict) for x in output):
+        return dict(report, reason="OUTPUT_SHAPE")
+    calls = [x for x in output if x.get("type") == "web_search_call"]
+    report["observed_calls"] = len(calls)
+    if (
+        body.get("status") != "completed"
+        or body.get("error") is not None
+        or body.get("incomplete_details") is not None
+    ):
+        return dict(report, reason="RESPONSE_INCOMPLETE")
+    if not body.get("model") or not models._valid_model(ROUTE, body):
+        return dict(report, reason="MODEL_MISMATCH")
+    _, usage = models.decode_reply(ROUTE, result)
+    if usage is None:
+        return dict(report, reason="USAGE_INVALID")
+    if usage.cache_read or usage.cache_write:
+        return dict(report, reason="CACHE_USAGE")
+    if len(calls) != 1:
+        return dict(report, reason="CALL_COUNT")
+    if calls[0].get("status") != "completed":
+        return dict(report, reason="CALL_INCOMPLETE")
+    action = calls[0].get("action")
+    if not isinstance(action, dict) or action.get("type") != "search":
+        return dict(report, reason="ACTION_MISMATCH")
+    return dict(report, reason="UNEXPECTED_OUTPUT")
+
+
 def _search(key, clock):
-    result = send_search(search_body(QUERY), key)
-    decision, usage, count = _outcome(result, clock.now())
-    if decision.reason or not usage or count != 1:
-        return dict(state="UNCONFIRMED", http=result.status)
+    try:
+        result = send_search(search_body(QUERY), key)
+    except Exception:
+        return dict(state="UNCONFIRMED", reason="TRANSPORT_UNKNOWN")
+    try:
+        decision, usage, count = _outcome(result, clock.now())
+    except KeyError, TypeError, AttributeError, ValueError:
+        decision = usage = count = None
+    if not decision or decision.reason or not usage or count != 1:
+        try:
+            return _diagnosis(result)
+        except Exception:
+            return dict(state="UNCONFIRMED", reason="DIAGNOSIS_FAILED")
     cost = ROUTE.micros(usage.inputs, usage.outputs) + TOOL_MICROS
     report = dict(
         state="DONE" if cost <= RESERVE else "OVER_LIMIT",
@@ -96,6 +142,14 @@ def _run(event, context, clock):
         else:
             report = _search(key, clock)
         row["state"] = {"S": report["state"]}
+        if "reason" in report:
+            row["reason"] = {"S": report["reason"]}
+            if "observed_calls" in report:
+                row["observed_calls"] = {"N": str(report["observed_calls"])}
+                if report["observed_calls"] > 1:
+                    # A breach of max_tool_calls invalidates the one-call cost estimate.
+                    report["blocked_micro_usd"] = event["available_micro_usd"]
+                    row["reserved"] = {"N": str(report["blocked_micro_usd"])}
         if "micro_usd" in report:
             row.update(actual={"N": str(report["micro_usd"])}, reserved={"N": "0"})
         db.put_item(

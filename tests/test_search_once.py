@@ -67,7 +67,7 @@ def test_unknown_result_cannot_be_replayed(isolated):
     db, ctx, clock, send = isolated
     req = dict(available_micro_usd=probe.RESERVE)
     send.side_effect = TimeoutError("test credential")
-    assert probe.search_once(req, ctx) == dict(state="UNCONFIRMED")
+    assert probe.search_once(req, ctx) == dict(state="UNCONFIRMED", reason="TRANSPORT_UNKNOWN")
     assert probe.search_once(req, ctx) == dict(state="ALREADY_CLAIMED")
     assert send.call_count == 1
     assert db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]["reserved"]["N"] == str(
@@ -124,3 +124,110 @@ def test_operator_preflight_counts_reservations():
         available(db, 3000000 - probe.RESERVE)
     with pytest.raises(ValueError):
         available(db, 0)
+
+
+def test_operator_uses_boto_clients_and_blocks_second_invocation(tmp_path, monkeypatch):
+    import sys
+    from io import BytesIO
+    from pathlib import Path
+    from runpy import run_path
+
+    main = run_path(str(Path(__file__).parents[1] / "scripts/run_search_once.py"))["main"]
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "argv", ["run_search_once", "--other-micro-usd", "0"])
+    monkeypatch.setitem(main.__globals__, "datetime", Mock(now=lambda tz: probe.START))
+    with mock_aws():
+        session = boto3.Session(region_name="us-east-1")
+        db = session.client("dynamodb")
+        fn = session.client("lambda")
+        for client in (db, fn):
+            monkeypatch.setattr(client, "close", Mock(wraps=client.close))
+        monkeypatch.setattr(boto3, "Session", Mock(return_value=session))
+
+        def make_client(service, config):
+            assert config.retries == {"total_max_attempts": 1}
+            assert config.read_timeout > 90
+            return {"dynamodb": db, "lambda": fn}[service]
+
+        monkeypatch.setattr(session, "client", make_client)
+        monkeypatch.setattr(
+            db, "get_item", Mock(side_effect=[{"Item": {"state": {"S": "DONE"}}}, {}] * 2)
+        )
+        monkeypatch.setattr(
+            fn, "invoke", Mock(return_value={"Payload": BytesIO(b'{"state":"DONE"}')})
+        )
+        main()
+        db.close.assert_called_once()
+        fn.close.assert_called_once()
+        with pytest.raises(FileExistsError):
+            main()
+        fn.invoke.assert_called_once()
+        assert fn.invoke.call_args.kwargs["InvocationType"] == "RequestResponse"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "USAGE_INVALID",
+        "MODEL_MISMATCH",
+        "RESPONSE_INCOMPLETE",
+        "CACHE_USAGE",
+        "CALL_COUNT",
+        "ACTION_MISMATCH",
+        "OUTPUT_SHAPE",
+        "CALL_INCOMPLETE",
+        "UNEXPECTED_OUTPUT",
+    ],
+)
+def test_diagnosis_does_not_expose_or_replay_response(isolated, reason):
+    db, ctx, _, send = isolated
+    body = reply()
+    match reason:
+        case "USAGE_INVALID":
+            del body["usage"]
+        case "MODEL_MISMATCH":
+            body["model"] = "private"
+        case "RESPONSE_INCOMPLETE":
+            body["incomplete_details"] = {"reason": "private"}
+        case "CACHE_USAGE":
+            body["usage"]["input_tokens_details"]["cached_tokens"] = 1
+        case "CALL_COUNT":
+            body["output"].pop(0)
+        case "ACTION_MISMATCH":
+            del body["output"][0]["action"]
+        case "CALL_INCOMPLETE":
+            body["output"][0]["status"] = "private"
+        case "OUTPUT_SHAPE":
+            body["output"] = None
+        case "UNEXPECTED_OUTPUT":
+            body["output"].append({"type": "private"})
+    send.return_value = WireReply(200, body)
+    req = dict(available_micro_usd=probe.RESERVE)
+    report = probe.search_once(req, ctx)
+    assert report["state"] == "UNCONFIRMED" and report["reason"] == reason
+    row = db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]
+    assert row["reason"]["S"] == reason and row["reserved"]["N"] == str(probe.RESERVE)
+    assert "private" not in str((report, row)) and URL not in str((report, row))
+    assert probe.search_once(req, ctx) == dict(state="ALREADY_CLAIMED")
+    send.assert_called_once()
+
+
+def test_multiple_calls_hold_remaining_budget(isolated):
+    db, ctx, _, send = isolated
+    body = reply()
+    body["output"].append(body["output"][0])
+    send.return_value = WireReply(200, body)
+    report = probe.search_once(dict(available_micro_usd=90000), ctx)
+    assert report["reason"] == "CALL_COUNT" and report["blocked_micro_usd"] == 90000
+    assert db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]["reserved"]["N"] == "90000"
+
+
+@pytest.mark.parametrize("status,reason", [(200, "OUTPUT_SHAPE"), (403, "HTTP_FAILURE")])
+def test_invalid_response_shape(isolated, status, reason):
+    db, ctx, _, send = isolated
+    send.return_value = WireReply(status, None)
+    report = probe.search_once(dict(available_micro_usd=probe.RESERVE), ctx)
+    assert report["reason"] == reason
+    assert db.get_item(TableName=probe.NAME, Key=probe.KEY)["Item"]["reserved"]["N"] == str(
+        probe.RESERVE
+    )

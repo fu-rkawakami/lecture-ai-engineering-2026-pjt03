@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -50,7 +51,7 @@ def main():
         ignore_configured_endpoint_urls=True,
         proxies={},
     )
-    with session.client("dynamodb", config=cfg) as db:
+    with closing(session.client("dynamodb", config=cfg)) as db:
         funds = available(db, args.other_micro_usd)
     directory = Path.home() / ".local/state/pjt03/search-once"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -59,7 +60,7 @@ def main():
         receipt.write(str(RESERVE))
         receipt.flush()
         os.fsync(receipt.fileno())
-    with session.client("lambda", config=cfg) as fn:
+    with closing(session.client("lambda", config=cfg)) as fn:
         response = fn.invoke(
             FunctionName=NAME,
             InvocationType="RequestResponse",
@@ -70,7 +71,7 @@ def main():
         result = json.load(response["Payload"])
     with (directory / "20261217.result.json").open("x") as f:
         json.dump(result, f, ensure_ascii=False)
-    print({k: result.get(k) for k in ("state", "tools", "micro_usd")})
+    print({k: result.get(k) for k in ("state", "reason", "observed_calls", "tools", "micro_usd")})
 
 
 if __name__ == "__main__":
