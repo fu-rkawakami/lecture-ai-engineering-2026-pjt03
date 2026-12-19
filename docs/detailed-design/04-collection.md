@@ -79,9 +79,31 @@
 
 ### 確認候補を優先する提供元
 
-[提供元一覧](../../src/pjt03/discovery/publishers.py)の対象は Google、Meta、OpenAI、Anthropic、Microsoft、DeepSeek、Alibaba（Qwen）、Mistral AI、Cohere、Sakana AI。どの企業も、記事ごとの確認を省略する対象にはしない。
+[提供元一覧](../../src/pjt03/discovery/publishers.py)に登録した18社を同じ条件で扱う。掲載にはいずれも原稿ごとの承認が必要。Web検索の引用元とHubの投稿組織を使うため、18社を個別に巡回する処理はない。
+
+| 提供元 | Hugging Faceの組織ID |
+| --- | --- |
+| Google | `google` |
+| Meta | `meta-models`、`meta-llama` |
+| OpenAI | `openai` |
+| Anthropic | Web検索の引用のみ |
+| Microsoft | `microsoft` |
+| DeepSeek | `deepseek-ai` |
+| Alibaba（Qwen） | `Qwen` |
+| Mistral AI | `mistralai` |
+| Cohere | `CohereLabs` |
+| Sakana AI | `SakanaAI` |
+| xAI（Grok） | `xai-org` |
+| Amazon | `amazon` |
+| NVIDIA | `nvidia` |
+| Apple | `apple` |
+| Moonshot AI | `moonshotai` |
+| Z.ai | `zai-org` |
+| MiniMax | `MiniMaxAI` |
+| Preferred Networks | `pfnet` |
 
 - Web検索は取得済みの引用リンクのHTTPSホスト・ディレクトリと個別ページ名を調べる。Hubは組織IDの大文字小文字を区別し、リポジトリ名とURLも照合する。似たドメイン、第三者の再配布、クエリ付きリンクにはこの扱いを適用しない。
+- Hubのモデル名または引用の見出しから既知のモデル系列を抽出する。登録した提供元と異なる企業の系列だけを含む候補は、他社製品の提供開始や変換版の可能性があるため通常の一覧に残し、優先枠から外す。発表との対応を個別に確認済みのモデルは優先する。系列が未知の場合、自社と他社の系列が併記された場合は、この規則では除外しない。
 - 表示順を変えるだけで、追加の巡回、根拠の確定、利用条件の変更は行わない。利用許可は資料ごとに[継続許可](09-web-admin.md#feed-rules)または個別の確認で管理する。モデルの公開日をHubの更新日で代用しない。
 
 ### 公式モデルと発表ページの照合

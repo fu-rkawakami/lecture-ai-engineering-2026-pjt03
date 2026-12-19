@@ -18,6 +18,20 @@ ANNOUNCEMENTS = {
     "cohere.com/blog": "Cohere",
     "www.microsoft.com/en-us/research/blog": "Microsoft",
     "sakana.ai": "Sakana AI",
+    "x.ai/news": "xAI",
+    # x.ai/news also links to Grok releases at this exact origin.
+    "spacexsi.com/news": "xAI",
+    "aws.amazon.com/blogs/aws": "Amazon",
+    "aws.amazon.com/blogs/machine-learning": "Amazon",
+    "blogs.nvidia.com/blog": "NVIDIA",
+    "machinelearning.apple.com/research": "Apple",
+    "www.kimi.com/blog": "Moonshot AI",
+    "www.kimi.com/en/blog": "Moonshot AI",
+    "z.ai/blog": "Z.ai",
+    "www.minimax.io/news": "MiniMax",
+    "www.minimax.io/blog": "MiniMax",
+    "www.preferred.jp/ja/news": "Preferred Networks",
+    "www.preferred.jp/ja/blog/tech": "Preferred Networks",
 }
 ORGANIZATIONS = {
     "google": "Google",
@@ -30,7 +44,52 @@ ORGANIZATIONS = {
     "SakanaAI": "Sakana AI",
     "microsoft": "Microsoft",
     "CohereLabs": "Cohere",
+    "xai-org": "xAI",
+    "amazon": "Amazon",
+    "nvidia": "NVIDIA",
+    "apple": "Apple",
+    "moonshotai": "Moonshot AI",
+    "zai-org": "Z.ai",
+    "MiniMaxAI": "MiniMax",
+    "pfnet": "Preferred Networks",
 }
+
+
+# Ranking hints only. A hosting announcement or conversion is useful but
+# should not displace the model maker's own release. Unknown names stay eligible.
+_FAMILIES = {
+    "gemini": "Google",
+    "gemma": "Google",
+    "llama": "Meta",
+    "muse glimmer": "Meta",
+    "gpt": "OpenAI",
+    "claude": "Anthropic",
+    "deepseek": "DeepSeek",
+    "qwen": "Qwen",
+    "mistral": "Mistral",
+    "grok": "xAI",
+    "amazon nova": "Amazon",
+    "nemotron": "NVIDIA",
+    "kimi": "Moonshot AI",
+    "glm": "Z.ai",
+    "minimax": "MiniMax",
+    "plamo": "Preferred Networks",
+}
+_FAMILY_PATTERN = re.compile(
+    r"(?<![a-z0-9])(" + "|".join(map(re.escape, _FAMILIES)) + r")(?![a-z])"
+)
+
+
+def other_providers_model(item):
+    issuer = recognized_issuer(item.get("url"))
+    if not issuer or publisher_model(item):
+        return False
+    title = item["title"]
+    if item["routes"] == ["hf_hub"]:
+        title = title.partition("/")[2]
+    text = re.sub(r"[-_ ]+", " ", title.casefold())
+    providers = {_FAMILIES[name] for name in _FAMILY_PATTERN.findall(text)}
+    return bool(providers and issuer not in providers)
 
 
 def recognized_issuer(url):

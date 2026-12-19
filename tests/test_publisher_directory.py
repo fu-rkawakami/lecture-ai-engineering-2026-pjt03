@@ -1,6 +1,6 @@
 import pytest
 
-from pjt03.discovery.publishers import recognized_issuer
+from pjt03.discovery.publishers import known_hub_hint, publisher_model, recognized_issuer
 from pjt03.discovery.suggestions import prioritize
 
 
@@ -191,3 +191,154 @@ def test_prioritize_keeps_official_candidates_unverified_and_excludes_derivative
     assert all(item["verified"] is False for item in result)
     assert by_id["hub-official"]["reason"] == "EVIDENCE_REQUIRED"
     assert by_id["web-official"]["reason"] == "EVIDENCE_REQUIRED"
+
+
+HF_HUB_ISSUERS = [
+    ("xai-org", "xAI"),
+    ("amazon", "Amazon"),
+    ("nvidia", "NVIDIA"),
+    ("apple", "Apple"),
+    ("moonshotai", "Moonshot AI"),
+    ("zai-org", "Z.ai"),
+    ("MiniMaxAI", "MiniMax"),
+    ("pfnet", "Preferred Networks"),
+]
+
+
+@pytest.mark.parametrize(("org", "expected_issuer"), HF_HUB_ISSUERS)
+def test_hf_hub_known_org_is_hint_only(org, expected_issuer):
+    item = dict(
+        routes=["hf_hub"],
+        title=f"{org}/Example-1.0",
+        url=f"https://huggingface.co/{org}/Example-1.0",
+    )
+
+    assert recognized_issuer(item["url"]) == expected_issuer
+    assert known_hub_hint(item) is True
+    assert publisher_model(item) is False
+
+
+@pytest.mark.parametrize(("org", "_expected_issuer"), HF_HUB_ISSUERS)
+@pytest.mark.parametrize("suffix", ["-unofficial", "-community", "_mirror"])
+def test_hf_hub_third_party_suffix_is_not_prioritized(org, _expected_issuer, suffix):
+    bad_org = f"{org}{suffix}"
+    item = dict(
+        routes=["hf_hub"],
+        title=f"{bad_org}/Example-1.0",
+        url=f"https://huggingface.co/{bad_org}/Example-1.0",
+    )
+
+    assert recognized_issuer(item["url"]) == ""
+    assert known_hub_hint(item) is False
+    assert publisher_model(item) is False
+
+
+@pytest.mark.parametrize(
+    ("title", "url", "expected_issuer"),
+    [
+        pytest.param(
+            "other-org/Example-1.0",
+            "https://huggingface.co/other-org/Example-1.0",
+            "",
+            id="different_org",
+        ),
+        pytest.param(
+            "xai-org/Example-1.0",
+            "https://huggingface.co/other-org/Example-1.0",
+            "",
+            id="title_known_url_other_org",
+        ),
+        pytest.param(
+            "other-org/Example-1.0",
+            "https://huggingface.co/xai-org/Example-1.0",
+            "xAI",
+            id="title_other_url_known_org",
+        ),
+        pytest.param(
+            "nvidia/Example-1.0",
+            "https://huggingface.co/amazon/Example-1.0",
+            "Amazon",
+            id="different_known_orgs",
+        ),
+        pytest.param(
+            "pfnet/Example-1.0",
+            "https://example.com/pfnet/Example-1.0",
+            "",
+            id="non_huggingface_url",
+        ),
+    ],
+)
+def test_hf_hub_other_org_and_url_mismatch_are_not_prioritized(title, url, expected_issuer):
+    item = dict(routes=["hf_hub"], title=title, url=url)
+
+    assert recognized_issuer(url) == expected_issuer
+    assert known_hub_hint(item) is False
+    assert publisher_model(item) is False
+
+
+@pytest.mark.parametrize(
+    ("source", "issuer"),
+    [
+        ("deepmind.google/blog", "Google"),
+        ("research.meta.ai/blog", "Meta"),
+        ("openai.com/index", "OpenAI"),
+        ("www.anthropic.com/news", "Anthropic"),
+        ("www.microsoft.com/en-us/research/blog", "Microsoft"),
+        ("api-docs.deepseek.com/news", "DeepSeek"),
+        ("qwen.ai/blog", "Qwen"),
+        ("mistral.ai/news", "Mistral"),
+        ("cohere.com/blog", "Cohere"),
+        ("sakana.ai", "Sakana AI"),
+        ("x.ai/news", "xAI"),
+        ("spacexsi.com/news", "xAI"),
+        ("aws.amazon.com/blogs/aws", "Amazon"),
+        ("aws.amazon.com/blogs/machine-learning", "Amazon"),
+        ("blogs.nvidia.com/blog", "NVIDIA"),
+        ("machinelearning.apple.com/research", "Apple"),
+        ("www.kimi.com/blog", "Moonshot AI"),
+        ("www.kimi.com/en/blog", "Moonshot AI"),
+        ("z.ai/blog", "Z.ai"),
+        ("www.minimax.io/news", "MiniMax"),
+        ("www.minimax.io/blog", "MiniMax"),
+        ("www.preferred.jp/ja/news", "Preferred Networks"),
+        ("www.preferred.jp/ja/blog/tech", "Preferred Networks"),
+    ],
+)
+def test_issuer_directory_ranks_only_the_cited_candidate(source, issuer):
+    url = f"https://{source}/example-1-0/"
+    host, _, path = source.partition("/")
+    copy = url.replace(host, host + ".invalid")
+    assert recognized_issuer(url) == issuer
+    assert recognized_issuer(copy) == ""
+    assert recognized_issuer(f"https://{host}/{path}extra/example-1-0") == ""
+
+    def item(key, url, cited):
+        return _candidate(key, routes=["web_search"], url=url, title="Example 1.0", cited=cited)
+
+    ranked = prioritize([item("a", copy, True), item("b", url, False), item("c", url, True)], set())
+    assert ranked[0]["id"] == "c" and ranked[0]["priority"] == 1
+    assert all(not row["verified"] and row["reason"] == "EVIDENCE_REQUIRED" for row in ranked)
+
+
+@pytest.mark.parametrize("org", ["NVIDIA", "minimaxai", "qwen", "PFNet"])
+def test_org_case_is_significant(org):
+    assert recognized_issuer(f"https://huggingface.co/{org}/Sample-1") == ""
+
+
+def test_hosted_model_does_not_displace_its_publisher():
+    def hub(repo):
+        return _candidate(repo, routes=["hf_hub"], title=repo, url="https://huggingface.co/" + repo)
+
+    conversion = hub("nvidia/DeepSeek-Example-1.0-FP4")
+    provider = hub("deepseek-ai/DeepSeek-Example-1.0")
+    own = hub("nvidia/Llama-Nemotron-Example-1.0")
+    hosted = _candidate(
+        "hosted",
+        routes=["web_search"],
+        title="Llama 4 on Bedrock",
+        url="https://aws.amazon.com/blogs/aws/new-example/",
+        cited=True,
+    )
+    result = prioritize([conversion, hosted, provider, own], set())
+    assert {r["id"] for r in result if "priority" in r} == {provider["id"], own["id"]}
+    assert result[2:] == [conversion, hosted]

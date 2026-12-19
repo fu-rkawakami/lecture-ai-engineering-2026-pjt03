@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from urllib.parse import urlsplit
 
-from .publishers import known_hub_hint, publisher_model, recognized_issuer
+from .publishers import known_hub_hint, other_providers_model, publisher_model, recognized_issuer
 from .types import Invalid, clean_url
 
 
@@ -92,6 +92,7 @@ def prioritize(items, excluded):
         and i["reviewable"]
         and not i["verified"]
         and i["reason"] == "EVIDENCE_REQUIRED"
+        and not other_providers_model(i)
     ]
     hubs = [i for i in choices if i["routes"] == ["hf_hub"]]
     # When the publisher is present, don't spend another priority slot on a

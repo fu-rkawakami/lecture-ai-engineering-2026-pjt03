@@ -97,7 +97,7 @@ make daily-reader
 
 ### 情報源・ライセンスと利用条件
 
-現在、製品ニュースは検索や一覧で見つけた後、[利用条件を確認した公式資料](docs/requirements.md#n01)と照合してから原稿にします。候補が多くても、発表の内容を裏付けられなければ記事にはなりません。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は、利用条件と鮮度の判定までを試験中です。
+Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/detailed-design/04-collection.md#publisher-hints)の新しいモデル発表を運営画面で優先して表示します。ほかの企業の発表も候補に残し、[利用条件を確認した公式資料](docs/requirements.md#n01)で内容を裏付けられたものを原稿にします。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は、利用条件と鮮度の判定までを試験中です。
 
 | 情報源 | 用途と確認状況 | 利用条件 |
 | --- | --- | --- |
