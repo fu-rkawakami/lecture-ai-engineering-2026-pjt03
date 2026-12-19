@@ -72,8 +72,16 @@ def project(batch: Batch, day: date, enabled: tuple[str, ...], *, limit: int | N
     routes = []
     for route in ORDER:
         rows = [r for r in batch.results if r.route == route]
+        recent = {}
+        if route == "durability" and _status(rows) in ("DONE", "EMPTY", "PARTIAL"):
+            # A date-only discovery filter is not the 72-hour publication check.
+            recent["dated_count"] = sum(
+                hit.route == route and start <= (hit.day or "") <= day.isoformat()
+                for hit in hits.values()
+            )
         routes.append(
             dict(
+                **recent,
                 id=route,
                 status=_status(rows) if route == "arxiv" or route in enabled else "DISABLED",
                 observed_at=max((r.observed_at for r in rows), default=None),

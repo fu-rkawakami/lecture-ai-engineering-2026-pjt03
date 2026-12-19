@@ -9,7 +9,8 @@ import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
 
 type Route = {
-  last_outcome?: { day: string; status: string; count: number | null };
+  dated_count?: number;
+  last_outcome?: { day: string; status: string; count: number | null; dated_count?: number };
   id: string;
   status: string;
   observed_at: number | null;
@@ -177,6 +178,12 @@ function Progress({ data }: { data: NonNullable<DiscoveryReport["progress"]> }) 
   );
 }
 
+function routeVolume(id: string, count: number | null, dated?: number) {
+  if (count === null) return "保留・件数未確定";
+  if (id !== "durability") return "候補 " + count + "件";
+  return "全期間 " + count + "件" + (dated === undefined ? "" : "　直近 " + dated + "件");
+}
+
 function normalizeQuery(value: string) {
   return value.normalize("NFKC").toLowerCase().trim();
 }
@@ -216,12 +223,12 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
               {route.id !== "arxiv" && <dd data-measured={enabled}><strong>{enabled ? "有効" : "無効"}</strong></dd>}
               {enabled && (report.window_open || measured) && (
                 <dd>{states.get(route.status) ?? "状態不明"}
-                  {measured && <span>　候補 {route.count}件　保留 {route.held}件</span>}
+                  {measured && <span>　{routeVolume(route.id, route.count, route.dated_count)}　保留 {route.held}件</span>}
                 </dd>
               )}
               {enabled && route.id !== "arxiv" && (last ? (
                 <dd>前回（{last.day.slice(5).replace("-", "/")} 配信分）<br />
-                  <span>{last.count === null ? "保留・件数未確定" : "候補 " + last.count + "件"}</span>
+                  <span>{routeVolume(route.id, last.count, last.dated_count)}</span>
                   {last.status === "PARTIAL" && "（一部取得）"}
                 </dd>
               ) : <dd>前回の記録なし</dd>)}
@@ -233,6 +240,9 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
           );
         })}
       </dl>
+      {curve && (curve.dated_count !== undefined || curve.last_outcome?.dated_count !== undefined) && (
+        <p className={styles.muted}>The Durability Curveの「直近」は配信日とその前3日間の公開記録です。掲載時には別途、公開から72時間以内かを確認します。</p>
+      )}
       <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
       {report.progress && <Progress data={report.progress} />}
       {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}

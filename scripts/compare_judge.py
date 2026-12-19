@@ -5,12 +5,20 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 
-from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.config import digest, encoded
 from pjt03.editorial.checks import Article
-from pjt03.editorial.claims import NumberMismatch, criteria, reference, sentences, verify_claims
+from pjt03.editorial.claims import (
+    JudgeHold,
+    NumberMismatch,
+    criteria,
+    reference,
+    sentences,
+    validated_claims,
+    verify_claims,
+)
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.flags import review_flags
-from pjt03.editorial.selection import ROOT, Selection, exact, index, plain
+from pjt03.editorial.selection import ROOT, Selection
 from pjt03.entrypoints.rehearsal import SOURCE
 from pjt03.evaluation import require
 from pjt03.evaluation.metrics import artificial
@@ -159,34 +167,19 @@ def fixed_reply(case):
 
 def score(case, reply):
     """Score draft-level holds. Propagate invalid references and structural failures."""
-    # verify_claims stops at the first negative verdict. Check coverage first
-    # so a truncated reply cannot earn credit for the rest of the draft.
-    parts = sentences(case.draft)
-    rejected = set()
-    covered = set()
-    for c in reply["claims"]:
-        exact(c, "sentence end kind evidence premise_ids verdict reason")
-        n = index(c["sentence"], len(parts))
-        covered.add(n)
-        plain(c["reason"])
-        if c["verdict"] in ("不足", "矛盾", "前提不足", "飛躍"):
-            rejected.add(parts[n]["field"])
-    if len(covered) != len(parts):
-        raise Hold("UNCHECKED_TEXT")
+    # Check all fields, including any after the first negative.
+    rejected = {
+        c.field
+        for c in validated_claims(case.draft, case.selection, GRANTS, reply)
+        if c.verdict not in ("一致", "妥当")
+    }
     judge = bool(rejected)
     prompt = False
     try:
         proof = verify_claims(case.draft, case.selection, GRANTS, reply)
     except NumberMismatch as exc:
         reason = exc.detail["category"]
-    except Hold as exc:
-        if not judge or exc.reason not in (
-            "EVIDENCE_REQUIRED",
-            "CONTRADICTION",
-            "PREMISE_REQUIRED",
-            "INVALID_INFERENCE",
-        ):
-            raise
+    except JudgeHold as exc:
         reason = exc.reason
     else:
         reason = None

@@ -10,6 +10,7 @@ import boto3
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 
+from pjt03.operations.morning import Interrupted, MorningRun
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Reader, Role
 
@@ -44,25 +45,35 @@ def get(*, day=None, entry=None):
 
 
 def verify_remote(desk, issue):
+    def read(**kwargs):
+        if isinstance(desk.store, MorningRun):
+            desk.store.before_probe()
+        return get(**kwargs)
+
     day = issue["sk"]
     api = Reader(DailyShelf(desk), desk.clock, lambda: Role.MONITOR)
     try:
-        if get() != api.news():
+        if read() != api.news():
             return "INDEX_MISMATCH"
-        page = get(day=day)
+        page = read(day=day)
         if (
             page != api.news(since=day, through=day)
             or [item["entry_id"] for item in page["items"]] != issue["ids"]
         ):
             return "SEARCH_MISMATCH"
-        for key in issue["ids"]:
+        updates = issue.get("question_updates", [])
+        for key in [*issue["ids"], *updates]:
             expected = api.detail(key)
-            if get(entry=key) != expected:
+            if key in updates and "question" not in expected:
+                return "DETAIL_MISMATCH"
+            if read(entry=key) != expected:
                 return "DETAIL_MISMATCH"
         if [desk.store.get("NEWS", k).get("seal") for k in issue["ids"]] != issue[
             "seals"
         ] or api.news(since=day, through=day) != page:
             return "ISSUE_CHANGED"
+    except Interrupted:
+        raise
     except Exception:
         return "WEB_UNREACHABLE"
     return ""

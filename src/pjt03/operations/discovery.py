@@ -314,6 +314,14 @@ def _last_outcomes(store, binding, plan, previous):
         elif status not in ("DONE", "EMPTY", "PARTIAL") or type(count) is not int or count < 0:
             continue
         result[route] = dict(day=previous.isoformat(), status=status, count=count)
+        dated = run.get("durability_dated_count")
+        if (
+            route == "durability"
+            and type(dated) is int
+            and type(count) is int
+            and 0 <= dated <= count
+        ):
+            result[route]["dated_count"] = dated
     return result, run.get("discovery_progress")
 
 

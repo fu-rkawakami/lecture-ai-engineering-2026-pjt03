@@ -275,6 +275,18 @@ def _decision(item: dict, token: str) -> str:
         actions = {"hide": "取り下げ"}
         if item["state"] == "APPROVED" and item.get("question") and not item.get("with_question"):
             actions["approve_question"] = "設問を追加承認"
+        if item["state"] == "PUBLISHED" and item.get("question_scheduled_for"):
+            confirm = f'<p class="note">設問は承認済みです。{_e(item["question_scheduled_for"])} 朝7時の更新で追加予定です。</p>'
+        elif item["state"] == "PUBLISHED" and item.get("question_missed_on"):
+            confirm = f'<p class="note">{_e(item["question_missed_on"])} の更新で設問を反映できませんでした。記事のみ掲載しています。</p>'
+        elif (
+            item["state"] == "PUBLISHED"
+            and item.get("can_schedule_question")
+            and item.get("question")
+            and not item.get("with_question")
+            and item.get("facts")
+        ):
+            actions["approve_question"] = "設問を承認して翌朝に追加"
     else:
         return ""
     controls = "".join(

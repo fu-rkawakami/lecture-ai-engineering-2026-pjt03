@@ -87,6 +87,9 @@ export type Draft = Partial<StoryBody> & {
   issue?: string;
   last_reason?: string;
   with_question: boolean;
+  can_schedule_question?: boolean;
+  question_scheduled_for?: string;
+  question_missed_on?: string;
   question?: Question;
 };
 type ReviewRecord = {
@@ -315,6 +318,9 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
   if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
   if (item.state === "APPROVED" && q && !item.with_question && (!daily || item.facts?.length))
     actions.push(["approve_question", "設問を追加承認"]);
+  const scheduleQuestion = item.state === "PUBLISHED" && item.can_schedule_question === true &&
+    !item.question_scheduled_for && !item.with_question && q && item.facts?.length;
+  if (scheduleQuestion) actions.push(["approve_question", "設問を承認して翌朝に追加"]);
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
   if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
   if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
@@ -332,6 +338,15 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
         origin={item.release_granted ? "製品ニュース" : "論文"}
         date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />
+      {item.state === "PUBLISHED" && item.question_scheduled_for && (
+        <p className={styles.note}>設問は承認済みです。{item.question_scheduled_for} 朝7時の更新で追加予定です。</p>
+      )}
+      {item.state === "PUBLISHED" && item.question_missed_on && (
+        <p className={styles.note}>{item.question_missed_on} の更新で設問を反映できませんでした。記事のみ掲載しています。</p>
+      )}
+      {Boolean(scheduleQuestion) && (
+        <p className={styles.note}>記事のみ掲載中です。審査期限内に設問を承認すると、翌朝の更新でこの記事に追加されます。</p>
+      )}
       {item.approval_day && !item.approval_closed && (
         <p className={styles.note}>
           {item.carried && "前回の締切を過ぎた原稿です。"}
@@ -466,7 +481,9 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
                   void submit(
                     action === "verify" || action === "remove" ? "pilot/decision" : "decision",
                     { id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked },
-                    action === "rewrite"
+                    action === "approve_question" && scheduleQuestion
+                      ? "「" + item.title + "」の設問を承認しますか？ 翌朝7時の更新で追加されます。記事の掲載日は変わりません。"
+                      : action === "rewrite"
                       ? "原稿を差し戻しますか？\n\n修正指示　" + reason.trim() +
                         "\n\nこの指示・原稿・出典をGeminiに送り、改稿をOpenAIで再照合します。出典は追加されません。改稿後に承認が必要です。"
                       : action === "reject" && item.returnable !== undefined

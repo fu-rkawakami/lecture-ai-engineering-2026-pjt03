@@ -19,6 +19,8 @@
 
 ### 12月20日の再集計
 
+[The Durability Curveの公開記録](https://durabilitycurve.com/chart/releases.json)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）を翌日の配信日から3日前までの暦日で絞って集計した。18日・19日の保存記録はともに12月15日基準で、全222件のうち該当0件。20日8時52分の単独確認は12月18日基準で、全226件のうち該当2件。いずれも既に扱った話題だった。20日分の定時実績や掲載可能件数には算入しない。
+
 12月19日にHubで取得した40件のうち、18件は既出、22件は初検出。初検出のうち対象18社の組織と一致した2件は、[Metaのモデル](https://research.meta.ai/blog/muse-glimmer-1-5)と[Appleの研究](https://apple-aiml-research.github.io/ml-flito/)。前者を日次原稿に回した後の39件は、既出18件、登録企業1件、その他20件だった。39件すべてが利用許可だけで原稿化できるわけではない。18日も初検出は22件、対象の組織は[Mistralの同じ発表](https://mistral.ai/news/mistral-5/)に関係する2モデルだった。再集計は保存中の取得記録から行い、日次実績は変更していない。
 
 [Google Cloudの12月18日付の更新](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes#December_18_2026)では、従来の解析でモデルの一般提供だけを抽出し、CodeMenderでのプレビュー提供を見落とした。改修後の[架空の2発表を分ける試験](../../tests/test_operations_cloud.py)と実際の原稿作成を区別する。

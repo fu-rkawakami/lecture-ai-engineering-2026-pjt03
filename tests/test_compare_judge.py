@@ -135,3 +135,41 @@ def test_comparison_uses_only_cited_scope_and_metric():
         ]
     ]
     assert review_flags(claims, facts) == [{"claim": 1, "code": "comparison"}]
+
+
+@pytest.mark.parametrize(
+    ("position", "damage"),
+    [(2, {"end": value}) for value in (0, -1, 999, True, 1.5, "3", 4)]
+    + [(2, {"evidence": value}) for value in ([999], [-1], [True], 0, [], [1, 1])]
+    + [(3, {"premise_ids": value}) for value in ([99], [-1], [True], 1, [], [0], [1, 1])]
+    + [
+        (2, {"kind": "opinion", "verdict": "矛盾"}),
+        (2, {"verdict": "妥当"}),
+        (3, {"verdict": "一致"}),
+        (2, {"verdict": "矛盾", "evidence": [99]}),
+        (3, {"verdict": "飛躍", "premise_ids": [99]}),
+        (-1, {"end": 2}),
+        (-1, {"reason": ""}),
+    ],
+)
+def test_malformed_after_negative_is_not_a_detection(bench, position, damage):
+    case = next(c for c in bench.cases() if c.has_error and c.field == "summary")
+    reply = bench.fixed_reply(case)
+    reply["claims"][0]["verdict"] = "矛盾"
+    reply["claims"][position].update(damage)
+    with pytest.raises(Hold):
+        bench.score(case, reply)
+    with pytest.raises(Hold) as exc:
+        bench.verify_claims(case.draft, case.selection, bench.GRANTS, reply)
+    assert not isinstance(exc.value, (bench.JudgeHold, bench.NumberMismatch))
+
+
+def test_two_negative_verdicts_in_complete_response(bench):
+    case = next(c for c in bench.cases() if c.has_error and c.field == "summary")
+    reply = bench.fixed_reply(case)
+    reply["claims"][0].update(verdict="不足", evidence=[])
+    reply["claims"][1]["verdict"] = "矛盾"
+    row = bench.score(case, reply)
+    assert row["judge_held"] and row["judge_flagged_field"]
+    assert row["held"] and not row["review_prompt"]
+    assert row["reason"] == "EVIDENCE_REQUIRED"

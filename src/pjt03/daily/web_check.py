@@ -55,8 +55,11 @@ def verify_reader(desk, issue):
             or [i["entry_id"] for i in by_day["items"]] != issue["ids"]
         ):
             return False
-        for key in issue["ids"]:
+        updates = issue.get("question_updates", [])
+        for key in [*issue["ids"], *updates]:
             expected = api.detail(key)
+            if key in updates and "question" not in expected:
+                return False
             result = get("/" + key)
             validate("NewsDetail", result)
             # A different one-time token and expiry are expected on each GET.

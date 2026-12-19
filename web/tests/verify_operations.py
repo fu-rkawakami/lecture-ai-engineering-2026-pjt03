@@ -177,13 +177,21 @@ CANDIDATES = dict(
             status=status,
             observed_at=1802106000000 if status != "DISABLED" else None,
             data_through="2027-02-07" if route == "durability" else "",
+            **(
+                dict(
+                    dated_count=1,
+                    last_outcome=dict(day="2026-02-08", count=218, dated_count=0, status="DONE"),
+                )
+                if route == "durability"
+                else {}
+            ),
             count=count,
             held=held,
             reason="INVALID_RESPONSE" if status == "PARTIAL" else "",
         )
         for route, status, count, held in [
             ("web_search", "PARTIAL", 1, 0),
-            ("durability", "DONE", 1, 0),
+            ("durability", "DONE", 220, 0),
             ("hf_hub", "DONE", 6, 6),
             ("arxiv", "DISABLED", 0, 0),
         ]
@@ -323,6 +331,8 @@ def check_discovery(page, reads, posts):
     panel = page.get_by_role("region", name="ニュースの発見経路")
     expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
     panel.get_by_role("button", name="再読み込み").click()
+    expect(panel).to_contain_text("全期間 220件　直近 1件")
+    expect(panel).to_contain_text("全期間 218件　直近 0件")
     toggle = panel.locator("summary").filter(has_text="公式RSSの継続許可")
     toggle.click()
     form = panel.get_by_role("form", name="公式RSSの継続許可を登録")
@@ -834,6 +844,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
         q=dict(situation="どの方法？", choices=["甲", "乙", "丙"], reasons=["一", "二", "三"]),
     )
     marks = dict(answer=[0, 1], rationale="検証の根拠", conditions=["例甲", "例乙", "例丙"])
+    if product["state"] == "PUBLISHED":
+        product.update(question={**feature["q"], **marks}, can_schedule_question=True)
     lesson = dict(explanation="講義と関連", focus="要点", discussion="討論")
     paper = dict(
         entry_id="c" * 64,
@@ -954,9 +966,21 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
+                if (
+                    path == "/api/admin/decision"
+                    and req.post_data_json.get("action") == "approve_question"
+                ):
+                    assert req.post_data_json["id"] == product["id"]
+                    assert req.post_data_json["version"] == 3
+                    product.update(
+                        version=4, can_schedule_question=False, question_scheduled_for="2026-12-18"
+                    )
                 if path == "/api/admin/release/revoke":
+                    product.pop("question_scheduled_for", None)
                     product.pop("release_granted")
-                    product.update(version=4, original_title="審査期限終了", facts=[])
+                    product.update(
+                        version=product["version"] + 1, original_title="審査期限終了", facts=[]
+                    )
                 if path == "/api/admin/inspection":
                     seconds = req.post_data_json["seconds"]
                     inspection.update(
@@ -1268,6 +1292,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 if product["state"] == "READY":
                     expect(row.get_by_role("button", name="記事を承認")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                schedule = row.get_by_role("button", name="設問を承認して翌朝に追加")
+                if product["state"] == "PUBLISHED":
+                    schedule.click()
+                    expect(page.get_by_text("更新しました。")).to_be_visible()
+                    assert "記事の掲載日は変わりません" in confirmations[-1]
+                    row.locator("summary").first.click()
+                    expect(row.get_by_text("2026-12-18 朝7時の更新", exact=False)).to_be_visible()
+                    assert posts.pop()[1]["action"] == "approve_question"
+                expect(schedule).to_have_count(0)
+                version = product["version"]
                 revoke = row.get_by_role("button", name="原稿作成・掲載の許可を撤回")
                 revoke.click()
                 expect(page.get_by_text("更新しました。")).to_be_visible()
@@ -1275,7 +1309,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     "掲載と閲覧を停止し、審査用の資料を消去します。元に戻せません。"
                     in confirmations[-1]
                 )
-                assert posts == [("/api/admin/release/revoke", dict(id=product["id"], version=3))]
+                assert posts == [
+                    ("/api/admin/release/revoke", dict(id=product["id"], version=version))
+                ]
                 row.locator("summary").first.click()
                 expect(row.get_by_text("審査期限終了")).to_be_visible()
                 expect(revoke).to_have_count(0)

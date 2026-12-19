@@ -383,7 +383,14 @@ def _tick(store, clock, permit, *, scheduled_start=None):
                     return dict(result, discovery="CONFLICT")
             return result
         if time(7) <= now.time() < time(7, 15):
-            issue = desk.publish()
+            try:
+                issue = desk.publish()
+            except Conflict:
+                # No external calls in publish. Rebuild once from current grants and
+                # withdrawals; never commit a subset of the issue or its updates.
+                if desk.now().date() != now.date() or desk.now().time() >= time(7, 15):
+                    raise
+                issue = desk.publish()
             check = check_delivery(desk, issue)
             state = "PUBLISHED" if issue["ids"] else "NO_PUBLICATION"
             return dict(

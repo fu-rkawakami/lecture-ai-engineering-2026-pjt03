@@ -162,7 +162,7 @@ resource "aws_lambda_function" "runtime" {
   source_code_hash = filebase64sha256(local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
   layers           = each.key == "job" && var.course_index_layer_arn != "" ? [var.course_index_layer_arn] : []
   memory_size      = 512
-  timeout          = each.key == "job" ? 720 : each.key == "morning" ? 240 : 25
+  timeout          = each.key == "job" ? 720 : each.key == "morning" ? 120 : 25
   environment {
     variables = merge({
       TABLE   = aws_dynamodb_table.early[0].name

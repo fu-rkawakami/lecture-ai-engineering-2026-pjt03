@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, millis, utc
 from pjt03.daily import early
+from pjt03.daily.approval import approved_attachment
 from pjt03.daily.quality import first_draft_id
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
 
@@ -27,7 +28,9 @@ def _summary(rows):
         quiz = bool(row["item"].get("question"))
         approved += int(accepted)
         questions += int(quiz)
-        approved_questions += int(accepted and quiz and row["with_question"])
+        approved_questions += int(
+            accepted and quiz and (row["with_question"] or bool(approved_attachment(row)))
+        )
         edited += int(any(entry["action"] in _EDITS for entry in row.get("operator_log", ())))
     return dict(
         drafts=len(rows),

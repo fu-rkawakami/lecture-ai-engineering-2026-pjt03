@@ -471,6 +471,8 @@ def test_closed_window_retains_last_outcome(env, monkeypatch):
             assert outcome["day"] == prior["day"]
             assert outcome["count"] == prior["count"]
             assert outcome["status"] == prior["status"]
+            if route["id"] == "durability":
+                assert outcome["dated_count"] == opened["routes"][1]["dated_count"]
         assert get.call_count == 3 and search.call_count == 2
 
     clock.at = EVENING + timedelta(days=1)

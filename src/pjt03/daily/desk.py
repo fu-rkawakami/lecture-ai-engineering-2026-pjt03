@@ -5,7 +5,13 @@ from datetime import date, datetime, time, timedelta
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import OperationsLedger
 from pjt03.daily import early, quality
-from pjt03.daily.approval import article_seal, is_approved, proof_binding
+from pjt03.daily.approval import (
+    approved_attachment,
+    article_seal,
+    is_approved,
+    proof_binding,
+    question_approval,
+)
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
@@ -54,6 +60,8 @@ def _rank(row, at):
 
 
 def _view(row, private=False):
+    attachment = approved_attachment(row)
+    activated = attachment and attachment["activated_revision"]
     item = dict(
         row["item"], version=row["revision"], state=row["state"], date=row.get("listed", row["due"])
     )
@@ -62,7 +70,7 @@ def _view(row, private=False):
     if private:
         return dict(
             item,
-            with_question=row["with_question"],
+            with_question=row["with_question"] or bool(activated),
             flags=_flags(row),
             issue=row.get("issue") or row.get("rewrite_issue", ""),
             **row["evidence"],
@@ -70,8 +78,8 @@ def _view(row, private=False):
     item.pop("why", None)
     item["news_kind"] = "product" if row.get("release") else "paper"
     # Removing private evidence must not invalidate an unchanged reader form.
-    item["version"] = row.get("published_revision", row["revision"])
-    if not row["with_question"]:
+    item["version"] = activated or row.get("published_revision", row["revision"])
+    if not row["with_question"] and not activated:
         item["question"] = None
     return item
 
@@ -105,7 +113,7 @@ class Desk:
             ):
                 raise Hold("PERMISSION_CHANGED")
 
-    def _usable(self, row, binding=None):
+    def _usable(self, row, binding=None, *, at=None):
         if "release" not in row:
             return True
         from pjt03.operations.releases import allowed
@@ -122,7 +130,7 @@ class Desk:
             and allowed(
                 binding if binding is not None else self.store.get("SETUP", "READY"),
                 rights,
-                self.now(),
+                at or self.now(),
             )
         )
 
@@ -225,6 +233,44 @@ class Desk:
             and self._usable(row)
         )
 
+    def _question_day(self, row, now):
+        """Only schedule during the original review window, without retaining evidence longer."""
+        if (
+            row["state"] != "PUBLISHED"
+            or row["with_question"]
+            or not row["item"].get("question")
+            or "question_approval" in row
+            or "supplement" in row
+            or "published_revision" not in row
+            or row.get("listed") != now.date().isoformat()
+            or not time(7) <= now.time() < time(7, 15)
+            or millis(now) >= row.get("review_until", 0) * 1000
+            or not row["evidence"].get("facts")
+            or not is_approved(row)
+        ):
+            return None
+        day = now.date() + timedelta(days=1)
+        update = minute(day, 7)
+        if (
+            (self.permit.purpose == "early" and day > early.LAST.date())
+            or millis(update) >= self.permit.until
+            or (row.get("deadline") and row["deadline"] <= millis(update))
+            or not self._usable(row, at=update)
+        ):
+            return None
+        issue = self.store.get(ISSUE, row["listed"])
+        rank = row.get("rank")
+        if (
+            issue.get("grant") == row["grant"]
+            and type(rank) is int
+            and 0 < rank <= len(issue.get("ids", [])) == len(issue.get("seals", []))
+            and issue["ids"][rank - 1] == row["sk"]
+            and issue["seals"][rank - 1] == row["seal"]
+            and millis(minute(now.date(), 7)) <= issue.get("at", 0) <= millis(now)
+        ):
+            return day.isoformat()
+        return None
+
     def admin(self):
         rows = self.rows()
 
@@ -256,6 +302,15 @@ class Desk:
                     ],
                 )
             now = self.now()
+            if attachment := approved_attachment(row):
+                if not attachment["activated_revision"] and now < minute(
+                    date.fromisoformat(attachment["scheduled_for"]), 7, 15
+                ):
+                    view["question_scheduled_for"] = attachment["scheduled_for"]
+                elif not attachment["activated_revision"]:
+                    view["question_missed_on"] = attachment["scheduled_for"]
+            elif self._question_day(row, now):
+                view["can_schedule_question"] = True
             if self.permit.purpose == "early" and row["state"] == "READY":
                 first = date.fromisoformat(row["due"])
                 cutoff = approval_cutoff(row)
@@ -311,8 +366,9 @@ class Desk:
             raise Hold("REVISION_MISMATCH")
         now = self.now()
         self.check(now, row["grant"])
+        schedule = action == "approve_question" and row["state"] == "PUBLISHED"
         if "release" in row and action.startswith("approve"):
-            if now > approval_cutoff(row):
+            if not schedule and now > approval_cutoff(row):
                 raise Hold("WINDOW_CLOSED")
             if not self._usable(row):
                 raise Hold("PERMISSION_CHANGED")
@@ -333,6 +389,11 @@ class Desk:
             related = request_rewrite(self, row, note, confirmed)
         elif action == "hide" and row["state"] in ("PUBLISHED", "APPROVED"):
             row.update(state="HIDDEN", hidden_at=millis(now))
+        elif schedule:
+            day = self._question_day(row, now)
+            if not day:
+                raise Hold("WINDOW_CLOSED")
+            row["question_approval"] = question_approval(row, millis(now), day)
         elif (
             action == "approve_question" and row["state"] == "APPROVED" and not row["with_question"]
         ):
@@ -388,6 +449,8 @@ class Desk:
             grant=row["grant"],
             seal=row.get("seal"),
         )
+        if schedule:
+            log["question_approval"] = row["question_approval"]
         self._commit(row, log, *related)
 
     def publish(self):
@@ -404,9 +467,23 @@ class Desk:
         cutoff = millis(minute(day, 6, 45))
         at = millis(now)
         ready = []
+        attachments = []
         pending = stale = candidates = 0
         for row in self.rows():
             if not self._usable(row):
+                continue
+            if attachment := approved_attachment(row):
+                if (
+                    not attachment["activated_revision"]
+                    and attachment["scheduled_for"] == key
+                    and now.time() < time(7, 15)
+                    and attachment["approved_at"] <= cutoff
+                    and (not row.get("deadline") or row["deadline"] > at)
+                ):
+                    row["question_approval"] = question_approval(
+                        row, attachment["approved_at"], key, activated_revision=row["revision"] + 1
+                    )
+                    attachments.append(row)
                 continue
             if row.get("carry_until") and day > date.fromisoformat(row["due"]) + timedelta(days=1):
                 continue
@@ -457,7 +534,9 @@ class Desk:
             partial=partial,
         )
         self.check(self.now())
-        self._commit(issue, *selected)
+        if attachments:
+            issue["question_updates"] = [row["sk"] for row in attachments]
+        self._commit(issue, *selected, *attachments)
         return issue
 
     def detail(self, id):

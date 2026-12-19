@@ -9,10 +9,13 @@ from pjt03.common.clock import JST, Clock, millis, slot_id
 from pjt03.daily import early
 from pjt03.daily.jobs import tick
 from pjt03.daily.retention import expire, expire_news
+from pjt03.operations.morning import publish
 from pjt03.operations.runtime import active, client, deadline, ledger, live
 
 
-def execute(store, clock, event, *, lane=None):
+def execute(store, clock, event, *, lane=None, began=None, context=None):
+    if began is None:
+        began = clock.monotonic()
     now = clock.now().astimezone(JST)
     end = deadline()
     if store.settings != ledger() or store.table != store.settings.table:
@@ -140,7 +143,10 @@ def execute(store, clock, event, *, lane=None):
             return dict(state="DUPLICATE")
         raise
     try:
-        result = tick(store, clock, permit, scheduled_start=now if lane else None)
+        if lane == "morning" and at.hour == 7 and at.minute < 15:
+            result = publish(store, clock, permit, now, began, context)
+        else:
+            result = tick(store, clock, permit, scheduled_start=now if lane else None)
         row["state"] = result["state"]
     except Exception:
         row["state"] = "FAILED"
@@ -151,12 +157,16 @@ def execute(store, clock, event, *, lane=None):
     return dict(state=row["state"])
 
 
-def _invoke(event, lane):
+def _invoke(event, lane, context=None):
+    clock = Clock()
+    began = clock.monotonic()
     if os.environ.get("CHECK_ONLY") == "true":
         return dict(state="DISABLED")
     try:
         with closing(client("dynamodb")) as db:
-            return execute(Store(db, ledger()), Clock(), event, lane=lane)
+            return execute(
+                Store(db, ledger()), clock, event, lane=lane, began=began, context=context
+            )
     except Exception:
         raise RuntimeError("OPERATIONS_JOB_FAILED") from None
 
@@ -166,4 +176,4 @@ def job(event, context):
 
 
 def morning(event, context):
-    return _invoke(event, "morning")
+    return _invoke(event, "morning", context)

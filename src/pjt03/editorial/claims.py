@@ -137,9 +137,8 @@ class NumberMismatch(Hold):
         )
 
 
-def verify_claims(
-    draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
-) -> Proof:
+def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict):
+    """Validate the response in order. Exhaust it before counting any evaluation verdict."""
     d = exact(reply, "reference claims")
     expected = reference(selection, draft, grants)
     if expected != d["reference"]:
@@ -177,13 +176,8 @@ def verify_claims(
         if c["kind"] == "fact":
             if premises or verdict not in ("一致", "不足", "矛盾"):
                 raise Hold()
-            if verdict == "矛盾":
-                raise JudgeHold("CONTRADICTION", part, c)
-            if verdict == "不足":
-                raise JudgeHold("EVIDENCE_REQUIRED", part, c)
-            if not refs:
+            if verdict == "一致" and not refs:
                 raise Hold("EVIDENCE_REQUIRED")
-            basis = "\n".join(lead.facts[i] for i in refs)
         elif c["kind"] == "inference":
             if (
                 refs
@@ -191,29 +185,19 @@ def verify_claims(
                 or verdict not in ("妥当", "前提不足", "飛躍")
             ):
                 raise Hold()
-            if verdict == "飛躍":
-                raise JudgeHold("INVALID_INFERENCE", part, c)
-            if verdict == "前提不足":
-                raise JudgeHold("PREMISE_REQUIRED", part, c)
-            if (
+            if verdict == "妥当" and (
                 not premises
                 or any(checked[i].kind != "fact" for i in premises)
                 or not any(checked[i].field == "summary" for i in premises)
             ):
                 raise Hold("PREMISE_REQUIRED")
-            basis = "\n".join(checked[i].text for i in premises)
         else:
             raise Hold()
-        basis_values = evidence_quantities(basis) if c["kind"] == "fact" else quantities(basis)
-        if c["kind"] == "fact" and part["field"] in ("title", "summary", "detail"):
-            missing = unmatched_facts(text, basis)
-        else:
-            missing = quantities(text, measured_only=True) - basis_values
-        if missing:
-            raise NumberMismatch(part, c["kind"], missing, basis_values, lead.facts)
-        checked.append(
-            Claim(pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"]))
+        claim = Claim(
+            pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"])
         )
+        checked.append(claim)
+        yield claim
         if end == len(whole):
             pos += 1
             offset = 0
@@ -221,4 +205,38 @@ def verify_claims(
             offset = end
     if pos != len(parts):
         raise Hold("UNCHECKED_TEXT")
-    return Proof(expected, lead.source.source_id, lead.version, tuple(checked))
+
+
+_REJECTIONS = {
+    "矛盾": "CONTRADICTION",
+    "不足": "EVIDENCE_REQUIRED",
+    "飛躍": "INVALID_INFERENCE",
+    "前提不足": "PREMISE_REQUIRED",
+}
+
+
+def verify_claims(
+    draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
+) -> Proof:
+    lead = selection.event.lead
+    checked: list[Claim] = []
+    # A negative cannot be credited or trigger a rewrite until the entire reply is valid.
+    claims = tuple(validated_claims(draft, selection, grants, reply))
+    for claim in claims:
+        part = dict(field=claim.field, sentence=claim.sentence)
+        if reason := _REJECTIONS.get(claim.verdict):
+            raise JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict))
+        if claim.kind == "fact":
+            basis = "\n".join(lead.facts[i] for i in claim.evidence)
+            basis_values = evidence_quantities(basis)
+        else:
+            basis = "\n".join(checked[i].text for i in claim.premise_ids)
+            basis_values = quantities(basis)
+        if claim.kind == "fact" and claim.field in ("title", "summary", "detail"):
+            missing = unmatched_facts(claim.text, basis)
+        else:
+            missing = quantities(claim.text, measured_only=True) - basis_values
+        if missing:
+            raise NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
+        checked.append(claim)
+    return Proof(reply["reference"], lead.source.source_id, lead.version, tuple(checked))

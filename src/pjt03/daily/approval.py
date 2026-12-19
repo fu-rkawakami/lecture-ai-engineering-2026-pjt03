@@ -47,6 +47,57 @@ def is_approved(row):
     return _valid_supplement(row)
 
 
+def question_approval(row, approved_at, scheduled_for, *, activated_revision=None):
+    """Sign an attachment without changing the morning seal or the reader's edition."""
+    signature = digest(
+        encoded(
+            [
+                "question-v1",
+                row["seal"],
+                row["published_revision"],
+                row["listed"],
+                approved_at,
+                scheduled_for,
+                activated_revision,
+            ]
+        )
+    )
+    return dict(
+        approved_at=approved_at,
+        scheduled_for=scheduled_for,
+        activated_revision=activated_revision,
+        digest=signature,
+    )
+
+
+def approved_attachment(row):
+    """Ignore a damaged or detached quiz. Its article has an independent approval."""
+    record = row.get("question_approval")
+    if (
+        type(record) is not dict
+        or row["state"] != "PUBLISHED"
+        or row["with_question"]
+        or not row["item"].get("question")
+        or "supplement" in row
+        or "published_revision" not in row
+        or "listed" not in row
+        or type(record.get("approved_at")) is not int
+        or type(record.get("scheduled_for")) is not str
+        or not is_approved(row)
+    ):
+        return None
+    revision = record.get("activated_revision")
+    if revision is not None and (
+        type(revision) is not int or not row["published_revision"] < revision <= row["revision"]
+    ):
+        return None
+    if record == question_approval(
+        row, record["approved_at"], record["scheduled_for"], activated_revision=revision
+    ):
+        return record
+    return None
+
+
 def _valid_supplement(row):
     if "supplement" not in row:
         return True
@@ -83,6 +134,7 @@ def with_supplement(row, body, approved_at, *, owner):
         or row["state"] != "PUBLISHED"
         or not is_approved(row)
         or "supplement" in row
+        or "question_approval" in row
         or "release" in row
         or any(k in row["item"] for k in BODY_FIELDS)
         or type(body) is not dict

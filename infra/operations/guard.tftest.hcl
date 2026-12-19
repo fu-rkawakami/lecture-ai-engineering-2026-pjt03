@@ -225,6 +225,8 @@ run "daily_split" {
   }
   assert {
     condition = (
+      aws_lambda_function.runtime["morning"].timeout == 120 &&
+      aws_lambda_function.runtime["job"].timeout == 720 &&
       aws_lambda_function.runtime["morning"].handler == "bootstrap.morning" &&
       aws_lambda_function.runtime["morning"].role != aws_lambda_function.runtime["job"].role &&
       aws_lambda_function.runtime["web"].environment[0].variables["PROBE_ROLE"] == aws_iam_role.runtime["morning"].name &&

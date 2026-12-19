@@ -79,6 +79,11 @@ def capture(store, run):
             if isinstance(r, dict) and isinstance(r.get("id"), str)
         }
         run["route_outcomes"] = {r: _summary(index.get(r, {})) for r in plan["routes"]}
+        run.pop("durability_dated_count", None)
+        dated = index.get("durability", {}).get("dated_count")
+        count = run["route_outcomes"].get("durability", {}).get("count")
+        if type(dated) is int and type(count) is int and 0 <= dated <= count:
+            run["durability_dated_count"] = dated
         run["route_plan"] = fingerprint
         if board.get("progress"):
             run["discovery_progress"] = board["progress"]
@@ -88,6 +93,7 @@ def capture(store, run):
         or binding.get("grant") != run["grant"]
         or set(run.get("route_outcomes", {})) != set(plan["routes"])
     ):
+        run.pop("durability_dated_count", None)
         run.pop("route_plan", None)
         run.pop("discovery_progress", None)
         run["route_outcomes"] = {r: _summary({}) for r in plan["routes"]}

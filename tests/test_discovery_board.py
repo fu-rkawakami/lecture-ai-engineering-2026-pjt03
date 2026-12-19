@@ -120,6 +120,8 @@ def test_durability_window_keeps_verified_and_counts_unique_refs():
     out = project(batch, day, ("durability",))
     dur = out["routes"][1]
     assert dur["id"] == "durability" and dur["count"] == 5 and dur["held"] == 2
+    assert dur["dated_count"] == 2  # duplicate, future, old and date-less hits do not add up
+    assert project(batch, day, ("durability",), limit=1)["routes"][1]["dated_count"] == 2
     assert out["total"] == 3
     assert {item["title"] for item in out["items"]} == {"Old Verified", "Edge Old", "Edge New"}
 

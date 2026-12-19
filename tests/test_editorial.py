@@ -314,6 +314,10 @@ def test_quantities_normalization_and_text_scope(review, story, raw):
     assert review(story, raw).reason == "NUMBER_MISMATCH"
     raw["responses"]["article"]["focus"] = "比較してみよう。"
     raw["responses"]["article"]["summary"] = "データを99と報告した。"
+    # Shortening the summary leaves a stale trailing claim. Rebuild the reply
+    # to isolate the numeric error only after checking the structural failure.
+    assert review(story, raw).reason == "BAD_REFERENCE"
+    raw["responses"]["check"] = unanimous(raw["responses"]["article"], [0, 1])
     assert review(story, raw).reason == "NUMBER_MISMATCH"
 
 
