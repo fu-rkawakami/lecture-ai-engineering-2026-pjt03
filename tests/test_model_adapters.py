@@ -24,7 +24,7 @@ from pjt03.common.config import ConfigError
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import ROOT, Hold
 from pjt03.entrypoints import model_probe as cli
-from pjt03.run_control.costs import HYDROGEN, NEON, NOVA_LITE, ROUTES, Route, Usage
+from pjt03.run_control.costs import HELIUM, HYDROGEN, NOVA_LITE, ROUTES, Route, Usage
 
 OPENAI_SELECT = ROUTES["select"]
 OPENAI_CHECK = ROUTES["check"]
@@ -146,7 +146,7 @@ def openai_ok(
 def gemini_ok(
     text: str = '{"ok":true}',
     *,
-    model: str = "gemini-4-neon",
+    model: str = "gemini-helium",
     status: str = "completed",
     outputs=None,
     usage=None,
@@ -214,8 +214,9 @@ def test_wire_reply_frozen_and_safe_repr():
         Route("openai", "gpt-6-luna", "medium", 100, 500),
         Route("openai", "gpt-6.2-sol", "low", 2000, 10000),
         Route("openai", "gpt-4o", "low", 100, 500),
-        Route("google", "gemini-4-neon", "none", 3000, 15000),
-        Route("google", "gemini-4-neon", "high", 3000, 15000),
+        Route("google", "gemini-4-neon", "low", 3000, 15000),
+        Route("google", "gemini-helium", "none", 1500, 7500),
+        Route("google", "gemini-helium", "high", 1500, 7500),
         Route("bedrock", NOVA_MODEL, "low", 0, 0),
         Route("bedrock", NOVA_MODEL, "none", 0, 0),
         Route("bedrock", "amazon.nova-pro-v1:0", "none", 0, 0),
@@ -242,7 +243,7 @@ def test_explicit_credentials_no_env_and_no_exception_leakage(monkeypatch):
     with pytest.raises(ConfigError):
         send_once(OPENAI_SELECT, "Return JSON.", SYNTHETIC_DATA, 64)
     with pytest.raises(ConfigError):
-        send_once(NEON, "Return JSON.", SYNTHETIC_DATA, 64)
+        send_once(HELIUM, "Return JSON.", SYNTHETIC_DATA, 64)
     with pytest.raises(ConfigError):
         send_once(NOVA, "Return JSON.", SYNTHETIC_DATA, 64)
 
@@ -359,7 +360,7 @@ def test_openai_responses_request_and_decode(route, effort):
     assert usage == Usage(20, 10, 10, 0, 0) and usage.outputs == 20
 
 
-@pytest.mark.parametrize("route", [NEON, HYDROGEN])
+@pytest.mark.parametrize("route", [HELIUM, HYDROGEN])
 def test_gemini_interactions_request_and_decode(route, monkeypatch):
     fenced = '```json\n{"a":1}\n```'
     fake = FakeHTTP(FakeResponse(200, gemini_ok(fenced, model=f"models/{route.model}")))
@@ -420,7 +421,7 @@ def test_gemini_interactions_request_and_decode(route, monkeypatch):
             "",
         ),
         (
-            NEON,
+            HELIUM,
             429,
             {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "secret quota"}},
             {"retry-after": "30"},
@@ -428,7 +429,7 @@ def test_gemini_interactions_request_and_decode(route, monkeypatch):
             "30",
         ),
         (
-            NEON,
+            HELIUM,
             403,
             {"error": {"code": 403, "details": [{"reason": "API_KEY_INVALID"}], "message": "s"}},
             {},
@@ -436,7 +437,7 @@ def test_gemini_interactions_request_and_decode(route, monkeypatch):
             "",
         ),
         (OPENAI_SELECT, 302, b"redirect", {"Location": "https://other.invalid/x"}, "", ""),
-        (NEON, 502, b"<html>bad gateway</html>", {}, "", ""),
+        (HELIUM, 502, b"<html>bad gateway</html>", {}, "", ""),
     ],
 )
 def test_http_rejections_return_status_and_code_only_no_redirects_or_retries(
@@ -627,12 +628,12 @@ def test_bedrock_converse_transport_rejections_and_ambiguous_failures():
             ),
         ),
         (OPENAI_SELECT, openai_ok(text="   ")),
-        (NEON, gemini_ok(status="incomplete")),
-        (NEON, gemini_ok(status="failed", error={"message": "blocked"})),
-        (NEON, gemini_ok(finish_reason="SAFETY")),
-        (NEON, gemini_ok(block_reason="SAFETY")),
+        (HELIUM, gemini_ok(status="incomplete")),
+        (HELIUM, gemini_ok(status="failed", error={"message": "blocked"})),
+        (HELIUM, gemini_ok(finish_reason="SAFETY")),
+        (HELIUM, gemini_ok(block_reason="SAFETY")),
         (
-            NEON,
+            HELIUM,
             gemini_ok(
                 steps=[
                     {"type": "function_call"},
@@ -640,25 +641,25 @@ def test_bedrock_converse_transport_rejections_and_ambiguous_failures():
                 ]
             ),
         ),
-        (NEON, gemini_ok(steps=[])),
-        (NEON, gemini_ok(outputs=[{"type": "function_call", "name": "f"}])),
+        (HELIUM, gemini_ok(steps=[])),
+        (HELIUM, gemini_ok(outputs=[{"type": "function_call", "name": "f"}])),
         (
-            NEON,
+            HELIUM,
             gemini_ok(
                 outputs=[{"type": "google_search_call"}, {"type": "text", "text": '{"a":1}'}]
             ),
         ),
         (
-            NEON,
+            HELIUM,
             gemini_ok(outputs=[{"type": "text", "text": '{"a":1}', "annotations": [{"url": "u"}]}]),
         ),
         (
-            NEON,
+            HELIUM,
             gemini_ok(
                 outputs=[{"type": "text", "text": '{"a":1}'}, {"type": "text", "text": '{"b":2}'}]
             ),
         ),
-        (NEON, gemini_ok(outputs=[{"type": "thought", "signature": "sig"}])),
+        (HELIUM, gemini_ok(outputs=[{"type": "thought", "signature": "sig"}])),
         (NOVA, bedrock_ok(stop="max_tokens")),
         (NOVA, bedrock_ok(stop="content_filtered")),
         (NOVA, bedrock_ok(stop="guardrail_intervened")),
@@ -692,8 +693,8 @@ def test_invalid_partial_blocked_outputs_preserve_known_usage(route, body):
         (OPENAI_SELECT, openai_ok(model="gpt-6-luna-mini")),
         (OPENAI_SELECT, openai_ok(model="gpt-6-luna-2026-99-99")),
         (OPENAI_SELECT, openai_ok(model=None)),
-        (NEON, gemini_ok(model="gemini-4-hydrogen")),
-        (NEON, gemini_ok(model="models/gemini-4-hydrogen")),
+        (HELIUM, gemini_ok(model="gemini-4-hydrogen")),
+        (HELIUM, gemini_ok(model="models/gemini-4-hydrogen")),
         (NOVA, bedrock_ok(modelId="amazon.nova-pro-v1:0")),
     ],
 )
@@ -746,7 +747,7 @@ def test_usage_precision_optional_zeros_and_malformed_rejection():
 
     # Gemini: proto3 omitted cached defaults to 0; omitted thought/output inferred only if proved.
     _, u_g1 = decode_reply(
-        NEON,
+        HELIUM,
         WireReply(
             200,
             gemini_ok(
@@ -756,7 +757,7 @@ def test_usage_precision_optional_zeros_and_malformed_rejection():
     )
     assert u_g1 == Usage(30, 15, 0, 0, 0)
     _, u_g2 = decode_reply(
-        NEON,
+        HELIUM,
         WireReply(
             200,
             gemini_ok(
@@ -767,7 +768,7 @@ def test_usage_precision_optional_zeros_and_malformed_rejection():
     )
     assert u_g2 == Usage(30, 0, 10, 0, 0)
     _, u_g3 = decode_reply(
-        NEON,
+        HELIUM,
         WireReply(
             200,
             gemini_ok(
@@ -807,7 +808,7 @@ def test_usage_precision_optional_zeros_and_malformed_rejection():
             "total_tokens": 50,
         },
     ):
-        assert decode_reply(NEON, WireReply(200, gemini_ok(usage=bad_usage)))[1] is None
+        assert decode_reply(HELIUM, WireReply(200, gemini_ok(usage=bad_usage)))[1] is None
 
     # Bedrock: cache read/write optional; malformed required fields -> None.
     _, u_b = decode_reply(
@@ -842,7 +843,7 @@ def test_no_stripping_prose_into_json_text():
         parse_response(text, "select")
 
 
-@pytest.mark.parametrize(("provider", "cost"), [("openai", 12), ("google", 360), ("bedrock", 4)])
+@pytest.mark.parametrize(("provider", "cost"), [("openai", 12), ("google", 180), ("bedrock", 4)])
 def test_cli_single_request_through_transport_and_ledger(
     provider, cost, make_run, monkeypatch, capsys
 ):

@@ -32,9 +32,9 @@ OPENAI = Target(
 GEMINI = Target(
     "pjt03-course-editorial/gemini-api-key",
     "generativelanguage.googleapis.com",
-    "/v1beta/models/gemini-4-neon",
+    "/v1beta/models/gemini-helium",
     "name",
-    "models/gemini-4-neon",
+    "models/gemini-helium",
 )
 CHECK = Target(OPENAI.secret, OPENAI.host, "/v1/models/gpt-6.2-sol", "id", "gpt-6.2-sol")
 TARGETS = {"openai": OPENAI, "openai-check": CHECK, "google": GEMINI}

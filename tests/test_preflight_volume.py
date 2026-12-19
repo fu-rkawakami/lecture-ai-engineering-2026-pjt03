@@ -117,5 +117,5 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
         assert len([p for p in paths if p.startswith("/news/")]) == 6
         assert len(desk.listing()[0]) == 3
         assert not list(store.query("CACHE", ""))
-        assert second["forecast_micro_usd"] == 235672
-        assert second["max_micro_usd"] == 1_395_456
+        assert second["forecast_micro_usd"] == 163920
+        assert second["max_micro_usd"] == 962_304

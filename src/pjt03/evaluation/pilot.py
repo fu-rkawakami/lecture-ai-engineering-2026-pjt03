@@ -10,7 +10,7 @@ from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.editorial.saved_papers import check_draft, checked_rows
 from pjt03.editorial.selection import select
 from pjt03.evaluation import integer, require
-from pjt03.run_control.costs import ROUTES, Usage
+from pjt03.run_control.costs import NEON, ROUTES, Usage
 
 
 def _accounting(pairs, report, first):
@@ -45,6 +45,8 @@ def _accounting(pairs, report, first):
         seen.add(key)
         steps[stage] += 1
         route = ROUTES[stage]
+        if stage in ("article", "question") and call["model"] == NEON.model:
+            route = NEON
         require(route.model == call["model"])
         cap = route.micros(*LIMITS[stage])
         require(integer(call["reserved_micro_usd"]) == cap)

@@ -76,29 +76,33 @@ class Route:
         return (self.input_nano_usd * inputs + self.output_nano_usd * outputs + 999) // 1000
 
 
+HELIUM = Route("google", "gemini-helium", "low", 1500, 7500)
+# Keep the previous price for historical receipts only.
 NEON = Route("google", "gemini-4-neon", "low", 3000, 15000)
 HYDROGEN = Route("google", "gemini-4-hydrogen", "low", 1500, 7500)
 NOVA_LITE = Route("bedrock", "amazon.nova-lite-v1:0", "none", 60, 240)
 ROUTES = {
     "select": Route("openai", "gpt-6-luna", "low", 100, 500),
-    "article": NEON,
+    "article": HELIUM,
     "check": Route("openai", "gpt-6.2-sol", "medium", 2000, 10000),
-    "question": NEON,
+    "question": HELIUM,
 }
 _APPROVED_ROUTES = {
     "select": (ROUTES["select"],),
-    "article": (NEON, NOVA_LITE),
+    "article": (HELIUM, NOVA_LITE),
     "check": (ROUTES["check"],),
-    "question": (NEON, HYDROGEN),
+    "question": (HELIUM, HYDROGEN),
 }
 
 
-def _approved_route(stage: str, route: Route | None) -> Route:
+def _approved_route(stage: str, route: Route | None, *, settlement=False) -> Route:
     selected = ROUTES[stage] if route is None else route
     if not isinstance(selected, Route) or not all(
         type(n) is int for n in (selected.input_nano_usd, selected.output_nano_usd)
     ):
         raise Hold("ROUTE_DENIED")
+    if settlement and stage in ("article", "question") and selected == NEON:
+        return NEON
     if selected not in _APPROVED_ROUTES[stage]:
         raise Hold("ROUTE_DENIED")
     return selected
@@ -350,7 +354,7 @@ class Budget:
                 or ((route.provider == "bedrock" or route.effort == "none") and usage.thinking)
             ):
                 raise Hold("USAGE_UNKNOWN")
-            _approved_route(row["stage"], route)
+            _approved_route(row["stage"], route, settlement=True)
             actual = route.micros(usage.inputs, usage.outputs)
             row.update(usage=asdict(usage), output_hash=output_hash)
         else:

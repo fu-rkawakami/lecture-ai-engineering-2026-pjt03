@@ -62,7 +62,7 @@ def test_reject_ineligible_or_injected_metadata(change):
 
 def test_fixed_scope():
     rows = papers()
-    assert pilot.ceiling() == 587776 < pilot.CAP
+    assert pilot.ceiling() == 401152 < pilot.CAP
     batch = pilot.load_batch(rows, manifest(rows))
     changed = [dict(rows[0], id="2001.00000v2"), *rows[1:]]
     assert pilot.load_batch(changed, manifest(changed))[0].event_id == batch[0].event_id
@@ -138,7 +138,7 @@ def env(make_run, monkeypatch):
 
 def test_once_across_midnight_and_no_source_in_ledger(env, capsys):
     assert pilot.LIMITS["article"] == (8192, 2048)
-    assert pilot.ceiling() == 587_776
+    assert pilot.ceiling() == 401_152
     result = env.invoke()
     assert env.sent == ["select"] * 10 + ["article", "check", "question"] * 3
     assert result["result"] == "FINISHED" and result["allocated_micro_usd"] == pilot.ceiling()

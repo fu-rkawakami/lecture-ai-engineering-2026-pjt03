@@ -64,3 +64,25 @@ def test_reject_unreconciled_ledger(env, change):
         report["result"] = "STOPPED"
     with pytest.raises(ValueError):
         audit(papers(), report)
+
+
+def test_historical_pilot_replays_neon_price_without_repricing(env):
+    from pjt03.editorial.paper_pilot import LIMITS
+    from pjt03.run_control.costs import NEON, Usage
+
+    report = json.loads(json.dumps(env.invoke()))
+    for call in report["calls"]:
+        if call["stage"] in ("article", "question"):
+            usage = Usage(**call["usage"])
+            call.update(
+                model=NEON.model,
+                reserved_micro_usd=NEON.micros(*LIMITS[call["stage"]]),
+                actual_micro_usd=NEON.micros(usage.inputs, usage.outputs),
+            )
+    report["allocated_micro_usd"] = sum(c["reserved_micro_usd"] for c in report["calls"])
+    report["spent_micro_usd"] = sum(c["actual_micro_usd"] for c in report["calls"])
+    assert report["allocated_micro_usd"] == 587_776
+    assert audit(papers(), report)["costs"]["total_micro_usd"] == report["spent_micro_usd"]
+    next(c for c in report["calls"] if c["stage"] == "question")["model"] = "gemini-helium"
+    with pytest.raises(ValueError):
+        audit(papers(), report)

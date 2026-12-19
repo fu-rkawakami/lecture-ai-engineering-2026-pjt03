@@ -99,7 +99,7 @@ def verify(browser, w, h):
     check("audit")
     assert page.locator(".spot").count() == 1
     click(".costs summary")
-    assert "0.20194" in page.locator(".costs summary").text_content()
+    assert "0.12469" in page.locator(".costs summary").text_content()
     assert page.locator(".costs div").count() == 4
     check("costs")
     click(".costs summary")

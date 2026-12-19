@@ -178,7 +178,7 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | 共通 | 毎回 `store=false` の新しい要求とし、前の会話・ツール・外部検索を使わない。応答の保存、キャッシュ、不正利用監視の保持条件を個別に確認する。契約や設定と台帳が合わなければ送信を止める。 |
 | OpenAI Responses | `prompt_cache_options.mode=explicit`、明示的な書込位置を指定しない。[キャッシュ仕様](https://developers.openai.com/api/docs/guides/prompt-caching)と[データ管理](https://developers.openai.com/api/docs/guides/your-data)で確認する。標準の不正利用監視ログは原則最長30日を見込む。 |
 | Gemini Interactions | 有効な請求設定の[有料サービス](https://aistudio.google.com/docs/terms#paid-services)に限定し、[Interaction保存](https://aistudio.google.com/docs/interactions-overview#data-storage-retention)を無効化する。特典適用後の自己負担額から料金区分を判定しない。 |
-| Gemini 4のキャッシュ | 毎回 `cache_control={"mode":"off"}`。新しい書込の停止は[2027年1月12日から有効](https://aistudio.google.com/docs/caching#opt-out-cache-writes)。開始前は[最長12時間の保存](https://aistudio.google.com/docs/zdr)を見込む。既存分の読取とは区別する。書込が有効なら対象入力への1.25倍の単価を適用開始日から見積もりに含め、保持条件と上限を確認するまで止める。 |
+| Geminiのキャッシュ | 毎回 `cache_control={"mode":"off"}`。新しい書込の停止は[2027年1月12日から有効](https://aistudio.google.com/docs/caching#opt-out-cache-writes)。開始前は[最長12時間の保存](https://aistudio.google.com/docs/zdr)を見込む。既存分の読取とは区別する。書込が有効なら対象入力への1.25倍の単価を適用開始日から見積もりに含め、保持条件と上限を確認するまで止める。 |
 
 <a name="editorial-check"></a>
 
@@ -189,7 +189,7 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | provider | Secrets Managerの名前 | GET先と照合条件 |
 | --- | --- | --- |
 | `openai` | `pjt03-course-editorial/openai-api-key` | [OpenAI](https://developers.openai.com/api/reference/resources/models/methods/retrieve) の `/v1/models/gpt-6-luna` で `id` が `gpt-6-luna` |
-| `google` | `pjt03-course-editorial/gemini-api-key` | [Google](https://ai.google.dev/api/models) の `/v1beta/models/gemini-4-neon` で `name` が `models/gemini-4-neon` |
+| `google` | `pjt03-course-editorial/gemini-api-key` | [Google](https://ai.google.dev/api/models) の `/v1beta/models/gemini-helium` で `name` が `models/gemini-helium` |
 
 - 既定の権限は専用ログストリームへの書き込みだけ。試験時に限り対象2件の完全なARN、[起動元の関数ARN](https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html)、`AWSCURRENT`、期限を指定して読み取りを許可する。キーを環境変数、Terraform、応答、ログへ出さない。
 - 不正環境は `CONFIG_INVALID`、入力違反は `INVALID_EVENT`。権限拒否は `SECRET_DENIED`、取得不能は `SECRET_UNAVAILABLE`、形式違反は `SECRET_INVALID` とし外部に送らない。
@@ -219,10 +219,10 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | 事業者 | 入力の予約数 | 出力の上限 | 予約額（マイクロ米ドル） |
 | --- | ---: | ---: | ---: |
 | [OpenAI](https://developers.openai.com/api/docs/pricing) | 8,192 | 4,096 | 2,868 |
-| [Google](https://aistudio.google.com/docs/pricing#gemini-4-neon) | 8,192 | 4,096 | 86,016 |
+| [Google](https://aistudio.google.com/docs/pricing#gemini-helium) | 8,192 | 4,096 | 43,008 |
 | [Amazon Bedrock](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json) | 8,192 | 1,024 | 738 |
 
-2026年12月14日の単価で、推論を出力に含めた試験用の予約額。入力は固定した資料と指示文のUTF-8合計を8,192バイト以内に制限し、余裕を持って8,192トークン分を予約する。実測の入力数や事業者の請求上限とは区別する。
+試験用の予約額は推論を出力に含めて算出した。Googleは2026年12月19日に確認したHeliumの単価、OpenAIとAmazon Bedrockは同月14日に確認した単価を使う。入力は固定した資料と指示文のUTF-8合計を8,192バイト以内に制限し、余裕を持って8,192トークン分を予約する。実測の入力数や事業者の請求上限とは区別する。
 
 <a name="observation"></a>
 

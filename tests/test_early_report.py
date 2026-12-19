@@ -101,7 +101,7 @@ def test_recovery_and_zero_publication(isolated, monkeypatch, retry, approve):
     assert entry["AI通過_人誤りなし"] == str(int(approve))
     assert entry["最終RSS試行開始_JST"].startswith("2026-12-16T14:30")
     assert entry["Web確認成功_JST"].startswith(day + "T07:")
-    assert "gemini-4-neon" in data["markdown"] and "gpt-6.2-sol" in data["markdown"]
+    assert "gemini-helium" in data["markdown"] and "gpt-6.2-sol" in data["markdown"]
     assert int(entry["推定費用_マイクロ米ドル"]) > 0
     # An unresolved reservation is never charged as zero or allowed to export arbitrary text.
     store.commit(

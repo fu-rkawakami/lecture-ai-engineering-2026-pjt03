@@ -107,9 +107,10 @@ def test_confirm_unknown_once(job, action):
     assert calls == ["feed", "model"]
 
 
-def test_resolve_legacy_article_uses_its_original_reservation(job):
+def test_resolve_legacy_article_uses_its_original_reservation(job, monkeypatch):
     from pjt03.editorial.paper_pilot import DAILY_LIMITS, LIMITS
-    from pjt03.run_control.costs import ROUTES, Budget
+    from pjt03.run_control import costs
+    from pjt03.run_control.costs import NEON, Budget
 
     args = job[0]
     store, clock, _ = args
@@ -117,7 +118,10 @@ def test_resolve_legacy_article_uses_its_original_reservation(job):
     day = (clock.now() + timedelta(days=1)).date()
     assert DAILY_LIMITS["article"] == (8192, 8192)
     old = Budget(store, 160_000, *LIMITS["article"])
-    ticket = old.reserve(day, clock.now(), "a" * 64, "article", "b" * 64, simulated=False)
+    with monkeypatch.context() as previous:
+        previous.setitem(costs.ROUTES, "article", NEON)
+        previous.setitem(costs._APPROVED_ROUTES, "article", (NEON,))
+        ticket = old.reserve(day, clock.now(), "a" * 64, "article", "b" * 64, simulated=False)
     old.settle(ticket, clock.now(), "UNKNOWN")
     row = store.get(ticket.pk, ticket.sk)
     assert row["reserved_micro_usd"] == 55_296
@@ -136,7 +140,7 @@ def test_resolve_legacy_article_uses_its_original_reservation(job):
     )
     total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
     assert total["reserved_micro_usd"] == 0
-    actual = ROUTES["article"].micros(100, 4000)
+    actual = NEON.micros(100, 4000)
     assert total["spent_micro_usd"] == actual
     assert store.get(ticket.pk, ticket.sk)["overrun_micro_usd"] == actual - 55_296 > 0
 
@@ -257,7 +261,10 @@ def test_cli_initialization_status_export_and_repeat_revoke(tmp_path, monkeypatc
 
 
 def test_low_ceiling_stops_before_selecting_149(job, monkeypatch):
-    args, calls, _, _ = job
+    args, calls, _, attrs = job
+    store, clock, permit = args
+    permit.path.write_text(json.dumps(dict(attrs, limit_micro_usd=110_000)))
+    args = store, clock, read_permit(permit.path, "daily")
     initialized(args)
     monkeypatch.setattr(
         HttpsFeed,
@@ -267,7 +274,7 @@ def test_low_ceiling_stops_before_selecting_149(job, monkeypatch):
         ),
     )
     state = tick(*args)
-    assert state["forecast_micro_usd"] == 235672 and state["max_micro_usd"] == 1395456
+    assert state["forecast_micro_usd"] == 163920 and state["max_micro_usd"] == 962304
     assert state["reason"] == "BUDGET_BLOCKED" and calls == []
 
 

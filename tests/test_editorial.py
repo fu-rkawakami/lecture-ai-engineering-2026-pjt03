@@ -637,7 +637,7 @@ def test_all_selection_first_and_one_spare(session, raw):
         ("check", "openai"),
         ("question", "google"),
     ]
-    assert ctx.budget.totals(MORNING.date()) == (6 * 440 + 4 * 19500 + 3 * (11200 + 25500), 0)
+    assert ctx.budget.totals(MORNING.date()) == (6 * 440 + 4 * 9750 + 3 * (11200 + 12750), 0)
     before = len(calls)
     assert prepare_many(reversed(events), replace(ctx, resolve=resolver)) == results
     assert len(calls) == before

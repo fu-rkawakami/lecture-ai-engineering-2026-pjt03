@@ -13,7 +13,7 @@ from pjt03.daily.scope import exclusions
 from pjt03.editorial.selection import Hold
 from pjt03.operations import runtime
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.costs import Budget, Usage
+from pjt03.run_control.costs import PROVIDER_LIMITS, ROUTES, Budget, Usage
 
 
 @pytest.fixture
@@ -104,10 +104,13 @@ def test_private_cycle(isolated, monkeypatch, approve):
     assert len(calls) == 5
 
 
-@pytest.mark.parametrize("stage,outputs", [("article", 40000), ("check", 200000)])
+@pytest.mark.parametrize("stage,outputs", [("article", 65_536), ("check", 160_000)])
 def test_provider_limit(isolated, stage, outputs):
     store, clock = isolated
-    b = Budget(store, 4_000_000, 100, outputs)
+    b = Budget(store, 4_000_000, 8192, outputs)
+    route = ROUTES[stage]
+    # Two calls fit the shared budget but exceed this provider's daily cap.
+    assert PROVIDER_LIMITS[route.provider] < 2 * route.micros(8192, outputs) <= b.limit_micro_usd
 
     def request(event):
         return b.reserve(clock.at.date(), clock.at, event, stage, "x", simulated=False)
@@ -115,7 +118,7 @@ def test_provider_limit(isolated, stage, outputs):
     t = request("a")
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         request("b")
-    b.settle(t, clock.at, "DONE", usage=Usage(100, outputs, 0, 0, 0))
+    b.settle(t, clock.at, "DONE", usage=Usage(8192, outputs, 0, 0, 0))
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         request("b")
     clock.advance(86400)
@@ -126,7 +129,7 @@ def test_shorter_ttl_and_unresolved_reservation(isolated):
     store, clock = isolated
     store.commit(dict(pk="REVIEW", sk="temporary", expires_at=123))
     assert store.get("REVIEW", "temporary")["expires_at"] == 123
-    b = Budget(store, 4_000_000, 100, 40000)
+    b = Budget(store, 4_000_000, 8192, 65_536)
 
     def request(event):
         return b.reserve(clock.at.date(), clock.at, event, "article", "x", simulated=False)

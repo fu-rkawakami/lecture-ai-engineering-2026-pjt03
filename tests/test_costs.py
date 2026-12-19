@@ -23,10 +23,10 @@ def budget(make_run):
 
 def test_daily_estimates_and_reasoning():
     fees = {stage: route.micros(*EXAMPLE_TOKENS[stage]) for stage, route in ROUTES.items()}
-    assert fees == dict(select=440, article=19500, check=11200, question=25500)
+    assert fees == dict(select=440, article=9750, check=11200, question=12750)
     base = 12 * fees["select"] + 2 * (fees["article"] + fees["check"])
-    assert base + 2 * fees["question"] == 117680
-    assert base + 2 * HYDROGEN.micros(*EXAMPLE_TOKENS["question"]) == 92180
+    assert base + 2 * fees["question"] == 72680
+    assert base + 2 * HYDROGEN.micros(*EXAMPLE_TOKENS["question"]) == 72680
     for stage in ROUTES:
         route = ROUTES[stage]
         usage = route.usage(
@@ -144,7 +144,7 @@ def test_four_drafts_even_across_restarts(budget):
     with pytest.raises(Hold, match="DRAFT_LIMIT"):
         replace(b).reserve(DAY, NOW, "e", "article", "v1")
     b.reserve(DAY, NOW, "b", "article", "v2")
-    assert b.totals(DAY) == (360, 24000)
+    assert b.totals(DAY) == (180, 12000)
 
 
 def test_actual_overrun_is_not_truncated(budget):
@@ -186,3 +186,27 @@ def test_unresolved_even_with_different_prompt_and_late_fee(budget):
         budget.reserve(DAY, NOW, "one", "select", "v1")
     budget.reserve(DAY, NOW, "one", "select", "v2")
     assert budget.totals(DAY) == (12, 200)
+
+
+def test_helium_generation_rates_and_legacy_reporting(budget):
+    from pjt03.operations.early_report import model_counts
+    from pjt03.run_control.costs import HELIUM, NEON
+
+    assert (HELIUM.model, HELIUM.effort) == ("gemini-helium", "low")
+    assert HELIUM.micros(1_000_000, 0) == 1_500_000
+    assert HELIUM.micros(0, 1_000_000) == 7_500_000
+    assert HELIUM.micros(1, 1) == 9
+    for stage in ("article", "question"):
+        assert ROUTES[stage] == HELIUM
+        with pytest.raises(Hold, match="ROUTE_DENIED"):
+            budget.reserve(DAY, NOW, "old", stage, "h", route=NEON)
+    rows = [
+        dict(route=dict(model=route.model), status="SETTLED", actual_micro_usd=route.micros(1, 1))
+        for route in (NEON, HELIUM, HELIUM)
+    ]
+    rows.append(dict(route=dict(model="private"), status="UNKNOWN"))
+    assert model_counts(rows) == {
+        "gemini-4-neon": dict(calls=1, spent=18, pending=0),
+        "gemini-helium": dict(calls=2, spent=18, pending=0),
+        "UNKNOWN": dict(calls=1, spent=0, pending=1),
+    }

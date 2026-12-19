@@ -7,7 +7,7 @@ import pytest
 
 from pjt03.common.clock import JST, UTC, millis
 from pjt03.editorial.selection import Hold
-from pjt03.run_control.costs import HYDROGEN, NEON, NOVA_LITE, ROUTES, Budget, Route, Usage
+from pjt03.run_control.costs import HELIUM, HYDROGEN, NOVA_LITE, ROUTES, Budget, Route, Usage
 from pjt03.run_control.model_policy import Decision, classify_failure
 
 NOW = datetime(2026, 12, 1, 18, 0, tzinfo=JST)
@@ -84,7 +84,7 @@ def test_route_pinning_and_stage_overrides(budget):
         ("select", NOVA_LITE, False),
         ("check", NOVA_LITE, False),
         ("question", NOVA_LITE, False),
-        ("select", NEON, False),
+        ("select", HELIUM, False),
         ("select", HYDROGEN, False),
         ("select", ROUTES["check"], False),
         ("check", ROUTES["select"], False),
@@ -280,7 +280,7 @@ def test_probe_retries_route_isolation_and_stop(budget):
     t_openai = budget.reserve(
         DAY, at, "another-ev", "select", "h3", route=ROUTES["select"], simulated=False
     )
-    t_google = budget.reserve(DAY, at, "another-ev", "article", "h3", route=NEON, simulated=False)
+    t_google = budget.reserve(DAY, at, "another-ev", "article", "h3", route=HELIUM, simulated=False)
     t_sim = budget.reserve(DAY, at, "another-ev", "select", "h3", simulated=True)
     assert t_openai.number == t_google.number == t_sim.number == 1
 
@@ -315,12 +315,12 @@ def test_atomic_concurrent_stop_guards_reserve_across_midnight(budget, monkeypat
 
 
 def test_unknown_holds_reservation_and_usage_unknown_on_bedrock_thinking(budget):
-    t = budget.reserve(DAY, NOW, "ambig", "article", "h1", route=NEON, simulated=False)
+    t = budget.reserve(DAY, NOW, "ambig", "article", "h1", route=HELIUM, simulated=False)
     dec = classify_failure("google", 429, "RESOURCE_EXHAUSTED", "10", NOW)
     assert budget.settle(t, NOW, dec.outcome, reason=dec.reason) is None
-    assert budget.totals(DAY, simulated=False) == (0, 6000)
+    assert budget.totals(DAY, simulated=False) == (0, 3000)
     with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
-        budget.reserve(DAY, NOW, "ambig", "article", "h2", route=NEON, simulated=False)
+        budget.reserve(DAY, NOW, "ambig", "article", "h2", route=HELIUM, simulated=False)
     assert budget.settle(t, NOW, "STOPPED", stop_route=True, reason="BILLING_BLOCKED") == 0
     assert budget.totals(DAY, simulated=False) == (0, 0)
 

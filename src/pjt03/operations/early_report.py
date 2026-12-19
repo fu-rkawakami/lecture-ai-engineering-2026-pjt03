@@ -12,7 +12,7 @@ from pjt03.editorial.selection import Hold
 from pjt03.operations.insights import aggregate, settled_amount
 from pjt03.operations.inspection import report_metrics
 from pjt03.operations.report_files import export_files
-from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.costs import NEON, ROUTES
 
 DATES = [
     (early.START + timedelta(days=i)).date().isoformat()
@@ -43,7 +43,7 @@ REASONS = TECHNICAL | {
     "LEASE_BUSY",
     "STORE_CONFLICT",
 }
-MODELS = {r.model for r in ROUTES.values()}
+MODELS = {r.model for r in ROUTES.values()} | {NEON.model}
 
 
 def stamp(at):

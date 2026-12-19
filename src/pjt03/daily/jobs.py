@@ -102,7 +102,8 @@ def _night(desk, day):
         per_article = sum(reservations.values()) - reservations["select"]
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
-        article_cost = Fraction(64641 + 46094, 3) + Fraction(52575, 2)
+        # Same token volumes as the Neon pilot, repriced for Helium (half both rates).
+        article_cost = Fraction(64641, 6) + Fraction(46094, 3) + Fraction(52575, 4)
         if not run.get("started"):
             run.update(
                 received=len(events) + len(products),

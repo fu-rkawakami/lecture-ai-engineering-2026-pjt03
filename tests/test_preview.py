@@ -30,7 +30,7 @@ def test_demo_runs_from_beginning_and_matches_python():
     assert data["clock"]["week"] == "12月9日（水）"
     (mismatch,) = (x for x in data["log"] if x["reason"] == "NUMBER_MISMATCH")
     assert "20件" in mismatch["detail"] and "200件" in mismatch["detail"]
-    assert sum(f["micros"] for f in data["fees"]) == 201940
+    assert sum(f["micros"] for f in data["fees"]) == 124690
     assert sum(r["inspect"] for r in data["log"]) == 1
     assert primary["proof"] == [[0, 1], [0, 1]] and primary["approved"]
     for card in (primary, later):

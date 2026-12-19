@@ -47,7 +47,7 @@
 | 事業者 | 工程とAPI | 応答と使用量 |
 | --- | --- | --- |
 | `openai` | 選定、GPT-6 Luna、[Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) | 最後のメッセージの `output_text`。出力の合計に含まれる推論数を表示分から引く。 |
-| `google` | 原稿、Gemini 4 Neon、[Interactions](https://aistudio.google.com/api-reference/interactions-api) | `Api-Revision: 2026-05-20`。最後の `steps` 要素が `model_output` でテキストが1つ。表示出力数と推論数を合算する。 |
+| `google` | 原稿、Gemini Helium、[Interactions](https://aistudio.google.com/api-reference/interactions-api) | `Api-Revision: 2026-05-20`。最後の `steps` 要素が `model_output` でテキストが1つ。表示出力数と推論数を合算する。 |
 | `bedrock` | 原稿、Nova Lite、[Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) | `end_turn` でアシスタントのテキストが1つ。推論数は0。 |
 
 [APIアダプター](../../src/pjt03/adapters/models.py)は `WireReply` を返し、応答の本文と課金対象を別々に判定する。中断や形式違反でも使用量が確定すれば精算して `HELD` とする。使用量欠落やキャッシュ計上は `UNKNOWN` として予約を残す。`OK` は既存の選定・原稿検査を通ったことを表す。事実の独立照合、人による承認、配信は含まない。
@@ -61,11 +61,13 @@
 | stage | 予定する事業者・モデルID | 初回の思考設定 | 測定前に固定する内容 |
 | --- | --- | --- | --- |
 | `select` | OpenAI `gpt-6-luna` | `reasoning.effort=low` | 自作の対応表・論点一覧、選定基準 |
-| `article` | Google `gemini-4-neon` | `generation_config.thinking_level=low` | 選定結果と根拠 |
+| `article` | Google `gemini-helium` | `generation_config.thinking_level=low` | 選定結果と根拠 |
 | `check` | OpenAI `gpt-6.2-sol` | `reasoning.effort=medium` | 取得版・原稿・判断基準。生成側の自己評価を渡さない |
-| `question` | Google `gemini-4-neon` | `generation_config.thinking_level=low` | 照合済み版・論点ID・判断基準 |
+| `question` | Google `gemini-helium` | `generation_config.thinking_level=low` | 照合済み版・論点ID・判断基準 |
 
 `resolve(event, stage, route)` で各工程を解決する。想定モデル・設定の不一致は `ROUTE_DENIED`。要求ハッシュは設定、論点一覧、コードの版、指示文と入力のハッシュから作る。設定に全出典の許可版、除外語、経路、トークン上限を含める。`Call` は要求ごとに応答のハッシュ、使用量、経過ミリ秒、試算額を記録する。[予約・精算の手順](03-run-control.md#model-cost)と[実キーの使用条件](10-infrastructure.md#api-access)を適用する。
+
+[Gemini Helium](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium) を論文・製品発表で共用する。モデルと推論設定を含む要求ごとにキャッシュを分ける。既存の承認版、生成履歴、照合結果は維持し、新規の生成でNeonへ自動的に戻さない。選定と照合のモデルは維持する。
 
 <a name="events"></a>
 
