@@ -57,10 +57,13 @@ def stamp(at):
 def model_counts(attempts):
     models = {}
     for a in attempts:
-        name = a.get("route", {}).get("model")
-        m = models.setdefault(
-            name if name in MODELS else "UNKNOWN", dict(calls=0, spent=0, pending=0)
-        )
+        route = a.get("route") or {}
+        name, effort = route.get("model"), route.get("effort")
+        label = "UNKNOWN"
+        if isinstance(name, str) and name in MODELS:
+            level = effort if effort in ("low", "medium", "high") else "不明"
+            label = f"{name} ({level})"
+        m = models.setdefault(label, dict(calls=0, spent=0, pending=0))
         m["calls"] += 1
         amount = settled_amount(a)
         if amount is None:

@@ -201,13 +201,20 @@ def test_helium_generation_rates_and_legacy_reporting(budget):
         with pytest.raises(Hold, match="ROUTE_DENIED"):
             budget.reserve(DAY, NOW, "old", stage, "h", route=NEON)
     rows = [
-        dict(route=dict(model=route.model), status="SETTLED", actual_micro_usd=route.micros(1, 1))
-        for route in (NEON, HELIUM, HELIUM)
+        dict(
+            route=dict(model=route.model, effort=route.effort),
+            status="SETTLED",
+            actual_micro_usd=route.micros(1, 1),
+        )
+        for route in (NEON, HELIUM, HELIUM, replace(HELIUM, effort="low"))
     ]
     rows.append(dict(route=dict(model="private"), status="UNKNOWN"))
+    rows.append(dict(route=dict(model=HELIUM.model), status="UNKNOWN"))
     assert model_counts(rows) == {
-        "gemini-4-neon": dict(calls=1, spent=18, pending=0),
-        "gemini-helium": dict(calls=2, spent=18, pending=0),
+        "gemini-4-neon (low)": dict(calls=1, spent=18, pending=0),
+        "gemini-helium (low)": dict(calls=1, spent=9, pending=0),
+        "gemini-helium (不明)": dict(calls=1, spent=0, pending=1),
+        "gemini-helium (high)": dict(calls=2, spent=18, pending=0),
         "UNKNOWN": dict(calls=1, spent=0, pending=1),
     }
 

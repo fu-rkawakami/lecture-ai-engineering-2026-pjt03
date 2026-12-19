@@ -65,7 +65,7 @@ def model_table(days) -> list[str]:
             acc[2] += int(stats.get("pending", 0))
 
     lines = [
-        "| モデル | 予約件数 | 精算分の推定費用 (USD) | 未精算の予約数 |",
+        "| モデル（思考レベル） | 予約件数 | 精算分の推定費用 (USD) | 未精算の予約数 |",
         "| --- | ---: | ---: | ---: |",
     ]
     if not totals:
