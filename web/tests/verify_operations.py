@@ -58,6 +58,7 @@ DRAFT = dict(
 DESK = dict(
     articles=[dict(DRAFT, judge="pass")],
     insights=dict(
+        visible_total=14,
         days=[
             dict(
                 day=f"2027-02-{i + 3:02d}",
@@ -76,6 +77,8 @@ DESK = dict(
                 drafts=3,
                 approved=2,
                 published=2,
+                visible=2,
+                features=0,
                 edited=1,
                 held=1,
                 questions=2,
@@ -160,6 +163,7 @@ MATCH = dict(
     attribution="Example Chart 2027",
 )
 CANDIDATES = dict(
+    window_open=True,
     rules_until="2027-02-21",
     rules=[],
     day="2026-02-09",
@@ -184,7 +188,10 @@ CANDIDATES = dict(
             ("arxiv", "DISABLED", 0, 0),
         ]
     ],
-    total=7,
+    total=9,
+    progress=dict(
+        day="2026-02-08", merged=None, fresh=0, evidence=0, drafted=0, reasons={"鮮度切れ": 2}
+    ),
     items=[
         MATCH,
         dict(
@@ -212,6 +219,27 @@ CANDIDATES = dict(
             )
             for i in range(3, 8)
         ],
+        dict(
+            MATCH,
+            id="cited",
+            title="架空の更新",
+            priority=1,
+            cited=True,
+            verified=False,
+            routes=["web_search"],
+            url="https://news.example.test/story",
+            reason="EVIDENCE_REQUIRED",
+        ),
+        dict(
+            MATCH,
+            id="unsafe",
+            title="非表示タイトル",
+            cited=True,
+            verified=False,
+            routes=["web_search"],
+            url="https://localhost/",
+            reason="EVIDENCE_REQUIRED",
+        ),
     ],
 )
 
@@ -348,9 +376,17 @@ def check_discovery(page, reads, posts):
     expect(panel).to_contain_text("原稿を作成しました。")
     expect(panel).to_contain_text("一次資料の確認が必要です。")
     links = panel.get_by_role("list").get_by_role("link")
-    expect(links).to_have_count(1)
-    expect(links).to_have_attribute("href", MATCH["url"])
-    expect(links).to_have_attribute("rel", "noopener noreferrer")
+    expect(links).to_have_count(2)
+    expect(links.first).to_have_attribute("href", MATCH["url"])
+    expect(links.first).to_have_attribute("rel", "noopener noreferrer")
+    expect(links.last).to_have_attribute("href", "https://news.example.test/story")
+    expect(links.last).to_have_attribute("referrerpolicy", "no-referrer")
+    expect(panel).to_contain_text("確認候補 1")
+    expect(panel).to_contain_text("記事化の根拠は未確認")
+    expect(panel).not_to_contain_text("非表示タイトル")
+    progress = panel.get_by_role("region", name="原稿作成の内訳")
+    for label in ("未計測", "0件", "鮮度切れ 2件"):
+        expect(progress).to_contain_text(label)
     expect(panel).to_contain_text(CANDIDATES["items"][1]["url"])
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     selector = panel.get_by_label("発見経路で絞り込む")
@@ -369,7 +405,7 @@ def check_discovery(page, reads, posts):
     panel.get_by_role("button", name="絞り込みを解除").click()
     expect(chosen).to_be_checked()
     chosen.uncheck()
-    expect(panel.get_by_role("status")).to_have_text("7件が該当")
+    expect(panel.get_by_role("status")).to_have_text("8件が該当")
     expect(selector).to_have_value("")
     expect(search).to_have_value("")
     assert not any(url == DISCOVERY + "/primary" for url, _ in posts)

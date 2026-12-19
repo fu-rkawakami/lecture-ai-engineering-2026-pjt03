@@ -105,3 +105,12 @@
 .preview summary { cursor:pointer; font-weight:600; }
 .preview p { margin:8px 0; }
 .preview [role="status"] { color:#154f8e; font-weight:600; }
+
+.priority { color:#154f8e; font-size:14px; }
+.progress { margin:18px 0; padding:16px 0; border-block:1px solid var(--color-line); }
+.progress h3 { font-weight:650; font-size:16px; }
+.progress dl { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:12px 0; }
+.progress dt { color:var(--muted); font-size:14px; }
+.progress dd { font-size:20px; font-weight:650; line-height:1.5; }
+.progress ul { display:flex; flex-wrap:wrap; gap:4px 20px; margin:8px 0; font-size:14px; }
+@media(max-width:620px) { .progress dl { grid-template-columns:repeat(2,minmax(0,1fr)); } }

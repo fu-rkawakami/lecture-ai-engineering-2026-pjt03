@@ -77,6 +77,11 @@ def test_merge_and_verify(env, monkeypatch):
     assert view["can_register"]
     assert [r["status"] for r in view["routes"]] == ["DONE"] * 4, view["routes"]
     assert get.call_count == 3 and search.call_count == 2
+    search_hit = next(i for i in view["items"] if i["routes"] == ["web_search"])
+    assert search_hit["cited"] and search_hit["priority"] in range(1, 4)
+    assert not search_hit["verified"] and "first_seen" not in search_hit
+    assert call(env, "admin/discovery") == view
+    assert get.call_count == 3 and search.call_count == 2
     data = proposal(view)
     assert len(data["ids"]) == 2
     for patch in [
@@ -342,8 +347,31 @@ def revoke_product(env):
 def test_product_end_to_end(env, monkeypatch):
     store, clock = env
     decision = prepare_release(env, monkeypatch)
+    progress = call(env, "admin/discovery")["progress"]
+    reached = {r["sk"] for r in store.query("NEWS", "") if r["due"] == progress["day"]}
+    assert decision["id"] in reached
+    board = store.get(discovery.BOARD, progress["day"])
+    items = board["view"]["items"]
+    verified = {item["id"] for item in items if item["verified"]}
+    # Two discovery hits now refer to one age-checked event, not two candidate tokens.
+    release = next(item for item in items if item["id"] == decision["id"])
+    assert release["verified"] and release["routes"] == ["durability", "web_search"]
+    assert not verified.intersection(board["refs"])
+    assert reached <= verified
+    assert progress["merged"] == len(items)
+    assert progress["fresh"] == len(verified)
+    assert (
+        0
+        < len(reached)
+        == progress["drafted"]
+        <= progress["evidence"]
+        <= progress["fresh"]
+        <= progress["merged"]
+    )
     clock.at = MORNING - timedelta(minutes=15)
     call(env, "admin/decision", decision)
+    closed = call(env, "admin/discovery")
+    assert not closed["items"] and closed["progress"] == progress
     clock.at = MORNING
     assert run(env, "morning") == "PUBLISHED"
     path = "v1/news/" + decision["id"]
@@ -512,3 +540,37 @@ def test_final_owner_afternoon_keeps_closed_issue_aggregates(isolated):
     assert routes["durability"]["last_outcome"] == dict(day=final, status="EMPTY", count=0)
     assert routes["hf_hub"]["last_outcome"]["count"] is None
     assert routes["web_search"]["status"] == "DISABLED"
+
+
+def test_progress_separates_age_rights_and_draft_without_double_count():
+    from pjt03.operations.candidate_view import progress
+
+    items = [dict(id=k, verified=True) for k in ("verification_only", "accepted", "held")]
+    active = dict(view=dict(day="2027-02-08", total=len(items), items=items))
+    rows = [dict(event_id="held", check_origin="judge"), dict(event_id="accepted", status="DRAFT")]
+    received = {"stale", "accepted", "held"}
+    fresh = received - {"stale"}
+    counts = progress(active, rows, {"accepted"}, received, fresh)
+    assert [counts[k] for k in ("merged", "fresh", "evidence", "drafted")] == [4, 3, 2, 1]
+    assert counts["reasons"] == {"鮮度切れ": 1, "原稿作成の許可・対象外": 1, "照合不通過": 1}
+    assert counts == progress(active, rows + rows, {"accepted"}, received, fresh)
+    active["view"]["total"] += 1
+    incomplete = progress(active, rows, {"accepted"}, received, fresh)
+    assert incomplete["merged"] is None and incomplete["fresh"] is None
+
+
+def test_missing_citation_never_exposes_metadata_or_reissues_search(env, monkeypatch):
+    store, _ = env
+    get, search = setup(env, monkeypatch)
+    run(env)
+    report = call(env, "admin/discovery")
+    board = store.get(discovery.BOARD, report["day"])
+    item = next(i for i in board["view"]["items"] if i["routes"] == ["web_search"])
+    item.pop("cited")
+    item.update(title="private-citation-title", url="https://missing.example.test/")
+    store.commit(board)
+    exposed = call(env, "admin/discovery")
+    assert exposed["hidden_search"] == 1
+    assert b"private-citation-title" not in encoded(exposed)
+    assert b"missing.example.test" not in encoded(exposed)
+    assert get.call_count == 3 and search.call_count == 2

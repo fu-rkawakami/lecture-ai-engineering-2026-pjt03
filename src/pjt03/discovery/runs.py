@@ -46,6 +46,7 @@ class Result:
     data_through: str = ""
     new: int = 0
     corrected: int = 0
+    initial: tuple[str, ...] = ()
 
 
 def identity(hit):
@@ -222,6 +223,7 @@ class Runs:
         if not run or run["policy"] != p.fingerprint or run["grant"] != self.grant:
             raise Hold("PERMISSION_CHANGED")
         hits = []
+        initial = []
         new = corrected = 0
         if run["status"] == "DONE":
             completed = [
@@ -241,6 +243,8 @@ class Runs:
                 if hit.route != p.route or hit_key(hit) != row["sk"]:
                     raise Hold("INVALID_RESPONSE")
                 hits.append(hit)
+                if row["change"] == "NEW":
+                    initial.append(row["sk"])
                 if slot == next(s for s in completed if s in row["requests"]):
                     new += row["change"] == "NEW"
                     corrected += row["change"] == "CORRECTED"
@@ -255,4 +259,5 @@ class Runs:
             run.get("data_through", ""),
             new,
             corrected,
+            tuple(initial),
         )

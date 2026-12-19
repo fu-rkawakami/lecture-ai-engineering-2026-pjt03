@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { sourceUrl } from "./source-url";
 import { SourcePreview } from "./source-preview";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
@@ -12,7 +13,7 @@ const https = { type: "url", pattern: "https://.+", maxLength: 1024 };
 export function PrimaryRegistration({ day, selected, register, canDraft }: {
   canDraft: boolean;
   day: string;
-  selected: { id: string; title: string }[];
+  selected: { id: string; title: string; url: string | null; cited?: boolean }[];
   register: Register;
 }) {
   const [draft, setDraft] = useState(false);
@@ -52,7 +53,12 @@ export function PrimaryRegistration({ day, selected, register, canDraft }: {
     >
       <h3>公式発表を登録</h3>
       <p className={styles.muted}>絞り込みで非表示の候補も含め、以下の{selected.length}件を同じ発表として扱います。</p>
-      <ul>{selected.map((item) => <li key={item.id}><bdi>{item.title}</bdi></li>)}</ul>
+      <ul>{selected.map((item) => {
+        const citation = item.cited && item.url && sourceUrl(item.url);
+        return <li key={item.id}><bdi>{item.title}</bdi>
+          {citation && <a href={citation.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">（{citation.hostname}）</a>}
+        </li>;
+      })}</ul>
       <label>公式発表のURL
         <input name="official" {...https} required placeholder="https://" />
       </label>

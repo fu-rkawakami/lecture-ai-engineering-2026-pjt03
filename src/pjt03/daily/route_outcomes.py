@@ -79,6 +79,8 @@ def capture(store, run):
         }
         run["route_outcomes"] = {r: _summary(index.get(r, {})) for r in plan["routes"]}
         run["route_plan"] = fingerprint
+        if board.get("progress"):
+            run["discovery_progress"] = board["progress"]
     elif (
         run.get("route_plan") != fingerprint
         or board
@@ -86,6 +88,7 @@ def capture(store, run):
         or set(run.get("route_outcomes", {})) != set(plan["routes"])
     ):
         run.pop("route_plan", None)
+        run.pop("discovery_progress", None)
         run["route_outcomes"] = {r: _summary({}) for r in plan["routes"]}
     if run["state"] == "DONE" and failure_causes(run):
         run.update(state="PARTIAL", reason="DISCOVERY_PARTIAL")

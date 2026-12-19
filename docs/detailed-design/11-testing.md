@@ -30,7 +30,7 @@ python -m pytest -q tests/test_early_discovery.py -k four_routes_wait_for_owner
 
 <a name="brief-tests"></a>
 
-**追加の受入条件（未実装・未実施）**　次の試験には架空の記録を使う。未確認URLをリンクにしない既存試験は検索以外で維持し、検索では[引用の要件](09-web-admin.md#search-citations)を検査する。
+**追加の受入条件**　[候補整理](../../tests/test_discovery_suggestions.py)、[API・段階別集計](../../tests/test_operations_discovery.py)、[Chromeでの表示](../../web/tests/verify_operations.py)は模擬試験済み。[短報の試験](../../tests/test_discovery_briefs.py)は許可・版・出典情報と日時判定まで。短報の実際の原稿作成・画面表示・掲載停止は未検証。　次の試験には架空の記録を使う。未確認URLをリンクにしない既存試験は検索以外で維持し、検索では[引用の要件](09-web-admin.md#search-citations)を検査する。
 
 | 入力または操作 | 期待結果 |
 | --- | --- |

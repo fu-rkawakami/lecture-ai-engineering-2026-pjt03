@@ -199,6 +199,8 @@ def discover(desk, day, papers):
             raise
         return events
     view = project(batch, day, plan["routes"], limit=None)
+    from .candidate_view import mark_candidates
+
     all_items = view["items"]
     view["items"] = [dict(item) for item in all_items[:100]]
     refs = {token(ref): list(ref) for ref in batch.held}
@@ -217,6 +219,7 @@ def discover(desk, day, papers):
         if not _current(existing, binding, plan, desk.now()):
             raise Hold("PERMISSION_CHANGED")
         row["revision"] = existing["revision"]
+    mark_candidates(view["items"], batch, desk)
     for item in view["items"]:
         item["reviewable"] = item["id"] in refs and _allowed(item["url"])
         if item["reviewable"]:
@@ -300,7 +303,7 @@ def _last_outcomes(store, binding, plan, previous):
             break
         previous -= timedelta(days=1)
     if run.get("grant") != binding["grant"] or run.get("route_plan") != digest(encoded(plan)):
-        return {}
+        return {}, None
     result = {}
     for route in plan["routes"]:
         value = run.get("route_outcomes", {}).get(route, {})
@@ -310,7 +313,7 @@ def _last_outcomes(store, binding, plan, previous):
         elif status not in ("DONE", "EMPTY", "PARTIAL") or type(count) is not int or count < 0:
             continue
         result[route] = dict(day=previous.isoformat(), status=status, count=count)
-    return result
+    return result, run.get("discovery_progress")
 
 
 def dashboard(store, clock):
@@ -330,7 +333,7 @@ def dashboard(store, clock):
     permit = runtime.active(store, now)
     opened = _window(day, now, purpose) and (purpose != "early" or now >= early.FIRST_RUN)
     previous = day if not opened else day - timedelta(days=1)
-    last = _last_outcomes(store, binding, plan, previous)
+    last, progress = _last_outcomes(store, binding, plan, previous)
     report = dict(
         project(EMPTY, day, plan["routes"]),
         **view(binding),
@@ -350,6 +353,12 @@ def dashboard(store, clock):
                 can_register=(not row["refresh_papers"] or bool(row.get("pending_empty")))
                 and len(row["requests"]) < 10,
             )
+            from .candidate_view import present
+
+            present(report, row, binding, day)
+            progress = row.get("progress") or progress
+    if progress:
+        report["progress"] = progress
     report["routes"] = [
         dict(route, last_outcome=last[route["id"]]) if route["id"] in last else route
         for route in report["routes"]
@@ -649,7 +658,7 @@ def held_reviews(store, clock):
     ]
 
 
-def finish_batch(desk, day, rows):
+def finish_batch(desk, day, rows, received, fresh):
     board = desk.store.get(BOARD, day.isoformat())
     if board.get("grant") != desk.permit.grant:
         return 0
@@ -674,6 +683,11 @@ def finish_batch(desk, day, rows):
             status = "DRAFT_HELD"
         _outcome(board, req, status, r)
     if not board.get("ranked"):
+        from .candidate_view import progress
+
+        # The row sort key is the event id. The original due date never moves on carry.
+        reached = {r["sk"] for r in desk.rows() if r["due"] == day.isoformat()}
+        board["progress"] = progress(board, rows, reached, received, fresh)
         board["ranked"] = True
         desk.store.commit(board, active_grant=desk.permit.grant)
     return unresolved

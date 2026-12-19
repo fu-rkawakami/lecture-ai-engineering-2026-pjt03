@@ -1,0 +1,124 @@
+"""Read-only presentation for source review. Never follow links or grant permissions."""
+
+from collections import Counter
+
+from pjt03.common.config import digest, encoded
+from pjt03.discovery.board import token
+from pjt03.discovery.matching import eligible
+from pjt03.discovery.pipeline import reference
+from pjt03.discovery.suggestions import cited, linkable, prioritize
+
+from .feed_rules import _scopes
+
+
+def mark_candidates(items, batch, desk):
+    """Only an actual annotation from this collection slot authorizes a link."""
+    metadata = {
+        token(reference(h)): (reference(h)[1] in result.initial, cited(h))
+        for result in batch.results
+        if result.route in ("web_search", "hf_hub")
+        for h in result.items
+    }
+    for item in items:
+        if item["id"] in metadata:
+            new, annotation = metadata[item["id"]]
+            if new:
+                # A different discovery route can find a previously decided release.
+                eid = digest(encoded(("source", item["url"])))
+                if eid not in desk.permit.excluded and not desk.store.get("NEWS", eid):
+                    item["first_seen"] = True
+            if annotation:
+                item["cited"] = True
+
+
+def present(report, board, binding, day):
+    from pjt03.discovery.cloud_notes import PAGE
+
+    from .cloud_updates import scope
+
+    items = []
+    excluded = set()
+    managed = scope(binding, day)
+    hidden = 0
+    rules = [rule for _, rule in _scopes(binding, board, day)]
+    for original in report["items"]:
+        item = dict(original)
+        if (
+            "web_search" in item["routes"]
+            and not item["verified"]
+            and (item.get("cited") is not True or not linkable(item.get("url")))
+        ):
+            hidden += 1
+            continue
+        if (
+            not item.pop("first_seen", False)
+            or any(eligible(rule, item) for rule in rules)
+            or (managed and item["url"] == PAGE)
+        ):
+            excluded.add(item["id"])
+        items.append(item)
+    report["items"] = (
+        prioritize(items, excluded) if report["can_draft"] and report["can_register"] else items
+    )
+    report["hidden_search"] = hidden
+
+
+def _stop(item):
+    reason = item["reason"]
+    if reason == "OUTSIDE_WINDOW":
+        return "鮮度切れ"
+    if reason in {"PERMISSION_DENIED", "PERMISSION_CHANGED", "EVIDENCE_REQUIRED"}:
+        return "利用許可・資料の確認待ち"
+    if reason == "AUTO_AMBIGUOUS":
+        return "複数の許可に一致"
+    if reason in {"AUTO_UNMATCHED", "INVALID_PRIMARY", "EVIDENCE_CHANGED"}:
+        return "資料と一致せず"
+    if reason in {"AUTO_DUPLICATE", "PURPOSE_DENIED"}:
+        return "既出・対象外"
+    return "出典未確定"
+
+
+def progress(board, rows, arrived, received, fresh):
+    """Snapshot the initial selection. Do not include titles, urls or event identifiers."""
+    view = board["view"]
+    day = view["day"]
+    # Unresolved hints are separate until the operator or an approved rule joins them.
+    unresolved = [i for i in view["items"] if not i["verified"]]
+    reasons = Counter(_stop(i) for i in unresolved)
+    known = {i["id"] for i in view["items"] if i["verified"]}
+    outcomes = {r["event_id"]: r for r in rows}
+    # Previously enqueued events can be absent from a resumed selection.
+    # A verification-only source passed its age check, but cannot be sent to the model.
+    evidence = set(outcomes) | arrived
+    checked = fresh | known | evidence
+    merged = received | checked
+    if stale := len(merged - checked):
+        reasons["鮮度切れ"] += stale
+    if excluded := len(checked - evidence):
+        reasons["原稿作成の許可・対象外"] += excluded
+    for key in evidence - arrived:
+        row = outcomes.get(key, {})
+        if row.get("check_origin") in ("judge", "validation"):
+            reasons["照合不通過"] += 1
+        elif row.get("status") == "EXCLUDED":
+            reasons["選定対象外"] += 1
+        elif row.get("reason") == "DRAFT_LIMIT":
+            reasons["作成枠の上限"] += 1
+        elif row:
+            reasons["原稿作成保留"] += 1
+        else:
+            reasons["選定に進まず"] += 1
+    # A truncated projection cannot tell whether omitted hints are verified.
+    complete = len(view["items"]) == view["total"]
+    if not complete:
+        reasons["一覧上限で内訳未確定"] += max(0, view["total"] - len(view["items"]))
+    # Some products have no reliable time until an official source is resolved.
+    # No time is inferred from search rank, Hub creation date or date of discovery.
+    return dict(
+        day=day,
+        merged=len(merged) + len(unresolved) if complete else None,
+        fresh=len(checked) if complete else None,
+        evidence=len(evidence),
+        drafted=len(arrived),
+        reasons=dict(reasons),
+    )

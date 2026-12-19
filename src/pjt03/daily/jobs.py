@@ -110,12 +110,13 @@ def _night(desk, day):
             previous = store.get("RECOVERY_RUN", (day - timedelta(days=2)).isoformat())
             if previous.get("grant") == permit.grant and previous.get("due") == key:
                 recovered.update(previous.get("event_ids", ()))
+        received = (*events, *products)
+        within_age = [e for e in received if 0 <= millis(release) - e.lead.published_at <= MAX_AGE]
         eligible = {
             e.event_id: e
-            for e in (*events, *products)
+            for e in within_age
             if e.event_id not in permit.excluded
             and e.event_id not in recovered
-            and 0 <= millis(release) - e.lead.published_at <= MAX_AGE
             and not store.get("NEWS", e.event_id)
             and retryable(store.get("REVIEW", e.event_id), key)
         }
@@ -205,7 +206,13 @@ def _night(desk, day):
             banned=permit.banned,
         )
         counts = Counter(DRAFT=saved)
-        failures = finish_batch(desk, day, rows) if type(store.settings) is OperationsLedger else 0
+        failures = (
+            finish_batch(
+                desk, day, rows, {e.event_id for e in received}, {e.event_id for e in within_age}
+            )
+            if type(store.settings) is OperationsLedger
+            else 0
+        )
         failures += int(bool(events.source_failure)) + int(bool(run.get("cloud_failure")))
         for row in rows:
             if millis(desk.now()) >= run["until"]:

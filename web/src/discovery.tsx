@@ -26,6 +26,8 @@ type Candidate = {
   verified: boolean;
   reviewable: boolean;
   automatic?: boolean;
+  cited?: boolean;
+  priority?: number;
   url: string | null;
   reason: string;
   attribution: string;
@@ -37,6 +39,15 @@ export type DiscoveryReport = {
   window_open: boolean;
   next_at: string | null;
   can_register: boolean;
+  hidden_search?: number;
+  progress?: {
+    day: string;
+    merged: number | null;
+    fresh: number | null;
+    evidence: number | null;
+    drafted: number | null;
+    reasons: Record<string, number>;
+  };
   rules?: FeedRule[];
   rules_until?: string;
   draft_until?: string;
@@ -121,7 +132,7 @@ export function reason(code: string) {
 
 function SourceLink({ item }: { item: Candidate }) {
   if (!item.url) return null;
-  const url = item.verified === true && sourceUrl(item.url);
+  const url = (item.verified || item.cited === true) && sourceUrl(item.url);
   if (url) {
     return (
       <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
@@ -130,6 +141,24 @@ function SourceLink({ item }: { item: Candidate }) {
     );
   }
   return <span className={styles.raw}>未確認のURL　<bdi>{item.url}</bdi></span>;
+}
+
+function Progress({ data }: { data: NonNullable<DiscoveryReport["progress"]> }) {
+  const stops = Object.entries(data.reasons);
+  return (
+    <section className={styles.progress} aria-label="原稿作成の内訳">
+      <h3>{data.day} 配信分　原稿作成の内訳</h3>
+      <dl>
+        {([["統合後", data.merged], ["鮮度確認", data.fresh], ["根拠確保", data.evidence],
+          ["承認待ち到達", data.drafted]] as const).map(([label, count]) => (
+          <div key={label}><dt>{label}</dt><dd>{count == null ? "未計測" : count + "件"}</dd></div>
+        ))}
+      </dl>
+      {stops.length > 0 && <ul>{stops.map(([why, count]) =>
+        <li key={why}>{why} {count}件</li>)}</ul>}
+      <p className={styles.muted}>初回の選定終了時点の集計です。承認・却下した原稿も到達件数に含みます。</p>
+    </section>
+  );
 }
 
 function normalizeQuery(value: string) {
@@ -145,7 +174,10 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
   const [limit, setLimit] = useState(10);
   const [query, setQuery] = useState("");
   const keyword = normalizeQuery(query);
-  const shown = report.items.filter((item) =>
+  const visible = report.items.filter((item) => item.verified || !item.routes.includes("web_search") ||
+    (item.cited === true && item.url && sourceUrl(item.url)));
+  const hidden = (report.hidden_search ?? 0) + report.items.length - visible.length;
+  const shown = visible.filter((item) =>
     (!filter || item.routes.includes(filter)) &&
     (!keyword || normalizeQuery(item.title).includes(keyword) || normalizeQuery(item.url ?? "").includes(keyword))
   );
@@ -186,12 +218,14 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
         })}
       </dl>
       <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
+      {report.progress && <Progress data={report.progress} />}
+      {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}
       {report.draft_until && (
         <p className={styles.muted}>
           {report.can_draft ? "論文と一緒に選定する製品発表は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
         </p>
       )}
-      {!report.items.length ? (
+      {!visible.length ? (
         <p>{report.enabled && !report.window_open ? "候補の受付時間外です。取得設定は維持されています。" : "表示できる候補はありません。"}</p>
       ) : (
         <>
@@ -224,10 +258,13 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             )}
           </div>
           <p className={styles.muted}>
-            同じ発表をまとめ、一次資料を確認できた候補にリンクを表示します。
-            {report.total > report.items.length && "絞り込みの対象は取得した" + report.items.length + "件です。"}
+            検索の引用リンクから発表元を確認できます。リンクがあっても記事化には出典の確認が必要です。
+            {report.total > visible.length && "絞り込みの対象は表示可能な" + visible.length + "件です。"}
           </p>
-          {report.items.some(reviewable) && (
+          {visible.some((i) => i.priority) && (
+            <p className={styles.muted}>同じ番号は同一発表の可能性があります。内容を確認して個別に登録するか、上の「公式RSSの継続許可」で対象範囲を指定してください。</p>
+          )}
+          {visible.some(reviewable) && (
             <p className={styles.hint} aria-live="polite">
               同じ発表を指す候補を最大5件選ぶと、一覧の下で公式発表を登録できます。選択中 {selected.length}件
             </p>
@@ -237,9 +274,11 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             {shown.slice(0, limit).map((item) => (
               <li key={item.id}>
                 <div>
+                  {item.priority && <strong className={styles.priority}>確認候補 {item.priority}　発表日未確認</strong>}
                   <small>{item.routes.map((r) => names.get(r) ?? r).join("　·　")}</small>
                   <h4><bdi>{item.title}</bdi></h4>
                   <SourceLink item={item} />
+                  {item.cited && !item.verified && <small>記事化の根拠は未確認</small>}
                   {item.attribution && <small>{item.attribution}</small>}
                 </div>
                 <div className={styles.status}>
