@@ -5,6 +5,8 @@ import { request } from "./api";
 import type { components } from "./generated/api";
 
 type Step = components["schemas"]["TrialStep"];
+type WithdrawResponse = { withdrawn: boolean };
+
 const topics = [
   "比較条件をそろえる",
   "検索結果が回答の根拠になるか確かめる",
@@ -45,6 +47,39 @@ function list(label: string, options: string[]) {
 
 function fields(step: Step) {
   switch (step.kind) {
+    case "consent":
+      return (
+        <>
+          <h1 className="text-xl">試読への参加と同意について</h1>
+          <p className="mt-3">
+            AIE2026の受講生を対象に、ニュースの読み方が7日後の理解にどう影響するかを調べます。参加は任意です。
+          </p>
+          <ul className="list-disc pl-5 mt-4 space-y-2">
+            <li>初日と7日後の回答を、無作為に割り当てた試験番号で照合します。</li>
+            <li>氏名・学籍番号などの個人情報は収集しません。</li>
+            <li>提出するのは集計結果だけです。</li>
+            <li>集計を確認した後に個別の回答を削除します。</li>
+            <li>
+              試読期間中は、画面下部から参加を撤回して回答を削除できます。
+            </li>
+          </ul>
+          <fieldset className="mt-6">
+            <legend>確認事項（すべて必須）</legend>
+            <label className={row}>
+              <input type="checkbox" name="enrolled" required className="mr-3 accent-accent" />
+              私は AIE2026 の受講生です。
+            </label>
+            <label className={row}>
+              <input type="checkbox" name="agree" required className="mr-3 accent-accent" />
+              説明を読み、試読への参加に同意します。
+            </label>
+          </fieldset>
+        </>
+      );
+    case "missed":
+      return (
+        <p>初日の回答期間が終了しました。初日の課題が未完了のため、7日後の課題には進めません。参加の撤回は引き続き可能です。</p>
+      );
     case "waiting":
       return <p>現在の回答は保存されています。初日から7日後に同じアカウントで開いてください。</p>;
     case "complete":
@@ -89,10 +124,6 @@ function fields(step: Step) {
             <option value="yes">はい</option>
             <option value="no">いいえ</option>
           </select>
-          <label>
-            理由（任意・個人情報は書かないでください）
-            <textarea name="reason" className={row} rows={3} maxLength={1000} />
-          </label>
         </>
       );
     case "example":
@@ -145,8 +176,14 @@ export function TrialPanel() {
   const [step, setStep] = useState<Step>();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [withdrawn, setWithdrawn] = useState(false);
+  const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const form = useRef<HTMLFormElement>(null);
+  const withdrawTrigger = useRef<HTMLButtonElement>(null);
+  const withdrawPanel = useRef<HTMLDivElement>(null);
+  const withdrawnNote = useRef<HTMLParagraphElement>(null);
+
   useEffect(() => {
     const ctl = new AbortController();
     pending.current = ctl;
@@ -160,38 +197,53 @@ export function TrialPanel() {
       });
     return () => pending.current?.abort();
   }, []);
+
+  useEffect(() => {
+    if (confirmWithdraw) withdrawPanel.current?.focus();
+  }, [confirmWithdraw]);
+
+  useEffect(() => {
+    if (withdrawn) {
+      window.scrollTo(0, 0);
+      withdrawnNote.current?.focus();
+    }
+  }, [withdrawn]);
+
   async function send(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy || !step || !("operation_id" in step)) return;
     const button = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement;
     const data = new FormData(e.currentTarget);
+    if (step.kind === "consent" && (!data.get("enrolled") || !data.get("agree"))) return;
     const ctl = new AbortController();
     pending.current = ctl;
     const body =
       button?.name === "skip"
         ? { kind: "skip" }
-        : step.kind === "lookup"
-          ? { kind: "lookup", entry_id: button?.value }
-          : step.kind === "reuse"
-            ? {
-                kind: "reuse",
-                reuse: data.get("reuse") ? data.get("reuse") === "yes" : null,
-                reason: data.get("reason") || null,
-              }
-            : "challenge" in step && step.kind !== "example" && step.kind !== "observe"
+        : step.kind === "consent"
+          ? { kind: "consent", enrolled: true, agree: true }
+          : step.kind === "lookup"
+            ? { kind: "lookup", entry_id: button?.value }
+            : step.kind === "reuse"
               ? {
-                  kind: "select",
-                  choice: Number(data.get("choice")),
-                  reason: Number(data.get("reason")),
+                  kind: "reuse",
+                  reuse: data.get("reuse") ? data.get("reuse") === "yes" : null,
                 }
-              : step.kind === "initial_survey" || step.kind === "final_survey"
+              : "challenge" in step && step.kind !== "example" && step.kind !== "observe"
                 ? {
-                    kind: "rate",
-                    ratings: topics.map((_, i) => Number(data.get("rating" + i)) || null),
+                    kind: "select",
+                    choice: Number(data.get("choice")),
+                    reason: Number(data.get("reason")),
                   }
-                : { kind: "continue" };
+                : step.kind === "initial_survey" || step.kind === "final_survey"
+                  ? {
+                      kind: "rate",
+                      ratings: topics.map((_, i) => Number(data.get("rating" + i)) || null),
+                    }
+                  : { kind: "continue" };
     setBusy(true);
     setNote("");
+    setConfirmWithdraw(false);
     try {
       const next = await request<Step>("/trial/responses", ctl.signal, {
         ...body,
@@ -210,6 +262,28 @@ export function TrialPanel() {
       if (!ctl.signal.aborted) setBusy(false);
     }
   }
+
+  async function withdraw() {
+    if (busy || withdrawn) return;
+    const ctl = new AbortController();
+    pending.current = ctl;
+    setBusy(true);
+    setNote("");
+    try {
+      const res = await request<WithdrawResponse>("/trial/withdraw", ctl.signal, {});
+      if (ctl.signal.aborted) return;
+      if (!res.withdrawn) throw new Error("not withdrawn");
+      setWithdrawn(true);
+      setConfirmWithdraw(false);
+      setStep(undefined);
+    } catch {
+      if (!ctl.signal.aborted)
+        setNote("撤回の完了を確認できません。ページを開き直してご確認ください。");
+    } finally {
+      if (!ctl.signal.aborted) setBusy(false);
+    }
+  }
+
   return (
     <main className="shell">
       <div className="mx-auto max-w-2xl py-8">
@@ -221,25 +295,95 @@ export function TrialPanel() {
             {note}
           </p>
         )}
-        {!step && !note && <p>読み込み中…</p>}
-        {step && (
-          <form ref={form} tabIndex={-1} onSubmit={send}>
-            <fieldset disabled={busy} key={"operation_id" in step ? step.operation_id : step.kind}>
-              {fields(step)}
-              <div className="mt-6 flex gap-5 flex-wrap">
-                {"operation_id" in step && step.kind !== "lookup" && (
-                  <button className={primary}>
-                    {step.kind === "reuse" ? "保存して終了" : "次へ"}
-                  </button>
-                )}
-                {(step.kind === "delayed" || step.kind === "lookup") && (
-                  <button name="skip" formNoValidate className="p-3 underline">
-                    回答を見送る
-                  </button>
-                )}
-              </div>
-            </fieldset>
-          </form>
+        {!step && !note && !withdrawn && <p>読み込み中…</p>}
+        {withdrawn && (
+          <p ref={withdrawnNote} tabIndex={-1} role="status">
+            試読への参加を撤回しました。記録された回答データは削除されました。
+          </p>
+        )}
+        {step && !withdrawn && (
+          <>
+            <form ref={form} tabIndex={-1} onSubmit={send}>
+              <fieldset disabled={busy} key={"operation_id" in step ? step.operation_id : step.kind}>
+                {fields(step)}
+                <div className="mt-6 flex gap-5 flex-wrap">
+                  {"operation_id" in step && step.kind !== "lookup" && (
+                    <button className={primary}>
+                      {step.kind === "consent"
+                        ? "同意して開始"
+                        : step.kind === "reuse"
+                          ? "保存して終了"
+                          : "次へ"}
+                    </button>
+                  )}
+                  {(step.kind === "delayed" || step.kind === "lookup") && (
+                    <button name="skip" formNoValidate className="p-3 underline">
+                      回答を見送る
+                    </button>
+                  )}
+                </div>
+              </fieldset>
+            </form>
+            <section aria-labelledby="withdraw-heading" className="mt-10 border-t border-line pt-6">
+              <h2 id="withdraw-heading" className="sr-only">
+                参加の撤回
+              </h2>
+              <button
+                ref={withdrawTrigger}
+                type="button"
+                disabled={busy}
+                aria-expanded={confirmWithdraw}
+                aria-controls={confirmWithdraw ? "withdraw-confirm" : undefined}
+                className="p-3 underline disabled:opacity-50"
+                onClick={() => {
+                  setNote("");
+                  setConfirmWithdraw((prev) => !prev);
+                }}
+              >
+                参加を撤回する
+              </button>
+              {confirmWithdraw && (
+                <div
+                  id="withdraw-confirm"
+                  ref={withdrawPanel}
+                  tabIndex={-1}
+                  role="region"
+                  aria-labelledby="withdraw-confirm-title"
+                  aria-describedby="withdraw-confirm-desc"
+                  className="mt-4 rounded-md border border-line p-4"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && !busy) {
+                      setConfirmWithdraw(false);
+                      withdrawTrigger.current?.focus();
+                    }
+                  }}
+                >
+                  <p id="withdraw-confirm-title" className="font-semibold">
+                    参加を撤回しますか？
+                  </p>
+                  <p id="withdraw-confirm-desc" className="mt-2">
+                    撤回すると、これまでの回答データは削除され、元に戻せません。
+                  </p>
+                  <div className="mt-4 flex gap-5 flex-wrap">
+                    <button type="button" disabled={busy} className={primary} onClick={withdraw}>
+                      参加を撤回してデータを削除する
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className="p-3 underline disabled:opacity-50"
+                      onClick={() => {
+                        setConfirmWithdraw(false);
+                        withdrawTrigger.current?.focus();
+                      }}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
         )}
       </div>
     </main>

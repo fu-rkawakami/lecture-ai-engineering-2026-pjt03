@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta
 from statistics import mean, median
 
 from pjt03.common.clock import JST
-from pjt03.evaluation import OPERATION, flag, integer, ratio, require, text, unseal
+from pjt03.evaluation import OPERATION, WEB_DAYS, flag, integer, ratio, require, text, unseal
 from pjt03.evaluation.sampling import QUOTAS
 
 ALLOCATION = {
@@ -377,17 +377,15 @@ def work(data):
 
 
 def engagement(data):
-    """D04: aggregate only the first 24h of the optional Slack links."""
-    days = data["days"]
-    require(days.keys() <= set((*OPERATION[8:], "2027-02-22")))
-    active = integer(data["volunteers"]) > 0
+    """D04: reader detail requests by JST date. Missing observation is not zero."""
+    require(data.keys() == {"web_days"})
+    days = data["web_days"]
+    require(days.keys() <= set(WEB_DAYS))
     views = [integer(v) for v in days.values() if v is not None]
-    require(active or not any(views))
     return dict(
-        days_recorded=len(days),
-        notifications=len(views),
-        viewed=ratio(sum(v > 0 for v in views), len(views) if active else 0),
-        views=sum(views) if active and views else None,
+        days_recorded=len(views),
+        viewed=ratio(sum(v > 0 for v in views), len(views)),
+        views=sum(views) if views else None,
     )
 
 
@@ -418,4 +416,47 @@ def recommendation(rows):
         coverage=ratio(hits.total(), valid.total()),
         counts=dict(reasons),
         topics={k: ratio(hits[k], v) for k, v in valid.items()},
+    )
+
+
+def lecture_match(data):
+    """Paired F02 accuracy. Keep unindexed lectures and negatives visible."""
+    require(data.keys() == {"reference", "rows"})
+    require(data["reference"] in ("human", "assisted"))
+    require(type(data["rows"]) is list and data["rows"])
+    seen = set()
+    counts = {key: Counter() for key in ("indexed", "unindexed", "unrelated")}
+    for row in data["rows"]:
+        require(row.keys() == {"event", "expected", "before", "after"})
+        key = text(row["event"])
+        require(key not in seen)
+        seen.add(key)
+        for field in ("expected", "before", "after"):
+            # 0 = explicitly unrelated, null = no prediction (always a miss).
+            if row[field] is None and field != "expected":
+                continue
+            require(integer(row[field]) <= 13)
+        expected = row["expected"]
+        group = counts["unrelated" if not expected else "indexed" if expected <= 8 else "unindexed"]
+        before, after = (int(row[k] == expected) for k in ("before", "after"))
+        group.update(
+            dict(
+                n=1,
+                before=before,
+                after=after,
+                gained=int(after and not before),
+                lost=int(before and not after),
+            )
+        )
+    return dict(
+        reference=data["reference"],
+        groups={
+            name: dict(
+                before=ratio(c["before"], c["n"]),
+                after=ratio(c["after"], c["n"]),
+                gained=c["gained"],
+                lost=c["lost"],
+            )
+            for name, c in counts.items()
+        },
     )

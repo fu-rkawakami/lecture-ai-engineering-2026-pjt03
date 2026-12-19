@@ -177,10 +177,17 @@ def test_trial_missed_vs_declined():
         trial(d)
 
 
-def test_no_notification_vs_no_view_and_seven_day_cutoff():
-    days = {"2027-02-16": 0}
-    assert engagement(dict(days=days, volunteers=0))["viewed"]["rate"] is None
-    assert engagement(dict(days=days, volunteers=1))["viewed"]["rate"] == 0
+def test_web_days_distinguish_unobserved_from_zero_and_seven_day_cutoff():
+    days = {"2027-02-16": None}
+    assert engagement(dict(web_days=days))["viewed"]["rate"] is None
+    days.update({"2027-02-17": 0, "2027-02-18": 2})
+    assert engagement(dict(web_days=days)) == dict(
+        days_recorded=2, views=2, viewed=dict(n=1, d=2, rate=0.5)
+    )
+    with pytest.raises(ValueError):
+        engagement(dict(days=days, volunteers=1))
+    with pytest.raises(ValueError):
+        engagement(dict(web_days={"2027-02-15": 1}))
     row = dict(
         id="1",
         topic="K04",

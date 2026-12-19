@@ -27,9 +27,11 @@ def verify(material):
         store = Store(test_client(), Settings("local", "dev", LOCAL_ENDPOINT))
         create_fixture_table(store.client, store.table)
         trial.install(
-            store, clock, dict(day=first.date().isoformat(), subjects=subjects, **material)
+            store,
+            clock,
+            dict(day=first.date().isoformat(), subjects=subjects, course_only=True, **material),
         )
-        for day, count in ((0, 7), (7, 12)):
+        for day, count in ((0, 8), (7, 12)):
             clock.at = first + timedelta(days=day)
             for subject in subjects:
                 step = trial.step(store, clock, subject)
@@ -41,10 +43,12 @@ def verify(material):
                     kinds.append(kind)
                     if kind != "example":
                         require("solution" not in step and "explanation" not in step)
-                    if kind in ("initial_survey", "final_survey"):
+                    if kind == "consent":
+                        response = dict(kind="consent", enrolled=True, agree=True)
+                    elif kind in ("initial_survey", "final_survey"):
                         response = dict(kind="rate", ratings=[None] * 3)
                     elif kind == "reuse":
-                        response = dict(kind="reuse", reuse=None, reason=None)
+                        response = dict(kind="reuse", reuse=None)
                     elif kind == "lookup":
                         require("correct" not in step)
                         response = dict(kind="lookup", entry_id=material["lookup"]["correct"])

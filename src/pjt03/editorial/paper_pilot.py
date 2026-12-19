@@ -130,6 +130,10 @@ def inputs(event, stage, *, daily=False, **fields):
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
     prompt = instruction(stage, daily=daily, release=release)
+    if "course_matches" in fields:
+        if not daily or stage != "select":
+            raise Hold("PURPOSE_DENIED")
+        prompt += "\ncourse_matchesは第1〜8回だけの教材検索による候補。講義回とニュース中の一致語を示す。根拠はsource_data.factsに限定し、一致だけで採用せず、第9回以降を含む全講義と比較する。"
     rewriting = daily and stage == "article" and "revision_request" in fields
     if rewriting:
         prompt += "\n" + (ROOT / "prompts/rewrite.txt").read_text(encoding="utf-8")

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PJT03 受講生向けWeb API
-  version: 1.0.0
+  version: 2.0.0
   description: |
     通常閲覧・架空プロフィールによる復習・試読の契約。本人用デモと運営操作は別経路。
     サーバーが認証後に用途・権限・期限を照合する。利用者IDや試験番号を入力に使わない。
@@ -129,6 +129,32 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TrialStep' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        default: { $ref: '#/components/responses/Failure' }
+  /trial/withdraw:
+    post:
+      operationId: withdrawTrial
+      summary: 試読本人が参加を撤回して自分の回答を消去する
+      security:
+        - Trial: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: {}, required: [], additionalProperties: false }
+      responses:
+        '200':
+          description: 撤回済み
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [withdrawn]
+                properties:
+                  withdrawn: { type: boolean, const: true }
         '400': { $ref: '#/components/responses/Invalid' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -470,7 +496,6 @@ components:
         kind: { type: string, enum: [detail, source_click] }
         event_token: { $ref: '#/components/schemas/Id' }
     Text: { type: string, minLength: 1 }
-    OptionalText: { type: [string, 'null'], maxLength: 1000 }
     Preference: { type: [boolean, 'null'] }
     LookupItems:
       type: array
@@ -486,8 +511,17 @@ components:
       minItems: 3
       maxItems: 3
       items: { type: [integer, 'null'], minimum: 1, maximum: 5 }
+    ConsentStep:
+      type: object
+      additionalProperties: false
+      required: [kind, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [consent] }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
     TrialStep:
       oneOf:
+        - $ref: '#/components/schemas/ConsentStep'
         - $ref: '#/components/schemas/SurveyStep'
         - $ref: '#/components/schemas/SummaryStep'
         - $ref: '#/components/schemas/ExampleStep'
@@ -557,9 +591,20 @@ components:
       additionalProperties: false
       required: [kind]
       properties:
-        kind: { type: string, enum: [waiting, complete] }
+        kind: { type: string, enum: [waiting, missed, complete] }
+    ConsentResponse:
+      type: object
+      additionalProperties: false
+      required: [kind, enrolled, agree, presentation_id, operation_id]
+      properties:
+        kind: { type: string, enum: [consent] }
+        enrolled: { type: boolean, const: true }
+        agree: { type: boolean, const: true }
+        presentation_id: { $ref: '#/components/schemas/Id' }
+        operation_id: { $ref: '#/components/schemas/Id' }
     TrialResponse:
       oneOf:
+        - $ref: '#/components/schemas/ConsentResponse'
         - $ref: '#/components/schemas/SelectResponse'
         - $ref: '#/components/schemas/MoveResponse'
         - $ref: '#/components/schemas/RatingResponse'
@@ -604,10 +649,9 @@ components:
     ReuseResponse:
       type: object
       additionalProperties: false
-      required: [kind, reuse, reason, presentation_id, operation_id]
+      required: [kind, reuse, presentation_id, operation_id]
       properties:
         kind: { type: string, enum: [reuse] }
         reuse: { $ref: '#/components/schemas/Preference' }
-        reason: { $ref: '#/components/schemas/OptionalText' }
         presentation_id: { $ref: '#/components/schemas/Id' }
         operation_id: { $ref: '#/components/schemas/Id' }

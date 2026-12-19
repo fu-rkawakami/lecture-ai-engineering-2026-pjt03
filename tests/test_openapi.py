@@ -22,6 +22,7 @@ def test_paths_scopes_and_response_schemas():
         ("/review", "get"): {"Review"},
         ("/events", "post"): {"Reader"},
         ("/trial", "get"): {"Trial"},
+        ("/trial/withdraw", "post"): {"Trial"},
         ("/trial/responses", "post"): {"Trial"},
     }
     assert operations.keys() == access.keys()

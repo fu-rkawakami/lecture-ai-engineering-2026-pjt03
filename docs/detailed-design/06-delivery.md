@@ -2,6 +2,8 @@
 
 対象 [F04](../requirements.md#f04)・[F05](../requirements.md#f05)・[F07](../requirements.md#f07)　｜　基本設計 [06 承認と定時配信](../basic-design.md#release)　｜　実装 `src/pjt03/delivery/`　｜　試験 T03・T05・T08
 
+受講生への配信は認証付きWebで完結する。以下のダイジェスト通知と再送・訂正は[運営内の模擬試験](../requirements.md#f07)に限る。受講生への通知、別のSlackへの招待、講義Slackへのアプリ導入は行わない。
+
 <a name="daily-proof"></a>
 
 ## 日次原稿の照合と承認

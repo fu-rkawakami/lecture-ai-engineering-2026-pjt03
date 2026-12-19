@@ -106,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/trial/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 試読本人が参加を撤回して自分の回答を消去する */
+        post: operations["withdrawTrial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/trial/responses": {
         parameters: {
             query?: never;
@@ -354,7 +371,6 @@ export interface components {
             event_token: components["schemas"]["Id"];
         };
         Text: string;
-        OptionalText: string | null;
         Preference: boolean | null;
         LookupItems: {
             entry_id: components["schemas"]["Id"];
@@ -365,7 +381,13 @@ export interface components {
             number | null,
             number | null
         ];
-        TrialStep: components["schemas"]["SurveyStep"] | components["schemas"]["SummaryStep"] | components["schemas"]["ExampleStep"] | components["schemas"]["ChallengeStep"] | components["schemas"]["LookupStep"] | components["schemas"]["ReuseStep"] | components["schemas"]["PauseStep"];
+        ConsentStep: {
+            /** @enum {string} */
+            kind: "consent";
+            presentation_id: components["schemas"]["Id"];
+            operation_id: components["schemas"]["Id"];
+        };
+        TrialStep: components["schemas"]["ConsentStep"] | components["schemas"]["SurveyStep"] | components["schemas"]["SummaryStep"] | components["schemas"]["ExampleStep"] | components["schemas"]["ChallengeStep"] | components["schemas"]["LookupStep"] | components["schemas"]["ReuseStep"] | components["schemas"]["PauseStep"];
         SurveyStep: {
             /** @enum {string} */
             kind: "initial_survey" | "final_survey";
@@ -413,9 +435,19 @@ export interface components {
         };
         PauseStep: {
             /** @enum {string} */
-            kind: "waiting" | "complete";
+            kind: "waiting" | "missed" | "complete";
         };
-        TrialResponse: components["schemas"]["SelectResponse"] | components["schemas"]["MoveResponse"] | components["schemas"]["RatingResponse"] | components["schemas"]["LookupResponse"] | components["schemas"]["ReuseResponse"];
+        ConsentResponse: {
+            /** @enum {string} */
+            kind: "consent";
+            /** @constant */
+            enrolled: true;
+            /** @constant */
+            agree: true;
+            presentation_id: components["schemas"]["Id"];
+            operation_id: components["schemas"]["Id"];
+        };
+        TrialResponse: components["schemas"]["ConsentResponse"] | components["schemas"]["SelectResponse"] | components["schemas"]["MoveResponse"] | components["schemas"]["RatingResponse"] | components["schemas"]["LookupResponse"] | components["schemas"]["ReuseResponse"];
         SelectResponse: {
             /** @enum {string} */
             kind: "select";
@@ -448,7 +480,6 @@ export interface components {
             /** @enum {string} */
             kind: "reuse";
             reuse: components["schemas"]["Preference"];
-            reason: components["schemas"]["OptionalText"];
             presentation_id: components["schemas"]["Id"];
             operation_id: components["schemas"]["Id"];
         };
@@ -679,6 +710,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrialStep"];
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Failure"];
+        };
+    };
+    withdrawTrial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description 撤回済み */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        withdrawn: true;
+                    };
                 };
             };
             400: components["responses"]["Invalid"];

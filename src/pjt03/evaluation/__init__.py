@@ -6,6 +6,7 @@ from pjt03.common.config import digest, encoded
 
 OBSERVATION = tuple((date(2026, 12, 14) + timedelta(days=n)).isoformat() for n in range(14))
 OPERATION = tuple((date(2027, 2, 8) + timedelta(days=n)).isoformat() for n in range(14))
+WEB_DAYS = (*OPERATION[8:], "2027-02-22")
 
 
 def require(ok):

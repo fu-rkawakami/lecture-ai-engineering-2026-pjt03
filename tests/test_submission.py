@@ -36,6 +36,12 @@ def test_submission_index_and_removed_history(tmp_path):
     git("add", ".")
     check(1)
     readme.write_text(base)
+    for filename in ("index.sqlite", "index.sqlite-shm", "index.sqlite-wal", "index.sqlite.zip"):
+        item = tmp_path / filename
+        item.write_bytes(b"fixture")
+        git("add", "-A")
+        check(1)
+        item.unlink()
     item = tmp_path / "labels.private.json"
     item.write_text("{}")
     git("add", ".")

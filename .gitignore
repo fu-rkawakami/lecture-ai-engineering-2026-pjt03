@@ -46,3 +46,6 @@ config/*.local.json
 /web/out/
 /web/*.tsbuildinfo
 /web/next-env.d.ts
+
+# Private course index manifest and evaluation inputs
+*.private.json

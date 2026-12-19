@@ -160,6 +160,7 @@ resource "aws_lambda_function" "runtime" {
   handler          = "bootstrap.${each.key}"
   filename         = local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path
   source_code_hash = filebase64sha256(local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
+  layers           = each.key == "job" && var.course_index_layer_arn != "" ? [var.course_index_layer_arn] : []
   memory_size      = 512
   timeout          = each.key == "job" ? 720 : each.key == "morning" ? 240 : 25
   environment {
@@ -168,7 +169,18 @@ resource "aws_lambda_function" "runtime" {
       UNTIL   = local.stop
       PURPOSE = local.december ? "early" : "daily"
       API_ID  = aws_apigatewayv2_api.operations.id
-    }, local.runtime_environment[each.key])
+    }, local.runtime_environment[each.key], each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
   }
   depends_on = [aws_iam_role_policy.runtime]
+}
+
+# Existing private version only. No grant or permission to share/publish the layer.
+variable "course_index_layer_arn" {
+  description = "Pinned private course index for the editorial job, with the operator's verified policy."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.course_index_layer_arn == "" || can(regex("^arn:aws:lambda:us-east-1:${var.account_id}:layer:pjt03-course-index:[1-9][0-9]*$", var.course_index_layer_arn))
+    error_message = "Use a versioned pjt03-course-index layer in the course account."
+  }
 }

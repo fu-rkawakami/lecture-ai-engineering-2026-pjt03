@@ -107,6 +107,7 @@ type Desk = {
   metrics: {
     published: number;
     views: number;
+    web_days?: Record<string, number | null>;
     answers: number;
     last_monitor: string;
     spent_micro_usd: number;
@@ -492,6 +493,12 @@ function Files({ path, send }: { path: "setup" | "trial" | "resolve"; send: Send
             if (!(file instanceof File) || !file.size || file.size > 3_000_000) throw Error();
             payload[k] = JSON.parse(await file.text());
           }
+          if (path === "trial") {
+            if (data.get("course_only") !== "on") throw Error();
+            const config = payload.config;
+            if (!config || typeof config !== "object" || Array.isArray(config)) throw Error();
+            payload.config = { ...config, course_only: true };
+          }
           const limit = { setup: 3_000_000, trial: 300_000, resolve: 24_000 }[path];
           if (new TextEncoder().encode(JSON.stringify(payload)).length > limit) throw Error();
         } catch {
@@ -502,6 +509,12 @@ function Files({ path, send }: { path: "setup" | "trial" | "resolve"; send: Send
       }}
     >
       <Explanation>非公開のJSONを選びます。認証情報やAPIキーを含めないでください。</Explanation>
+      {path === "trial" && (
+        <label>
+          <input type="checkbox" name="course_only" required />
+          参加者全員がAIE2026の受講生であることを確認し、氏名やメールアドレスを登録しない試読専用アカウントを用意しました。
+        </label>
+      )}
       {Object.entries(names).map(([k, v]) => (
         <label key={k}>
           {v}
@@ -842,6 +855,16 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
           {section === "試読" && (
             <>
               <h2>試読の管理</h2>
+              <Explanation>予備試読も本試読もAIE2026の受講生限定です。講義Slackでは募集だけを行い、アプリの追加や別のワークスペースへの誘導は行いません。</Explanation>
+              {desk.metrics.web_days && Object.keys(desk.metrics.web_days).length > 0 && (
+                <details>
+                  <summary>試読後の通常Web閲覧</summary>
+                  <p>通常の閲覧者が記事詳細を開いた延べ件数です。試験番号とは結び付けません。記録のない日は、観測できたかを確認してから集計してください。</p>
+                  {Object.entries(desk.metrics.web_days).map(([day,n]) => (
+                    <p key={day}>{day}　{n === null ? "記録なし" : n + "件"}</p>
+                  ))}
+                </details>
+              )}
               <details>
                 <summary>試読設定を登録</summary>
                 <Files path="trial" send={send} />

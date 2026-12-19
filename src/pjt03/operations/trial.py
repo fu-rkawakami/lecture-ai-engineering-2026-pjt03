@@ -14,8 +14,8 @@ from pjt03.reader.contract import ApiError, validate
 CONFIG = "TRIAL"
 PROGRESS = "TRIAL_PROGRESS"
 UNKNOWN = "UNAVAILABLE"
-# Survey, practice, A, B and C with an identical example after each. Then 9 cases and 3 closing steps.
-FIRST_STEPS = 7
+# Consent, survey, practice, A, B and C with an identical example after each. Then 9 cases and 3 closing steps.
+FIRST_STEPS = 8
 TOTAL_STEPS = FIRST_STEPS + 9 + 3
 
 
@@ -32,7 +32,8 @@ def enrolled(store, subject):
 def install(store, clock, config):
     """Admin only. Freeze the material, cohort and allocation atomically."""
     try:
-        require(config.keys() == {"day", "subjects", "questions", "lookup"})
+        require(config.keys() == {"day", "subjects", "questions", "lookup", "course_only"})
+        require(config["course_only"] is True)
         start = date.fromisoformat(config["day"])
         require(start.isoformat() == config["day"] and start >= clock.now().astimezone(JST).date())
         subjects = config["subjects"]
@@ -56,7 +57,7 @@ def install(store, clock, config):
         validate("LookupItems", lookup["items"], request=True)
         entries = {r["entry_id"] for r in lookup["items"]}
         require(lookup["correct"] in entries and len(entries) == len(lookup["items"]) >= 2)
-        material = dict(day=start.isoformat(), questions=questions, lookup=lookup)
+        material = dict(day=start.isoformat(), questions=questions, lookup=lookup, course_only=True)
         require(len(encoded(material)) <= 240_000)
         version = digest(encoded(material))
         expires = int(datetime.combine(start + timedelta(days=15), time.min, JST).timestamp())
@@ -117,7 +118,7 @@ def _keys(questions):
 
 
 def _plan(number):
-    plan = [("initial_survey", None), ("practice", 0)]
+    plan = [("consent", None), ("initial_survey", None), ("practice", 0)]
     delayed = []
     for condition, topic in ALLOCATION[number].split():
         offset = list(TOPICS).index(topic)
@@ -160,7 +161,10 @@ def _accept(material, row, day, body, now):
     kind, index = _plan(row["number"])[row["position"]]
     action = body["kind"]
     record = dict(shown=row["shown"], answered=now)
-    if kind in ("summary", "observe", "example") and action == "continue":
+    if kind == "consent" and action == "consent":
+        # Closed TrialResponse schema requires both affirmations to be true.
+        row["consented_at"] = now
+    elif kind in ("summary", "observe", "example") and action == "continue":
         pass
     elif kind in ("practice", "decision", "delayed") and action == "select":
         record["answer"] = [body["choice"], body["reason"]]
@@ -177,10 +181,11 @@ def _accept(material, row, day, body, now):
                 return
             record["lookup_s"] = (max(now - row["shown"], 0) + 999) // 1000
     elif kind == "reuse" and action == "reuse":
-        record.update(reuse=body["reuse"], reason=body["reason"])
+        record.update(reuse=body["reuse"])
     else:
         raise ApiError(400, "INVALID_INPUT")
-    row["answers"][kind if index is None else f"{kind}_{index}"] = record
+    if kind != "consent":
+        row["answers"][kind if index is None else f"{kind}_{index}"] = record
     row["position"] += 1
     del row["presentation"]
 
@@ -197,14 +202,21 @@ def step(store, clock, subject, submission=None):
         if (
             not material
             or material.get("closed")
+            or material.get("course_only") is not True
             or not row
             or row.get("withdrawn")
-            or row["version"] != material["version"]
+            or row.get("version") != material["version"]
+            or (row["position"] > 0 and "consented_at" not in row)
         ):
             raise ApiError(404, UNKNOWN)
         day = (now.date() - date.fromisoformat(material["day"])).days
         if not 0 <= day <= 7:
             raise ApiError(404, UNKNOWN)
+        if day and 0 < row["position"] < FIRST_STEPS:
+            # Day one was incomplete. Let a returning participant withdraw, never resume.
+            if submission is not None:
+                raise ApiError(409, "STALE_PRESENTATION")
+            return dict(kind="missed")
         changed = False
         if submission is not None:
             fingerprint = digest(encoded(submission))
@@ -268,7 +280,13 @@ def _snapshot(store, clock):
     participants = {}
     rows = list(store.query(PROGRESS, "SUB#"))
     for r in rows:
-        if r.get("version") == m["version"] and r.get("answers"):
+        if (
+            m.get("course_only") is True
+            and r.get("version") == m["version"]
+            and not r.get("withdrawn")
+            and "consented_at" in r
+            and r.get("answers")
+        ):
             participants[r["number"]] = _participant(r["answers"])
     aggregate = trial(dict(questions=_keys(m["questions"]), participants=participants))
     # An intervening withdrawal invalidates an administrator's previous preview.

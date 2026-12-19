@@ -4,6 +4,18 @@
 
 ここでは手元で再現できる判定と、その入出力を定める。初回の試験では自作RSSと、同じ入力に対して固定したモデル応答を使う。外部APIとBedrockの生成精度、費用、AWS上の排他制御は別に確かめる。
 
+<a name="course-index"></a>
+
+## F02 教材から講義候補を探す
+
+[教材検索](../../src/pjt03/editorial/course_index.py)は[日次の選定](../../src/pjt03/daily/calls.py)からだけ使う。先行運転と通常配信の `select` が対象で、既定は無効。観測・評価候補の収集や試読からは呼ばない。運営版QuriのAPIには接続しない。
+
+1. [非公開レイヤー](10-infrastructure.md#course-layer)の許可、期限とファイルのSHA-256を確認する。[open-quriの公開スキーマ](https://github.com/matsuolab/open-quri/blob/bcb264974e95470549067f75b40f94afffe42435/apps/demo-api/src/infrastructure/index_db.py)に合わせ、`index_meta.schema_version`（キー `schema_version` の値）が2のSQLiteを読み取り専用で開く。
+2. 指定コースかつ第1〜8回に対応する講義に限定し、`materials.visible=1` の教材の `blocks.content` を使う。資料本文の語を正規化し、英数字の語と漢字・カタカナの連続2文字を抽出する。8回分がそろわない、許可が無効、期限切れ、版違いなら `COURSE_INDEX_UNAVAILABLE` で保留する。
+3. 候補記事の見出しと事実にもある語のうち、全ブロック共通の語を除いて2語以上合うブロックを採用する。各語の重みは `ln((全ブロック数+1)/(出現ブロック数+1))`。上位8語の重みの合計が最大のブロックを講義ごとに選び、得点順、同点は講義回順に最大3件を返す。
+4. 送信する追加情報は `course_matches` の講義回 `lecture` とニュース中の一致語 `matched`（最大4語）だけ。教材の文章・識別子や検索結果をログに残さない。送信直前にも許可と結果を確認する。該当なし、または候補の追加で入力上限を超える場合は追加情報を省く。記事の根拠は引き続き出典の事実に限定する。
+5. [改善前後の比較](08-trial-evaluation.md#lecture-match)では候補を使えたか、入力上限で省いたか、利用条件で保留したかも区別する。
+
 <a name="input"></a>
 
 ## 1. 収集から受け取る範囲

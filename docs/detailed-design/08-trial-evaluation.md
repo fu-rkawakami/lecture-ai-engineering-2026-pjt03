@@ -6,13 +6,13 @@
 
 ## X01 試読の進行
 
-[試読API](09-web-admin.md#api-contract) は試験番号ごとに教材版・割り付け・現在の提示IDと進捗をサーバーで保持する。[実験手順](../basic-design.md#evaluation)に従い、初日はAに要約のみ、Bに候補の閲覧（`observe`）、Cに候補の選択（`decision`）を提示する。Bは `continue`、Cは `select` のみで次に進み、両者に同じ `example` を返す。初日は計7画面、7日後は計12画面。7日後の9問の正解・解説は測定中の応答に含めない。13問や正解ファイルはビルド環境に置かない。
+[試読API](09-web-admin.md#api-contract) は試験番号ごとに教材版・割り付け・現在の提示IDと進捗をサーバーで保持する。[実験手順](../basic-design.md#evaluation)に従い、初日はAに要約のみ、Bに候補の閲覧（`observe`）、Cに候補の選択（`decision`）を提示する。Bは `continue`、Cは `select` のみで次に進み、両者に同じ `example` を返す。初日は同意を含め計8画面、7日後は計12画面。7日後の9問の正解・解説は測定中の応答に含めない。13問や正解ファイルはビルド環境に置かない。
 
 提示IDと操作IDを照合して回答保存と進捗更新を一括で確定する。再訪時は最初の未完了箇所から再開し、同じ操作で二度進めない。別人の提示ID、期限外、撤回後、段階を飛ばす操作は拒否する。通常記事の集計には書き込まない。
 
 **事前の動作確認**　非公開の `questions` と `lookup` だけを含むJSONを使う。リポジトリ直下で `PYTHONPATH=src uv run --locked python scripts/verify_trial.py "$PRIVATE/material.private.json"` を実行する。仮の6人で、初日・6日後の待機・7日後・集計・消去を確認する。正答を入力する動作試験で、参加者の得点や学習効果には使えない。実参加者のIDや本番の保存先は使わない。
 
-**端末内で試読する場合**　[1月3日の判断](../requirements.md#checkpoints)で外部経路が間に合わない見込みなら、1月10日までに検証端末専用のPython画面を用意する。10日にいずれの経路も使えなければ、予備試読を1月18〜24日に移し、その開始前に端末で動作を確認する。ループバックでX01だけを提供し、同じ進行・開示判定をサーバーで実行する。運営が参加者ごとに試験番号を確認して一時セッションを発行し、終了時に破棄する。予備試読から同じ方式を使い、正解を含むデモは転用しない。外部認証とSlack経由の測定は未検証とする。
+**参加条件**　予備試読・本試読ともAIE2026の受講生が任意で参加する。講義Slackでは協力を呼びかけるだけにし、アプリの設置や別ワークスペースへの招待はしない。講座AWSの認証付きWebが使えないときは[延期](../requirements.md#checkpoints)する。手元では架空の参加者でのみ試験する。
 
 ### AWSでの登録と終了
 
@@ -20,12 +20,12 @@
 
 1. 1環境につき1回の試読を設定する。異なる参加者群や教材、予備試読の実施には別の表と認証環境を使う。運営者が試読専用のアカウントを用意し、氏名やメールアドレスを登録せず、本人に利用方法を案内する。参加者は1〜6人。本試読を行う場合は、試読期間だけでなく集計・消去まで運転できることを事前に確認する。
 2. リポジトリ外で初日 `day`（日本時間の暦日）、試読専用Cognitoの `sub` の配列 `subjects`、教材 `questions`、検索課題 `lookup` の4項目から成るJSONを作る。`questions` には形式練習、教材X・Y・Z、Xの3問、Yの3問、Zの3問を順に置く。全13問それぞれの `event` を一意にし、形式練習では本題と異なる論点を使う。各選択肢・理由・条件は3個ずつ。教材と検索課題の合計はUTF-8に変換後240,000バイト以内。
-3. 運営としてログインし、管理画面から設定用JSONを選択する。`POST /api/admin/trial` で内容を `{"config": …}` に包んで送る。登録時に教材版と無作為な試験番号を一括で固定する。教材の後からの差し替えと重ねての登録は拒否する。下記は構造確認用の架空例で、1問だけなので送信しても登録できない。
+3. 運営が全員の受講資格を確認し、管理画面で確認欄を選ぶ。画面が設定に `course_only: true` を加え、`POST /api/admin/trial` に `{"config": …}` として送る。運営本人のIDや正規のUUID表記でない `sub` は拒否する。登録時に教材版と無作為な試験番号を固定し、再登録は拒否する。以下は形式の例で、1問だけのため登録できない。
 
 ```json
 {
   "day": "2027-02-08",
-  "subjects": ["example-participant"],
+  "subjects": ["00000000-0000-4000-8000-000000000001"],
   "questions": [
     {
       "event": "fiction-00", "topic": "practice",
@@ -47,8 +47,10 @@
 }
 ```
 
-4. 試読者は初日とその7日後に同じ経路でログインする。`GET /api/v1/trial` で現在の1画面を取得し、`POST /api/v1/trial/responses` で進める。[OpenAPI](../../contracts/openapi.yaml) の `TrialStep` と `TrialResponse` に従う。初日の完了後から7日後までは待機画面のみを返す。初日を終えていない場合、7日後だけの参加はできない。最後の送信と同じ内容の再送では次へ二度進まない。検索時間は一覧の提示処理から正しい記事の選択を受け付けるまでをサーバーで計測し、秒未満を切り上げる。誤った選択やリロードでは計時をリセットしない。端末の描画時間を含む実際の詳細表示までの時間とは区別する。
-5. 撤回は運営が `POST /api/admin/withdraw` に `{"subject":"対象のsub"}` を渡す。進捗・試験番号・回答を消去し、読み出しと回答を止める。撤回前の操作IDでも再開できない。
+初日は `consent` を最初に提示する。`action: "consent"`、`enrolled: true`、`agree: true` のすべてが必要。サーバーで同意時刻を記録し、設問の得点・回答数には含めない。受講確認のない旧設定や、同意記録なしで途中まで進んだ状態は再開できない。最後の `reuse` は真偽値または未回答の `null` に限り、自由記述は受け付けない。
+
+4. 試読者は初日とその7日後に同じ経路でログインする。`GET /api/v1/trial` で現在の1画面を取得し、`POST /api/v1/trial/responses` で進める。[OpenAPI](../../contracts/openapi.yaml) の `TrialStep` と `TrialResponse` に従う。初日の完了後から7日後までは待機画面のみを返す。同意後に初日を終えずに翌日以降に戻った場合、7日後までは `missed` を返し、回答の再開を拒否する。本人は引き続き撤回できる。最後の送信と同じ内容の再送では次へ二度進まない。検索時間は一覧の提示処理から正しい記事の選択を受け付けるまでをサーバーで計測し、秒未満を切り上げる。誤った選択やリロードでは計時をリセットしない。端末の描画時間を含む実際の詳細表示までの時間とは区別する。
+5. 参加者は `POST /api/v1/trial/withdraw` に `{}` を送り、自分の参加を撤回できる。対象者はセッションから決める。運営による代行は `POST /api/admin/withdraw` と `{"subject":"対象のsub"}`。進捗・試験番号・同意時刻・回答を消し、以後は再開も集計もしない。
 6. 初日から8日後の0時以降、運営が `GET /api/admin/results` で匿名集計を確認する。個人の回答・自由記述・識別子は返さない。照合を終えたら直ちに `POST /api/admin/trial/close` に集計結果の `{"version":"照合した版"}` を渡し、教材と各人の回答・試験番号を同時に消す。確認後に撤回があれば版が変わるため再確認する。終了後は集計結果だけを再取得できる。未処理のまま初日から15日後の0時になると、教材・進捗の利用を停止し、TTLの削除対象にする。自動削除には遅れがあり、期限までに照合しなければ集計できない。
 
 DynamoDBの `TRIAL` 区画に教材と試読用アカウントのハッシュ、`TRIAL_PROGRESS` に対応する進捗を保存する。教材にアカウント一覧を含めない。通常閲覧への誤移行を防ぐため、撤回・期限切れ・集計完了後も、試読者のハッシュに対応する登録済みフラグは環境の廃棄まで残す。通常閲覧を希望する場合は別アカウントを使用する。[架空の結合試験](../../tests/test_operations_trial.py)は実際の問題を使わず、提示順と権限・再送・欠測・集計・消去を確認する。
@@ -99,13 +101,28 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 | trial | 上記の試読記録。 |
 | accuracy | 確定した `split`、`settings_version`、`settings_fixed_at, first_run_at`（Unixミリ秒）、最終評価ID別の `results`。設定固定前の実行を拒否する。各結果に同一の `version_id` と主講義回 `primary`（対象外はnull、未判定は0）。関連の各行に `draft_correct`（生成失敗はnull）、`held`、誤りなら `reversed, same_error`、`approved_correct`（未承認はnull）、`question`（as_is・revise・reject・unavailable）を付ける。設問なしは却下。最終40件に満たない場合は参考値。 |
 | artificial | N02の独立した最大20行の配列。各行に一意の `id`、人の判定 `has_error`、機械の保留 `held`。誤りの `type` は number・unit・actor・comparison・cause 各2件。 |
-| operations | `days` は2月8〜21日の配信日別。各行に `completed_at`（時差付きISO日時か未完了はnull）、`candidates`（締切時候補数）、`published`（新規掲載数）、`notified, duplicate`（真偽）、`failures`（internal・external・unknownの配列）、任意で配信後照合済みの誤り件数 `errors`。Webのみは `web_only=true`。一部取得失敗でも定刻に配信した日は配信率に算入。 |
+| operations | `days` は2月8〜21日の配信日別。各行に `completed_at`（時差付きISO日時か未完了はnull）、`candidates`（締切時候補数）、`published`（新規掲載数）、`notified, duplicate`（真偽）、`failures`（internal・external・unknownの配列）、任意で配信後照合済みの誤り件数 `errors`。通常配信は `web_only=true` とし、`notified=false`、`web_confirmed` に表示確認結果を指定する。一部取得失敗でも定刻に配信した日は配信率に算入。 |
 | operations 内の費用 | `charges` 各行に一意の `id`、`delivery_day`、`reserved_micro_usd, actual_micro_usd`（整数、未精算の実額はnull）。未掲載・失敗分を配信日に含め、`ledger_complete` が真かつ全14日精算済みで目標判定。任意の `infrastructure_micro_usd` を別掲。単価の根拠や自己負担額は台帳に保存。 |
 | work | `compare` と基準日ごとの `measurements`。各行に `selected, selection_s, active_s, wait_s, same_policy`。基準日18時を鮮度判定に使い、実際の作業秒は別の時計で測る。絞り込みだけなら合計秒はnull。3件を両方式で同条件で完了した3組で判定。任意の一括事後判定 `post`（日付別の対象外数と判定不能数の組）は全6群、`timing_locked=true`、`judge_version` が必要。 |
-| engagement | 希望人数 `volunteers`、2月16〜22日の `days` に通知から24時間以内の希望者の詳細閲覧件数。通知なしはnull。運営・自動プレビューは事前に除く。 |
+| engagement | `web_days` は2月16〜22日の日付をキーに、通常読者の記事詳細の延べ取得件数を入れる。観測不明は `null`。 |
+| lecture_match | [教材検索の有無による講義判定の比較](#lecture-match)。独立した人手判定とAI支援付きの参考判定を別々に入力する。 |
 | recommendation | 架空履歴の初回確認記録の配列。設問 `id`、`topic`、時差付きISO日時 `published_at`、前半7日の設問は7日後同時刻の `checked_at` と `result`（hit・withdrawn・none・same_event・unapproved）。撤回、期間外は別掲。 |
 
 このCLIは隔離・許可済みの記録の抽出と再計算を担当する。取得漏れの判定、利用許可、設定固定時刻、モデル利用歴、閲覧の除外、D03の候補判定などは元の記録と照合する。試読者の募集や実際の運転、外部モデル採点、時間計測の実施を架空例の成功から推定しない。
+
+**閲覧の集計**　運営画面の `metrics.web_days` は日本時間で前日までを表示する。通常読者の一覧取得は `STATS` の `日付#LIST` に記録し、詳細の取得件数には加えない。一覧のみなら詳細0件。記録のない日は、通常閲覧の開放と計測の正常性を確認できたときだけ0に補う。未開放や障害で不明な日は欠測とし、分母に含めない。日別件数から人数は求めない。
+
+<a name="lecture-match"></a>
+
+### 教材検索の有無で講義判定を比較する
+
+[選定](05-editorial.md#course-index)の前後で同じ出来事、正解、モデル、推論設定、選定条件を使う。比較用の入力はリポジトリ外に置き、`python -m pjt03.evaluation report INPUT.json OUTPUT.json` で再集計する。以下は形式を示す架空例。
+
+```json
+{"mode":"synthetic","lecture_match":{"reference":"assisted","rows":[{"event":"example","expected":5,"before":2,"after":5}]}}
+```
+
+実測は `mode=measurement`。独立した人手判定は `human`、Quri等で支援した参考判定は `assisted`。出来事IDは重複不可。正解は主な講義回1〜13または対象外0とし、判定不能の予測は `null` で誤りに含める。正解別に第1〜8回、第9〜13回、対象外の3群で一致率と改善・悪化の件数を返す。空の群は未測定。これは主な回の一致を調べる補助指標で、複数の許容回を扱う正式評価は別に行う。
 
 拡張集計では全行に真偽値 `judge_held`（AIの保留）、`review_prompt`（自動保留せず再確認を促したか）、`operator_held`（人の最終保留）を付ける。AIの保留は機械全体の保留に含める。確認を促しただけの例は検出数に加えず、その後に人が誤りを保留できた数と、正しい例を人が新たに保留した数を別に返す。N02の目標判定には機械全体の結果を使う。
 

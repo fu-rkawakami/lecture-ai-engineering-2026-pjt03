@@ -3,7 +3,7 @@
 import os
 import re
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
@@ -13,6 +13,7 @@ from pjt03.daily.export import operations_input
 from pjt03.daily.recovery import resolve
 from pjt03.daily.revision import edit
 from pjt03.editorial.selection import Hold, exact
+from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import inspection, trial
 from pjt03.operations.insights import insights
 from pjt03.operations.runtime import active, install, live, toggle
@@ -78,6 +79,16 @@ def dashboard(store, clock):
     early = store.settings.purpose == "early"
     if binding.get("discovery_plan"):
         result["discovery_enabled"] = True
+    if store.settings.purpose == "daily":
+        # Only normal reader detail requests enter STATS. No trial subject joins.
+        observed = {}
+        for stat in stats:
+            if "views" in stat or stat.get("lists"):
+                day = stat["sk"].split("#", 1)[0]
+                observed[day] = observed.get(day, 0) + stat.get("views", 0)
+        metrics["web_days"] = {
+            day: observed.get(day) for day in WEB_DAYS if day < now.date().isoformat()
+        }
     if early:
         result["early"] = True
         if not binding:
@@ -215,11 +226,16 @@ def route(store, clock, path, method, data):
         save_source(store, data)
     elif path == "trial":
         cfg = exact(data, "config")["config"]
-        if os.environ["OWNER_SUB"] in cfg["subjects"]:
+        if os.environ["OWNER_SUB"] in cfg["subjects"] or any(
+            type(subject) is not str or str(UUID(subject)) != subject for subject in cfg["subjects"]
+        ):
             raise ValueError
         trial.install(store, clock, cfg)
     elif path == "withdraw":
-        trial.withdraw(store, clock, exact(data, "subject")["subject"])
+        subject = exact(data, "subject")["subject"]
+        if type(subject) is not str or str(UUID(subject)) != subject:
+            raise ValueError
+        trial.withdraw(store, clock, subject)
     elif path == "trial/close":
         trial.close(store, clock, exact(data, "version")["version"])
     elif path == "resolve":

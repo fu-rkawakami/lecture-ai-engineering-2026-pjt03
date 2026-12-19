@@ -375,3 +375,25 @@ run "owner_discovery_opt_in" {
     error_message = "Owner discovery requires a time-limited job-only grant."
   }
 }
+
+run "private_index_job_only" {
+  command = plan
+  variables {
+    course_index_layer_arn = "arn:aws:lambda:us-east-1:000000000000:layer:pjt03-course-index:3"
+  }
+  assert {
+    condition = alltrue([for name, fn in aws_lambda_function.runtime :
+      name == "job" ? (one(fn.layers) == var.course_index_layer_arn && fn.environment[0].variables["PJT03_COURSE_INDEX"] == "enabled") :
+      (length(fn.layers) == 0 && !contains(keys(fn.environment[0].variables), "PJT03_COURSE_INDEX"))
+    ])
+    error_message = "The private index must be isolated from web, admin and morning."
+  }
+}
+
+run "reject_external_course_index" {
+  command = plan
+  variables {
+    course_index_layer_arn = "arn:aws:lambda:us-east-1:111111111111:layer:pjt03-course-index:3"
+  }
+  expect_failures = [var.course_index_layer_arn]
+}

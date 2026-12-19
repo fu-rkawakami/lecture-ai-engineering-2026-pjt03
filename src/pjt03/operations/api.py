@@ -13,6 +13,7 @@ from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
+from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, trial
 from pjt03.operations.runtime import active, client, deadline, ledger
 from pjt03.reader.contract import ApiError, validate
@@ -92,7 +93,10 @@ def browse(store, clock, subject, role, method, path, params, event):
         DailyShelf(desk), clock, lambda: Role.MONITOR if role == "monitor" else Role.READER
     )
     if method == "GET" and path == "news":
-        return reader.news(**list_query(params))
+        result = reader.news(**list_query(params))
+        if role == "reader" and store.settings.purpose == "daily" and date in WEB_DAYS:
+            count(store, date, "LIST", "lists")
+        return result
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
         key = detail[1]
@@ -210,8 +214,14 @@ def dispatch(store, clock, event, operator=False):
     if role == "trial":
         if not query and (method, name) == ("GET", "trial"):
             return trial.step(store, clock, sid)
+        if not query and (method, name) == ("POST", "trial/withdraw"):
+            if request_body(event, 64):
+                raise ApiError(400, "INVALID_INPUT")
+            return trial.withdraw(store, clock, sid)
         if not query and (method, name) == ("POST", "trial/responses"):
             return trial.step(store, clock, sid, request_body(event, 8192))
+        deny()
+    if name == "trial" or name.startswith("trial/"):
         deny()
     return browse(store, clock, sid, role, method, name, query, event)
 

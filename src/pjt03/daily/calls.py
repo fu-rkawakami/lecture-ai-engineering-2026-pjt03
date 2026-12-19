@@ -13,6 +13,7 @@ from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
+from pjt03.editorial.course_index import hints
 from pjt03.editorial.paper_pilot import DAILY_LIMITS, REWRITE_INPUT, inputs
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
@@ -126,8 +127,22 @@ class Calls:
         permit = desk.permit
         desk.check(desk.now())
         self.validate(event, desk.now())
-        prompt, data = self.request(event, stage, fields)
         route, limits = ROUTES[stage], DAILY_LIMITS[stage]
+        if "course_matches" in fields:
+            raise Hold("PURPOSE_DENIED")
+        matches = []
+        if type(store.settings) is OperationsLedger and permit.purpose in ("daily", "early"):
+            matches = hints(event, stage, route.provider, desk.now())
+            if matches:
+                fields["course_matches"] = matches
+        try:
+            prompt, data = self.request(event, stage, fields)
+        except Hold as exc:
+            if exc.reason != "INPUT_TOO_LARGE" or not matches:
+                raise
+            fields.pop("course_matches")
+            matches = []
+            prompt, data = self.request(event, stage, fields)
         if rewrite_version is not None and stage == "article":
             limits = REWRITE_INPUT, limits[1]
         fingerprint = digest(
@@ -189,6 +204,8 @@ class Calls:
             raise
         try:
             at = self.guard(event)
+            if matches and hints(event, stage, route.provider, at) != matches:
+                raise Hold("PERMISSION_CHANGED")
             if rewrite_version is not None:
                 current = store.get("NEWS", event.event_id)
                 if (
