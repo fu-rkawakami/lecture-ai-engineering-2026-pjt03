@@ -130,3 +130,20 @@ def test_ambiguous_product_is_held_even_if_one_body_is_unusable():
         cn.resolve_note(data, "Gemini Marble", "GA", ANNOUNCED, NOW)
     with pytest.raises(Invalid):
         cn.notes(feed(other + duplicate.replace("<strong>", "<strong hidden='true'>")), DAY, NOW)
+
+
+def test_integration_requires_tool_and_model_id_in_same_paragraph():
+    title = "Gemini Marble in CodeMender (Preview)"
+    html = FEATURE.replace(TITLE, title).replace("Available as", "CodeMender supports")
+    (note,) = cn.notes(feed(html), DAY, NOW)
+    assert cn.resolve_note(feed(html), note.product, "Preview", ANNOUNCED, NOW)[2] == note.facts
+    assert cn.notes(feed(html.replace("CodeMender", "OtherTool")), DAY, NOW) == ()
+    for rejected in (
+        html.replace("CodeMender supports", "Another service supports"),
+        html.replace("CodeMender supports", "CodeMenderX supports"),
+        html.replace("CodeMender supports", "CodeMender</p><p>Another service supports"),
+        html.replace("gemini-marble", "gemini-marble-next"),
+        html + html,
+    ):
+        with pytest.raises(Invalid):
+            cn.notes(feed(rejected), DAY, NOW)

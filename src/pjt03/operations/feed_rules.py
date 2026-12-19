@@ -16,6 +16,9 @@ from pjt03.discovery.types import clean_url
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
+MAX_RULES = 18
+MAX_AUTO_FETCHES = 5
+
 FIELDS = "feed prefix issuer product hub_org interval basis draft_basis until"
 
 
@@ -108,7 +111,7 @@ def manage(store, clock, data):
         raise Hold("INVALID_PERMISSION")
     if data.get("action") == "add":
         _validate(data, now, _limit(binding))
-        if len(rules) >= 5 or any(r["feed"] == data["feed"] for r in rules.values()):
+        if len(rules) >= MAX_RULES or any(r["feed"] == data["feed"] for r in rules.values()):
             raise Hold("INVALID_PERMISSION")
         rule = dict(
             **{k: data[k] for k in _fields(data).split()},
@@ -258,12 +261,26 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
     plan = binding["discovery_plan"]
     overlap = Counter(i["id"] for _, _, group in offers for i in group)
     seen = set()
+    # Count overlapping authorizations before applying the daily request limit.
+    # A pinned Google Atom scope uses one slot outside this loop.
+    from .cloud_updates import scope
+
+    remaining = MAX_AUTO_FETCHES - int(bool(scope(binding, day)))
+    if len(offers) > remaining:
+        offers.sort(key=lambda offer: offer[0])
+        offset = day.toordinal() * remaining % len(offers)
+        offers = offers[offset:] + offers[:offset]
     for key, rule, items in offers:
         unique = [i for i in items if overlap[i["id"]] == 1]
         for item in items:
             item["reason"] = "AUTO_UNMATCHED" if overlap[item["id"]] == 1 else "AUTO_AMBIGUOUS"
         if not unique or len(board["requests"]) >= 10:
             continue
+        if remaining == 0:
+            for item in unique:
+                item["reason"] = "AUTO_LIMIT"
+            continue
+        remaining -= 1
         try:
             body = _read(journal, binding, key, rule)
             found = matches(rule, unique, body, day, desk.now())

@@ -562,3 +562,35 @@ def test_partial_overrun_counts_failed_call_and_blocks_next_language(search, com
     with pytest.raises(Hold, match="ROUTE_BLOCKED"):
         search("en")
     assert search.send.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "body,reason,shape",
+    [({}, "EMPTY_RESPONSE_UNKNOWN", "EMPTY"), (["private"], "OUTPUT_SHAPE", "INVALID_SHAPE")],
+)
+def test_missing_reply_preserves_budget_without_raw_response(search, body, reason, shape):
+    search.send.return_value = WireReply(200, body)
+    with pytest.raises(Hold, match=reason):
+        search("en")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#en")
+    from pjt03.daily.route_outcomes import _summary
+
+    assert _summary(dict(status="HELD", count=0, reason=reason))["reason"] == reason
+    assert row["diagnostics"] == {"response": shape}
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        search("ja")
+    assert row["status"] == "UNKNOWN" and "private" not in repr(row)
+    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] > 0
+    assert search.send.call_count == 1
+
+
+def test_completed_mixed_actions_count_against_operation_cap_but_only_search_is_billed(search):
+    body = search.send.return_value.body
+    body["output"][1:1] = [
+        dict(type="web_search_call", status="completed", action={"type": kind})
+        for kind in ["search"] * 5 + ["open_page", "find_in_page"] * 2
+    ]
+    assert search("ja") == body
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    assert row["diagnostics"]["tool_calls"] == 10 and row["search_actions"] == 6
+    assert total(search)["spent_micro_usd"] == ROUTE.micros(100, 20) + 60000

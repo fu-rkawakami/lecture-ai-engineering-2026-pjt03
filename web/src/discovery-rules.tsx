@@ -83,8 +83,8 @@ export function DiscoveryRules({ rules, until, manage }: {
         : "1つのRSSにつき1製品です。見出しが「Rain 1.0」「Introducing Rain 1.0」「Announcing Rain 1.0」の形式で、候補のリンクと発表URLが一致する場合に照合します。Hugging Faceは指定した組織の「Rain-1.0」のような完全一致だけが対象です。";
   return (
     <details className={styles.registration}>
-      <summary style={{ cursor: "pointer" }}>公式RSSの継続許可（{rules.length}/5件）</summary>
-      <p className={styles.muted}>候補と公式発表が一致した場合に、毎回の出典登録を省けます。掲載には原稿ごとの承認が必要です。</p>
+      <summary style={{ cursor: "pointer" }}>公式RSSの継続許可（{rules.length}/18件）</summary>
+      <p className={styles.muted}>候補と公式発表が一致した場合に、毎回の出典登録を省けます。掲載には原稿ごとの承認が必要です。自動照合はGoogle Cloud専用枠を含め1日最大5か所です。超過時は日ごとに順番を変えます。</p>
       {rules.map(rule => (
         <div key={rule.id} className={styles.permission}>
           <strong>{rule.issuer} · {rule.product}</strong>{rule.unversioned ? "（バージョンなし）" : ""}　{rule.until} まで
@@ -98,7 +98,7 @@ export function DiscoveryRules({ rules, until, manage }: {
           )}>継続許可を取り消す</Button>
         </div>
       ))}
-      {rules.length < 5 && <form onSubmit={add} aria-label="公式RSSの継続許可を登録" autoComplete="off">
+      {rules.length < 18 && <form onSubmit={add} aria-label="公式RSSの継続許可を登録" autoComplete="off">
         <p className={styles.muted}>{isAtom ? "この公式Atomでは、対象のGeminiの一般提供・プレビュー発表を確認します。" : ruleGuide + " 末尾の「 | 発表元名」は登録名と一致する場合のみ照合します。"}</p>
         <details open={isAtom}>
           <summary>Google Cloud 公式Atomの登録例（任意）</summary>

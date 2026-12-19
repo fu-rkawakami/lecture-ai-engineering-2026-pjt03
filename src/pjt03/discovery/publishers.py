@@ -169,3 +169,24 @@ def known_hub_hint(item):
         and url == "https://huggingface.co/" + item["title"]
         and recognized_issuer(url)
     )
+
+
+# Static, human-reviewed navigation only. Never used as approval, publication date
+# or fetch endpoint. A distribution name need not be the announcement's title.
+REFERENCE_PAGES = {
+    "mistralai/NemoChonk-Flash-422B-A24B-Preview": "https://mistral.ai/news/mistral-5/",
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview": "https://mistral.ai/news/mistral-5/",
+    "apple/FLiTo": "https://apple-aiml-research.github.io/ml-flito/",
+    **{post.repository: url for url, post in RESEARCH_POSTS.items()},
+}
+
+
+def reference_page(item):
+    if (
+        item.get("routes") == ["hf_hub"]
+        and not item.get("verified")
+        and item.get("reason") == "EVIDENCE_REQUIRED"
+        and known_hub_hint(item)
+    ):
+        return REFERENCE_PAGES.get(item["title"])
+    return None

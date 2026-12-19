@@ -45,6 +45,13 @@ def test_reuse_without_new_search_and_revoke_after_publication(isolated, monkeyp
     assert get.call_count == 3
     clock.at = early.START.replace(hour=18, minute=3)
     assert wake(isolated) == "DONE"
+    day = (clock.at + timedelta(days=1)).date()
+    persisted = store.get(discovery.BOARD, day.isoformat())
+    assert persisted["auto_started"] and not persisted["refresh_papers"]
+    from pjt03.operations.feed_rules import apply_rules
+
+    # A new invocation loads the one board for this day, not a fresh allocation.
+    apply_rules(None, None, persisted, {}, day, {}, prior=set())
     assert calls.count("article") == 2 and search.call_count == 2
     assert get.call_count == 4 and get.call_args.args[0] == FEED
     (product,) = [i for i in call(isolated, "admin/discovery")["items"] if i["url"] == URL]
@@ -429,3 +436,50 @@ def test_publisher_suffix_requires_exact_issuer_and_does_not_hide_duplicate():
     assert not matches(
         RULE, [item], body.replace(b"</channel>", duplicate + b"</channel>"), DAY, NOW
     )
+
+
+def test_eighteen_rules_may_be_prepared_without_eager_network_calls(isolated, monkeypatch):
+    _, get, _ = services(isolated, monkeypatch)
+    for i in range(18):
+        call(isolated, PATH, dict(RULE, feed=f"https://lab.example.org/feed-{i}.xml"))
+    with pytest.raises(Hold, match="INVALID_PERMISSION"):
+        call(isolated, PATH, RULE)
+    assert len(call(isolated, "admin/discovery")["rules"]) == 18
+    assert not get.called
+
+
+def test_auto_read_cap_preserves_ambiguity_and_rotates(monkeypatch):
+    from unittest.mock import Mock
+
+    from test_discovery_pipeline import DAY
+
+    from pjt03.operations import cloud_updates, feed_rules
+
+    desk = Mock(permit=Mock(grant="test"))
+    binding = dict(feed_rules={"a": {}}, revision=1, discovery_plan={})
+    scopes = [(str(i), dict(feed=str(i))) for i in range(9)]
+    monkeypatch.setattr(feed_rules, "_scopes", lambda *args: scopes)
+    monkeypatch.setattr(discovery, "overflow", lambda *args: ([], {}))
+
+    def offers(scopes, items):
+        for k, rule in scopes:
+            yield k, rule, [items[int(k)], items[-1]]
+
+    monkeypatch.setattr(feed_rules, "_offers", offers)
+    read = Mock(side_effect=OSError)
+    monkeypatch.setattr(feed_rules, "_read", read)
+
+    def run(day, google):
+        monkeypatch.setattr(cloud_updates, "scope", lambda *args: google)
+        items = [dict(id=str(i)) for i in range(10)]
+        board = dict(view=dict(items=items), refs={}, requests=[])
+        read.reset_mock()
+        for _ in range(2):
+            feed_rules.apply_rules(desk, object(), board, binding, day, {}, prior=set())
+        assert items[-1]["reason"] == "AUTO_AMBIGUOUS"
+        assert read.call_count == 5 - int(google)
+        assert sum(i["reason"] == "AUTO_LIMIT" for i in items) == 4 + int(google)
+        return {call.args[2] for call in read.call_args_list}
+
+    assert len(run(DAY, False) | run(DAY + timedelta(days=1), False)) == 9
+    assert len(run(DAY, True) | run(DAY + timedelta(days=1), True)) == 8

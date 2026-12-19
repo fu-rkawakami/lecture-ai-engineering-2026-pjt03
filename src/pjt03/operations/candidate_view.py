@@ -6,6 +6,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.discovery.board import token
 from pjt03.discovery.matching import eligible
 from pjt03.discovery.pipeline import reference
+from pjt03.discovery.publishers import known_hub_hint, reference_page
 from pjt03.discovery.suggestions import cited, linkable, prioritize
 
 from .feed_rules import _scopes
@@ -95,6 +96,8 @@ def present(report, board, binding, day):
             or (managed and item["url"] == PAGE)
         ):
             excluded.add(item["id"])
+        if page := reference_page(item):
+            item["publisher_reference"] = page
         items.append(item)
     report["items"] = (
         prioritize(items, excluded) if report["can_draft"] and report["can_register"] else items
@@ -106,8 +109,17 @@ def _stop(item):
     reason = item["reason"]
     if reason == "OUTSIDE_WINDOW":
         return "鮮度切れ"
+    if reason == "EVIDENCE_REQUIRED" and item.get("routes") == ["hf_hub"]:
+        if item.get("first_seen") is not True:
+            return "Hub・既出または初検出の対象外"
+        # Ranking hint from the 18 registered orgs only; not proof of permission or official status.
+        if isinstance(item.get("title"), str) and known_hub_hint(item):
+            return "Hub・登録企業の新着を確認"
+        return "Hub・その他の新着を確認"
     if reason in {"PERMISSION_DENIED", "PERMISSION_CHANGED", "EVIDENCE_REQUIRED"}:
         return "利用許可・資料の確認待ち"
+    if reason == "AUTO_LIMIT":
+        return "自動照合の取得先上限"
     if reason == "AUTO_AMBIGUOUS":
         return "複数の許可に一致"
     if reason in {"AUTO_UNMATCHED", "INVALID_PRIMARY", "EVIDENCE_CHANGED"}:

@@ -384,3 +384,25 @@ def test_aliases_keep_stage_identity_and_raw_evidence(job, label, stage):
     assert event.event_id == digest(encoded([cloud.PAGE, "2026-12-18", canonical]))
     with pytest.raises(Invalid):
         cloud.notes(feed(alternate + FEATURE.replace("(GA)", f"({stage})")), DAY, desk.now())
+
+
+@pytest.mark.parametrize("stage", ["Preview", "GA"])
+def test_tool_preview_and_model_launch_are_distinct_and_scoped(job, stage):
+    desk, journal = job
+    register(desk)
+    desk.clock.advance(3600)
+    integration = FEATURE.replace("(GA)", "in CodeMender (Preview)").replace(
+        "Available as", "CodeMender supports"
+    )
+    journal.runs.get.return_value = feed(FEATURE.replace("(GA)", f"({stage})") + integration)
+    events, calls = updates.collect(desk, DAY, journal)
+    assert len(events) == len(calls) == 2
+    base, tool = events
+    assert base.lead.title == f"Gemini Marble ({stage})"
+    assert tool.lead.title == "Gemini Marble in CodeMender (Preview)"
+    assert tool.lead.announcement.release == "Preview"
+    assert all("CodeMender" not in f for f in base.lead.facts)
+    for event in events:
+        calls[event.event_id].guard(event)
+    assert updates.collect(desk, DAY, journal)[0] == events
+    assert journal.runs.get.call_count == 1

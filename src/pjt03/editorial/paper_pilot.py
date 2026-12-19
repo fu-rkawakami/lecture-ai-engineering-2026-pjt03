@@ -111,6 +111,9 @@ def _events(rows):
 
 def instruction(stage, *, daily=False, release=False):
     folder = ROOT / "prompts"
+    # Use a standalone template so long abstracts fit without clipping evidence.
+    if daily and stage == "article" and not release:
+        return (folder / "daily-article.txt").read_text(encoding="utf-8")
     template = "release-article" if release and stage == "article" else stage
     prompt = (folder / f"{template}.txt").read_text(encoding="utf-8")
     if daily and stage == "select":
@@ -119,8 +122,6 @@ def instruction(stage, *, daily=False, release=False):
             prompt += "\n" + (folder / "release-select.txt").read_text(encoding="utf-8")
     if release:
         return prompt + "\n" + (folder / "release.txt").read_text(encoding="utf-8")
-    if daily and stage == "article":
-        prompt += "\n" + (folder / "daily-article.txt").read_text(encoding="utf-8")
     supplement = (folder / "paper.txt").read_text(encoding="utf-8")
     prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
     return prompt

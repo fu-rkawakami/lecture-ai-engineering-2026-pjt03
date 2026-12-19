@@ -119,7 +119,9 @@ def _diagnostics(reply):
     if reply.status != 200:
         return {}
     body = reply.body
-    if not isinstance(body, dict) or not body:
+    if not isinstance(body, dict):
+        return {"response": "INVALID_SHAPE"}
+    if not body:
         return {"response": "EMPTY"}
     output = body.get("output")
     info = {"response": "RECEIVED", "usage_present": isinstance(body.get("usage"), dict)}
@@ -186,8 +188,10 @@ def _outcome(reply, at):
             return Decision("STOPPED", "BILLING_BLOCKED", stop=True), None, 0
         return classify_failure("openai", reply.status, reply.code, reply.retry_after, at), None, 0
     body = reply.body
-    if not body or not isinstance(body, dict):
-        return _unknown("USAGE_UNKNOWN")
+    if not isinstance(body, dict):
+        return _unknown("OUTPUT_SHAPE")
+    if not body:
+        return _unknown("EMPTY_RESPONSE_UNKNOWN")
     incomplete = _incomplete_reason(body)
     if incomplete:
         return _unknown(incomplete)
@@ -460,9 +464,9 @@ class Search:
         recovered = None
         try:
             reply = self.send(body, key)
-            outcome = _outcome(reply, self.clock.now())
             if info := _diagnostics(reply):
                 row["diagnostics"] = info
+            outcome = _outcome(reply, self.clock.now())
             decision, usage, searches = outcome
             if decision.reason == "CALL_INCOMPLETE":
                 row["diagnostics"]["reported_tokens"] = asdict(usage)

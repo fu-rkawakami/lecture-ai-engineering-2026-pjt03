@@ -100,7 +100,7 @@ class Note:
 
 
 _LABEL = re.compile(
-    r"(Gemini(?: (?:[A-Z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)){1,4}) \((GA|General Availability|Preview|Public Preview)\)"
+    r"(Gemini(?: (?:[A-Z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)){1,4}( in CodeMender)?) \((GA|General Availability|Preview|Public Preview)\)"
 )
 
 
@@ -138,7 +138,7 @@ def _sections(html):
         title = _paragraph(root[i + 1])
         if not (match := _LABEL.fullmatch(title)):
             continue
-        product, label = match.groups()
+        product, integration, label = match.groups()
         # Keep the exact heading as evidence, but check uniqueness by release stage.
         release = {"General Availability": "GA", "Public Preview": "Preview"}.get(label, label)
         # This identity is known even if its body is unusable. Never salvage
@@ -148,9 +148,18 @@ def _sections(html):
         except Invalid:
             facts = ()
         content = "\n".join(facts)
-        model_id = re.escape(product.lower().replace(" ", "-"))
+        # A tool integration and the base model can launch on the same day.
+        # Preserve the entire service-specific heading in the event identity.
+        model = product.removesuffix(integration) if integration else product
+        model_id = re.escape(model.lower().replace(" ", "-"))
         if release == "Preview" and not model_id.endswith("-preview"):
             model_id += "(?:-preview)?"
+        if integration and not any(
+            re.search(r"(?<![\w.-])CodeMender(?![\w-])", line)
+            and re.search(rf"(?<![\w.-]){model_id}(?![\w-]|\.[0-9])", line)
+            for line in facts
+        ):
+            facts = ()
         if len(content.encode()) > 3200 or not re.search(
             rf"(?<![A-Za-z0-9_.-]){model_id}(?![A-Za-z0-9_-]|\.[0-9])", content
         ):

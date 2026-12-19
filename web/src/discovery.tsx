@@ -28,6 +28,7 @@ type Candidate = {
   automatic?: boolean;
   cited?: boolean;
   priority?: number;
+  publisher_reference?: string;
   url: string | null;
   reason: string;
   attribution: string;
@@ -82,6 +83,8 @@ const reasons = new Map([
   ["MODEL_MISMATCH", "検索モデルが設定と一致しません。"],
   ["USAGE_INVALID", "検索の利用量を検証できません。"],
   ["CACHE_USAGE", "検索で想定外のキャッシュ利用がありました。"],
+  ["AUTO_LIMIT", "本日の自動照合の取得先上限に達しました。"],
+  ["EMPTY_RESPONSE_UNKNOWN", "検索サービスから空の応答が届きました。利用量は未確定です。"],
   ["OUTPUT_SHAPE", "検索の出力形式を確認できません。"],
   ["UNEXPECTED_OUTPUT", "検索に未対応の出力が含まれています。"],
   ["CALL_INCOMPLETE", "検索ツールの処理が完了しませんでした。"],
@@ -128,6 +131,19 @@ const stamp = new Intl.DateTimeFormat("ja-JP", {
 
 export function reason(code: string) {
   return reasons.get(code) ?? (code ? "確認が必要です（" + code + "）。" : "一次資料の確認が必要です。");
+}
+
+function PublisherReference({ item }: { item: Candidate }) {
+  if (!item.publisher_reference || item.verified || item.routes.length !== 1 ||
+      item.routes[0] !== "hf_hub" || item.reason !== "EVIDENCE_REQUIRED") return null;
+  const url = sourceUrl(item.publisher_reference);
+  if (!url) return null;
+  return <div>
+    <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      提供元の資料を見る <ExternalLink size={14} aria-hidden />
+    </a>
+    <small>発表日・利用条件は未確認</small>
+  </div>;
 }
 
 function SourceLink({ item }: { item: Candidate }) {
@@ -278,6 +294,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
                   <small>{item.routes.map((r) => names.get(r) ?? r).join("　·　")}</small>
                   <h4><bdi>{item.title}</bdi></h4>
                   <SourceLink item={item} />
+                  <PublisherReference item={item} />
                   {item.cited && !item.verified && <small>記事化の根拠は未確認</small>}
                   {item.attribution && <small>{item.attribution}</small>}
                 </div>
