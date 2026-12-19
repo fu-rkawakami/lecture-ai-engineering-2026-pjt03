@@ -176,7 +176,8 @@ def test_next_edition_does_not_reuse_a_published_or_queued_release(isolated, mon
 
 
 @pytest.mark.parametrize("kind", ["page", "rss"])
-def test_unversioned_source_opt_in(isolated, monkeypatch, kind):
+@pytest.mark.parametrize("suffix", ["", " | Lab"])
+def test_unversioned_source_opt_in(isolated, monkeypatch, kind, suffix):
     store, clock = isolated
     calls, get, _ = services(isolated, monkeypatch)
     assert wake(isolated) == "WAITING"
@@ -184,7 +185,9 @@ def test_unversioned_source_opt_in(isolated, monkeypatch, kind):
     respond = get.side_effect
 
     def renamed(*args, **kwargs):
-        return respond(*args, **kwargs).replace(b"Rain 1.0", b"Introducing Rain-Cloud Studio")
+        return respond(*args, **kwargs).replace(
+            b"Rain 1.0", ("Introducing Rain-Cloud Studio" + suffix).encode()
+        )
 
     get.side_effect = renamed
     rule = dict(
@@ -205,7 +208,7 @@ def test_unversioned_source_opt_in(isolated, monkeypatch, kind):
     get.assert_called_with(endpoint, (endpoint,), kind=kind)
     desk = call(isolated, "admin/discovery")
     (request,) = store.get(discovery.BOARD, desk["day"])["requests"]
-    assert request["release"] == request["change"] == "Introducing Rain-Cloud Studio"
+    assert request["release"] == request["change"] == "Introducing Rain-Cloud Studio" + suffix
     assert request["official"] == URL
     assert request["feed"] == ("" if kind == "page" else FEED)
     assert len(request["ids"]) == 2
@@ -401,3 +404,27 @@ def test_failed_grant_does_not_displace_a_visible_item(isolated, monkeypatch):
     assert after["requests"] == before["requests"] == []
     assert after["refs"] == before["refs"]
     assert [i["id"] for i in after["view"]["items"]] == [i["id"] for i in before["view"]["items"]]
+
+
+def test_publisher_suffix_requires_exact_issuer_and_does_not_hide_duplicate():
+    from test_discovery_pipeline import DAY, NOW
+
+    item = dict(id="one", url=URL, reviewable=True, verified=False, routes=["web_search"])
+    unversioned = dict(RULE, unversioned=True, hub_org="")
+    plain = XML.replace(b"Rain 1.0", b"Introducing Rain")
+    second = plain[plain.index(b"<item>") : plain.index(b"</channel>")].replace(
+        b"rain-1", b"rain-2"
+    )
+    branded = plain.replace(b"Introducing Rain", b"Introducing Rain | Lab")
+    assert not matches(
+        unversioned, [item], branded.replace(b"</channel>", second + b"</channel>"), DAY, NOW
+    )
+    for suffix in (b" | lab", b" | Lab Plus", b" | Other", b" | Lab | Lab"):
+        assert not matches(RULE, [item], XML.replace(b"Rain 1.0", b"Rain 1.0" + suffix), DAY, NOW)
+    body = XML.replace(b"Rain 1.0", b"Rain 1.0 | Lab")
+    (match,) = matches(RULE, [item], body, DAY, NOW)
+    assert match["release"] == "1.0" and match["change"] == "Rain 1.0 | Lab"
+    duplicate = XML[XML.index(b"<item>") : XML.index(b"</channel>")].replace(b"rain-1", b"rain-2")
+    assert not matches(
+        RULE, [item], body.replace(b"</channel>", duplicate + b"</channel>"), DAY, NOW
+    )

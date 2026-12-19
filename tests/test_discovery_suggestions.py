@@ -325,3 +325,102 @@ def test_ignores_unrelated_input_and_handles_empty(monkeypatch):
     assert indexed["web-1"]["priority"] == indexed["hub-1"].get("priority")
     assert _is_valid_priority(indexed["hub-2"].get("priority"))
     assert indexed["hub-2"]["priority"] != indexed["web-1"]["priority"]
+
+
+def test_prioritizes_cited_web_announcements_above_solo_hub_without_vendor_list():
+    items = [
+        _make_item("hub-solo", "northstar/Pulse-7.1", "hf_hub"),
+        _make_item(
+            "third",
+            "Introducing Pulse-2 | Acme",
+            "web_search",
+            "https://wire.example/news/pulse-2",
+            cited=True,
+        ),
+        _make_item(
+            "funding",
+            "Acme announces funding",
+            "web_search",
+            "https://acme.example/news/round",
+            cited=True,
+        ),
+        _make_item(
+            "web-community",
+            "Introducing Beryl-2 | Example Community",
+            "web_search",
+            "https://community.beryllium.example/posts/introducing-beryl-2",
+            cited=True,
+        ),
+        _make_item(
+            "web-list",
+            "Introducing Cedar-4 | CedarLabs",
+            "web_search",
+            "https://cedarlabs.example/blog/",
+            cited=True,
+        ),
+        _make_item(
+            "web-podcast",
+            "Introducing Drift-6 | DriftLabs Podcast",
+            "web_search",
+            "https://driftlabs.example/podcast/introducing-drift-6",
+            cited=True,
+        ),
+        _make_item(
+            "web-uncited",
+            "Introducing Ember-5 | EmberWorks",
+            "web_search",
+            "https://emberworks.example/blog/introducing-ember-5",
+            cited=False,
+        ),
+        _make_item(
+            "web-announce-1",
+            "Introducing Fable | FableCore",
+            "web_search",
+            "https://fablecore.example/blog/introducing-fable",
+            cited=True,
+        ),
+        _make_item(
+            "web-announce-2",
+            "Introducing Glimmer-3 | GlimmerAI",
+            "web_search",
+            "https://glimmerai.example/news/introducing-glimmer-3",
+            cited=True,
+        ),
+    ]
+    ordered = prioritize(items, set())
+    assert {i["id"] for i in ordered[:2]} == {"web-announce-1", "web-announce-2"}
+    assert ordered[2]["id"] == "hub-solo"
+    assert not any("priority" in i for i in ordered[3:])
+
+
+def test_aliases_do_not_fill_the_queue_or_hide_other_uploaders():
+    items = [
+        _make_item("a", "alphaorg/Lumen-1.5", "hf_hub"),
+        _make_item("b", "betaorg/lumen-1.5", "hf_hub"),
+        _make_item("c", "gammaorg/LUMEN-1.5", "hf_hub"),
+        _make_item("d", "alphaorg/Lumen-1.50", "hf_hub"),
+        _make_item("e", "betaorg/Lumen-1.5-Chat", "hf_hub"),
+    ]
+    for rows in (items, items[::-1]):
+        ordered = prioritize(rows, set())
+        assert [i["id"] for i in ordered[:3]] == ["a", "d", "e"]
+        assert [i for i in ordered if "priority" not in i] == [
+            i for i in rows if i["id"] in {"b", "c"}
+        ]
+    items.append(_make_item("web", "Betaorg launches Lumen 1.5", "web_search"))
+    selected = _by_id(prioritize(items, set()))
+    assert selected["b"]["priority"] == selected["web"]["priority"] == 1
+    assert "priority" not in selected["a"] and "priority" not in selected["c"]
+
+
+def test_distinct_cross_source_pairs_survive_a_shared_model_name():
+    items = [
+        _make_item("hub-a", "Spring/Rain-1", "hf_hub"),
+        _make_item("hub-b", "Falls/Rain-1", "hf_hub"),
+        _make_item("web-a", "Spring announces Rain-1", "web_search"),
+        _make_item("web-b", "Falls launches Rain-1", "web_search"),
+    ]
+    out = _by_id(prioritize(items, set()))
+    assert out["hub-a"]["priority"] == out["web-a"]["priority"]
+    assert out["hub-b"]["priority"] == out["web-b"]["priority"]
+    assert out["hub-a"]["priority"] != out["hub-b"]["priority"]

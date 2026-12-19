@@ -364,3 +364,23 @@ def test_terminal_paper_failure_does_not_skip_an_independently_approved_feed(
         get.assert_called_with(cloud.FEED, (cloud.FEED,), kind="rss")
         (draft,) = call(isolated, "admin/desk")["articles"]
         assert draft["release_granted"] and not call(isolated, "v1/news")["items"]
+
+
+@pytest.mark.parametrize(
+    ("label", "stage"), [("General Availability", "GA"), ("Public Preview", "Preview")]
+)
+def test_aliases_keep_stage_identity_and_raw_evidence(job, label, stage):
+    desk, journal = job
+    register(desk)
+    desk.clock.advance(3600)
+    title = f"Gemini Marble ({label})"
+    alternate = FEATURE.replace("(GA)", f"({label})")
+    journal.runs.get.return_value = feed(alternate)
+    (event,), calls = updates.collect(desk, DAY, journal)
+    calls[event.event_id].guard(event)
+    assert event.lead.title == title
+    assert event.lead.announcement.release == stage
+    canonical = f"Gemini Marble ({stage})"
+    assert event.event_id == digest(encoded([cloud.PAGE, "2026-12-18", canonical]))
+    with pytest.raises(Invalid):
+        cloud.notes(feed(alternate + FEATURE.replace("(GA)", f"({stage})")), DAY, desk.now())

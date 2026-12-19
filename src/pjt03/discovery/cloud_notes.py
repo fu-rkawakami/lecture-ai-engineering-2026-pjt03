@@ -100,7 +100,7 @@ class Note:
 
 
 _LABEL = re.compile(
-    r"(Gemini(?: (?:[A-Z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)){1,4}) \((GA|Preview)\)"
+    r"(Gemini(?: (?:[A-Z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)){1,4}) \((GA|General Availability|Preview|Public Preview)\)"
 )
 
 
@@ -138,7 +138,9 @@ def _sections(html):
         title = _paragraph(root[i + 1])
         if not (match := _LABEL.fullmatch(title)):
             continue
-        product, release = match.groups()
+        product, label = match.groups()
+        # Keep the exact heading as evidence, but check uniqueness by release stage.
+        release = {"General Availability": "GA", "Public Preview": "Preview"}.get(label, label)
         # This identity is known even if its body is unusable. Never salvage
         # selected sentences from a rejected section, or lose a duplicate key.
         try:

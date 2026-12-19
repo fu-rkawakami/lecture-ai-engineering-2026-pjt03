@@ -97,7 +97,9 @@ def matches(rule, items, data, day, now):
         if not inside(rule, url):
             continue
         title = " ".join(raw_title.split())
-        match = title_pattern.fullmatch(title)
+        # Only the registered publisher may appear as a site suffix. Preserve
+        # the exact heading for approval and count both forms as the same release.
+        match = title_pattern.fullmatch(title.removesuffix(" | " + rule["issuer"]))
         if not match:
             continue
         # Preserve an exact source label for re-verification; never invent a version.

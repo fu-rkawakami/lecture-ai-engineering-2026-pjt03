@@ -45,7 +45,9 @@ class _NoteApproval(Approval):
     def event_id(self):
         a = self.primary.announcement
         # One stable public URL contains many independent announcements.
-        return digest(encoded([a.official, a.day.isoformat(), a.change]))
+        # Preserve existing GA/Preview IDs if only the stage wording changes.
+        identity = f"{a.product} ({a.release})"
+        return digest(encoded([a.official, a.day.isoformat(), identity]))
 
 
 class NoteCalls(Calls):

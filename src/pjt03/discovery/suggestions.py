@@ -46,6 +46,41 @@ def _matches(hub, web):
     return bool(re.search(r"(?<![\w.-])" + name + r"(?![\w.-])", title))
 
 
+def _announcement(item):
+    """A hint for review, never evidence of ownership or a release date."""
+    if item["routes"] != ["web_search"] or item.get("cited") is not True:
+        return False
+    if not linkable(item["url"]):
+        return False
+    url = urlsplit(item["url"])
+    host = url.hostname.lower().split(".")
+    parts = url.path.strip("/").lower().split("/")
+    if set(host + parts) & {"community", "forum", "forums", "podcast", "podcasts", "discuss"}:
+        return False
+    if (
+        len(parts) < 2
+        or not set(parts[:-1]) & {"blog", "news", "index", "announcements", "releases"}
+        or parts[-1] in {"latest", "index", "archive", "releases", "news", "blog", "release-notes"}
+    ):
+        return False
+    # A publisher mentioned in an unrelated site's title isn't a match.
+    # This is a ranking signal, not domain verification or a fetch allowlist.
+    title, _, publisher = item["title"].partition("|")
+    title = title.strip()
+    issuer = re.match(r"^(.+?)\s+(?:launches|announces|releases)\s+\S", title, re.I)
+    japanese = re.match(r"^([^、が]+)[、が].+を(?:発表|リリース|公開|提供開始)", title)
+    if issuer or japanese:
+        publisher = (issuer or japanese)[1]
+    elif not re.match(r"^(?:introducing|announcing)\s+\S", title, re.I):
+        return False
+    if re.search(
+        r"\b(?:funding|fundraising|earnings|acquisition|podcast)\b|資金調達|決算", title, re.I
+    ):
+        return False
+    brand = re.sub(r"[\s-]", "", publisher.casefold())
+    return bool(brand and brand in (label.replace("-", "") for label in host[:-1]))
+
+
 def prioritize(items, excluded):
     """Rank at most three suggestions; keep every original id selectable."""
     choices = [
@@ -70,10 +105,31 @@ def prioritize(items, excluded):
         k = item["id"]
         if len(pairs[k]) == 1 and len(pairs[pairs[k][0]]) == 1:
             return 0, "", min(k, pairs[k][0])
-        return (1 if _versioned(item["title"].split("/")[-1]) else 2, item["routes"][0], k)
+        if _announcement(item):
+            return 1, "", k
+        return (2 if _versioned(item["title"].split("/")[-1]) else 3, item["routes"][0], k)
 
-    ranks = {group: n for n, group in enumerate(sorted({key(i) for i in choices})[:3], 1)}
-    selected = {i["id"]: ranks[key(i)] for i in choices if key(i) in ranks}
+    groups = defaultdict(list)
+    for item in choices:
+        groups[key(item)].append(item)
+    selected = {}
+    seen_models = set()
+    rank = 0
+    for group in sorted(groups):
+        members = groups[group]
+        # Suppress only a repeated suggestion, not the source or its separate ID.
+        models = {
+            i["title"].split("/", 1)[1].casefold()
+            for i in members
+            if i["routes"] == ["hf_hub"] and "/" in i["title"]
+        }
+        if len(members) == 1 and models & seen_models:
+            continue
+        seen_models.update(models)
+        rank += 1
+        selected.update({i["id"]: rank for i in members})
+        if rank == 3:
+            break
     # Preserve upstream ordering for all remaining items (Hub rank, papers, approvals).
     ordered = sorted(
         items, key=lambda i: (selected.get(i["id"], 4), i["id"] if i["id"] in selected else "")

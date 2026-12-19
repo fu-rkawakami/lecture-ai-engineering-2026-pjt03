@@ -99,7 +99,7 @@ export function DiscoveryRules({ rules, until, manage }: {
         </div>
       ))}
       {rules.length < 5 && <form onSubmit={add} aria-label="公式RSSの継続許可を登録" autoComplete="off">
-        <p className={styles.muted}>{isAtom ? "この公式Atomでは、対象のGeminiの一般提供・プレビュー発表を確認します。" : ruleGuide}</p>
+        <p className={styles.muted}>{isAtom ? "この公式Atomでは、対象のGeminiの一般提供・プレビュー発表を確認します。" : ruleGuide + " 末尾の「 | 発表元名」は登録名と一致する場合のみ照合します。"}</p>
         <details open={isAtom}>
           <summary>Google Cloud 公式Atomの登録例（任意）</summary>
           <p>自動では登録されません。次の値を入力し、公式ページの直接指定とバージョンなしの指定は外してください。Hugging Faceの組織名は空欄にします。</p>
