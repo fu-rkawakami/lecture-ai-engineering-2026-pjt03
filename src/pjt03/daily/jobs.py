@@ -9,7 +9,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.daily import early, quality, route_outcomes
-from pjt03.daily.calls import Calls, Pause
+from pjt03.daily.calls import Calls, Pause, daily_limits
 from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
@@ -123,7 +123,8 @@ def _night(desk, day):
         count = len(eligible)
         # Selection average is a planning signal. Reservations remain authoritative.
         reservations = {
-            stage: ROUTES[stage].micros(*limits) for stage, limits in DAILY_LIMITS.items()
+            stage: ROUTES[stage].micros(*limits)
+            for stage, limits in daily_limits(store.settings, day).items()
         }
         repair_cost = 0
         if store.settings == OperationsLedger("early"):

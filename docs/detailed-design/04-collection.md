@@ -75,6 +75,15 @@
 
 <a name="primary-document"></a>
 
+<a name="publisher-hints"></a>
+
+### 確認候補を優先する提供元
+
+[提供元一覧](../../src/pjt03/discovery/publishers.py)の対象は Google、Meta、OpenAI、Anthropic、Microsoft、DeepSeek、Alibaba（Qwen）、Mistral AI、Cohere、Sakana AI。どの企業も、記事ごとの確認を省略する対象にはしない。
+
+- Web検索は取得済みの引用リンクのHTTPSホスト・ディレクトリと個別ページ名を調べる。Hubは組織IDの大文字小文字を区別し、リポジトリ名とURLも照合する。似たドメイン、第三者の再配布、クエリ付きリンクにはこの扱いを適用しない。
+- 表示順を変えるだけで、追加の巡回、根拠の確定、利用条件の変更は行わない。利用許可は資料ごとに[継続許可](09-web-admin.md#feed-rules)または個別の確認で管理する。モデルの公開日をHubの更新日で代用しない。
+
 ### 公式モデルと発表ページの照合
 
 [対応表](../../src/pjt03/discovery/publishers.py)は利用許可を含まない。Metaの研究発表に対して、個別許可または別途設定された指定ページの許可がある場合に次を検査する。

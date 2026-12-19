@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from urllib.parse import urlsplit
 
-from .publishers import publisher_model
+from .publishers import known_hub_hint, publisher_model, recognized_issuer
 from .types import Invalid, clean_url
 
 
@@ -96,11 +96,11 @@ def prioritize(items, excluded):
     hubs = [i for i in choices if i["routes"] == ["hf_hub"]]
     # When the publisher is present, don't spend another priority slot on a
     # re-upload or fine-tune. Leave all IDs available for individual review.
-    bases = [i["title"].casefold().split("/", 1) for i in hubs if publisher_model(i)]
+    bases = [i["title"].casefold().split("/", 1) for i in hubs if known_hub_hint(i)]
 
     def variant(item):
         org, _, name = item["title"].casefold().partition("/")
-        return not publisher_model(item) and any(
+        return not known_hub_hint(item) and any(
             org != publisher and (name == base or name.startswith((base + "-", base + "_")))
             for publisher, base in bases
         )
@@ -118,7 +118,21 @@ def prioritize(items, excluded):
         if len(pairs[k]) == 1 and len(pairs[pairs[k][0]]) == 1:
             return 0, "", min(k, pairs[k][0])
         if publisher_model(item):
-            return 1, "", k
+            return 1, "0", k
+        if (
+            item["routes"] == ["web_search"]
+            and item.get("cited") is True
+            and not re.search(
+                r"\b(?:funding|fundraising|earnings|acquisition|podcast)\b|資金調達|決算",
+                item["title"],
+                re.I,
+            )
+            and recognized_issuer(item["url"])
+            and _versioned(item["title"])
+        ):
+            return 1, "1", k
+        if known_hub_hint(item):
+            return 1, "2", k
         if _announcement(item):
             return 2, "", k
         return (3 if _versioned(item["title"].split("/")[-1]) else 4, item["routes"][0], k)

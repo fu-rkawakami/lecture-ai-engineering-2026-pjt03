@@ -3,7 +3,7 @@
 import os
 import re
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import date, timedelta
 
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
@@ -70,6 +70,13 @@ def check_input(event, permit, now):
         )
     ):
         raise Hold("PURPOSE_DENIED")
+
+
+def daily_limits(settings, day):
+    """Keep the reservation and request fingerprint of in-flight editions."""
+    if settings == OperationsLedger("early") and day >= date(2026, 12, 21):
+        return {**DAILY_LIMITS, "question": (DAILY_LIMITS["question"][0], 8192)}
+    return DAILY_LIMITS
 
 
 class Calls:
@@ -157,7 +164,7 @@ class Calls:
         permit = desk.permit
         desk.check(desk.now())
         self.validate(event, desk.now())
-        route, limits = ROUTES[stage], DAILY_LIMITS[stage]
+        route, limits = ROUTES[stage], daily_limits(store.settings, self.day)[stage]
         if repair_phase is not None and (
             store.settings != OperationsLedger("early")
             or repair_phase not in ("initial", "repair", "editor_check")
@@ -305,6 +312,8 @@ class Calls:
             raise Hold("COST_OVERRUN")
         desk.check(at)
         self.validate(event, at)
+        if stage == "question" and not text and usage.visible == 0 and usage.thinking >= limits[1]:
+            raise Hold("QUESTION_OUTPUT_LIMIT")
         result = parse_response(text, stage)
         if millis(at) < millis(minute(self.day, 7, 15)):
             store.commit(

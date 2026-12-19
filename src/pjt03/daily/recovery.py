@@ -113,7 +113,10 @@ def resolve(store, now, receipt, *, course_grant=None):
         if usage and not (usage.inputs or usage.outputs):
             raise Hold("INVALID_RECEIPT")
         total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
-        budget = Budget(store, total["limit_micro_usd"], *DAILY_LIMITS[row["stage"]])
+        inputs, previous_cap = DAILY_LIMITS[row["stage"]]
+        budget = Budget(
+            store, total["limit_micro_usd"], inputs, row.get("max_output", previous_cap)
+        )
         budget.settle(
             ticket,
             now,

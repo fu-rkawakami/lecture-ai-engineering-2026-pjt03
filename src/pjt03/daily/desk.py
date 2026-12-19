@@ -196,6 +196,8 @@ class Desk:
             ready_at=millis(self.now()),
             with_question=False,
         )
+        if not record.get("question") and record.get("question_issue"):
+            row["question_issue"] = record["question_issue"]
         if "auto_repair" in record:
             row.update(auto_repair=record["auto_repair"], previous=record["previous"])
         if extra := early.carry_limit(day, self.permit.purpose, self.permit.until):

@@ -266,10 +266,9 @@ class Search:
                 raise Hold("PERMISSION_CHANGED")
         return now
 
-    def _reserve(self, language, body):
+    def _reserve(self, sk, body):
         now = self._check()
         pk = "PROBE#" + self.day.isoformat()
-        sk = "TRY#WEB#" + language
         old = self.store.get(pk, sk)
         if old:
             raise Hold("ALREADY_SETTLED" if old["status"] == "SETTLED" else "OUTCOME_UNKNOWN")
@@ -356,9 +355,15 @@ class Search:
     def __call__(self, language: str) -> dict:
         if type(language) is not str or language not in QUERIES:
             raise Hold("ROUTE_DENIED")
-        body = search_body(QUERIES[language])
+        return self._request("TRY#WEB#" + language, QUERIES[language])
+
+    def _request(self, sk, query, *, guard=None):
+        """Shared reservation and single send for fixed, locally defined requests."""
+        body = search_body(query)
+        if guard:
+            guard()
         try:
-            row = self._reserve(language, body)
+            row = self._reserve(sk, body)
         except Conflict:
             raise Hold("RESERVATION_CONFLICT") from None
         try:
@@ -369,6 +374,8 @@ class Search:
             self._settle(row, Decision("CANCELLED", "MISSING_KEY"))
             raise Hold("MISSING_KEY") from None
         try:
+            if guard:
+                guard()
             if self._check().date().isoformat() != row["cost_day"]:
                 raise Hold("RESERVATION_DAY_CHANGED")
             stop = self.store.get("PROBE_STOP", "openai")
