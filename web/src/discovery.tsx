@@ -9,6 +9,7 @@ import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
 
 type Route = {
+  last_outcome?: { day: string; status: string; count: number | null };
   id: string;
   status: string;
   observed_at: number | null;
@@ -33,6 +34,8 @@ type Candidate = {
 export type DiscoveryReport = {
   day: string;
   enabled: boolean;
+  window_open: boolean;
+  next_at: string | null;
   can_register: boolean;
   rules?: FeedRule[];
   rules_until?: string;
@@ -136,16 +139,30 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
   return (
     <>
       {!report.enabled && <p className={styles.muted}>追加経路は無効です。情報源の台帳を更新しても取得は始まりません。</p>}
+      {report.enabled && <p className={styles.muted}>
+        {report.next_at ? "次回の定時取得　" + stamp.format(new Date(report.next_at)) + "（日本時間）" : "次回の定時取得予定はありません。"}
+      </p>}
       <dl className={styles.routes}>
         {report.routes.map((route) => {
+          const enabled = route.status !== "DISABLED";
+          const last = route.last_outcome;
           const measured = ["DONE", "EMPTY", "PARTIAL"].includes(route.status);
           return (
             <div key={route.id}>
               <dt>{names.get(route.id) ?? route.id}</dt>
-              <dd data-measured={measured}>
-                <strong>{states.get(route.status) ?? "状態不明"}</strong>
-                {measured && <span>{route.count}件　保留 {route.held}件</span>}
-              </dd>
+              {route.id !== "arxiv" && <dd data-measured={enabled}><strong>{enabled ? "有効" : "無効"}</strong></dd>}
+              {enabled && (report.window_open || measured) && (
+                <dd>{states.get(route.status) ?? "状態不明"}
+                  {measured && <span>　候補 {route.count}件　保留 {route.held}件</span>}
+                </dd>
+              )}
+              {enabled && route.id !== "arxiv" && (last ? (
+                <dd>前回（{last.day.slice(5).replace("-", "/")} 配信分）<br />
+                  <span>{last.count === null ? "保留・件数未確定" : "候補 " + last.count + "件"}</span>
+                  {last.status === "PARTIAL" && "（一部取得）"}
+                </dd>
+              ) : <dd>前回の記録なし</dd>)}
+              {route.id === "arxiv" && !report.window_open && !measured && <dd>受付時間外</dd>}
               {route.observed_at != null && <dd>取得 {stamp.format(route.observed_at)} JST</dd>}
               {route.data_through && <dd>基準日 {route.data_through}</dd>}
               {route.reason && <dd>{reason(route.reason)}</dd>}
@@ -153,13 +170,14 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
           );
         })}
       </dl>
+      <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
       {report.draft_until && (
         <p className={styles.muted}>
           {report.can_draft ? "論文と一緒に選定する製品発表は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
         </p>
       )}
       {!report.items.length ? (
-        <p>表示できる候補はありません。</p>
+        <p>{report.enabled && !report.window_open ? "候補の受付時間外です。取得設定は維持されています。" : "表示できる候補はありません。"}</p>
       ) : (
         <>
           <div className={styles.heading}>

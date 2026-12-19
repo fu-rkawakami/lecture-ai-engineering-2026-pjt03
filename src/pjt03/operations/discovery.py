@@ -2,17 +2,18 @@
 
 import re
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, Source, digest, encoded
+from pjt03.daily import early
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
 from pjt03.daily.early import issue_date, opening
-from pjt03.daily.harvest import Harvest, HarvestError
+from pjt03.daily.harvest import DAILY_START, Harvest, HarvestError
 from pjt03.discovery.board import project, token
 from pjt03.discovery.pipeline import Approval, Batch, Journal
 from pjt03.discovery.primary import Primary, safe_get
@@ -218,30 +219,84 @@ def discover(desk, day, papers):
     return events
 
 
+def _next_start(day, purpose, until):
+    # issue_date advances at the opening bell, so its date is the next regular start.
+    start = datetime.combine(day, opening(purpose), JST)
+    if purpose == "early":
+        start = max(start, early.FIRST_RUN)
+        if start >= early.END_RUN:
+            return None
+    else:
+        start = max(
+            start, datetime.combine(DAILY_START.astimezone(JST).date(), opening(purpose), JST)
+        )
+    return start.isoformat() if millis(start) < until else None
+
+
+def _last_outcomes(store, binding, plan, previous):
+    # Never reopen an expired candidate board. Only use its retained counters.
+    # Skip days without a run, but never cross a grant or plan change.
+    for _ in range(7):
+        run = store.get("NIGHT", previous.isoformat())
+        if run:
+            break
+        previous -= timedelta(days=1)
+    if run.get("grant") != binding["grant"] or run.get("route_plan") != digest(encoded(plan)):
+        return {}
+    result = {}
+    for route in plan["routes"]:
+        value = run.get("route_outcomes", {}).get(route, {})
+        status, count = value.get("status"), value.get("count")
+        if status == "HELD":
+            count = None
+        elif status not in ("DONE", "EMPTY", "PARTIAL") or type(count) is not int or count < 0:
+            continue
+        result[route] = dict(day=previous.isoformat(), status=status, count=count)
+    return result
+
+
 def dashboard(store, clock):
     now = clock.now().astimezone(JST)
-    day = issue_date(now, store.settings.purpose)
+    purpose = store.settings.purpose
+    day = issue_date(now, purpose)
+    if purpose == "early":
+        # On the final afternoon no new board opens. Keep the final counters visible.
+        day = min(day, early.LAST.date())
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, now)
-    if plan:
-        from .feed_rules import view
+    if not plan:
+        return dict(project(EMPTY, day, ()), can_register=False, window_open=False, next_at=None)
 
-        runtime.active(store, now)
-        scopes = view(binding)
-        if not _window(day, now, store.settings.purpose):
-            return dict(project(EMPTY, day, ()), can_register=False, **scopes)
+    from .feed_rules import view
+
+    permit = runtime.active(store, now)
+    opened = _window(day, now, purpose) and (purpose != "early" or now >= early.FIRST_RUN)
+    previous = day if not opened else day - timedelta(days=1)
+    last = _last_outcomes(store, binding, plan, previous)
+    report = dict(
+        project(EMPTY, day, plan["routes"]),
+        **view(binding),
+        window_open=opened,
+        next_at=_next_start(
+            day, purpose, min(permit.until, plan["until"], binding["until"], runtime.deadline())
+        ),
+        can_register=False,
+    )
+    if opened:
         row = store.get(BOARD, day.isoformat())
         if _current(row, binding, plan, now):
-            return dict(
-                row["view"],
-                **scopes,
-                draft_until=_deadline(day, store.settings.purpose).isoformat(),
-                can_draft=now < _deadline(day, store.settings.purpose) and not row.get("ranked"),
+            report.update(
+                {key: row["view"][key] for key in ("items", "routes", "total")},
+                draft_until=_deadline(day, purpose).isoformat(),
+                can_draft=now < _deadline(day, purpose) and not row.get("ranked"),
                 can_register=(not row["refresh_papers"] or bool(row.get("pending_empty")))
                 and len(row["requests"]) < 10,
             )
-        return dict(project(EMPTY, day, plan["routes"]), can_register=False, **scopes)
-    return dict(project(EMPTY, day, ()), can_register=False)
+    report["routes"] = [
+        dict(route, last_outcome=last[route["id"]]) if route["id"] in last else route
+        for route in report["routes"]
+    ]
+    return report
 
 
 def _approval(data, refs):

@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from test_discovery_pipeline import CURVE, DATA, FEED, MODELS, UNTIL, URL, XML, reply
+from test_early_operations import isolated as isolated
 from test_operations import EVENING, MORNING, call, mock_services, registration, worker
 from test_operations import env as env
 
@@ -408,3 +409,106 @@ def test_withdrawal_is_atomic_and_clears_evidence(env, monkeypatch):
     assert not store.get("SETUP", "READY")["release_grants"]
     assert not call(env, "v1/news")["items"]
     assert all(a["id"] != data["id"] for a in call(env, "admin/desk")["articles"])
+
+
+def test_closed_window_retains_last_outcome(env, monkeypatch):
+    from datetime import date, datetime
+
+    store, clock = env
+    get, search = setup(env, monkeypatch)
+    assert run(env) == "WAITING"
+    opened = call(env, "admin/discovery")
+    expected = [
+        dict(day=opened["day"], count=r["count"], status=r["status"]) for r in opened["routes"]
+    ]
+    assert len(expected) == 4
+    assert get.call_count == 3 and search.call_count == 2
+
+    for moment in (MORNING - timedelta(minutes=15), EVENING + timedelta(days=1, minutes=-15)):
+        clock.at = moment
+        closed = call(env, "admin/discovery")
+        assert closed["enabled"] is True
+        assert closed["window_open"] is False
+        assert closed["can_register"] is False
+        assert not closed["items"]
+        assert isinstance(closed["next_at"], str)
+        assert datetime.fromisoformat(closed["next_at"]) == EVENING + timedelta(days=1)
+        assert len(closed["routes"]) == len(expected)
+        for route, prior in zip(closed["routes"], expected, strict=True):
+            assert route["status"] != "DISABLED", closed["routes"]
+            if route["id"] == "arxiv":
+                continue
+            outcome = route["last_outcome"]
+            assert date.fromisoformat(outcome["day"]).isoformat() == outcome["day"]
+            assert outcome["day"] == prior["day"]
+            assert outcome["count"] == prior["count"]
+            assert outcome["status"] == prior["status"]
+        assert get.call_count == 3 and search.call_count == 2
+
+    clock.at = EVENING + timedelta(days=1)
+    pending = call(env, "admin/discovery")
+    assert pending["window_open"] and not pending["items"]
+    assert pending["routes"][1]["last_outcome"]["day"] == opened["day"]
+    assert all(r["status"] == "PENDING" for r in pending["routes"])
+    clock.at += timedelta(days=1)
+    after_gap = call(env, "admin/discovery")
+    assert after_gap["routes"][1]["last_outcome"]["day"] == opened["day"]
+    row = store.get("NIGHT", opened["day"])
+    for key in ("grant", "route_plan"):
+        original = row[key]
+        row[key] = "other"
+        store.commit(row)
+        assert all("last_outcome" not in r for r in call(env, "admin/discovery")["routes"])
+        row[key] = original
+    assert get.call_count == 3 and search.call_count == 2
+
+
+def test_owner_next_start_respects_final_day_and_policy():
+    from pjt03.common.clock import millis
+    from pjt03.daily import early
+
+    day = early.LAST.date() - timedelta(days=1)
+    slot = early.LAST.replace(day=26, hour=16)
+    assert discovery._next_start(day, "early", millis(early.STOP)) == slot.isoformat()
+    assert discovery._next_start(day, "early", millis(slot)) is None
+    assert discovery._next_start(early.LAST.date(), "early", millis(early.STOP)) is None
+
+
+def test_final_owner_afternoon_keeps_closed_issue_aggregates(isolated):
+    from pjt03.common.clock import millis
+    from pjt03.common.config import digest
+    from pjt03.daily import early
+
+    store, clock = isolated
+    binding = store.get("SETUP", "READY")
+    plan = dict(
+        routes=["durability", "hf_hub"],
+        policy_id="fixture",
+        until=millis(early.STOP),
+        min_interval_s=300,
+        metadata=True,
+        search_bounds_verified=False,
+    )
+    discovery.configure(binding, plan)
+    final = early.LAST.date().isoformat()
+    store.commit(
+        binding,
+        dict(
+            pk="NIGHT",
+            sk=final,
+            grant=binding["grant"],
+            route_plan=digest(encoded(plan)),
+            route_outcomes=dict(
+                durability=dict(status="EMPTY", count=0, other="private"),
+                hf_hub=dict(status="HELD", count=0),
+            ),
+        ),
+    )
+    clock.at = early.LAST.replace(hour=17)
+    report = call(isolated, "admin/discovery")
+    assert report["day"] == final and not report["window_open"] and report["next_at"] is None
+    assert not report["can_register"] and not report["items"]
+    routes = {r["id"]: r for r in report["routes"]}
+    assert routes["durability"]["last_outcome"] == dict(day=final, status="EMPTY", count=0)
+    assert routes["hf_hub"]["last_outcome"]["count"] is None
+    assert routes["web_search"]["status"] == "DISABLED"
