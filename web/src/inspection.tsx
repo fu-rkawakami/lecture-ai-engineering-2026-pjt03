@@ -116,7 +116,7 @@ export function ExclusionCheck({ data, send, busy, early }: Props) {
       )}
       {status === "empty" && <p>点検対象はありません。</p>}
       {status === "pending" && item && <>
-        <p>配信日の{early ? "14:30" : "18:00"}（日本時間）になる前に点検してください。</p>
+        <p>配信日の{early ? "16:00" : "18:00"}（日本時間）になる前に点検してください。</p>
         <PendingInspection key={day + item.id + item.version} day={day} item={item} send={send} busy={busy} />
       </>}
       {status === "done" && result && (

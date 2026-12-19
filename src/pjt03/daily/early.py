@@ -7,7 +7,10 @@ from pjt03.common.clock import JST
 START = datetime(2026, 12, 16, tzinfo=JST)
 LAST = datetime(2026, 12, 27, tzinfo=JST)
 STOP = datetime(2026, 12, 28, tzinfo=JST)
-OPEN = time(14, 30)
+OPEN = time(16)
+EMPTY_RECHECK = time(17)
+# Leave the 18:00 slot to the independent cs.CL collector.
+EDITORIAL = time(18, 3)
 FIRST_RUN = datetime.combine(START.date(), OPEN, JST)
 END_RUN = datetime.combine(LAST.date(), OPEN, JST)
 URL = "https://rss.arxiv.org/rss/cs.IR"
@@ -28,6 +31,6 @@ def scheduled(at: datetime) -> bool:
         return False
     if at.hour == 7:
         return at.minute in (0, 5, 10, 15)
-    if at.hour == OPEN.hour:
-        return at.minute in (OPEN.minute, 45)
-    return (at.hour < 7 or at.hour > OPEN.hour) and at.minute % 15 == 3
+    if OPEN.hour <= at.hour < EDITORIAL.hour:
+        return at.minute % 15 == 0
+    return (at.hour < 7 or at.hour >= EDITORIAL.hour) and at.minute % 15 == EDITORIAL.minute

@@ -4,26 +4,19 @@ import argparse
 import json
 import re
 import sys
-from datetime import date, datetime
+from datetime import date
 from html.parser import HTMLParser
 from xml.etree.ElementTree import ParseError
-from zoneinfo import ZoneInfo
 
-from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from pjt03.common.clock import millis
 from pjt03.daily.desk import MAX_AGE, minute
-
-ATOM = "{http://www.w3.org/2005/Atom}"
-NAME = "gemini-enterprise-agent-platform-release-notes"
-IDENTITY = "tag:google.com,2016:" + NAME
-FEED = f"https://docs.cloud.google.com/feeds/{NAME}.xml"
-PAGE = "https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes"
-LIMIT = 512 * 1024
-MONTHS = (
-    "January February March April May June July August September October November December"
-).split()
+from pjt03.discovery import cloud_notes
+from pjt03.discovery.cloud_notes import ATOM as ATOM
+from pjt03.discovery.cloud_notes import FEED as FEED
+from pjt03.discovery.cloud_notes import IDENTITY as IDENTITY
+from pjt03.discovery.cloud_notes import LIMIT, PAGE
 
 _DROP = frozenset(
     "script style table pre noscript template iframe svg object embed form nav aside footer".split()
@@ -107,54 +100,18 @@ def sections(html: str) -> list[tuple[str, str]]:
     return parser.items
 
 
-def _text(node, name):
-    (child,) = node.findall(ATOM + name)
-    if len(child) or not child.text:
-        raise ValueError
-    return child.text.strip()
-
-
-def _link(node, rel):
-    (link,) = node.findall(f"{ATOM}link[@rel='{rel}']")
-    return link.get("href")
-
-
 def inspect(data: bytes, day: date):
-    if len(data) > LIMIT:
-        raise ValueError
-    root = ElementTree.fromstring(data, forbid_dtd=True)
-    if root.tag != ATOM + "feed" or _text(root, "id") != IDENTITY or _link(root, "self") != FEED:
-        raise ValueError
-    seen = set()
+    groups = cloud_notes.entries(data)
     recent = []
     at = millis(minute(day, 7))
-    for entry in root.findall(ATOM + "entry"):
-        stamp = datetime.fromisoformat(_text(entry, "updated"))
-        if not stamp.tzinfo:
-            raise ValueError
-        local = stamp.astimezone(ZoneInfo("America/Los_Angeles"))
-        label = f"{MONTHS[local.month - 1]} {local.day:02d}, {local.year:04d}"
-        anchor = "#" + label.replace(",", "").replace(" ", "_")
-        if (
-            anchor in seen
-            or _text(entry, "title") != label
-            or _text(entry, "id") != IDENTITY + anchor
-            or _link(entry, "alternate") != PAGE + anchor
-        ):
-            raise ValueError
-        seen.add(anchor)
-        if not 0 <= at - millis(stamp) <= MAX_AGE:
+    for local, anchor, html in groups:
+        if not 0 <= at - millis(local) <= MAX_AGE:
             continue
-        (content,) = entry.findall(ATOM + "content")
-        if content.get("type") != "html" or "src" in content.attrib:
-            raise ValueError
-        entries = sections(_text(entry, "content"))
+        entries = sections(html)
         count = sum(kind in {"Feature", "Announcement"} for kind, _ in entries)
         recent.append(dict(day=local.date().isoformat(), sections=count, url=PAGE + anchor))
-    if not seen:
-        raise ValueError
     return dict(
-        entries=len(seen), recent=recent, eligible_sections=sum(r["sections"] for r in recent)
+        entries=len(groups), recent=recent, eligible_sections=sum(r["sections"] for r in recent)
     )
 
 

@@ -1,4 +1,4 @@
-"""Join candidate links to one scoped, publisher-controlled RSS release."""
+"""Join candidate links to one scoped RSS release or an approved official page."""
 
 import re
 from collections import Counter
@@ -12,13 +12,13 @@ from defusedxml.common import DefusedXmlException
 from pjt03.common.clock import millis
 from pjt03.daily.desk import MAX_AGE, minute
 
-from .primary import _field
+from .primary import _field, _page
 from .types import Invalid
 
 VERSION = r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
 
 
-def _inside(rule, url):
+def inside(rule, url):
     # Match the literal origin + directory boundary, without URL decoding.
     return bool(
         url
@@ -37,16 +37,26 @@ def eligible(rule, item):
     if not item["reviewable"] or item["verified"] or not item["url"]:
         return False
     if item["routes"] == ["hf_hub"]:
-        return bool(rule["hub_org"] and re.fullmatch(re.escape(_hub(rule)) + VERSION, item["url"]))
-    return item["routes"] in (["durability"], ["web_search"]) and _inside(rule, item["url"])
+        return bool(
+            not rule.get("page")
+            and not rule.get("unversioned")
+            and rule["hub_org"]
+            and re.fullmatch(re.escape(_hub(rule)) + VERSION, item["url"])
+        )
+    return (
+        item["routes"] in (["durability"], ["web_search"])
+        and inside(rule, item["url"])
+        and (not rule.get("page") or item["url"] == rule["feed"])
+    )
 
 
-def _ambiguity_key(version):
-    # Never widen the actual match. Treat alternate spellings as a reason to hold.
-    return re.sub(r"(?:\.0)+$", "", version)
-
-
-def matches(rule, items, data, day, now):
+def _entries(rule, data):
+    if rule.get("page"):
+        title, at, facts = _page(data, rule["feed"], rule["issuer"])
+        if not any(f.strip() for f in facts):
+            raise Invalid()
+        yield rule["feed"], title, at, True
+        return
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError) as exc:
@@ -55,29 +65,52 @@ def matches(rule, items, data, day, now):
         raise Invalid()
     entries = root.findall("channel/item")
     links = Counter(row.findtext("link", "").strip() for row in entries)
-    title_pattern = re.compile(
-        r"(?:Introducing |Announcing )?" + re.escape(rule["product"]) + r" (" + VERSION + r")"
-    )
-    releases = []
-    versions = Counter()
     for row in entries:
         try:
             url = _field(row, "link")
-            if not _inside(rule, url):
-                continue
-            title = " ".join(_field(row, "title").split())
-            match = title_pattern.fullmatch(title)
-            if not match:
-                continue
-            version = match[1]
-            versions[_ambiguity_key(version)] += 1
+            title = _field(row, "title")
+        except Invalid:
+            continue
+        try:
             at = parsedate_to_datetime(_field(row, "pubDate"))
-            stamp = millis(at)
         except ValueError, TypeError, OverflowError, IndexError:
+            # A duplicate announcement with a malformed date still makes the match ambiguous.
+            at = None
+        yield url, title, at, links[url] == 1
+
+
+def matches(rule, items, data, day, now):
+    unversioned = rule.get("unversioned", False)
+    title_pattern = re.compile(
+        r"(?:Introducing |Announcing )?"
+        + re.escape(rule["product"])
+        + ("" if unversioned else r" (" + VERSION + r")")
+    )
+    releases = []
+    versions = Counter()
+
+    def ambiguity_key(release):
+        # Treat every permitted spelling of a versionless launch as one announcement.
+        return "" if unversioned else re.sub(r"(?:\.0)+$", "", release)
+
+    for url, raw_title, at, unique in _entries(rule, data):
+        if not inside(rule, url):
+            continue
+        title = " ".join(raw_title.split())
+        match = title_pattern.fullmatch(title)
+        if not match:
+            continue
+        # Preserve an exact source label for re-verification; never invent a version.
+        release = title if unversioned else match[1]
+        versions[ambiguity_key(release)] += 1
+        if not unique or at is None:
+            continue
+        try:
+            stamp = millis(at)
+        except ValueError, OverflowError:
             continue
         if (
-            links[url] != 1
-            or stamp > millis(now)
+            stamp > millis(now)
             or not day - timedelta(days=4) <= at.date() <= day
             or not 0 <= millis(minute(day, 7)) - stamp <= MAX_AGE
         ):
@@ -86,12 +119,12 @@ def matches(rule, items, data, day, now):
             item["id"]
             for item in items
             if eligible(rule, item)
-            and item["url"] == (_hub(rule) + version if item["routes"] == ["hf_hub"] else url)
+            and item["url"] == (_hub(rule) + release if item["routes"] == ["hf_hub"] else url)
         ]
         if 1 <= len(ids) <= 5:
             releases.append(
                 dict(
-                    ids=ids, official=url, date=at.date().isoformat(), release=version, change=title
+                    ids=ids, official=url, date=at.date().isoformat(), release=release, change=title
                 )
             )
-    return [r for r in releases if versions[_ambiguity_key(r["release"])] == 1]
+    return [r for r in releases if versions[ambiguity_key(r["release"])] == 1]

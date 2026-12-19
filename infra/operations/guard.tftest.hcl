@@ -115,8 +115,8 @@ run "isolated_early" {
   assert {
     condition = (
       length(aws_scheduler_schedule.job) == 3 &&
-      aws_scheduler_schedule.job["ticks"].schedule_expression == "cron(3,18,33,48 0-6,15-23 * * ? *)" &&
-      aws_scheduler_schedule.job["evening"].schedule_expression == "cron(30,45 14 * * ? *)" &&
+      aws_scheduler_schedule.job["ticks"].schedule_expression == "cron(3,18,33,48 0-6,18-23 * * ? *)" &&
+      aws_scheduler_schedule.job["evening"].schedule_expression == "cron(0,15,30,45 16-17 * * ? *)" &&
       aws_scheduler_schedule.job["catchup"].schedule_expression == "cron(0,5,10,15 7 * * ? *)" &&
       alltrue([for job in aws_scheduler_schedule.job : (
         job.state == "DISABLED" &&

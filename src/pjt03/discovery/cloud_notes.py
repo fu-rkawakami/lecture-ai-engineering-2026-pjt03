@@ -1,0 +1,184 @@
+"""Read a pinned Google Cloud Atom feed without fetching any linked document.
+
+An entry groups updates by Pacific date. Its midnight is a conservative
+age bound, not the minute at which a particular feature became available.
+"""
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from xml.etree.ElementTree import ParseError
+from zoneinfo import ZoneInfo
+
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
+
+from pjt03.collection.feed import normalize
+from pjt03.common.clock import millis
+from pjt03.daily.desk import MAX_AGE, minute
+from pjt03.discovery.types import Invalid
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+NAME = "gemini-enterprise-agent-platform-release-notes"
+IDENTITY = "tag:google.com,2016:" + NAME
+FEED = f"https://docs.cloud.google.com/feeds/{NAME}.xml"
+PAGE = "https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes"
+LIMIT = 512 * 1024
+MONTHS = (
+    "January February March April May June July August September October November December"
+).split()
+
+ISSUER = "Google Cloud"
+BASIS = PAGE
+DRAFT_BASIS = "https://developers.google.com/terms/site-policies"
+LICENSE = "https://creativecommons.org/licenses/by/4.0/"
+ATTRIBUTION = (
+    f"Google Cloud「Gemini platform release notes」を日本語で要約・編集（CC BY 4.0、{LICENSE}）"
+)
+
+
+def _text(node, name):
+    (child,) = node.findall(ATOM + name)
+    if len(child) or not child.text:
+        raise ValueError
+    return child.text.strip()
+
+
+def _link(node, rel):
+    (link,) = node.findall(f"{ATOM}link[@rel='{rel}']")
+    return link.get("href")
+
+
+def entries(data: bytes) -> list[tuple[datetime, str, str]]:
+    """Validate every entry before returning any date, anchor and section HTML."""
+    if len(data) > LIMIT:
+        raise ValueError
+    root = ElementTree.fromstring(data, forbid_dtd=True)
+    if root.tag != ATOM + "feed" or _text(root, "id") != IDENTITY or _link(root, "self") != FEED:
+        raise ValueError
+    seen = set()
+    groups = []
+    for entry in root.findall(ATOM + "entry"):
+        stamp = datetime.fromisoformat(_text(entry, "updated"))
+        if not stamp.tzinfo:
+            raise ValueError
+        local = stamp.astimezone(ZoneInfo("America/Los_Angeles"))
+        label = f"{MONTHS[local.month - 1]} {local.day:02d}, {local.year:04d}"
+        anchor = "#" + label.replace(",", "").replace(" ", "_")
+        if (
+            anchor in seen
+            or _text(entry, "title") != label
+            or _text(entry, "id") != IDENTITY + anchor
+            or _link(entry, "alternate") != PAGE + anchor
+        ):
+            raise ValueError
+        seen.add(anchor)
+        (content,) = entry.findall(ATOM + "content")
+        if content.get("type") != "html" or "src" in content.attrib:
+            raise ValueError
+        groups.append(
+            (
+                datetime.combine(local.date(), time.min, local.tzinfo),
+                anchor,
+                _text(entry, "content"),
+            )
+        )
+    if not groups:
+        raise ValueError
+    return groups
+
+
+@dataclass(frozen=True, repr=False)
+class Note:
+    title: str
+    product: str
+    release: str
+    when: datetime
+    facts: tuple[str, ...]
+    anchor: str
+    url: str = PAGE
+
+
+_LABEL = re.compile(
+    r"(Gemini(?: (?:[A-Z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)){1,4}) \((GA|Preview)\)"
+)
+
+
+def _paragraph(element):
+    if element.tag != "p" or element.attrib or (element.tail or "").strip():
+        raise Invalid()
+    for child in element.iter():
+        if child is element:
+            continue
+        if child.tag == "a" and set(child.attrib) == {"href"}:
+            continue  # Link text only. Never dereference an embedded URL.
+        if child.tag not in ("strong", "em", "b", "i", "code") or child.attrib:
+            raise Invalid()
+    text = normalize(" ".join("".join(element.itertext()).split()))
+    if not text or "<" in text or not text.isprintable():
+        raise Invalid()
+    return text
+
+
+def _sections(html):
+    # Accept a strict subset of balanced markup. A hidden or unknown node
+    # could change the meaning of a sentence if omitted during extraction.
+    root = ElementTree.fromstring("<section>" + html + "</section>", forbid_dtd=True)
+    if (root.text or "").strip():
+        raise Invalid()
+    indexes = [i for i, child in enumerate(root) if child.tag == "h3"]
+    if not indexes or indexes[0]:
+        raise Invalid()
+    for i, end in zip(indexes, [*indexes[1:], len(root)], strict=True):
+        header = root[i]
+        if header.text not in {"Announcement", "Feature"}:
+            continue
+        if len(header) or header.attrib or (header.tail or "").strip() or i + 1 >= end:
+            raise Invalid()
+        title = _paragraph(root[i + 1])
+        if not (match := _LABEL.fullmatch(title)):
+            continue
+        product, release = match.groups()
+        facts = tuple(_paragraph(p) for p in root[i + 2 : end])
+        content = "\n".join(facts)
+        model_id = re.escape(product.lower().replace(" ", "-"))
+        if len(content.encode()) > 3200 or not re.search(
+            rf"(?<![A-Za-z0-9_.-]){model_id}(?![A-Za-z0-9_-]|\.[0-9])", content
+        ):
+            raise Invalid()
+        yield title, product, release, facts
+
+
+def _notes(data: bytes, target: datetime, now: datetime) -> tuple[Note, ...]:
+    try:
+        at, observed = millis(target), millis(now)
+        recent = []
+        seen = set()
+        for when, anchor, html in entries(data):
+            start = millis(when)
+            if min(at, observed) < start or max(at, observed) - start > MAX_AGE:
+                continue
+            for title, product, release, facts in _sections(html):
+                key = (product.casefold(), release)
+                if key in seen:
+                    raise Invalid()
+                seen.add(key)
+                recent.append(Note(title, product, release, when, facts, anchor))
+        return tuple(recent)
+    except ValueError, ParseError, DefusedXmlException, LookupError, OverflowError:
+        raise Invalid() from None
+
+
+def notes(data: bytes, day: date, now: datetime) -> tuple[Note, ...]:
+    """Only offers fresh at the issue's scheduled 07:00 JST delivery."""
+    return _notes(data, minute(day, 7), now)
+
+
+def resolve_note(
+    data: bytes, product: str, release: str, announced: date, now: datetime
+) -> tuple[str, datetime, tuple[str, ...]]:
+    """Revalidate the exact section, including its date, when preparing or approving."""
+    for note in _notes(data, now, now):
+        if (note.product, note.release, note.when.date()) == (product, release, announced):
+            return note.title, note.when, note.facts
+    raise Invalid()

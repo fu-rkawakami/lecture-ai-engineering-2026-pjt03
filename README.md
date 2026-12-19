@@ -87,7 +87,7 @@ make daily-reader
 
 [講座AWS](infra/operations/README.md#early)では毎日の収集と掲載を自動で実行します。現在は12月27日まで運営者本人に閲覧を限定しています。受講生向けの配信はまだ始めていません。手元のデモは自動配信しません。
 
-12月18〜26日は毎日14時30分に、新着論文と製品発表の候補を探します。18時の受付締切後、公式資料と利用条件を確認できた製品発表を論文と一緒に選定します。運営者が[公式RSSの継続利用](docs/detailed-design/09-web-admin.md#feed-rules)を許可すると、同じ製品の新しい発表を自動で照合できます。運営者は出典と原稿を確認して、記事だけ、または記事と理解度チェックをまとめて承認できます。翌朝6時45分までに承認された記事を、7時に最大3件掲載します。時刻はすべて日本時間です。
+12月19〜26日は毎日16時に新着論文と製品発表の候補を探します。平日に論文のRSSが空なら17時に、まだ空なら18時03分に再確認します。18時の受付締切後、公式資料と利用条件を確認できた製品発表を論文と一緒に選定します。運営者が[公式RSSの継続利用](docs/detailed-design/09-web-admin.md#feed-rules)を許可すると、同じ製品の新しい発表を自動で照合できます。運営者は出典と原稿を確認して、記事だけ、または記事と理解度チェックをまとめて承認できます。翌朝6時45分までに承認された記事を、7時に最大3件掲載します。時刻はすべて日本時間です。
 
 [開発者向けガイド](docs/development.md#operations)に設定と停止の手順をまとめています。受講生向けの[通常配信](infra/operations/README.md)とSlackへの投稿はまだ始めていません。
 
@@ -102,6 +102,7 @@ make daily-reader
 | [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索結果に基づく記述には引用リンクを付け、リンク先の条件も確認します。 |
 | [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示します。 |
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。両方の一覧を取得済み | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認します。 |
+| [Google Cloud リリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes) | Geminiの新機能の提供開始やプレビューを公式発表で確認 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)に従い、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の対象段落に限って日本語に要約・編集し、記事に出典とライセンスを表示します |
 | [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。12月は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱います。論文本文・PDFは対象外です。 |
 
 自作コードのライセンスは [Apache License 2.0](LICENSE) です。実際の論文、配布教材、非公開の評価データ、APIキー、依存パッケージを含むLambda用ZIPは配布しません。

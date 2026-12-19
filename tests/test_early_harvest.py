@@ -16,7 +16,7 @@ from pjt03.daily.harvest import HarvestError, fetch
 from pjt03.daily.inbox import PK, collect, pk_for
 from pjt03.daily.window import collection_window
 
-OPEN = early.START.replace(hour=14, minute=30)
+OPEN = early.START.replace(hour=16, minute=0)
 NEXT = early.START + timedelta(days=1)
 GRANT = "b" * 64
 ID = "2612.90001"
@@ -87,7 +87,7 @@ def test_schedule_and_fetch_deadlines(replies):
         OPEN - timedelta(seconds=1),
         OPEN - timedelta(days=1),
         early.LAST.replace(hour=6, minute=45),
-        early.LAST.replace(hour=14, minute=30),
+        early.LAST.replace(hour=16, minute=0),
         early.STOP,
     ):
         with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
@@ -141,7 +141,7 @@ def test_opening_minute_does_not_shift_midnight_or_the_daily_feed():
     overnight = collection_window(NEXT, "early", False)
     assert overnight.resume_only and overnight.day == OPEN.date().isoformat()
     with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
-        collection_window(NEXT.replace(hour=14, minute=29, second=59), "early", False)
+        collection_window(NEXT.replace(hour=15, minute=59, second=59), "early", False)
     daily = OPEN.replace(year=2027, month=2, day=7)
     with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
         collection_window(daily, "daily", False)
@@ -262,7 +262,9 @@ def test_count_conflicting_versions_separately_from_vetoed_and_duplicates(replie
     )
 
 
-@pytest.mark.parametrize("case", ["two_empty", "last_attempt", "late"])
+@pytest.mark.parametrize(
+    "case", ["two_empty", "http_between", "missed_start", "last_attempt", "late"]
+)
 @mock_aws
 def test_empty_confirmation_shares_fetch_budget_and_deadline(replies, case):
     db = fixture_client()
@@ -278,25 +280,31 @@ def test_empty_confirmation_shares_fetch_budget_and_deadline(replies, case):
     failure = Reply(503)
     if case == "late":
         replies.append(empty)
-        offsets = [558]  # 23:48 JST, next wake-up is after midnight.
+        offsets = [468]  # 23:48 JST, next wake-up is after midnight.
+    elif case == "missed_start":
+        replies.extend([empty, empty])
+        offsets = [60, 123]
+    elif case == "http_between":
+        replies.extend([empty, failure, empty])
+        offsets = [0, 60, 123]
     else:
         replies.extend([failure, failure if case == "last_attempt" else empty, empty])
-        offsets = [0, 15, 33]
-    for delay in offsets:
+        offsets = [0, 15, 123 if case == "two_empty" else 30]
+    for index, delay in enumerate(offsets):
         now = OPEN + timedelta(minutes=delay)
-        if case == "two_empty" and delay == 33:
+        if delay == 123:
             assert not collect(store, now, purpose="early", grant=GRANT)
             continue
         reason = "TEMPORARY_FAILURE" if replies[0] is failure else "EMPTY_UNCONFIRMED"
         with pytest.raises(HarvestError, match=reason) as exc:
             collect(store, now, purpose="early", grant=GRANT)
-        if delay < 33:
-            assert exc.value.retry_at > millis(now)
+        if delay < offsets[-1]:
+            assert exc.value.retry_at == millis(OPEN + timedelta(minutes=offsets[index + 1]))
             with pytest.raises(HarvestError, match="WAITING"):
                 collect(store, now + timedelta(seconds=1), purpose="early", grant=GRANT)
         else:
             assert exc.value.retry_at == 0
     run = store.get(pk, "RUN#2026-12-16")
-    assert run["status"] == ("DONE" if case == "two_empty" else "FAILED")
+    assert run["status"] == ("DONE" if offsets[-1] == 123 else "FAILED")
     assert run["attempt_no"] == len(offsets) and not replies
     assert not list(store.query(pk, "ITEM#"))

@@ -174,6 +174,8 @@ def discover(desk, day, papers):
         expires_at=min(plan["until"], millis(minute(day, 6, 45))) // 1000,
     )
     if existing:
+        if not _current(existing, binding, plan, desk.now()):
+            raise Hold("PERMISSION_CHANGED")
         row["revision"] = existing["revision"]
     for item in view["items"]:
         item["reviewable"] = item["id"] in refs and _allowed(item["url"])
@@ -181,6 +183,19 @@ def discover(desk, day, papers):
             row["refs"][item["id"]] = refs[item["id"]]
     while len(encoded(row)) > 245000 and view["items"]:
         row["refs"].pop(view["items"].pop()["id"], None)
+    if error and error.reason == "EMPTY_UNCONFIRMED":
+        row["pending_empty"] = True
+    if existing.get("requests"):
+        # The product board stays open while the empty paper feed is retried.
+        # Product hits are immutable for this issue. Keep their exact refs and any
+        # recorded decisions, replacing only the paper side of the board.
+        old = existing["view"]
+        previous = [i for i in old["items"] if "arxiv" not in i["routes"]]
+        papers_only = [i for i in view["items"] if "arxiv" in i["routes"]]
+        view["items"] = (previous + papers_only)[:100]
+        row.update(requests=existing["requests"], refs=existing["refs"])
+        if len(encoded(row)) > 330000:
+            raise Hold("INVALID_PERMISSION")
     proceed = (
         error is not None
         and error.reason in _PAPER_FAILURES
@@ -222,7 +237,8 @@ def dashboard(store, clock):
                 **scopes,
                 draft_until=_deadline(day, store.settings.purpose).isoformat(),
                 can_draft=now < _deadline(day, store.settings.purpose) and not row.get("ranked"),
-                can_register=not row["refresh_papers"] and len(row["requests"]) < 10,
+                can_register=(not row["refresh_papers"] or bool(row.get("pending_empty")))
+                and len(row["requests"]) < 10,
             )
         return dict(project(EMPTY, day, plan["routes"]), can_register=False, **scopes)
     return dict(project(EMPTY, day, ()), can_register=False)
@@ -309,7 +325,11 @@ def register(store, clock, data):
         raise Hold("WINDOW_CLOSED")
     permit = runtime.active(store, now)
     row = store.get(BOARD, day.isoformat())
-    if not _current(row, binding, plan, now) or row["refresh_papers"] or len(row["requests"]) >= 10:
+    if (
+        not _current(row, binding, plan, now)
+        or (row["refresh_papers"] and not row.get("pending_empty"))
+        or len(row["requests"]) >= 10
+    ):
         raise Hold("PERMISSION_CHANGED")
     _validate(data, day, row["refs"])
     req = dict(data, reviewed=now.date().isoformat(), expires=row["expires_at"] * 1000)

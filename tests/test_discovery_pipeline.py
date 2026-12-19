@@ -409,7 +409,7 @@ def early_journal(journal):
     runs = journal.runs
     runs.store = Store(runs.store.client, OperationsLedger("early"))
     runs.day = date(2026, 12, 17)
-    runs.clock = FixtureClock(datetime(2026, 12, 16, 14, 30, tzinfo=JST))
+    runs.clock = FixtureClock(datetime(2026, 12, 16, 16, 0, tzinfo=JST))
     until = millis(datetime(2026, 12, 28, tzinfo=JST))
     journal.permit.purpose = "early"
     journal.permit.until = until
@@ -506,14 +506,14 @@ def test_early_discovery_issue_window(early_journal):
     runs = early_journal.runs
     for day, hour, minute, issue, allowed in (
         (15, 18, 0, 16, False),
-        (16, 14, 29, 17, False),
-        (16, 14, 30, 17, True),
+        (16, 15, 59, 17, False),
+        (16, 16, 0, 17, True),
         (17, 6, 44, 18, False),
         (17, 6, 45, 17, False),
-        (26, 14, 30, 27, True),
+        (26, 16, 0, 27, True),
         (27, 6, 44, 27, True),
         (27, 6, 45, 27, False),
-        (27, 14, 30, 28, False),
+        (27, 16, 0, 28, False),
     ):
         runs.clock = FixtureClock(datetime(2026, 12, day, hour, minute, tzinfo=JST))
         runs.day = date(2026, 12, issue)

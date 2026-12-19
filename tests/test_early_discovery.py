@@ -146,8 +146,8 @@ def test_early_empty_paper_retry_preserves_products_without_repeat_search(isolat
     _, clock = isolated
     calls, get, search = services(isolated, monkeypatch, empty=True)
     assert wake(isolated) == "WAITING"
-    assert not call(isolated, "admin/discovery")["can_register"]
-    clock.advance(900)
+    assert call(isolated, "admin/discovery")["can_register"]
+    clock.advance(3600)
     assert wake(isolated) == "WAITING"
     assert calls == ["rss", "rss"]
     view = call(isolated, "admin/discovery")
@@ -155,7 +155,7 @@ def test_early_empty_paper_retry_preserves_products_without_repeat_search(isolat
     request_draft(isolated, view)
     clock.at = early.START.replace(hour=18, minute=3)
     assert wake(isolated) == "DONE"
-    assert calls == ["rss", "rss", "select", "article", "check", "question"]
+    assert calls == ["rss", "rss", "rss", "select", "article", "check", "question"]
     assert get.call_count == 4 and search.call_count == 2
     (draft,) = call(isolated, "admin/desk")["articles"]
     assert draft["release_granted"]
@@ -276,14 +276,14 @@ def test_no_product_material_or_model_call_without_consent(isolated, monkeypatch
     store, clock = isolated
     calls, get, search = services(isolated, monkeypatch, empty=True)
     assert wake(isolated) == "WAITING"
-    clock.advance(900)
+    clock.advance(3600)
     assert wake(isolated) == "WAITING"
     view = call(isolated, "admin/discovery")
     assert view["can_draft"] and any(item["reviewable"] for item in view["items"])
     clock.at = early.START.replace(hour=18, minute=3)
     assert wake(isolated) == "DONE"
     assert not call(isolated, "admin/discovery")["can_draft"]
-    assert search.call_count == 2 and calls == ["rss", "rss"]
+    assert search.call_count == 2 and calls == ["rss", "rss", "rss"]
     assert all(req.args[0] != URL for req in get.call_args_list)
     assert not list(store.query("NEWS", ""))
 

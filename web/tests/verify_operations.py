@@ -8,6 +8,25 @@ from playwright.sync_api import expect, sync_playwright
 
 HOME = "https://journal.example.test/"
 AUTH = "https://login.example.test"
+CLOUD_PAGE = "https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes"
+CLOUD_ATOM = (
+    "https://docs.cloud.google.com/feeds/gemini-enterprise-agent-platform-release-notes.xml"
+)
+LICENSE = "https://creativecommons.org/licenses/by/4.0/"
+
+
+def check_attribution(container, source):
+    license_link = container.get_by_role("link", name="CC BY 4.0")
+    if source == CLOUD_PAGE:
+        expect(container).to_contain_text(
+            "Google Cloud「Gemini platform release notes」を日本語で要約・編集"
+        )
+        expect(license_link).to_have_attribute("href", LICENSE)
+        expect(license_link).to_have_attribute("rel", "noopener noreferrer")
+    else:
+        expect(license_link).to_have_count(0)
+
+
 STORY = dict(
     detail="写真と文章の組み合わせを分類しました。",
     example="仮に、写真から荷物の状態を確認するとします。",
@@ -141,7 +160,8 @@ MATCH = dict(
     attribution="Example Chart 2027",
 )
 CANDIDATES = dict(
-    rules_until="2027-02-21", rules=[],
+    rules_until="2027-02-21",
+    rules=[],
     day="2026-02-09",
     enabled=True,
     can_register=True,
@@ -278,12 +298,44 @@ def check_discovery(page, reads, posts):
     toggle = panel.locator("summary").filter(has_text="公式RSSの継続許可")
     toggle.click()
     form = panel.get_by_role("form", name="公式RSSの継続許可を登録")
-    for name, value in dict(feed=HOME+"rss", prefix=HOME+"news/", issuer="架空", product="Rain",
-                            interval="300", until="2027-02-18", basis=HOME+"terms", draft_basis=HOME+"terms").items():
+    for name, value in dict(
+        feed=HOME + "rss",
+        prefix=HOME + "news/",
+        issuer="架空",
+        product="Rain",
+        interval="300",
+        until="2027-02-18",
+        basis=HOME + "terms",
+        draft_basis=HOME + "terms",
+    ).items():
         form.locator(f'input[name="{name}"]').fill(value)
     assert form.evaluate("form=>!form.checkValidity()")
-    form.get_by_role("checkbox").check()
+    form.locator('input[name="confirmed"]').check()
     assert form.evaluate("form=>form.checkValidity()")
+    hub = form.locator('input[name="hub_org"]')
+    page_option = form.locator('input[name="page"]')
+    page_option.check()
+    expect(hub).to_be_disabled()
+    expect(form.get_by_label("公式ページのURL")).to_be_visible()
+    page_option.uncheck()
+    unversioned = form.locator('input[name="unversioned"]')
+    unversioned.check()
+    expect(hub).to_be_disabled()
+    product_name = form.locator('input[name="product"]')
+    product_name.fill("Rain Cloud-X")
+    assert form.evaluate("form=>form.checkValidity()")
+    product_name.fill("Rain / Cloud")
+    assert form.evaluate("form=>!form.checkValidity()")
+    product_name.fill("Rain")
+    unversioned.uncheck()
+    expect(hub).to_be_enabled()
+    feed = form.locator('input[name="feed"]')
+    feed.fill(CLOUD_ATOM)
+    expect(form.get_by_label("公式AtomのURL")).to_be_visible()
+    expect(hub).to_be_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    feed.fill(HOME + "rss")
+    expect(hub).to_be_enabled()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     form.locator('input[name="prefix"]').fill("https://other.example.test/news/")
     form.get_by_role("button", name="継続許可を登録する").click()
@@ -689,7 +741,12 @@ def check(browser, out, role, width, *, early=False, preview=False):
     page.on("dialog", accept)
 
     discovery_enabled = early and not preview
-    early_desk = dict(DESK, early=True, discovery_enabled=discovery_enabled, control=dict(DESK["control"], source="arXiv cs.IR"))
+    early_desk = dict(
+        DESK,
+        early=True,
+        discovery_enabled=discovery_enabled,
+        control=dict(DESK["control"], source="arXiv cs.IR"),
+    )
     inspection = dict(
         day="2026-12-17",
         status="pending",
@@ -720,7 +777,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
         id="b" * 64,
         title="架空の製品記事",
         source="架空の研究所",
-        url=MATCH["url"],
+        url={320: CLOUD_PAGE, 390: CLOUD_PAGE + "/other", 1180: MATCH["url"]}[width],
         original_title="Sky 1.0 Release",
         editable=False,
         state={320: "READY", 390: "REJECTED", 1180: "PUBLISHED"}[width],
@@ -795,26 +852,70 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     return r.fulfill(json=dict(version=1 + len(published), items=[draft]))
                 raise AssertionError("Private administration must not serve reader requests")
             if published and early and role == "operator":
-                card = dict(feature["article"], entry_id=feature["id"], entry_version="a"*64,
-                            date=feature["listed"], announced=feature["date"], news_kind="product",
-                            primary=feature["primary"], related=[])
+                card = dict(
+                    feature["article"],
+                    entry_id=feature["id"],
+                    entry_version="a" * 64,
+                    date=feature["listed"],
+                    announced=feature["date"],
+                    news_kind="product",
+                    primary=feature["primary"],
+                    related=[],
+                )
                 if path == "/api/v1/news/" + feature["id"]:
-                    return r.fulfill(json=dict(kind="exercise",article=card,body=STORY,
-                        sources=[dict(issuer="例",url=HOME)],record_events=False,
-                        question=dict(question_id="b"*64,question_version="c"*64,challenge=feature["q"]),
-                        operation=dict(operation_id="d"*64,operation_expires_at="2099-01-01T00:00:00Z")))
-                if path == "/api/v1/practice/" + "b"*64 + "/answers":
+                    return r.fulfill(
+                        json=dict(
+                            kind="exercise",
+                            article=card,
+                            body=STORY,
+                            sources=[dict(issuer="例", url=HOME)],
+                            record_events=False,
+                            question=dict(
+                                question_id="b" * 64,
+                                question_version="c" * 64,
+                                challenge=feature["q"],
+                            ),
+                            operation=dict(
+                                operation_id="d" * 64, operation_expires_at="2099-01-01T00:00:00Z"
+                            ),
+                        )
+                    )
+                if path == "/api/v1/practice/" + "b" * 64 + "/answers":
                     sub = req.post_data_json
-                    assert sub["entry_id"] == feature["id"] and (sub["choice"],sub["reason"]) == (0,1)
-                    return r.fulfill(json=dict(entry_id=feature["id"],entry_version="a"*64,
-                        question_version="c"*64,choice_correct=True,reason_correct=True,correct=True,
-                        already_counted=False,solution=dict(choice=0,reason=1,rationale=marks["rationale"],
-                        conditions=marks["conditions"]),commentary=dict(relation="応用",**lesson)))
+                    assert sub["entry_id"] == feature["id"] and (sub["choice"], sub["reason"]) == (
+                        0,
+                        1,
+                    )
+                    return r.fulfill(
+                        json=dict(
+                            entry_id=feature["id"],
+                            entry_version="a" * 64,
+                            question_version="c" * 64,
+                            choice_correct=True,
+                            reason_correct=True,
+                            correct=True,
+                            already_counted=False,
+                            solution=dict(
+                                choice=0,
+                                reason=1,
+                                rationale=marks["rationale"],
+                                conditions=marks["conditions"],
+                            ),
+                            commentary=dict(relation="応用", **lesson),
+                        )
+                    )
                 if path == "/api/v1/news" and not page_papers:
-                    q = parse_qs(u.query).get("q",[""])[0]
-                    hits = [item for item in [card,paper] if q in item["title"]]
-                    return r.fulfill(json=dict(empty,status="PUBLISHED",items=hits, total=len(hits),
-                                               updated_at="2026-12-16T22:05:00Z"))
+                    q = parse_qs(u.query).get("q", [""])[0]
+                    hits = [item for item in [card, paper] if q in item["title"]]
+                    return r.fulfill(
+                        json=dict(
+                            empty,
+                            status="PUBLISHED",
+                            items=hits,
+                            total=len(hits),
+                            updated_at="2026-12-16T22:05:00Z",
+                        )
+                    )
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
                 if path == "/api/admin/release/revoke":
@@ -968,10 +1069,14 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
                 expect(inbox.get_by_text("確認待ち 2件")).to_be_visible()
-                product_log = page.locator("details").filter(has_text="製品ニュースの照合保留（今回1件）")
+                product_log = page.locator("details").filter(
+                    has_text="製品ニュースの照合保留（今回1件）"
+                )
                 product_log.locator("summary").click()
                 expect(product_log.get_by_text("製品例")).to_contain_text("照合AIの判定")
-                log = page.locator("details").filter(has=page.locator("summary").filter(has_text="除外・保留の記録"))
+                log = page.locator("details").filter(
+                    has=page.locator("summary").filter(has_text="除外・保留の記録")
+                )
                 expect(log.get_by_text("製品例")).to_have_count(0)
                 log.locator("summary").click()
                 expect(log.get_by_text("照合例")).to_contain_text("照合AIの判定")
@@ -981,7 +1086,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 assert "/api/admin/costs" not in reads
                 page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
                 costs = page.get_by_role("region", name="API費用の内訳")
-                expect(costs.get_by_role("row", name="本日 ", exact=False).first).to_contain_text("$0.0003")
+                expect(costs.get_by_role("row", name="本日 ", exact=False).first).to_contain_text(
+                    "$0.0003"
+                )
                 expect(costs.get_by_role("row", name="今月累計")).to_contain_text("$2.0105")
                 expect(costs.get_by_role("row", name="今月の未精算")).to_contain_text("$0.0005")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
@@ -1117,7 +1224,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 row.locator("summary").first.click()
                 expect(row.get_by_text(product["source"])).to_be_visible()
                 expect(row.get_by_text(product["original_title"])).to_be_visible()
-                expect(row.get_by_role("link")).to_have_attribute("href", product["url"])
+                expect(row.get_by_role("link", name="出典を開く")).to_have_attribute(
+                    "href", product["url"]
+                )
+                check_attribution(row, product["url"])
                 expect(row.get_by_text("原稿を編集", exact=True)).to_have_count(0)
                 if product["state"] == "READY":
                     expect(row.get_by_role("button", name="記事を承認")).to_be_visible()
@@ -1218,7 +1328,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("更新しました。")).to_be_visible()
                 assert posts[-1][1]["action"] == "assess"
                 panel = page.get_by_role("region", name="除外点検")
-                expect(panel).to_contain_text("14:30")
+                expect(panel).to_contain_text("16:00")
                 panel.locator("summary").click()
                 expect(panel.get_by_role("link")).to_have_attribute(
                     "href", inspection["item"]["url"]
@@ -1279,13 +1389,25 @@ def check(browser, out, role, width, *, early=False, preview=False):
             check_filters(page)
             today = page.locator(".mast time").get_attribute("datetime")
             paper.update(primary=5, date=today, news_kind="paper")
-            page_papers.extend([
-                dict(paper, entry_id="product", title=product["title"], date=today, news_kind="product"),
-                dict(paper, date=today, news_kind="paper"),
-                dict(paper, entry_id="9" * 64, primary=4, date="2025-01-01", title="過去の記事"),
-            ])
+            page_papers.extend(
+                [
+                    dict(
+                        paper,
+                        entry_id="product",
+                        title=product["title"],
+                        date=today,
+                        news_kind="product",
+                    ),
+                    dict(paper, date=today, news_kind="paper"),
+                    dict(
+                        paper, entry_id="9" * 64, primary=4, date="2025-01-01", title="過去の記事"
+                    ),
+                ]
+            )
             page.get_by_role("button", name="記事一覧", exact=True).click()
-            expect(page.locator(".story-card .news-kind")).to_have_text(["製品ニュース", "論文", "論文"])
+            expect(page.locator(".story-card .news-kind")).to_have_text(
+                ["製品ニュース", "論文", "論文"]
+            )
             expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 2件")
             expect(page.locator(".story-card .sample-badge")).to_have_count(0)
             page.locator(".story-card .save").first.click()
@@ -1310,7 +1432,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             assert all(not path.startswith("/api/admin/") for path in reads)
             page.locator(".back").last.click()
             expect(page.locator(".story-card")).to_have_count(2)
-            page.route("**/api/v1/news?*", lambda r: r.fulfill(status=503, json={"code": "UNAVAILABLE"}))
+            page.route(
+                "**/api/v1/news?*", lambda r: r.fulfill(status=503, json={"code": "UNAVAILABLE"})
+            )
             with page.expect_response(lambda r: r.status == 503, timeout=5000):
                 page.get_by_role("link", name=product["title"]).click()
                 page.locator(".back").last.scroll_into_view_if_needed()
@@ -1321,7 +1445,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 history.pushState({}, "", "/?entry=product");
                 dispatchEvent(new PopStateEvent("popstate"));
             }""")
-            link = page.locator(".source a")
+            check_attribution(page.locator(".source"), product["url"])
+            link = page.locator(f'.source a:not([href="{LICENSE}"])')
             expect(link).to_have_count(1)
             expect(link).to_contain_text(product["source"])
             expect(link).to_have_attribute("href", product["url"])

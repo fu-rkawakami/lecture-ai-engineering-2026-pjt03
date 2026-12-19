@@ -85,6 +85,10 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
     targets = [(pk_for(store.settings.purpose), "ITEM#"), ("CACHE", "")]
     if type(store.settings) is OperationsLedger:
         targets.append(("QA_HOLD", ""))
+        if store.settings.purpose == "early":
+            targets.append(("EARLY_RECOVERY", ""))
+            if revoke:
+                targets.extend([("CLOUD_RECOVERY", ""), ("CLOUD_NOTES", "")])
         if revoke:
             targets.extend([("QA_SCORE", ""), ("INSPECTION", "")])
     if revoke:

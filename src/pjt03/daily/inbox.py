@@ -3,7 +3,7 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from time import monotonic
 from typing import Never
 from uuid import uuid4
@@ -14,6 +14,7 @@ from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.collection.feed import normalize
 from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.daily import early
 from pjt03.daily.harvest import Harvest, HarvestError, _source, fetch
 from pjt03.daily.window import CollectionWindow, collection_window
 from pjt03.editorial.events import Announcement, Event, Story
@@ -148,6 +149,15 @@ def _finish_error(store, state, run, attempt, exc, guard) -> Never:
         active="", next_allowed_at=max(state["next_allowed_at"], at + MIN_INTERVAL_MS, wait)
     )
     retry = next_tick(at, state["next_allowed_at"])
+    if run["purpose"] == "early" and "empty_attempt" in run:
+        # Blank weekday feeds may be placeholders. Keep the last GET for
+        # editorial time if a previous slot was missed or an HTTP error
+        # consumed one attempt. Never shorten Retry-After.
+        day = date.fromisoformat(run["day"])
+        recheck = millis(datetime.combine(day, early.EMPTY_RECHECK, JST))
+        if retry > recheck or run["attempt_no"] >= MAX_ATTEMPTS - 1:
+            recheck = millis(datetime.combine(day, early.EDITORIAL, JST))
+        retry = max(retry, recheck)
     again = (
         exc.reason in ("TEMPORARY_FAILURE", "STALE_ISSUE", "EMPTY_UNCONFIRMED")
         and not stop
@@ -256,10 +266,11 @@ class _Request:
                 and events.feed_counts is not None
             ):
                 attempt["feed_counts"] = events.feed_counts
-                if events.confirm_empty and "empty_attempt" not in run:
-                    # Defer to the next scheduled wake-up, on the same retry
-                    # budget as stale issues and HTTP errors. Never reopen DONE.
-                    run["empty_attempt"] = run["attempt_no"]
+                if events.confirm_empty and (
+                    "empty_attempt" not in run or window.local.time() < early.EDITORIAL
+                ):
+                    # Only a repeated blank at or after editorial time is final.
+                    run.setdefault("empty_attempt", run["attempt_no"])
                     raise HarvestError("EMPTY_UNCONFIRMED")
         except HarvestError as exc:
             _finish_error(self.store, state, run, attempt, exc, guard())

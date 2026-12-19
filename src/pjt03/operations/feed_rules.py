@@ -1,4 +1,4 @@
-"""Owner-authorized RSS scopes. Discovery URLs never become fetch targets."""
+"""Owner-authorized RSS and single page scopes. Discovery URLs never become fetch targets."""
 
 import re
 from collections import Counter
@@ -9,12 +9,18 @@ from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
+from pjt03.discovery.matching import inside
 from pjt03.discovery.primary import protected_domain
 from pjt03.discovery.types import clean_url
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
 FIELDS = "feed prefix issuer product hub_org interval basis draft_basis until"
+
+
+def _fields(data):
+    # The two optional flags are absent on existing grants. Keep their fingerprints intact.
+    return FIELDS + "".join(" " + k for k in ("page", "unversioned") if k in data)
 
 
 def _expires(until):
@@ -30,14 +36,14 @@ def view(binding):
     return dict(
         rules_until=end.isoformat(),
         rules=[
-            dict(id=key, **{k: rule[k] for k in FIELDS.split()})
+            dict(id=key, **{k: rule[k] for k in _fields(rule).split()})
             for key, rule in binding.get("feed_rules", {}).items()
         ],
     )
 
 
 def _validate(data, now, limit):
-    exact(data, "action confirmed " + FIELDS)
+    exact(data, "action confirmed " + _fields(data))
     try:
         for key in ("feed", "prefix", "basis", "draft_basis"):
             url = data[key]
@@ -57,7 +63,17 @@ def _validate(data, now, limit):
             or prefix.netloc != urlsplit(data["feed"]).netloc
             or prefix.query
             or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", prefix.path)
-            or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,59}", data["product"])
+            or any(type(data.get(k, False)) is not bool for k in ("page", "unversioned"))
+            or (data.get("page") and not inside(data, data["feed"]))
+            or (not data.get("unversioned") and " " in data["product"])
+            or len(data["product"]) > 60
+            or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9-]*(?: [A-Za-z0-9][A-Za-z0-9-]*)*", data["product"]
+            )
+            or (
+                data["hub_org"]
+                and (data.get("page") or data.get("unversioned") or " " in data["product"])
+            )
             or not re.fullmatch("(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63})?", data["hub_org"])
             or type(issuer) is not str
             or not issuer.isprintable()
@@ -92,7 +108,7 @@ def manage(store, clock, data):
         if len(rules) >= 5 or any(r["feed"] == data["feed"] for r in rules.values()):
             raise Hold("INVALID_PERMISSION")
         rule = dict(
-            **{k: data[k] for k in FIELDS.split()},
+            **{k: data[k] for k in _fields(data).split()},
             reviewed=now.date().isoformat(),
             registered_at=millis(now),
             grant=permit.grant,
@@ -127,6 +143,7 @@ def active(binding, key, now):
 
 
 def _offers(binding, board, day):
+    from pjt03.discovery.cloud_notes import FEED
     from pjt03.discovery.matching import eligible
 
     from .discovery import _deadline
@@ -134,9 +151,11 @@ def _offers(binding, board, day):
     cutoff = millis(_deadline(day, binding["purpose"]))
     items = board["view"]["items"]
     for key, rule in binding.get("feed_rules", {}).items():
+        if rule["feed"] == FEED:
+            continue  # Parsed only by cloud_updates to isolate licensed paragraphs.
         if rule["registered_at"] >= cutoff or not active(binding, key, minute(day, 7, 15)):
             continue
-        if any(r["feed"] == rule["feed"] for r in board["requests"]):
+        if any((r["feed"] or r["official"]) == rule["feed"] for r in board["requests"]):
             continue
         candidates = [item for item in items if eligible(rule, item)]
         if candidates:
@@ -157,7 +176,7 @@ def _read(journal, binding, key, rule):
     if not journal.reserve_endpoint(feed, rule["interval"], setup_revision=binding["revision"]):
         raise Hold("INTERVAL")
     check()
-    return journal.fetch_endpoint(feed, (feed,), kind="rss")
+    return journal.fetch_endpoint(feed, (feed,), kind="page" if rule.get("page") else "rss")
 
 
 def apply_rules(desk, journal, board, binding, day, cache):
@@ -206,10 +225,8 @@ def apply_rules(desk, journal, board, binding, day, cache):
                 break
             data = dict(
                 **match,
-                **{
-                    k: rule[k]
-                    for k in ("issuer", "product", "feed", "interval", "basis", "draft_basis")
-                },
+                **{k: rule[k] for k in ("issuer", "product", "interval", "basis", "draft_basis")},
+                feed="" if rule.get("page") else rule["feed"],
                 day=day.isoformat(),
                 confirmed=True,
                 draft=True,

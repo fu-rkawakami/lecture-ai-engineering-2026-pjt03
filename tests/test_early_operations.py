@@ -24,7 +24,7 @@ def isolated(env, monkeypatch):
         monkeypatch.setenv(k, v)
     c = base.client
     assert base.table == settings.table
-    clock.at = early.START.replace(hour=14, minute=30)
+    clock.at = early.START.replace(hour=16, minute=0)
     store = Store(c, settings)
     data = registration()
     records = {"development": data["exclusions"]["development"]}
@@ -51,7 +51,7 @@ def test_private_cycle(isolated, monkeypatch, approve):
     assert call(isolated, "v1/session") == dict(role="operator", private_features=True)
     with pytest.raises(ApiError):
         call(isolated, "v1/session", user="reader")
-    clock.at = clock.at.replace(minute=15)
+    clock.at = clock.at.replace(hour=15, minute=45)
     with pytest.raises(ValueError):
         wake(isolated)
     clock.advance(900)
@@ -95,7 +95,7 @@ def test_private_cycle(isolated, monkeypatch, approve):
     clock.advance(900)
     assert wake(isolated) == "OK"
     assert not call(isolated, "admin/desk")["articles"][0]["facts"]
-    clock.at = early.LAST.replace(hour=14, minute=30)
+    clock.at = early.LAST.replace(hour=16, minute=0)
     wake(isolated)
     clock.at = early.STOP
     with pytest.raises(ApiError):
@@ -143,7 +143,7 @@ def test_shorter_ttl_and_unresolved_reservation(isolated):
 def test_afternoon_day_rollover_and_replay(isolated, monkeypatch):
     _, clock = isolated
     calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
-    for hour, minute, second, day in [(14, 29, 59, "2026-12-16"), (14, 30, 0, "2026-12-17")]:
+    for hour, minute, second, day in [(15, 59, 59, "2026-12-16"), (16, 0, 0, "2026-12-17")]:
         clock.at = early.START.replace(hour=hour, minute=minute, second=second)
         desk = call(isolated, "admin/desk")
         assert desk["inspection"]["day"] == desk["insights"]["days"][-1]["day"] == day
@@ -151,7 +151,7 @@ def test_afternoon_day_rollover_and_replay(isolated, monkeypatch):
             with pytest.raises(ValueError):
                 wake(isolated)
             assert not calls
-    for hour, minute in [(14, 30), (14, 45), (15, 3), (18, 18)]:
+    for hour, minute in [(16, 0), (16, 15), (17, 0), (18, 3)]:
         clock.at = early.START.replace(hour=hour, minute=minute)
         assert wake(isolated) == "DONE"
     assert calls == ["rss", "select", "article", "check", "question"]
@@ -162,8 +162,8 @@ def test_early_schedule_slots():
     for hour in range(24):
         for minute in range(60):
             expected = (
-                (hour == 14 and minute in (30, 45))
-                or ((hour < 7 or hour >= 15) and minute in (3, 18, 33, 48))
+                (hour in (16, 17) and minute in (0, 15, 30, 45))
+                or ((hour < 7 or hour >= 18) and minute in (3, 18, 33, 48))
                 or (hour == 7 and minute in (0, 5, 10, 15))
             )
             assert early.scheduled(day.replace(hour=hour, minute=minute)) == expected
@@ -189,12 +189,12 @@ def test_same_table_separate_grants_and_scoped_purge(isolated, monkeypatch):
     assert old.get("DECISION#same", "V#1")["reason"] == "private"
 
 
-@pytest.mark.parametrize("fresh", [True, False])
-def test_empty_feed_waits_then_settles_once(isolated, monkeypatch, fresh):
+@pytest.mark.parametrize("arrives_at", [17, 18, None])
+def test_empty_feed_waits_then_settles_once(isolated, monkeypatch, arrives_at):
     store, clock = isolated
 
     def item(at, **fields):
-        return ir(at=at, **fields) if fresh and at.minute == 45 else ""
+        return ir(at=at, **fields) if at.hour == arrives_at else ""
 
     calls = mock_services(isolated, monkeypatch, item)
     pk = "INBOX#cs.IR"
@@ -204,13 +204,24 @@ def test_empty_feed_waits_then_settles_once(isolated, monkeypatch, fresh):
     assert not list(store.query(pk, "ITEM#"))
     assert wake(isolated) == "DUPLICATE" and calls == ["rss"]
 
-    clock.advance(900)
-    assert wake(isolated) == "DONE"
-    assert store.get(pk, "TRY#2026-12-16#2")["feed_counts"]["received"] == int(fresh)
-    assert store.get(pk, "RUN#2026-12-16")["count"] == int(fresh)
-    clock.advance(18 * 60)
-    assert wake(isolated) == "DONE"
-    assert calls == ["rss", "rss"] + (["select", "article", "check", "question"] if fresh else [])
+    for minute in (15, 30, 45):
+        clock.at = early.START.replace(hour=16, minute=minute)
+        assert wake(isolated) == "WAITING"
+        assert calls == ["rss"]
+    clock.at = early.START.replace(hour=17)
+    assert wake(isolated) == ("DONE" if arrives_at == 17 else "WAITING")
+    assert store.get(pk, "TRY#2026-12-16#2")["feed_counts"]["received"] == int(arrives_at == 17)
+    for minute in (15, 30, 45):
+        clock.at = early.START.replace(hour=17, minute=minute)
+        assert wake(isolated) == ("DONE" if arrives_at == 17 else "WAITING")
+        assert calls.count("rss") == 2
+    for minute in (3, 18):
+        clock.at = early.START.replace(hour=18, minute=minute)
+        assert wake(isolated) == "DONE"
+    assert store.get(pk, "RUN#2026-12-16")["count"] == int(bool(arrives_at))
+    assert calls == ["rss"] * (2 if arrives_at == 17 else 3) + (
+        ["select", "article", "check", "question"] if arrives_at else []
+    )
 
 
 def test_early_costs_exclude_normal_ledger_and_preserve_legacy_totals(isolated):

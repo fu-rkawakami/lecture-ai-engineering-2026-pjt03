@@ -58,7 +58,7 @@ run "owner_watch" {
       aws_lambda_function.watch[0].handler == "bootstrap.watch" &&
       aws_lambda_function.watch[0].environment[0].variables["PURPOSE"] == "early" &&
       length(aws_lambda_function.watch[0].environment[0].variables) == 4 &&
-      aws_scheduler_schedule.watch["start"].schedule_expression == "cron(45 14 * * ? *)" &&
+      aws_scheduler_schedule.watch["start"].schedule_expression == "cron(15 16 * * ? *)" &&
       aws_scheduler_schedule.watch["delivery"].schedule_expression == "cron(15,18 7 * * ? *)" &&
       alltrue([for task in aws_scheduler_schedule.watch : (
         task.state == "ENABLED" && task.schedule_expression_timezone == "Asia/Tokyo" &&

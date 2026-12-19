@@ -1,6 +1,7 @@
 import type { Send } from "./operations";
 import type { FeatureRow, Question, ReviewArticle } from "./review-queue";
 import { StorySections } from "./story-sections";
+import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -105,6 +106,7 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
           {Object.entries(item.sources).map(([name, url]) => sourceUrl(url) &&
             <p key={name}><a className="text-accent underline underline-offset-4" href={url}
               target="_blank" rel="noreferrer">{name} ↗</a></p>)}
+          <CloudAttribution urls={Object.values(item.sources)} />
         </section>
       </div>
       {(ready || published) && (

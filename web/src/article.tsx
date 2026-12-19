@@ -3,6 +3,7 @@ import { StorySections } from "./story-sections";
 import type { StoryBody } from "./api";
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, ChevronDown, ExternalLink, PencilLine } from "lucide-react";
+import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
 import {
   answer, dateLabel, Failure, message,
@@ -200,6 +201,7 @@ export function ArticleLayout({ card: c, sources, saved, back, daily, sample, an
               </a>
             );
           })}
+          <CloudAttribution urls={sources.map(s => s.url)} />
           {c.related.map((n) => (
             <span key={n}>
               関連　第{n}回 {lectures[n]}

@@ -223,9 +223,8 @@ def early_development(store: Store) -> list[dict[str, str]]:
     if not binding or binding.get("purpose") != "early":
         raise HarvestError("RECOVERY_UNAVAILABLE")
     urls = set()
-    for run in store.query(pk_for("early"), "RUN#"):
-        if run["status"] != "DONE":
-            continue
+    regular = [r for r in store.query(pk_for("early"), "RUN#") if r["status"] == "DONE"]
+    for run in [*regular, *store.query("RECOVERY_RUN", "")]:
         for paper in run["paper_ids"]:
             url = "https://arxiv.org/abs/" + paper
             source_event(url)

@@ -39,12 +39,13 @@
 
 <a name="feed-rules"></a>
 
-### 公式RSSの継続許可
+### 公式RSSと単一ページの継続許可
 
 本人が「情報源」から登録・撤回する。モデルのライセンスを発表文の利用許可とみなさない。発表元、対象範囲、利用条件が変わったら取り消して再確認する。
 
 - `GET /api/admin/discovery` の `rules` と `rules_until` で登録内容と期限の上限を確認する。自動照合した候補には `automatic` を付ける。
-- `POST /api/admin/discovery/rules` の `action=add` は公式RSSの固定URL `feed`、同一サイト内の対象ディレクトリ `prefix`、発表元 `issuer`、製品名 `product`、任意の公式組織名 `hub_org`（空ならHub対象外）、取得間隔秒 `interval`、取得・入力の根拠 `basis`、保管・生成・掲載の根拠 `draft_basis`、最終日 `until`（日本時間）、明示確認 `confirmed=true` を要求する。1つのRSSに1製品、最大5件。登録時の取得・AI送信はない。
+- `POST /api/admin/discovery/rules` の `action=add` は公式RSSの固定URL `feed`、同一サイト内の対象ディレクトリ `prefix`、発表元 `issuer`、製品名 `product`、任意の公式組織名 `hub_org`（空ならHub対象外）、取得間隔秒 `interval`、取得・入力の根拠 `basis`、保管・生成・掲載の根拠 `draft_basis`、最終日 `until`（日本時間）、明示確認 `confirmed=true` を要求する。取得先ごとに1製品、合計5件まで。登録時の取得・AI送信はない。
+- `page=true` で `feed` に対象ディレクトリ内の単一の公式ページURLを指定する。`unversioned=true` で[版番号のない発表](04-collection.md#feed-match)に限定する。両方とも省略時は無効。いずれかを選んだ場合や製品名に空白がある場合は `hub_org` を空文字にする。製品名は半角英数字とハイフンで、単語間の半角空白を含め60文字まで。
 - `action=remove` は `id` を指定し、関連する原稿と掲載済み記事の利用を止める。個別に許可した別の発表には波及しない。
 
 ### 候補の個別登録
@@ -114,8 +115,8 @@
 
 ### 除外点検
 
-- [運営API](../../src/pjt03/operations/inspection.py)は日本時間で前日の収集開始から配信日の同時刻直前までを1日とする。点検と運転実績は先行運転で14時30分、通常配信で18時に翌朝の配信分へ切り替える。夜間処理が `DONE` または `PARTIAL` となってから、現行許可かつ当日分の `EXCLUDED / NOT_RELEVANT` で、強さが「該当なし」の行を[優先順](05-editorial.md)で抽出する。一覧表示の100件制限は抽出に適用しない。
-- `GET desk` の `inspection` は選定未確定、対象なし、点検待ち、点検済みを区別する。先行運転の最終配信日14時30分以降は受付終了と累計を表示する。[原稿タブ](../../web/src/inspection.tsx)で見出し・AIの理由・版付きのarXivリンクを表示し、本人が「除外は妥当」「誤除外」のどちらかを選ぶ。点検の締切は掲載の承認期限と独立する。
+- [運営API](../../src/pjt03/operations/inspection.py)は日本時間で前日の収集開始から配信日の同時刻直前までを1日とする。点検と運転実績は先行運転で16時、通常配信で18時に翌朝の配信分へ切り替える。夜間処理が `DONE` または `PARTIAL` となってから、現行許可かつ当日分の `EXCLUDED / NOT_RELEVANT` で、強さが「該当なし」の行を[優先順](05-editorial.md)で抽出する。一覧表示の100件制限は抽出に適用しない。
+- `GET desk` の `inspection` は選定未確定、対象なし、点検待ち、点検済みを区別する。先行運転の最終配信日16時以降は受付終了と累計を表示する。[原稿タブ](../../web/src/inspection.tsx)で見出し・AIの理由・版付きのarXivリンクを表示し、本人が「除外は妥当」「誤除外」のどちらかを選ぶ。点検の締切は掲載の承認期限と独立する。
 - `POST inspection` は配信日 `day`、出来事 `id`、行の版 `version`、真偽値 `mistaken`、作業秒数 `seconds`（整数0〜7200）だけを受け取る。計時条件は原稿と同じ。サーバーで対象を再計算し、期限外、対象や版の不一致、二重登録を拒否する。[保存条件](02-database.md#operator-quality)を参照。
 - 累計の対象数は抽出できた配信日数。未点検のまま次の配信日に移っても対象数に残す。誤除外件数・時間には保存済みの結果だけを使う。
 

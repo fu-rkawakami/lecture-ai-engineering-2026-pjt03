@@ -41,6 +41,10 @@ def execute(store, clock, event, *, lane=None):
         if lane != "morning":
             expire(store, now)
         return dict(state="DISABLED")
+    if lane == "job" and store.settings.purpose == "early" and event == {"action": "recover_empty"}:
+        from pjt03.operations.recovery import recover
+
+        return recover(store, clock, active(store, now))
     if set(event) != {"scheduled_at"}:
         raise ValueError
     at = datetime.fromisoformat(event["scheduled_at"])

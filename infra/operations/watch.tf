@@ -21,7 +21,7 @@ locals {
   watch_until = local.december ? "2026-12-26T22:21:00Z" : "2027-02-20T22:21:00Z"
   watch_stop  = timecmp(local.stop, local.watch_until) < 0 ? local.stop : local.watch_until
   watch_schedule = {
-    start    = local.december ? "cron(45 14 * * ? *)" : "cron(15 18 * * ? *)"
+    start    = local.december ? "cron(15 16 * * ? *)" : "cron(15 18 * * ? *)"
     delivery = "cron(15,18 7 * * ? *)"
   }
   watch_keys = ["SETUP", "SCHEDULED", "NIGHT", "ISSUE", "WEB_CHECK", "MONITOR"]

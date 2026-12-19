@@ -99,7 +99,7 @@ def test_recovery_and_zero_publication(isolated, monkeypatch, retry, approve):
     assert entry["Web確認回数"] == str(1 + retry)
     assert entry["確認秒数"] == ("23" if approve else "")
     assert entry["AI通過_人誤りなし"] == str(int(approve))
-    assert entry["最終RSS試行開始_JST"].startswith("2026-12-16T14:30")
+    assert entry["最終RSS試行開始_JST"].startswith("2026-12-16T16:00")
     assert entry["Web確認成功_JST"].startswith(day + "T07:")
     assert "gemini-helium" in data["markdown"] and "gpt-6.2-sol" in data["markdown"]
     assert int(entry["推定費用_マイクロ米ドル"]) > 0

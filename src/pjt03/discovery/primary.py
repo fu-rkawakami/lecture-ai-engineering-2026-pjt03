@@ -1,5 +1,6 @@
 """Bounded public GETs and operator-authorized single release evidence (N01)."""
 
+import json
 import re
 import socket
 import ssl
@@ -31,7 +32,7 @@ from .types import Invalid, clean_url
 
 _MEDIA = {
     "json": ("application/json",),
-    "rss": ("application/rss+xml", "application/xml", "text/xml"),
+    "rss": ("application/rss+xml", "application/xml", "text/xml", "application/atom+xml"),
     "page": ("text/html",),
 }
 
@@ -189,7 +190,95 @@ class _Article(HTMLParser):
             self.tag = ""
 
 
-def _page(data):
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise Invalid()
+    return obj
+
+
+class _BlogMetadata(HTMLParser):
+    """Only use an explicit publisher description. Never execute script or mine body text."""
+
+    def __init__(self):
+        super().__init__()
+        self.canonical = []
+        self.headings = []
+        self.posts = []
+        self.target = None
+        self.articles = 0
+
+    def handle_starttag(self, tag, attrs):
+        if self.target:
+            raise Invalid()
+        if tag == "article":
+            self.articles += 1
+        elif tag == "link":
+            values = _unique(attrs)
+            if values.get("rel") == "canonical":
+                self.canonical.append(values.get("href"))
+        elif tag == "h1" or (
+            tag == "script" and _unique(attrs).get("type") == "application/ld+json"
+        ):
+            self.target = tag
+            self.parts = []
+
+    def handle_data(self, data):
+        if self.target:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if not self.target:
+            return
+        if tag != self.target:
+            raise Invalid()
+        self.target = None
+        content = "".join(self.parts)
+        if tag == "h1":
+            self.headings.append(" ".join(content.split()))
+        else:
+            obj = json.loads(content, object_pairs_hook=_unique)
+            if not isinstance(obj, dict) or obj.get("@type") not in ("BlogPosting", "Organization"):
+                raise Invalid()
+            if obj["@type"] == "BlogPosting":
+                self.posts.append(obj)
+
+
+def _cohere_metadata(data, url, issuer):
+    doc = _BlogMetadata()
+    try:
+        doc.feed(data.decode("utf-8"))
+        doc.close()
+        (post,) = doc.posts
+        (heading,) = doc.headings
+        title = post["headline"].removesuffix(" | Cohere")
+        text = post["description"]
+        published = datetime.fromisoformat(post["datePublished"])
+        if (
+            issuer != "Cohere"
+            or doc.target
+            or doc.articles != 1
+            or doc.canonical != [url]
+            or post["@context"] != "https://schema.org"
+            or post["mainEntityOfPage"] != {"@type": "WebPage", "@id": url}
+            or post["publisher"]["@type"] != "Organization"
+            or post["publisher"]["name"] != issuer
+            or not title
+            or (heading != title and not heading.startswith(title + ": "))
+            or not isinstance(text, str)
+            or not text.strip()
+            or "<" in text
+            or not published.tzinfo
+        ):
+            raise Invalid()
+        return title, published, [text]
+    except KeyError, ValueError, TypeError, AttributeError, RecursionError, AssertionError:
+        raise Invalid() from None
+
+
+def _page(data, url=None, issuer=None):
+    if url and re.fullmatch(r"https://cohere\.com/blog/[a-z0-9-]+", url):
+        return _cohere_metadata(data, url, issuer)
     doc = _Article()
     doc.feed(data.decode("utf-8"))
     doc.close()
@@ -277,7 +366,7 @@ def resolve(
         raise Invalid()
     data = get(source.feed_url, (source.feed_url,), kind=kind)
     try:
-        title, when, content = _page(data) if kind == "page" else _rss(data, url)
+        title, when, content = _page(data, url, event.issuer) if kind == "page" else _rss(data, url)
         published = millis(when)
     except ValueError, ParseError, DefusedXmlException, OverflowError, LookupError:
         raise Invalid() from None

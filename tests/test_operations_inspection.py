@@ -116,7 +116,7 @@ def test_exclusion_from_feed(isolated, monkeypatch):
 def test_closed_window(isolated, monkeypatch):
     _, clock = isolated
     exclude(isolated, monkeypatch)
-    clock.at = (clock.at + timedelta(days=1)).replace(hour=14, minute=29, second=59)
+    clock.at = (clock.at + timedelta(days=1)).replace(hour=15, minute=59, second=59)
     view = inspect(isolated)
     assert view["status"] == "pending"
     clock.advance(1)
@@ -128,7 +128,7 @@ def test_closed_window(isolated, monkeypatch):
 def test_last_evening_stops_at_the_last_issue(isolated, monkeypatch):
     _, clock = isolated
     exclude(isolated, monkeypatch)
-    clock.at = early.LAST.replace(hour=14, minute=30)
+    clock.at = early.LAST.replace(hour=16, minute=0)
     view = inspect(isolated)
     assert view["day"] == "2026-12-27" and view["status"] == "closed"
     assert view["item"] is None and view["totals"]["targets"] == 1

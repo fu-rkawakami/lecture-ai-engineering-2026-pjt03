@@ -207,7 +207,7 @@ def test_css_hidden_evidence_is_not_used(change):
 
 
 def test_early_approved_official_only():
-    at = datetime(2026, 12, 16, 14, 30, tzinfo=JST)
+    at = datetime(2026, 12, 16, 16, 0, tzinfo=JST)
     source = replace(SOURCE, source_id="official", expires_at=millis(at) + 3000)
     record = replace(RSS, source=source)
     get = MagicMock(return_value=XML)

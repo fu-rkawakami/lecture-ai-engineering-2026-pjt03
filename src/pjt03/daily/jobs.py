@@ -82,14 +82,39 @@ def _night(desk, day):
             from pjt03.operations.discovery import collect_releases, discover, finish_batch
 
             events = discover(desk, day, papers)
+            binding = store.get("SETUP", "READY")
+            if permit.purpose == "early" and binding.get("discovery_plan"):
+                gate = minute(day - timedelta(days=1), early.EDITORIAL.hour, early.EDITORIAL.minute)
+                if desk.now() < gate:
+                    raise Pause("AWAITING_PRIMARY", millis(gate))
             products, calls = collect_releases(desk, day, events)
+            if permit.purpose == "early" and binding.get("discovery_plan"):
+                from pjt03.operations import cloud_updates, discovery
+
+                if cloud_updates.scope(binding, day):
+                    try:
+                        journal = discovery._journal(
+                            store, desk.clock, day, permit, binding["discovery_plan"]
+                        )
+                        notes, senders = cloud_updates.collect(desk, day, journal)
+                        products.extend(notes)
+                        calls.update(senders)
+                        run["cloud_matched"] = len(notes)
+                    except Hold, ValueError, OSError:
+                        run["cloud_failure"] = True
         else:
             events, products, calls = papers(), [], {}
         release = minute(day, 7)
+        recovered = set()
+        if permit.purpose == "early":
+            previous = store.get("RECOVERY_RUN", (day - timedelta(days=2)).isoformat())
+            if previous.get("grant") == permit.grant and previous.get("due") == key:
+                recovered.update(previous.get("event_ids", ()))
         eligible = {
             e.event_id: e
             for e in (*events, *products)
             if e.event_id not in permit.excluded
+            and e.event_id not in recovered
             and 0 <= millis(release) - e.lead.published_at <= MAX_AGE
             and not store.get("NEWS", e.event_id)
             and retryable(store.get("REVIEW", e.event_id), key)
@@ -154,7 +179,7 @@ def _night(desk, day):
         )
         counts = Counter(DRAFT=saved)
         failures = finish_batch(desk, day, rows) if type(store.settings) is OperationsLedger else 0
-        failures += int(bool(events.source_failure))
+        failures += int(bool(events.source_failure)) + int(bool(run.get("cloud_failure")))
         for row in rows:
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")

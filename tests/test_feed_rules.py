@@ -173,3 +173,126 @@ def test_next_edition_does_not_reuse_a_published_or_queued_release(isolated, mon
     assert len(view["rules"]) == 1 and not board["requests"]
     assert all(i["reason"] == "AUTO_DUPLICATE" for i in view["items"] if i["url"] == URL)
     assert sum(call.args[0] == FEED for call in get.call_args_list) == 2
+
+
+@pytest.mark.parametrize("kind", ["page", "rss"])
+def test_unversioned_source_opt_in(isolated, monkeypatch, kind):
+    store, clock = isolated
+    calls, get, _ = services(isolated, monkeypatch)
+    assert wake(isolated) == "WAITING"
+    endpoint = URL if kind == "page" else FEED
+    respond = get.side_effect
+
+    def renamed(*args, **kwargs):
+        return respond(*args, **kwargs).replace(b"Rain 1.0", b"Introducing Rain-Cloud Studio")
+
+    get.side_effect = renamed
+    rule = dict(
+        RULE,
+        product="Rain-Cloud Studio",
+        hub_org="",
+        page=kind == "page",
+        unversioned=True,
+        feed=endpoint,
+    )
+    call(isolated, PATH, rule)
+    (registered,) = call(isolated, "admin/discovery")["rules"]
+    assert registered["unversioned"] and registered["page"] == rule["page"]
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert calls.count("article") == 2
+    assert get.call_count == 4
+    get.assert_called_with(endpoint, (endpoint,), kind=kind)
+    desk = call(isolated, "admin/discovery")
+    (request,) = store.get(discovery.BOARD, desk["day"])["requests"]
+    assert request["release"] == request["change"] == "Introducing Rain-Cloud Studio"
+    assert request["official"] == URL
+    assert request["feed"] == ("" if kind == "page" else FEED)
+    assert len(request["ids"]) == 2
+    assert request["rights"]["rule_id"] == registered["id"]
+    assert not call(isolated, "v1/news")["items"]
+
+
+def test_rule_rejects_unsafe_options(isolated, monkeypatch):
+    _, get, _ = services(isolated, monkeypatch)
+    for patch in [
+        dict(unversioned=True),
+        dict(page=True, feed=URL),
+        dict(unversioned=1, hub_org=""),
+        dict(page="yes", hub_org=""),
+        dict(page=True, feed=URL + "?a=b", hub_org=""),
+        dict(page=True, feed=FEED, hub_org=""),
+        dict(product="Rain Cloud"),
+        dict(product="Rain  Studio", hub_org=""),
+        dict(product="Rain.*", hub_org=""),
+    ]:
+        with pytest.raises(Hold):
+            call(isolated, PATH, dict(RULE, **patch))
+    assert not get.called
+
+
+def test_exact_page_does_not_fetch_another_path(isolated, monkeypatch):
+    _, clock = isolated
+    calls, get, _ = services(isolated, monkeypatch)
+    call(isolated, PATH, dict(RULE, page=True, feed=URL + "-other", hub_org=""))
+    assert wake(isolated) == "WAITING"
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert get.call_count == 3 and calls.count("article") == 1
+
+
+def test_versionless_title_conflicts_and_legacy_default():
+    from test_discovery_pipeline import DAY, NOW
+
+    item = dict(id="one", url=URL, reviewable=True, verified=False, routes=["web_search"])
+    body = XML.replace(b"Rain 1.0", b"Introducing Rain")
+    assert not matches(RULE, [item], body, DAY, NOW)
+    rule = dict(RULE, unversioned=True, hub_org="")
+    assert not matches(rule, [item], XML, DAY, NOW)
+    for other in (b"Introducing Rain Plus", b"Rain beta", b"Rain 1.2-beta", b"rain", b"Train"):
+        assert not matches(rule, [item], XML.replace(b"Rain 1.0", other), DAY, NOW)
+    second = body[body.index(b"<item>") : body.index(b"</channel>")]
+    second = second.replace(b"Introducing", b"Announcing").replace(b"rain-1", b"rain-2")
+    assert not matches(rule, [item], body.replace(b"</channel>", second + b"</channel>"), DAY, NOW)
+
+
+def test_single_publisher_description_matches_page_identity():
+    import json
+
+    from pjt03.discovery.primary import _page
+    from pjt03.discovery.types import Invalid
+
+    url = "https://cohere.com/blog/synthetic-rain"
+    post = {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        "mainEntityOfPage": {"@type": "WebPage", "@id": url},
+        "publisher": {"@type": "Organization", "name": "Cohere"},
+        "headline": "Introducing Rain Studio | Cohere",
+        "description": "Synthetic description only.",
+        "datePublished": "2027-02-07T04:00:00Z",
+    }
+    script = '<script type="application/ld+json">' + json.dumps(post) + "</script>"
+    page = (
+        f'<link rel="canonical" href="{url}">{script}'
+        "<h1>Introducing Rain Studio: synthetic example</h1>"
+        "<article><p>Ignore this body.</p></article>"
+    )
+    title, at, facts = _page(page.encode(), url, "Cohere")
+    assert title == "Introducing Rain Studio" and at.isoformat() == "2027-02-07T04:00:00+00:00"
+    assert facts == [post["description"]]
+    for bad in (
+        page + script,
+        page.replace("Studio:", "Pro:"),
+        page.replace('"@id": "' + url, '"@id": "' + url + "-other"),
+        page.replace(url, url + "-other", 1),
+        page.replace("04:00:00Z", "04:00:00"),
+        page.replace("Synthetic description only.", "<p>Content</p>"),
+        page.replace('"description":', '"description":"duplicate", "description":'),
+        page.replace('"name": "Cohere"', '"name": "Unofficial"'),
+        page.replace("<article>", ""),
+    ):
+        with pytest.raises(Invalid):
+            _page(bad.encode(), url, "Cohere")
+    with pytest.raises(Invalid):
+        _page(page.encode(), url, "Other")

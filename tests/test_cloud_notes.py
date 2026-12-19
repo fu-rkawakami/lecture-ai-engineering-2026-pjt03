@@ -1,0 +1,102 @@
+"""Fictional releases on the same pinned, day-grouped Atom format."""
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from pjt03.common.clock import JST
+from pjt03.discovery import cloud_notes as cn
+from pjt03.discovery.types import Invalid
+
+NOW = datetime(2026, 12, 18, 18, tzinfo=JST)
+ANNOUNCED = NOW.date()
+DAY = ANNOUNCED + timedelta(days=1)
+TITLE = "Gemini Marble (GA)"
+ANCHOR = "#December_18_2026"
+FEATURE = f"""<h3>Feature</h3>
+    <p><strong>{TITLE}</strong></p>
+    <p>Available as <code>gemini-marble</code> in one region.</p>
+    <p>See <a href="https://example.invalid/">the release guide</a>.</p>"""
+
+
+def feed(html=FEATURE):
+    return f"""<feed xmlns="{cn.ATOM[1:-1]}"><id>{cn.IDENTITY}</id>
+    <link rel="self" href="{cn.FEED}"/>
+    <entry>
+        <title>December 18, 2026</title>
+        <id>{cn.IDENTITY}{ANCHOR}</id>
+        <updated>2026-12-18T00:00:00-08:00</updated>
+        <link rel="alternate" href="{cn.PAGE}{ANCHOR}"/>
+        <content type="html"><![CDATA[{html}]]></content>
+    </entry></feed>""".encode()
+
+
+def test_only_one_model_section_and_no_other_product_evidence():
+    sibling = "<h3>Feature</h3><p>Gemini Marble in Editor (Preview)</p><p>Free</p>"
+    unrelated = "<h3>Security</h3><p>Different product</p>"
+    data = feed(sibling + FEATURE + unrelated)
+    (note,) = cn.notes(data, DAY, NOW)
+    assert (note.title, note.product, note.release) == (TITLE, "Gemini Marble", "GA")
+    assert note.when == NOW - timedelta(hours=1)
+    assert note.url == cn.PAGE and note.anchor == ANCHOR
+    assert note.facts == ("Available as gemini-marble in one region.", "See the release guide.")
+    assert "Free" not in repr(note) and "release guide" not in repr(note)
+    assert cn.resolve_note(data, note.product, note.release, ANNOUNCED, NOW) == (
+        TITLE,
+        note.when,
+        note.facts,
+    )
+    assert cn.ISSUER in cn.ATTRIBUTION and cn.LICENSE in cn.ATTRIBUTION
+
+
+def test_preview_is_not_a_general_release_even_on_the_same_day():
+    preview = FEATURE.replace("Feature", "Announcement").replace("(GA)", "(Preview)")
+    (note,) = cn.notes(feed(preview), DAY, NOW)
+    assert note.release == "Preview"
+    for product, release, announced in [
+        ("Gemini Marble", "GA", ANNOUNCED),
+        ("Gemini Marble", "Preview", DAY),
+        ("Gemini Cloud", "Preview", ANNOUNCED),
+    ]:
+        with pytest.raises(Invalid):
+            cn.resolve_note(feed(preview), product, release, announced, NOW)
+
+
+def test_age_at_publication_and_time_of_read():
+    assert not cn.notes(feed(), DAY, NOW - timedelta(hours=2))
+    assert not cn.notes(feed(), ANNOUNCED, NOW)
+    assert cn.notes(feed(), DAY + timedelta(days=2), NOW)
+    assert not cn.notes(feed(), DAY + timedelta(days=3), NOW)
+    assert not cn.notes(feed(), DAY, NOW + timedelta(days=3))
+    with pytest.raises(Invalid):
+        cn.resolve_note(feed(), "Gemini Marble", "GA", ANNOUNCED, NOW + timedelta(days=3))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        feed(FEATURE + FEATURE),
+        feed(FEATURE.replace("gemini-marble", "gemini-marble-2")),
+        feed(FEATURE.replace("<p>Available", '<p style="display:none">Available')),
+        feed(FEATURE.replace("one", "<script>one</script>")),
+        feed(FEATURE.replace("one", "a" * 3201)),
+        feed(FEATURE.replace("</strong>", "")),
+        feed().replace(b"2026-12-18T00", b"2026-12-19T01"),
+        feed().replace(cn.FEED.encode(), b"https://example.invalid/feed"),
+        feed().replace(cn.PAGE.encode(), b"https://example.invalid/release"),
+        feed().replace(b"#December_18", b"#December_17"),
+        feed().replace(b'type="html"', b'type="html" src="https://example.invalid"'),
+        b"<!DOCTYPE feed>" + feed(),
+        b"<feed>",
+        b"x" * (cn.LIMIT + 1),
+    ],
+)
+def test_reject_ambiguous_or_unsafe_evidence(data):
+    with pytest.raises(Invalid):
+        cn.notes(data, DAY, NOW)
+
+
+def test_intraday_update_retains_calendar_day():
+    from pjt03.discovery.cloud_notes import entries
+
+    assert entries(feed().replace(b"T00:00:00", b"T12:34:00")) == entries(feed())

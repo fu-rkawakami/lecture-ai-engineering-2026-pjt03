@@ -4,6 +4,7 @@ import { reviewRows, type FeatureBatch, type Question } from "./review-queue";
 import { FeatureReview, ReviewContent, ReviewSummary } from "./review-panel";
 import type { StoryBody } from "./api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
@@ -339,6 +340,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
               <ExternalLink size={16} aria-hidden className="shrink-0" />
             </a>
           )}
+          <CloudAttribution urls={[item.url]} />
           <Explanation>出典版　{item.source_version}</Explanation>
           <ol>
             {item.facts.map((fact, i) => (
