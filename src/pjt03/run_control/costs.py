@@ -132,6 +132,37 @@ def _repair_key(event_id, stage):
     return digest(encoded(["auto_repair", event_id, stage]))
 
 
+def exhausted_check(store, day, event_id):
+    """Only an accounted first check with its entire allowance spent reasoning."""
+    pk = "PROBE#" + day.isoformat()
+    key = digest(encoded([event_id, "check", None]))
+    run = store.get(pk, "RUN#" + key)
+    if (
+        run.get("status") != "SETTLED"
+        or run.get("repair_policy") != REPAIR_POLICY
+        or run.get("repair_phase") != "initial"
+        or run.get("route") != asdict(ROUTES["check"])
+        or store.get(pk, "RUN#" + _repair_key(event_id, "article"))
+        or store.get(pk, "RUN#" + _repair_key(event_id, "check"))
+        or store.get("NEWS", event_id)
+    ):
+        return False
+    attempt = store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+    usage = attempt.get("usage", {})
+    return (
+        attempt.get("event_id") == event_id
+        and attempt.get("stage") == "check"
+        and attempt.get("outcome") == "DONE"
+        and attempt.get("status") == "SETTLED"
+        and attempt.get("output_hash") == ""
+        and attempt.get("request_hash") == run["request_hash"]
+        and usage.get("visible") == 0
+        and usage.get("thinking") in (4096, 8192)
+        and run.get("max_output", 4096) == attempt.get("max_output", 4096) == usage["thinking"]
+        and attempt.get("reserved_micro_usd") == ROUTES["check"].micros(12288, usage["thinking"])
+    )
+
+
 def can_repair(store, day, event, sender):
     """Resume pre-policy drafts with their original cache and no additional calls."""
     if (
@@ -220,7 +251,7 @@ class Budget:
         if repair_phase is not None:
             if (
                 self.store.settings != OperationsLedger("early")
-                or repair_phase not in ("initial", "repair")
+                or repair_phase not in ("initial", "repair", "editor_check")
                 or stage not in ("article", "check", "question")
                 or simulated
                 or comparison is not False
@@ -229,6 +260,10 @@ class Budget:
                 or selected != ROUTES[stage]
             ):
                 raise Hold("ROUTE_DENIED")
+            if repair_phase == "editor_check":
+                if stage != "check" or not exhausted_check(self.store, day, event_id):
+                    raise Hold("REVISION_MISMATCH")
+                key = _repair_key(event_id, stage)
             if repair_phase == "repair":
                 prior = {
                     "article": digest(encoded([event_id, "check", None])),
@@ -287,7 +322,7 @@ class Budget:
             raise Hold("OUTCOME_UNKNOWN")
         if run["status"] == "SETTLED":
             raise Hold("ALREADY_SETTLED")
-        if repair_phase == "repair" and run["status"] == "STOPPED":
+        if repair_phase in ("repair", "editor_check") and run["status"] == "STOPPED":
             # A later interruption of another story must not pause on this
             # completed failure forever or send the same correction again.
             prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
@@ -353,6 +388,7 @@ class Budget:
         total["reserved_micro_usd"] += amount
         run.update(
             status="RESERVED",
+            max_output=self.max_outputs,
             attempt_no=run["attempt_no"] + 1,
             route=asdict(selected),
             request_hash=request_hash,
@@ -369,6 +405,7 @@ class Budget:
             request_hash=request_hash,
             cost_day=cost_day,
             reserved_at=now_ms,
+            max_output=self.max_outputs,
             reserved_micro_usd=amount,
             status="RESERVED",
             simulated=simulated,
@@ -494,7 +531,7 @@ class Budget:
         if (
             outcome == "TEMPORARY_FAILURE"
             and ticket.number < 3
-            and row.get("repair_phase") != "repair"
+            and row.get("repair_phase") not in ("repair", "editor_check")
         ):
             run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
         else:

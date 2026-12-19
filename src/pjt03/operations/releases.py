@@ -24,6 +24,8 @@ def grant_draft(binding, req, approval, plan, day, permit):
         until=until,
         routes=sorted({route for route, _ in approval.refs}),
     )
+    if permit.purpose == "early":
+        rights["check_cap"] = 8192
     if approval.rule_id is not None:
         from .feed_rules import _expires
 
@@ -61,6 +63,7 @@ class ReleaseCalls(Calls):
         self.journal = journal
         self.approval = approval
         self.rights = rights
+        self.publisher_check = rights.get("check_cap") == 8192
 
     def validate(self, event, now):
         if (

@@ -121,6 +121,27 @@ class Calls:
         self.validate(event, now)
         return now
 
+    def fingerprint(
+        self, event, stage, limits, prompt, data, repair_phase=None, rewrite_version=None
+    ):
+        return digest(
+            encoded(
+                [
+                    self.day.isoformat(),
+                    self.desk.permit.grant,
+                    event.event_id,
+                    stage,
+                    TOPIC_HASH,
+                    asdict(ROUTES[stage]),
+                    limits,
+                    digest(prompt.encode()),
+                    digest(data),
+                    *([REPAIR_POLICY, repair_phase] if repair_phase else []),
+                    *(["rewrite", rewrite_version] if rewrite_version is not None else []),
+                ]
+            )
+        )
+
     def __call__(
         self,
         event,
@@ -139,7 +160,11 @@ class Calls:
         route, limits = ROUTES[stage], DAILY_LIMITS[stage]
         if repair_phase is not None and (
             store.settings != OperationsLedger("early")
-            or repair_phase not in ("initial", "repair")
+            or repair_phase not in ("initial", "repair", "editor_check")
+            or (
+                repair_phase == "editor_check"
+                and (stage != "check" or not getattr(self, "editor_check", False))
+            )
             or stage not in ("article", "check", "question")
             or review_version is not None
             or rewrite_version is not None
@@ -147,6 +172,10 @@ class Calls:
             or getattr(self, "comparison", False)
         ):
             raise Hold("PURPOSE_DENIED")
+        if repair_phase == "editor_check":
+            limits = (limits[0], 12288)
+        elif stage == "check" and getattr(self, "publisher_check", False):
+            limits = (limits[0], 8192)
         if ("repair_request" in fields) != (repair_phase == "repair" and stage == "article"):
             raise Hold("PURPOSE_DENIED")
         if "course_matches" in fields:
@@ -166,22 +195,8 @@ class Calls:
             prompt, data = self.request(event, stage, fields)
         if (rewrite_version is not None or repair_phase == "repair") and stage == "article":
             limits = REWRITE_INPUT, limits[1]
-        fingerprint = digest(
-            encoded(
-                [
-                    self.day.isoformat(),
-                    permit.grant,
-                    event.event_id,
-                    stage,
-                    TOPIC_HASH,
-                    asdict(route),
-                    limits,
-                    digest(prompt.encode()),
-                    digest(data),
-                    *([REPAIR_POLICY, repair_phase] if repair_phase else []),
-                    *(["rewrite", rewrite_version] if rewrite_version is not None else []),
-                ]
-            )
+        fingerprint = self.fingerprint(
+            event, stage, limits, prompt, data, repair_phase, rewrite_version
         )
         cached = store.get("CACHE", fingerprint)
         if cached:
@@ -275,7 +290,7 @@ class Calls:
             if (
                 decision.outcome == "TEMPORARY_FAILURE"
                 and ticket.number < 3
-                and repair_phase != "repair"
+                and repair_phase not in ("repair", "editor_check")
             ):
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)

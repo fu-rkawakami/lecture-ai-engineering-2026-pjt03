@@ -72,6 +72,23 @@ def execute(store, clock, event, *, lane=None):
         from .prepare_release import prepare
 
         return prepare(store, clock, active(store, now), event["approval"])
+    if (
+        lane == "job"
+        and store.settings.purpose == "early"
+        and set(event) == {"action", "approval", "proposal_hash"}
+        and event["action"] == "verify_editor_revision"
+    ):
+        from .prepare_release import prepare
+
+        if type(event["proposal_hash"]) is not str or len(event["proposal_hash"]) != 64:
+            raise ValueError
+        return prepare(
+            store,
+            clock,
+            active(store, now),
+            event["approval"],
+            proposal_hash=event["proposal_hash"],
+        )
     if set(event) != {"scheduled_at"}:
         raise ValueError
     at = datetime.fromisoformat(event["scheduled_at"])

@@ -98,7 +98,12 @@ def test_page_and_hub_automatic_match(monkeypatch):
             _page(page().replace(phrase, b"other"), URL, "Meta")
 
 
-def test_preparation_is_single_use_and_never_publishes(isolated, monkeypatch):
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_preparation_is_single_use_and_never_publishes(isolated, monkeypatch, exhausted):
+    from pjt03.adapters import models
+    from pjt03.common.config import digest, encoded
+    from pjt03.run_control.costs import Usage
+
     store, clock = isolated
     calls, get, search = services(isolated, monkeypatch)
     assert wake(isolated) == "WAITING"
@@ -144,13 +149,96 @@ def test_preparation_is_single_use_and_never_publishes(isolated, monkeypatch):
     clock.at = early.START.replace(hour=17, minute=24)
     with pytest.raises(Hold):
         worker.execute(store, clock, dict(event, approval="unknown"), lane="job")
+    original = models.decode_reply
+    submitted = []
+
+    def decode(route, reply):
+        raw, usage = original(route, reply)
+        if calls[-1] == "article":
+            submitted.append(json.loads(raw))
+        if exhausted and calls[-1] == "check" and calls.count("check") == 1:
+            return None, Usage(300, 0, 8192, 0, 0)
+        return raw, usage
+
+    monkeypatch.setattr(models, "decode_reply", decode)
     result = worker.execute(store, clock, event, lane="job")
+    if exhausted:
+        assert result == {"state": "DRAFT_HELD", "reason": "INVALID_OUTPUT"}
+        assert not call(isolated, "admin/desk")["articles"]
+        pin = store.get("EVIDENCE#" + view["day"], req["rights"]["event"])
+        proposal = dict(
+            day=view["day"],
+            approval=event["approval"],
+            version=pin["version"],
+            article=submitted[0],
+        )
+        store.commit(
+            dict(
+                pk="CACHE",
+                sk="RELEASE_EDIT#" + event["approval"],
+                proposal=proposal,
+                expires_at=pin["expires_at"],
+            )
+        )
+        clock.at = early.START.replace(hour=17, minute=55)
+        action = dict(
+            event, action="verify_editor_revision", proposal_hash=digest(encoded(proposal))
+        )
+        with pytest.raises(Hold):
+            worker.execute(store, clock, dict(action, proposal_hash="0" * 64), lane="job")
+        from datetime import date
+
+        from pjt03.run_control.costs import exhausted_check
+
+        due = date.fromisoformat(view["day"])
+        eid = req["rights"]["event"]
+        pk = "PROBE#" + view["day"]
+        tries = [r for r in store.query(pk, "TRY#") if r["stage"] == "check"]
+        assert len(tries) == 1 and tries[0]["max_output"] == 8192
+        assert exhausted_check(store, due, eid)
+        read = store.get
+        with monkeypatch.context() as bad:
+            for change in (
+                {"status": "UNKNOWN"},
+                {"usage": dict(tries[0]["usage"], visible=1)},
+                {"max_output": 4096},
+                {"output_hash": "nonempty"},
+                {"reserved_micro_usd": 1},
+            ):
+
+                def altered(partition, key, change=change):
+                    row = read(partition, key)
+                    if (partition, key) == (pk, tries[0]["sk"]):
+                        return dict(row, **change)
+                    return row
+
+                bad.setattr(store, "get", altered)
+                assert not exhausted_check(store, due, eid)
+        clock.at = early.START.replace(hour=17, minute=57)
+        with pytest.raises(Hold, match="WINDOW_CLOSED"):
+            worker.execute(store, clock, action, lane="job")
+        clock.at = early.START.replace(hour=17, minute=55)
+        result = worker.execute(store, clock, action, lane="job")
+        assert not exhausted_check(store, due, eid)
+        assert sorted(
+            r["max_output"] for r in store.query(pk, "TRY#") if r["stage"] == "check"
+        ) == [8192, 12288]
+        assert store.get("NIGHT", view["day"])["until"] == 0
+        assert calls.count("select") == 1 and calls.count("check") == 2
+        assert worker.execute(store, clock, action, lane="job")["state"] == "ALREADY_CLAIMED"
+        clock.at = early.START.replace(hour=17, minute=56)
+        after = call(isolated, "admin/discovery")["items"]
+        assert len(after) == len(view["items"])
+        assert [i["reason"] for i in after if i["id"] == eid] == ["DRAFT_REVIEW"]
     assert result["state"] == "DRAFT_REVIEW", result
-    assert worker.execute(store, clock, event, lane="job")["state"] == "ALREADY_CLAIMED"
-    assert calls.count("article") == 1 and get.call_count == 4 and search.call_count == 2
+    if not exhausted:
+        assert worker.execute(store, clock, event, lane="job")["state"] == "ALREADY_CLAIMED"
+    assert (
+        calls.count("article") == 1 and get.call_count == 4 + exhausted and search.call_count == 2
+    )
     assert not call(isolated, "v1/news")["items"]
     clock.at = early.START.replace(hour=18, minute=3)
     assert wake(isolated) == "DONE"
     assert len(call(isolated, "admin/desk")["articles"]) == 2
-    assert get.call_count == 4 and calls.count("article") == 2
+    assert get.call_count == 4 + exhausted and calls.count("article") == 2
     assert not call(isolated, "v1/news")["items"]
