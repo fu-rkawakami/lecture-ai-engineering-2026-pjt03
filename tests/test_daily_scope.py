@@ -274,7 +274,7 @@ def test_low_ceiling_stops_before_selecting_149(job, monkeypatch):
         ),
     )
     state = tick(*args)
-    assert state["forecast_micro_usd"] == 163920 and state["max_micro_usd"] == 962304
+    assert state["forecast_micro_usd"] == 163920 and state["max_micro_usd"] == 1_206_272
     assert state["reason"] == "BUDGET_BLOCKED" and calls == []
 
 

@@ -16,9 +16,9 @@ from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
-from pjt03.editorial.paper_pilot import DAILY_LIMITS, edit_events
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, DRAFTS, edit_events
 from pjt03.editorial.selection import Hold
-from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES
 from pjt03.run_control.policy import LEASE_MS
 
 TECHNICAL = {
@@ -124,7 +124,13 @@ def _night(desk, day):
         reservations = {
             stage: ROUTES[stage].micros(*limits) for stage, limits in DAILY_LIMITS.items()
         }
-        per_article = sum(reservations.values()) - reservations["select"]
+        saved = sum(r["due"] == key for r in desk.rows())
+        # An interrupted event may still be eligible. Replaying its cache uses
+        # its original slot. Budget.reserve enforces the limit atomically.
+        started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
+        elsewhere = len(set(started).difference(eligible))
+        attempts = min(count, max(0, MAX_DRAFT_EVENTS - elsewhere)) if saved < DRAFTS else 0
+        questions = min(attempts, max(0, DRAFTS - saved))
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
         # Same token volumes as the Neon pilot, repriced for Helium (half both rates).
@@ -134,8 +140,12 @@ def _night(desk, day):
                 received=len(events) + len(products),
                 skipped=len(events) + len(products) - count,
                 invalid=events.held,
-                forecast_micro_usd=round(select_cost + article_cost * min(count, 3)),
-                max_micro_usd=reservations["select"] * count + per_article * min(count, 4),
+                forecast_micro_usd=round(select_cost + article_cost * questions),
+                max_micro_usd=(
+                    reservations["select"] * count
+                    + (reservations["article"] + reservations["check"]) * attempts
+                    + reservations["question"] * questions
+                ),
             )
         if (
             count
@@ -144,7 +154,6 @@ def _night(desk, day):
         ):
             raise Pause("BUDGET_BLOCKED", millis(minute(now.date() + timedelta(days=1), 0)))
         run["started"] = True
-        saved = sum(r["due"] == key for r in desk.rows())
 
         def checkpoint(row):
             if millis(desk.now()) >= run["until"]:
@@ -175,6 +184,7 @@ def _night(desk, day):
             on_draft=checkpoint,
             on_hold=capture,
             already=saved,
+            started_elsewhere=elsewhere,
             banned=permit.banned,
         )
         counts = Counter(DRAFT=saved)

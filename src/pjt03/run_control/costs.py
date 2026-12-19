@@ -16,6 +16,7 @@ from pjt03.common.config import (
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.model_policy import request_issue
 
+MAX_DRAFT_EVENTS = 6  # Distinct events per issue, including failed drafts.
 PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 
 
@@ -308,7 +309,7 @@ class Budget:
         if stage == "article":
             slots = self.store.get(pk, "DRAFTS") or dict(pk=pk, sk="DRAFTS", events=[])
             if event_id not in slots["events"]:
-                if len(slots["events"]) >= 4:
+                if len(slots["events"]) >= MAX_DRAFT_EVENTS:
                     raise Hold("DRAFT_LIMIT")
                 slots["events"].append(event_id)
                 changes.append(slots)

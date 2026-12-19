@@ -311,6 +311,19 @@ def test_daily_article_instructions_do_not_change_the_judge_or_pilot():
             assert extra not in pilot.instruction(stage, daily=True)
 
 
+def test_limit_reached_during_reservation_is_not_a_quality_hold():
+    batch = pilot.load_batch(papers(), manifest(papers()))[:1]
+
+    def invoke(event, stage, **payload):
+        if stage == "article":
+            raise Hold("DRAFT_LIMIT")
+        assert stage == "select"
+        return SAMPLE["responses"][stage]
+
+    (row,) = pilot.edit_events(batch, "fixture", AT, invoke, refill=True)
+    assert (row["status"], row["reason"]) == ("DEFERRED", "DRAFT_LIMIT")
+
+
 @pytest.mark.parametrize("refill", [True, False])
 def test_daily_copy_gate_precedes_draft_budget(refill):
     batch = pilot.load_batch(papers(), manifest(papers()))[:5]

@@ -135,16 +135,16 @@ def test_retry_floor_and_ceiling(budget):
     assert budget.totals(DAY) == (0, 0)
 
 
-def test_four_drafts_even_across_restarts(budget):
+def test_six_drafts_even_across_restarts(budget):
     b = replace(budget, limit_micro_usd=100_000)
-    for k in ["a", "b", "c", "d"]:
+    for k in "abcdef":
         ticket = b.reserve(DAY, NOW, k, "article", "v1")
         if k == "b":
             b.settle(ticket, NOW, "DONE", usage=USAGE)
     with pytest.raises(Hold, match="DRAFT_LIMIT"):
-        replace(b).reserve(DAY, NOW, "e", "article", "v1")
+        replace(b).reserve(DAY, NOW, "g", "article", "v1")
     b.reserve(DAY, NOW, "b", "article", "v2")
-    assert b.totals(DAY) == (180, 12000)
+    assert b.totals(DAY) == (180, 18000)
 
 
 def test_actual_overrun_is_not_truncated(budget):

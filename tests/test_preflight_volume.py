@@ -118,4 +118,4 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
         assert len(desk.listing()[0]) == 3
         assert not list(store.query("CACHE", ""))
         assert second["forecast_micro_usd"] == 163920
-        assert second["max_micro_usd"] == 962_304
+        assert second["max_micro_usd"] == 1_206_272

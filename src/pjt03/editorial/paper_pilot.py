@@ -20,7 +20,7 @@ from pjt03.editorial.claims import (
 )
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.selection import LECTURES, ROOT, TOPICS, Hold, exact, priority, select
-from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES
 
 PURPOSE = "paper-pilot"
 POLICY = "arxiv-cc0-dev-v1"
@@ -163,6 +163,7 @@ def edit_events(
     on_draft=None,
     on_hold=None,
     already=0,
+    started_elsewhere=0,
     banned=(),
 ):
     """Finish selection before drafting. The pilot never calls a fourth article."""
@@ -183,10 +184,13 @@ def edit_events(
             row.update(status="DEFERRED", reason="DRAFT_LIMIT")
         except Hold as exc:
             row["reason"] = exc.reason
+    # Completed drafts and attempted events are separate counts. An existing
+    # manual draft need not have consumed a model reservation.
+    limit = MAX_DRAFT_EVENTS - started_elsewhere if refill else DRAFTS - already
     drafted = already
     for rank, (_, sel, row) in enumerate(sorted(ranked, key=lambda item: item[0]), 1):
         row["rank"] = rank
-        if rank + already > DRAFTS + int(refill) or drafted >= DRAFTS:
+        if rank > limit or drafted >= DRAFTS:
             continue
         event = sel.event
         try:
@@ -207,6 +211,8 @@ def edit_events(
                     on_hold(event, draft, sel, exc.reason)
                 raise
         except Hold as exc:
+            if exc.reason == "DRAFT_LIMIT":
+                continue  # The ledger filled after selection. Keep DEFERRED.
             row.update(status="HELD", reason=exc.reason)
             if isinstance(exc, NumberMismatch):
                 row["number_check"] = exc.detail

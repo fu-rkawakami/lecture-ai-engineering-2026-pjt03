@@ -30,7 +30,7 @@ from pjt03.editorial.selection import (
     priority,
     select,
 )
-from pjt03.run_control.costs import ROUTES, Budget, Route, Usage
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, Budget, Route, Usage
 
 
 @dataclass(frozen=True)
@@ -297,7 +297,7 @@ class _Work:
             )
         except Hold as exc:
             reason = exc.reason
-        return self.report("HELD", reason)
+        return self.report("DEFERRED" if reason == "DRAFT_LIMIT" else "HELD", reason)
 
 
 def prepare_many(events: Iterable[Event], session: Session) -> tuple[Report, ...]:
@@ -312,7 +312,7 @@ def prepare_many(events: Iterable[Event], session: Session) -> tuple[Report, ...
     ready = 0
     for rank, i in enumerate(ranked):
         job = jobs[i]
-        if rank >= 4 or ready >= 3:
+        if rank >= MAX_DRAFT_EVENTS or ready >= 3:
             results[i] = job.report("DEFERRED", "DRAFT_LIMIT")
             continue
         results[i] = job.guarded(job.write)

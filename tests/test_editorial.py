@@ -643,6 +643,25 @@ def test_all_selection_first_and_one_spare(session, raw):
     assert len(calls) == before
 
 
+def test_three_failures_allow_three_more_and_a_full_ledger_defers(session, raw):
+    from pjt03.editorial.workflow import prepare_many
+
+    ctx, event, _, calls = session
+    events = [replace(event, event_id=f"case{i}") for i in range(7)]
+
+    def resolver(ev, stage, route):
+        model = ctx.resolve(ev, stage, route)
+        if ev in events[:3] and stage == "article":
+            model.responses = {**raw["responses"], "article": {}}
+        return model
+
+    reports = prepare_many(events, replace(ctx, resolve=resolver))
+    assert [r.status for r in reports] == ["HELD"] * 3 + ["READY"] * 3 + ["DEFERRED"]
+    last = prepare(events[-1], ctx)
+    assert (last.status, last.reason) == ("DEFERRED", "DRAFT_LIMIT")
+    assert sum(c[0] == "article" for c in calls) == 6
+
+
 def test_no_spare_when_three_are_ready(session):
     from pjt03.editorial.workflow import prepare_many
 

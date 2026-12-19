@@ -1,13 +1,19 @@
 """A private December run never publishes an unapproved draft or accepts a reader."""
 
+import json
+from datetime import timedelta
+
 import pytest
-from test_early_harvest import ID, ir
-from test_operations import call, mock_services, registration, wake
+from test_early_harvest import ID, ir, issue
+from test_operations import ROOT, call, mock_services, registration, wake
 from test_operations import env as env
 
+from pjt03.adapters import models
 from pjt03.adapters.dynamo import Store
+from pjt03.adapters.feed_http import HttpsFeed
 from pjt03.common.config import OperationsLedger
 from pjt03.daily import early
+from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.export import early_development
 from pjt03.daily.scope import exclusions
 from pjt03.editorial.selection import Hold
@@ -240,3 +246,87 @@ def test_early_costs_exclude_normal_ledger_and_preserve_legacy_totals(isolated):
     assert result["providers"]["openai"]["ceiling"] == 3_000_000
     assert result["providers"]["google"]["ceiling"] == 1_000_000
     assert result["providers"]["google"]["today"] == result["providers"]["openai"]["today"] == 0
+
+
+@pytest.mark.parametrize(
+    "used,first_n,attempts,ready",
+    [(0, 0, 3, 3), (0, 3, 6, 3), (0, 4, 6, 2), (3, 1, 3, 2), (6, 0, 0, 0)],
+)
+def test_issue_refills_only_until_three_ready_or_six_started(
+    isolated, monkeypatch, used, first_n, attempts, ready
+):
+    store, clock = isolated
+    due = (clock.at.date() + timedelta(days=1)).isoformat()
+    key = "PROBE#" + due
+    calls = mock_services(isolated, monkeypatch)
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+
+    def feed(self, source, headers):
+        return issue(
+            *(
+                ir(
+                    paper=f"2612.9000{i}",
+                    at=clock.at,
+                    title=sample["title"] + f" Study {i}",
+                    abstract=" ".join(sample["facts"]),
+                )
+                for i in range(1, 9)
+            ),
+            at=clock.at,
+        )
+
+    monkeypatch.setattr(HttpsFeed, "get", feed)
+
+    if first_n:
+        dec = models.decode_reply
+        rejected = 0
+
+        def reject(route, reply):
+            nonlocal rejected
+            text, usage = dec(route, reply)
+            ob = json.loads(text)
+            if "claims" in ob and rejected < first_n:
+                ob["claims"][0]["verdict"] = "不足"
+                rejected += 1
+            return json.dumps(ob, ensure_ascii=False), usage
+
+        monkeypatch.setattr(models, "decode_reply", reject)
+
+    store.commit(dict(pk=key, sk="DRAFTS", events=[str(i) * 64 for i in range(used)]))
+    if used == 3:
+        # Pause between the first article and its check. Its ID is in both
+        # the ledger and the next eligible batch, so two other slots remain.
+        invoke = Calls.__call__
+
+        def stop_before_check(self, event, stage, **fields):
+            if stage == "check":
+                raise Pause("TIME_SLICE")
+            return invoke(self, event, stage, **fields)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Calls, "__call__", stop_before_check)
+            assert wake(isolated) == "WAITING"
+        assert len(store.get(key, "DRAFTS")["events"]) == 4
+        clock.at += timedelta(minutes=15)
+    wake(isolated)
+    wake(isolated)
+
+    night = store.get("NIGHT", due)
+    capacity = 6 - used
+    target = min(3, capacity)
+    assert night["max_micro_usd"] == 8 * 1792 + capacity * (73728 + 65536) + target * 34560
+    rows = call(isolated, "admin/desk")["articles"]
+    reviews = list(store.query("REVIEW", ""))
+
+    assert calls.count("select") == 8
+    assert calls.count("article") == calls.count("check") == attempts
+    assert calls.count("question") == ready
+    assert sum(r["state"] == "READY" for r in rows) == ready
+    assert sum(r["state"] == "AUDIT" for r in rows) == first_n
+    assert not any(r["state"] in {"APPROVED", "PUBLISHED"} for r in rows)
+    assert (
+        sum(r["state"] == "DEFERRED" and r["reason"] == "DRAFT_LIMIT" for r in reviews)
+        == 8 - attempts
+    )
+    assert len(store.get(key, "DRAFTS")["events"]) == used + attempts <= 6
+    assert not call(isolated, "v1/news")["items"]
