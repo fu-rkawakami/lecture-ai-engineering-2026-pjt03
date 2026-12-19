@@ -314,12 +314,17 @@ def test_issue_refills_only_until_three_ready_or_six_started(
     night = store.get("NIGHT", due)
     capacity = 6 - used
     target = min(3, capacity)
-    assert night["max_micro_usd"] == 8 * 1792 + capacity * (73728 + 65536) + target * 34560
+    assert (
+        night["max_micro_usd"]
+        == 8 * 1792 + capacity * (73728 + 65536 + 86016 + 65536) + target * 34560
+    )
     rows = call(isolated, "admin/desk")["articles"]
     reviews = list(store.query("REVIEW", ""))
 
     assert calls.count("select") == 8
-    assert calls.count("article") == calls.count("check") == attempts
+    # The synthetic repair returns the identical draft. Preserve its initial verdict.
+    assert calls.count("article") == attempts + first_n
+    assert calls.count("check") == attempts
     assert calls.count("question") == ready
     assert sum(r["state"] == "READY" for r in rows) == ready
     assert sum(r["state"] == "AUDIT" for r in rows) == first_n

@@ -94,7 +94,7 @@ def test_one_search_per_language_even_after_midnight(search):
         assert body["tools"] == [{"type": "web_search"}]
         assert body["max_tool_calls"] == 3 and body["store"] is False
         row = search.store.get("PROBE#2027-02-08", "TRY#WEB#" + language)
-        assert row["reserved_micro_usd"] == 32024
+        assert row["reserved_micro_usd"] == 35096
         assert row["actual_micro_usd"] == 10020
         assert "private-" not in repr(row)
     assert total(search)["spent_micro_usd"] == 20040
@@ -172,7 +172,7 @@ def test_uncertain_cost_retained_without_retry(search, failure):
         search("en")
     with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
         search("en")
-    assert total(search)["reserved_micro_usd"] == 32024
+    assert total(search)["reserved_micro_usd"] == 35096
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         search("ja")
     search.send.assert_called_once()
@@ -232,3 +232,135 @@ def test_input_limit_violation_stops_route_even_if_total_within_reservation(sear
     with pytest.raises(Hold, match="ROUTE_BLOCKED"):
         search("en")
     assert total(search)["spent_micro_usd"] == 11011
+
+
+def test_auxiliary_actions_settle_one_search_without_ledger_leaks(search):
+    reply = response()
+    reply.body["output"][:1] = [
+        dict(type="web_search_call", status="completed", action={"type": "search"}),
+        dict(
+            type="web_search_call",
+            status="completed",
+            action={"type": "open_page", "url": "https://private.example/page"},
+        ),
+        dict(
+            type="web_search_call",
+            status="completed",
+            action={
+                "type": "find_in_page",
+                "url": "https://private.example/page",
+                "pattern": "private-needle",
+            },
+        ),
+    ]
+    search.send.return_value = reply
+    assert search("ja") == reply.body
+    body, _ = search.send.call_args.args
+    assert body["max_output_tokens"] == 8192
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    day = total(search)
+    stop = search.store.get("PROBE_STOP", "openai")
+    assert row["reserved_micro_usd"] > 0
+    assert row["actual_micro_usd"] == 10020
+    assert day["spent_micro_usd"] == 10020
+    assert day["reserved_micro_usd"] == 0
+    assert not stop.get("stopped")
+    ledger = repr((row, day, stop))
+    for secret in ("https://", "private.example", "private-reply", "private-needle", "private-key"):
+        assert secret not in ledger
+    with pytest.raises(Hold):
+        search("ja")
+    assert search.send.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        dict(type="web_search_call", status="completed", action={"type": "unknown"}),
+        dict(type="web_search_call", status="completed", action={}),
+        dict(type="web_search_call", status="completed"),
+        dict(type="web_search_call", status="in_progress", action={"type": "search"}),
+        dict(
+            type="web_search_call",
+            status="searching",
+            action={"type": "open_page", "url": "https://private.example/page"},
+        ),
+        dict(
+            type="web_search_call",
+            status="incomplete",
+            action={
+                "type": "find_in_page",
+                "url": "https://private.example/page",
+                "pattern": "private-needle",
+            },
+        ),
+        dict(type="web_search_call", status="failed", action={"type": "search"}),
+    ],
+)
+def test_unrecognized_or_unfinished_action_stays_held(search, item):
+    reply = response()
+    reply.body["output"].insert(1, item)
+    search.send.return_value = reply
+    with pytest.raises(Hold):
+        search("ja")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    reserved = row["reserved_micro_usd"]
+    assert reserved > 0
+    assert total(search)["reserved_micro_usd"] == reserved
+    assert total(search).get("spent_micro_usd", 0) == 0
+    with pytest.raises(Hold):
+        search("ja")
+    assert search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")["reserved_micro_usd"] == reserved
+    assert total(search)["reserved_micro_usd"] == reserved
+    assert search.send.call_count == 1
+
+
+@pytest.mark.parametrize("status", ["incomplete", "in_progress", "failed", None])
+def test_incomplete_response_stays_held(search, status):
+    reply = response()
+    if status is None:
+        reply.body.pop("status")
+    else:
+        reply.body["status"] = status
+    search.send.return_value = reply
+    with pytest.raises(Hold):
+        search("ja")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    reserved = row["reserved_micro_usd"]
+    assert reserved > 0
+    assert total(search)["reserved_micro_usd"] == reserved
+    assert total(search).get("spent_micro_usd", 0) == 0
+    with pytest.raises(Hold):
+        search("ja")
+    assert search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")["reserved_micro_usd"] == reserved
+    assert total(search)["reserved_micro_usd"] == reserved
+    assert search.send.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("max_output_tokens", "INCOMPLETE_MAX_OUTPUT_TOKENS"),
+        ("max_tool_calls", "INCOMPLETE_MAX_TOOL_CALLS"),
+        ("content_filter", "INCOMPLETE_CONTENT_FILTER"),
+        (["private"], "RESPONSE_INCOMPLETE"),
+    ],
+)
+def test_incomplete_detail_is_allowlisted(search, value, reason):
+    search.send.return_value.body.update(status="incomplete", incomplete_details={"reason": value})
+    with pytest.raises(Hold, match=reason):
+        search("ja")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    assert row["reason"] == reason and "private" not in repr(row)
+    assert total(search)["reserved_micro_usd"] == 35096
+
+
+def test_auxiliary_cap_and_price_are_separate(search):
+    search.send.return_value.body["output"].extend(
+        [dict(type="web_search_call", status="completed", action={"type": "open_page"})] * 3
+    )
+    with pytest.raises(Hold, match="COST_OVERRUN"):
+        search("ja")
+    assert total(search)["spent_micro_usd"] == 10020
+    with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+        search("en")

@@ -12,7 +12,7 @@ from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import DRAFTS, generate_selected
 from pjt03.editorial.selection import Selection, check_exclusions
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair
 
 
 def _capacity(desk, key, until):
@@ -177,10 +177,26 @@ def _generate(desk, day, row, *, rewrite):
         if rewrite:
             draft["article"] = asdict(article)
         elif "release" not in row:
-            quality.save_hold(desk, day, event, article, selection, reason)
+            quality.save_hold(
+                desk,
+                day,
+                event,
+                article,
+                selection,
+                reason,
+                repairable=can_repair(desk.store, day, event, sender),
+            )
 
     try:
-        generate_selected(sel, draft, row["grant"], invoke, desk.permit.banned, on_hold=held)
+        generate_selected(
+            sel,
+            draft,
+            row["grant"],
+            invoke,
+            desk.permit.banned,
+            on_hold=held,
+            auto_repair=not rewrite and can_repair(desk.store, day, sel.event, sender),
+        )
     except Pause:
         # A quiz is optional. Never resubmit a checked article just for its quiz.
         if draft["status"] != "DRAFT":
@@ -277,6 +293,9 @@ def _refill(desk, day, rows):
         review = store.get("REVIEW", eid)
         if review and review["day"] == key and review["grant"] == desk.permit.grant:
             review.update(state=result["status"], reason=result["reason"])
+            for name in ("number_check", "check_origin", "auto_repair"):
+                if name in result:
+                    review[name] = result[name]
             related.append(review)
         if result["status"] == "DRAFT":
             related.append(_capacity(desk, key, batch["expires_at"]))

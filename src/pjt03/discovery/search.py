@@ -18,7 +18,7 @@ from .primary import early_window
 
 ROUTE = ROUTES["select"]
 TOOL_MICROS = 10_000
-OUTPUT_LIMIT = 2048
+OUTPUT_LIMIT = 8192
 MAX_SEARCH_ACTIONS = 3
 QUERIES = {
     "ja": "過去24時間の生成AIモデルの更新、開発ツール、企業導入の発表を探し、発表元への引用リンクを添えてください。",
@@ -75,34 +75,88 @@ def send_search(body: dict, key: str) -> models.WireReply:
     return models._send_http(ROUTE, headers, encoded(body), None)
 
 
+_INCOMPLETE_REASONS = {
+    "max_output_tokens": "INCOMPLETE_MAX_OUTPUT_TOKENS",
+    "content_filter": "INCOMPLETE_CONTENT_FILTER",
+    "max_tool_calls": "INCOMPLETE_MAX_TOOL_CALLS",
+}
+
+
+def _unknown(reason):
+    return Decision("UNKNOWN", reason), None, 0
+
+
+def _incomplete_reason(body):
+    details = body.get("incomplete_details")
+    if details is not None:
+        reason = details.get("reason") if isinstance(details, dict) else None
+        return (
+            _INCOMPLETE_REASONS.get(reason, "RESPONSE_INCOMPLETE")
+            if isinstance(reason, str)
+            else "RESPONSE_INCOMPLETE"
+        )
+    if body.get("error") is not None:
+        return "RESPONSE_ERROR"
+    if body.get("status") != "completed":
+        return "RESPONSE_INCOMPLETE"
+    return None
+
+
+def _validate_actions(output):
+    calls = searches = 0
+    for item in output:
+        kind = item.get("type")
+        if kind == "web_search_call":
+            calls += 1
+            if item.get("status") != "completed":
+                return "CALL_INCOMPLETE", 0
+            action = item.get("action")
+            action_type = action.get("type") if isinstance(action, dict) else None
+            if action_type == "search":
+                searches += 1
+            elif action_type not in ("open_page", "find_in_page"):
+                return "ACTION_MISMATCH", 0
+        elif kind in ("message", "reasoning"):
+            if item.get("status") not in (None, "completed"):
+                return "RESPONSE_INCOMPLETE", 0
+        else:
+            return "UNEXPECTED_OUTPUT", 0
+    # Only search carries a search fee. Every action counts towards the tool cap.
+    if calls > MAX_SEARCH_ACTIONS:
+        return "COST_OVERRUN", searches
+    return (None, searches) if searches else ("NO_SEARCH", 0)
+
+
 def _outcome(reply, at):
     if reply.status != 200:
         if reply.status == 429 and reply.code == "credit_balance_exhausted":
             return Decision("STOPPED", "BILLING_BLOCKED", stop=True), None, 0
         return classify_failure("openai", reply.status, reply.code, reply.retry_after, at), None, 0
     body = reply.body
-    _, usage = models.decode_reply(ROUTE, reply)
+    if not body or not isinstance(body, dict):
+        return _unknown("USAGE_UNKNOWN")
+    incomplete = _incomplete_reason(body)
+    if incomplete:
+        return _unknown(incomplete)
     if (
-        not usage
-        or usage.cache_read
-        or usage.cache_write
-        or not body.get("model")
-        or body.get("status") != "completed"
-        or body.get("error") is not None
-        or body.get("incomplete_details") is not None
-        or not isinstance(body.get("output"), list)
+        not isinstance(body.get("model"), str)
+        or not body["model"]
+        or not models._valid_model(ROUTE, body)
     ):
-        return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
-    count = 0
-    for item in body["output"]:
-        if item["type"] == "web_search_call":
-            if item.get("status") != "completed" or item["action"]["type"] != "search":
-                return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
-            count += 1
-        elif item["type"] not in ("message", "reasoning"):
-            return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
-    if not count:
-        return Decision("UNKNOWN", "USAGE_UNKNOWN"), None, 0
+        return _unknown("MODEL_MISMATCH")
+    output = body.get("output")
+    if not isinstance(output, list) or not all(isinstance(item, dict) for item in output):
+        return _unknown("OUTPUT_SHAPE")
+    _, usage = models.decode_reply(ROUTE, reply)
+    if not usage:
+        return _unknown("USAGE_INVALID")
+    if usage.cache_read or usage.cache_write:
+        return _unknown("CACHE_USAGE")
+    issue, count = _validate_actions(output)
+    if issue == "COST_OVERRUN":
+        return Decision("CHARGED_FAILURE", issue, stop=True), usage, count
+    if issue:
+        return _unknown(issue)
     return Decision("DONE", ""), usage, count
 
 

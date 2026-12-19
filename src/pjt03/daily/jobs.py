@@ -16,9 +16,9 @@ from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
-from pjt03.editorial.paper_pilot import DAILY_LIMITS, DRAFTS, edit_events
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, DRAFTS, REWRITE_INPUT, edit_events
 from pjt03.editorial.selection import Hold
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, can_repair
 from pjt03.run_control.policy import LEASE_MS
 
 TECHNICAL = {
@@ -124,6 +124,12 @@ def _night(desk, day):
         reservations = {
             stage: ROUTES[stage].micros(*limits) for stage, limits in DAILY_LIMITS.items()
         }
+        repair_cost = 0
+        if store.settings == OperationsLedger("early"):
+            repair_cost = (
+                ROUTES["article"].micros(REWRITE_INPUT, DAILY_LIMITS["article"][1])
+                + reservations["check"]
+            )
         saved = occupied(desk.rows(), key)
         # An interrupted event may still be eligible. Replaying its cache uses
         # its original slot. Budget.reserve enforces the limit atomically.
@@ -143,7 +149,7 @@ def _night(desk, day):
                 forecast_micro_usd=round(select_cost + article_cost * questions),
                 max_micro_usd=(
                     reservations["select"] * count
-                    + (reservations["article"] + reservations["check"]) * attempts
+                    + (reservations["article"] + reservations["check"] + repair_cost) * attempts
                     + reservations["question"] * questions
                 ),
             )
@@ -173,7 +179,15 @@ def _night(desk, day):
 
         def capture(event, draft, selection, reason):
             if type(store.settings) is OperationsLedger and event.event_id not in calls:
-                quality.save_hold(desk, day, event, draft, selection, reason)
+                quality.save_hold(
+                    desk,
+                    day,
+                    event,
+                    draft,
+                    selection,
+                    reason,
+                    repairable=can_repair(store, day, event, paper_calls),
+                )
 
         rows = edit_events(
             eligible.values(),
@@ -183,6 +197,9 @@ def _night(desk, day):
             refill=True,
             on_draft=checkpoint,
             on_hold=capture,
+            can_repair=lambda event: can_repair(
+                store, day, event, calls.get(event.event_id, paper_calls)
+            ),
             already=saved,
             started_elsewhere=elsewhere,
             banned=permit.banned,
@@ -204,7 +221,7 @@ def _night(desk, day):
                 failures += 1
             if row["status"] != "DRAFT" and event.event_id not in calls:
                 review = store.get("REVIEW", event.event_id) or dict(pk="REVIEW", sk=event.event_id)
-                for key_name in ("number_check", "check_origin"):
+                for key_name in ("number_check", "check_origin", "auto_repair"):
                     review.pop(key_name, None)
                     if key_name in row:
                         review[key_name] = row[key_name]

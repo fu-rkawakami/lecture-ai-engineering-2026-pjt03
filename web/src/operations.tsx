@@ -27,7 +27,23 @@ type Control = {
   live: boolean;
 };
 type Source = { id: string; name: string; url: string; enabled: boolean; revision: number };
+type Repair = { field: string; reason: string };
+
+function repairLabel(repair: Repair) {
+  const field = Object.hasOwn(articleFields, repair.field)
+    ? articleFields[repair.field as keyof typeof articleFields] : "本文";
+  const issue = new Map([
+    ["NUMBER_MISMATCH", "数値・単位の不一致"],
+    ["EVIDENCE_REQUIRED", "根拠不足"],
+    ["CONTRADICTION", "出典との矛盾"],
+    ["PREMISE_REQUIRED", "考察の前提不足"],
+    ["INVALID_INFERENCE", "考察の飛躍"],
+  ]).get(repair.reason) ?? "照合保留";
+  return field + "の" + issue;
+}
+
 export type Draft = Partial<StoryBody> & {
+  auto_repair?: Repair;
   judge?: "pass" | "hold" | "unknown";
   history?: { version: number; edition?: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
   id: string;
@@ -79,6 +95,7 @@ type ReviewRecord = {
   state: string;
   reason: string;
   check_origin?: "judge" | "validation";
+  auto_repair?: Repair;
 };
 
 function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
@@ -88,6 +105,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
       {rows.map((r, i) => (
         <p key={i}>
           {r.day}　{r.title}　{r.state}
+          {r.auto_repair && "　初稿で" + repairLabel(r.auto_repair) + "を検出"}
           {r.check_origin === "judge" && "　照合AIの判定"}
           {r.check_origin === "validation" && "　プログラムの検査"}
           　{r.reason}
@@ -370,6 +388,9 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
         </section>
       </div>
       <Claims item={item} active={selected} select={setSelected} fields={articleFields} />
+      {item.auto_repair && (
+        <p>初稿で{repairLabel(item.auto_repair)}を検出し、AIが修正しました。第2版は再照合を通過しています。</p>
+      )}
       {item.previous && (
         <details>
           <summary>改稿前の原稿と比較</summary>

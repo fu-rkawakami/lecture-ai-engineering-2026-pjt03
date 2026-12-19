@@ -108,6 +108,16 @@ def _links(value, length: int) -> tuple[int, ...]:
 class JudgeHold(Hold):
     """An explicit negative verdict, distinct from an incomplete response."""
 
+    def __init__(self, reason, part, claim):
+        super().__init__(reason)
+        # Pass only validated positions and verdicts, never arbitrary judge prose.
+        self.detail = dict(
+            field=part["field"],
+            sentence=part["sentence"],
+            kind=claim["kind"],
+            category=claim["verdict"],
+        )
+
 
 class NumberMismatch(Hold):
     """Trace the failed comparison without retaining any claim, amount or source text."""
@@ -168,9 +178,9 @@ def verify_claims(
             if premises or verdict not in ("一致", "不足", "矛盾"):
                 raise Hold()
             if verdict == "矛盾":
-                raise JudgeHold("CONTRADICTION")
+                raise JudgeHold("CONTRADICTION", part, c)
             if verdict == "不足":
-                raise JudgeHold("EVIDENCE_REQUIRED")
+                raise JudgeHold("EVIDENCE_REQUIRED", part, c)
             if not refs:
                 raise Hold("EVIDENCE_REQUIRED")
             basis = "\n".join(lead.facts[i] for i in refs)
@@ -182,9 +192,9 @@ def verify_claims(
             ):
                 raise Hold()
             if verdict == "飛躍":
-                raise JudgeHold("INVALID_INFERENCE")
+                raise JudgeHold("INVALID_INFERENCE", part, c)
             if verdict == "前提不足":
-                raise JudgeHold("PREMISE_REQUIRED")
+                raise JudgeHold("PREMISE_REQUIRED", part, c)
             if (
                 not premises
                 or any(checked[i].kind != "fact" for i in premises)

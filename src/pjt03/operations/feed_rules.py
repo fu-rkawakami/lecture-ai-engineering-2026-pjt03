@@ -142,14 +142,12 @@ def active(binding, key, now):
     )
 
 
-def _offers(binding, board, day):
+def _scopes(binding, board, day):
     from pjt03.discovery.cloud_notes import FEED
-    from pjt03.discovery.matching import eligible
 
     from .discovery import _deadline
 
     cutoff = millis(_deadline(day, binding["purpose"]))
-    items = board["view"]["items"]
     for key, rule in binding.get("feed_rules", {}).items():
         if rule["feed"] == FEED:
             continue  # Parsed only by cloud_updates to isolate licensed paragraphs.
@@ -157,6 +155,13 @@ def _offers(binding, board, day):
             continue
         if any((r["feed"] or r["official"]) == rule["feed"] for r in board["requests"]):
             continue
+        yield key, rule
+
+
+def _offers(scopes, items):
+    from pjt03.discovery.matching import eligible
+
+    for key, rule in scopes:
         candidates = [item for item in items if eligible(rule, item)]
         if candidates:
             yield key, rule, candidates
@@ -179,11 +184,35 @@ def _read(journal, binding, key, rule):
     return journal.fetch_endpoint(feed, (feed,), kind="page" if rule.get("page") else "rss")
 
 
+def _include(board, req, by_id, refs):
+    """Keep the operator's own requests and promote new matches into the bounded view."""
+    items = board["view"]["items"]
+    added = [by_id[i] for i in req["ids"] if i not in board["refs"]]
+    visible = added + items
+    kept = dict(board["refs"])
+    for item in added:
+        kept[item["id"]] = refs[item["id"]]
+    requests = [*board["requests"], req]
+    protected = {i for r in requests for i in r["ids"]}
+    updated = dict(board, view=dict(board["view"], items=visible), refs=kept, requests=requests)
+    for item in reversed(items):
+        if len(visible) <= 100 and len(encoded(updated)) <= 325000:
+            break
+        if item["verified"] or item["id"] in protected:
+            continue
+        visible.remove(item)
+        kept.pop(item["id"], None)
+    if len(visible) > 100 or len(encoded(updated)) > 325000:
+        return False
+    board.update(updated)
+    return True
+
+
 def apply_rules(desk, journal, board, binding, day, cache):
     """At cutoff only. Claim once before GET. Persist approvals and board atomically."""
     from pjt03.discovery.matching import matches
 
-    from .discovery import _approval, _validate
+    from .discovery import _approval, _validate, overflow
     from .releases import grant_draft
 
     if (
@@ -194,23 +223,33 @@ def apply_rules(desk, journal, board, binding, day, cache):
         or len(board["requests"]) >= 10
     ):
         return
-    offers = list(_offers(binding, board, day))
+    scopes = list(_scopes(binding, board, day))
+    if not scopes:
+        return
+    try:
+        hidden, refs = overflow(journal, board, day)
+    except Hold, ValueError:
+        # Missing hits may conceal an ambiguous match. Keep manual work independent.
+        return
+    refs.update(board["refs"])
+    items = board["view"]["items"] + hidden
+    offers = list(_offers(scopes, items))
     if not offers:
         return
     board["auto_started"] = True
     store = desk.store
-    by_id = {i["id"]: i for i in board["view"]["items"]}
+    by_id = {i["id"]: i for i in items}
     for _, _, items in offers:
         for item in items:
             item["reason"] = "OUTCOME_UNKNOWN"
     store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
     plan = binding["discovery_plan"]
-    scopes = Counter(i["id"] for _, _, group in offers for i in group)
+    overlap = Counter(i["id"] for _, _, group in offers for i in group)
     seen = set()
     for key, rule, items in offers:
-        unique = [i for i in items if scopes[i["id"]] == 1]
+        unique = [i for i in items if overlap[i["id"]] == 1]
         for item in items:
-            item["reason"] = "AUTO_UNMATCHED" if scopes[item["id"]] == 1 else "AUTO_AMBIGUOUS"
+            item["reason"] = "AUTO_UNMATCHED" if overlap[item["id"]] == 1 else "AUTO_AMBIGUOUS"
         if not unique or len(board["requests"]) >= 10:
             continue
         try:
@@ -232,7 +271,7 @@ def apply_rules(desk, journal, board, binding, day, cache):
                 draft=True,
             )
             try:
-                _validate(data, day, board["refs"])
+                _validate(data, day, refs)
             except Hold:
                 continue
             req = dict(
@@ -242,7 +281,7 @@ def apply_rules(desk, journal, board, binding, day, cache):
                 rule_id=key,
                 status="PENDING",
             )
-            approval = _approval(req, board["refs"])
+            approval = _approval(req, refs)
             if (
                 approval.event_id in desk.permit.excluded
                 or store.get("NEWS", approval.event_id)
@@ -252,9 +291,18 @@ def apply_rules(desk, journal, board, binding, day, cache):
                 for i in data["ids"]:
                     by_id[i]["reason"] = "AUTO_DUPLICATE"
                 continue
-            grant_draft(binding, req, approval, plan, day, desk.permit)
+            # Validate rights and the final request size before changing the board.
+            staged = dict(binding, release_grants=dict(binding.get("release_grants", {})))
+            try:
+                grant_draft(staged, req, approval, plan, day, desk.permit)
+            except Hold:
+                for i in data["ids"]:
+                    by_id[i]["reason"] = "AUTO_FAILED"
+                continue
+            if not _include(board, req, by_id, refs):
+                continue
+            binding["release_grants"] = staged["release_grants"]
             binding["primary_approvals"].append(approval.fingerprint)
-            board["requests"].append(req)
             cache[journal.cache_key(approval)] = body
             seen.update(data["ids"])
             for i in data["ids"]:

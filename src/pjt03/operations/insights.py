@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, millis, utc
 from pjt03.daily import early
+from pjt03.daily.quality import first_draft_id
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
 
 # A positive is a factual error. Neither an approval nor an edit is a human label.
@@ -35,6 +36,23 @@ def _summary(rows):
         approved_questions=approved_questions,
         edited=edited,
     )
+
+
+def _rounds(drafts, scores):
+    """Pair labels for the same issue and grant without linking approval capabilities."""
+    remaining = {row["sk"]: row for row in scores}
+    for row in drafts:
+        if (
+            "auto_repair" in row
+            and any(
+                (log["judge"], log["human"]) in _OUTCOMES for log in row.get("operator_log", ())
+            )
+            and (first := remaining.pop(first_draft_id(row["sk"]), None))
+        ):
+            yield dict(row, operator_log=[*first.get("operator_log", ()), *row["operator_log"]])
+        else:
+            yield row
+    yield from remaining.values()
 
 
 def _measure(rows, quality):
@@ -218,7 +236,7 @@ def aggregate(store, dates, grant, *, detail=None):
             published=len(issue["ids"]) if issue and isinstance(issue.get("ids"), list) else None,
             monitor=monitor.get("state"),
             cost=_cost(attempts, night, eligible),
-            seconds=_measure(drafts[day] + scores[day], quality),
+            seconds=_measure(_rounds(drafts[day], scores[day]), quality),
             **summary,
         )
         if not detail and (reason := zero_reason(night, issue, drafts[day])):

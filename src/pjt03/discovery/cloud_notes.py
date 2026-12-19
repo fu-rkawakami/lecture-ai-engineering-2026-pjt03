@@ -139,46 +139,62 @@ def _sections(html):
         if not (match := _LABEL.fullmatch(title)):
             continue
         product, release = match.groups()
-        facts = tuple(_paragraph(p) for p in root[i + 2 : end])
+        # This identity is known even if its body is unusable. Never salvage
+        # selected sentences from a rejected section, or lose a duplicate key.
+        try:
+            facts = tuple(_paragraph(p) for p in root[i + 2 : end])
+        except Invalid:
+            facts = ()
         content = "\n".join(facts)
         model_id = re.escape(product.lower().replace(" ", "-"))
+        if release == "Preview" and not model_id.endswith("-preview"):
+            model_id += "(?:-preview)?"
         if len(content.encode()) > 3200 or not re.search(
             rf"(?<![A-Za-z0-9_.-]){model_id}(?![A-Za-z0-9_-]|\.[0-9])", content
         ):
-            raise Invalid()
+            facts = ()
         yield title, product, release, facts
 
 
-def _notes(data: bytes, target: datetime, now: datetime) -> tuple[Note, ...]:
+def _notes(data: bytes, target: datetime, now: datetime) -> tuple[tuple[Note, ...], int]:
     try:
         at, observed = millis(target), millis(now)
-        recent = []
-        seen = set()
+        candidates: dict[tuple[str, str], Note | None] = {}
+        count = 0
         for when, anchor, html in entries(data):
             start = millis(when)
             if min(at, observed) < start or max(at, observed) - start > MAX_AGE:
                 continue
             for title, product, release, facts in _sections(html):
                 key = (product.casefold(), release)
-                if key in seen:
-                    raise Invalid()
-                seen.add(key)
-                recent.append(Note(title, product, release, when, facts, anchor))
-        return tuple(recent)
+                count += 1
+                if key in candidates or not facts:
+                    candidates[key] = None
+                else:
+                    candidates[key] = Note(title, product, release, when, facts, anchor)
+        recent = tuple(n for n in candidates.values() if n is not None)
+        if count and not recent:
+            raise Invalid()
+        return recent, count - len(recent)
     except ValueError, ParseError, DefusedXmlException, LookupError, OverflowError:
         raise Invalid() from None
 
 
+def screen(data: bytes, day: date, now: datetime) -> tuple[tuple[Note, ...], int]:
+    """Return fresh offers and the count of unusable, individually identified sections."""
+    return _notes(data, minute(day, 7), now)
+
+
 def notes(data: bytes, day: date, now: datetime) -> tuple[Note, ...]:
     """Only offers fresh at the issue's scheduled 07:00 JST delivery."""
-    return _notes(data, minute(day, 7), now)
+    return screen(data, day, now)[0]
 
 
 def resolve_note(
     data: bytes, product: str, release: str, announced: date, now: datetime
 ) -> tuple[str, datetime, tuple[str, ...]]:
     """Revalidate the exact section, including its date, when preparing or approving."""
-    for note in _notes(data, now, now):
+    for note in _notes(data, now, now)[0]:
         if (note.product, note.release, note.when.date()) == (product, release, announced):
             return note.title, note.when, note.facts
     raise Invalid()

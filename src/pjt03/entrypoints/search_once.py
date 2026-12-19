@@ -9,7 +9,6 @@ from pjt03.adapters import models
 from pjt03.common.clock import Clock
 from pjt03.discovery.parsers import citations
 from pjt03.discovery.search import (
-    OUTPUT_LIMIT,
     ROUTE,
     TOOL_MICROS,
     search_body,
@@ -26,6 +25,7 @@ DIAGNOSTIC = "20261217-candidates"
 KEY = {"pk": {"S": "ONCE"}, "sk": {"S": "SEARCH#20261217#CANDIDATES"}}
 PRIOR_HELD = 3_000_000
 EXTRA = 50_000
+OUTPUT_LIMIT = 2048  # Preserve the original one-off probe contract.
 MAX_CALLS = 3
 INITIAL_RESERVED = 24132
 QUERY = (
@@ -137,7 +137,9 @@ def _extract(result, report):
 
 def _search(key):
     try:
-        result = send_search(dict(search_body(QUERY), max_tool_calls=MAX_CALLS), key)
+        result = send_search(
+            dict(search_body(QUERY), max_tool_calls=MAX_CALLS, max_output_tokens=OUTPUT_LIMIT), key
+        )
     except Exception:
         return dict(state="UNCONFIRMED", reason="TRANSPORT_UNKNOWN")
     try:

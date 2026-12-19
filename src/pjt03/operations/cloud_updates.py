@@ -178,7 +178,7 @@ def collect(desk, day, journal, *, recovery_title=None):
     if store.get("SETUP", "READY").get("revision") != binding["revision"]:
         raise Hold("PERMISSION_CHANGED")
     data = journal.fetch_endpoint(cloud.FEED, (cloud.FEED,), kind="rss")
-    notes = cloud.notes(data, day, desk.now())
+    notes, held = cloud.screen(data, day, desk.now())
     recovered = store.get("CLOUD_RECOVERY", day.isoformat()) if not recovery else {}
     rows = []
     ids = []
@@ -214,7 +214,12 @@ def collect(desk, day, journal, *, recovery_title=None):
     desk.check(desk.now())
     snapshot = f"{pk}#{day}"
     marker.update(
-        state="DONE", matched=len(rows), ids=ids, snapshot=snapshot, checksum=digest(encoded(rows))
+        state="DONE",
+        matched=len(rows),
+        held=held,
+        ids=ids,
+        snapshot=snapshot,
+        checksum=digest(encoded(rows)),
     )
     cached = dict(pk="CACHE", sk=snapshot, rows=rows, expires_at=millis(minute(day, 7, 15)) // 1000)
     if max(len(encoded(binding)), len(encoded(cached))) > 340000 or len(rows) > 10:

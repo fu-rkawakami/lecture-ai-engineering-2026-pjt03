@@ -15,7 +15,7 @@ from pjt03.daily.desk import minute
 from pjt03.daily.early import issue_date, opening
 from pjt03.daily.harvest import DAILY_START, Harvest, HarvestError
 from pjt03.discovery.board import project, token
-from pjt03.discovery.pipeline import Approval, Batch, Journal
+from pjt03.discovery.pipeline import Approval, Batch, Journal, reference
 from pjt03.discovery.primary import Primary, safe_get
 from pjt03.discovery.runs import REQUESTS, Policy, Runs
 from pjt03.discovery.search import Search, SearchPolicy, send_search
@@ -123,7 +123,44 @@ def _current(row, binding, plan, now):
     )
 
 
+def _hidden(board, items):
+    return [
+        item
+        for item in items
+        if item["id"] not in board["refs"]
+        and item["url"]
+        and _allowed(item["url"])
+        and not item["verified"]
+        and "arxiv" not in item["routes"]
+    ]
+
+
+def overflow(journal, board, day):
+    """Restore only this board's omitted release hints, never re-run discovery."""
+    snapshot = board.get("overflow")
+    if not snapshot:
+        return [], {}
+    policies = {p.route: p for p in journal.policies}
+    rows = []
+    for route, slot in snapshot["slots"]:
+        if route not in policies or slot not in REQUESTS[route]:
+            raise Hold("PERMISSION_CHANGED")
+        result = journal.runs.read(policies[route], slot)
+        if result.status != "DONE":
+            raise Hold("PERMISSION_CHANGED")
+        rows.append(result)
+    batch = Batch(tuple(rows), (), {}, {}, 0)
+    items = _hidden(board, project(batch, day, tuple(policies), limit=None)["items"])
+    if digest(encoded(items)) != snapshot["checksum"]:
+        raise Hold("EVIDENCE_CHANGED")
+    references = (reference(h) for row in rows for h in row.items)
+    refs = {token(ref): list(ref) for ref in references}
+    return [dict(i, reviewable=True) for i in items], refs
+
+
 def discover(desk, day, papers):
+    from .cloud_updates import scope as cloud_scope
+
     store = desk.store
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, desk.now())
@@ -161,7 +198,9 @@ def discover(desk, day, papers):
         if isinstance(exc, Hold) and exc.reason in ("PURPOSE_DENIED", "WINDOW_CLOSED"):
             raise
         return events
-    view = project(batch, day, plan["routes"])
+    view = project(batch, day, plan["routes"], limit=None)
+    all_items = view["items"]
+    view["items"] = [dict(item) for item in all_items[:100]]
     refs = {token(ref): list(ref) for ref in batch.held}
     row = dict(
         pk=BOARD,
@@ -184,6 +223,18 @@ def discover(desk, day, papers):
             row["refs"][item["id"]] = refs[item["id"]]
     while len(encoded(row)) > 245000 and view["items"]:
         row["refs"].pop(view["items"].pop()["id"], None)
+    # Keep the dashboard bounded. A rule added before cutoff may still match
+    # any omitted product. Store only the successful slots and a snapshot digest.
+    hidden = _hidden(row, all_items)
+    if hidden:
+        row["overflow"] = dict(
+            slots=[
+                [r.route, r.slot]
+                for r in batch.results
+                if r.route != "arxiv" and r.status == "DONE"
+            ],
+            checksum=digest(encoded(hidden)),
+        )
     if error and error.reason == "EMPTY_UNCONFIRMED":
         row["pending_empty"] = True
     if existing.get("requests"):
@@ -195,13 +246,20 @@ def discover(desk, day, papers):
         papers_only = [i for i in view["items"] if "arxiv" in i["routes"]]
         view["items"] = (previous + papers_only)[:100]
         row.update(requests=existing["requests"], refs=existing["refs"])
+        row.pop("overflow", None)
+        if "overflow" in existing:
+            row["overflow"] = existing["overflow"]
         if len(encoded(row)) > 330000:
             raise Hold("INVALID_PERMISSION")
     proceed = (
         error is not None
         and error.reason in _PAPER_FAILURES
         and not error.retry_at
-        and any(i["reviewable"] for i in view["items"])
+        and (
+            "overflow" in row
+            or any(i["reviewable"] for i in view["items"])
+            or cloud_scope(binding, day) is not None
+        )
     )
     if proceed:
         row.update(refresh_papers=False, paper_failure=error.reason)
@@ -501,7 +559,9 @@ def collect_releases(desk, day, papers):
         return [], {}
     cutoff = _deadline(day, desk.permit.purpose)
     if desk.now() < cutoff and (
-        any(i["reviewable"] for i in board["view"]["items"]) or board["requests"]
+        any(i["reviewable"] for i in board["view"]["items"])
+        or board["requests"]
+        or board.get("overflow")
     ):
         raise Pause("AWAITING_PRIMARY", millis(cutoff))
 

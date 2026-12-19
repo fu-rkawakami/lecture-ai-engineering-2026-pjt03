@@ -35,8 +35,10 @@ def judge(row):
 
 
 def edition(row):
-    return 1 + sum(
-        e["action"] in ("edit_article", "ai_rewrite") for e in row.get("operator_log", ())
+    return (
+        1
+        + int("auto_repair" in row)
+        + sum(e["action"] in ("edit_article", "ai_rewrite") for e in row.get("operator_log", ()))
     )
 
 
@@ -75,7 +77,11 @@ def record(row, now, action, review, *, fields=()):
     return entry
 
 
-def save_hold(desk, day, event, draft, selection, reason):
+def first_draft_id(event_id):
+    return digest(("first-draft:" + event_id).encode())
+
+
+def save_hold(desk, day, event, draft, selection, reason, *, repairable=False):
     """Only fully validated drafts rejected by the semantic check can reach this queue."""
     from pjt03.daily.desk import minute
 
@@ -85,10 +91,17 @@ def save_hold(desk, day, event, draft, selection, reason):
     story = event.lead
     if desk.store.get("QA_HOLD", event.event_id) or desk.store.get("QA_SCORE", event.event_id):
         return
+    sample_id = event.event_id
+    if repairable and desk.permit.purpose == "early":
+        # An assessed first draft and its corrected NEWS may both be version 1.
+        # Distinct IDs prevent a stale audit form from ever approving the correction.
+        sample_id = first_draft_id(event.event_id)
+        if desk.store.get("QA_HOLD", sample_id) or desk.store.get("QA_SCORE", sample_id):
+            return
     desk._commit(
         dict(
             pk="QA_HOLD",
-            sk=event.event_id,
+            sk=sample_id,
             due=day.isoformat(),
             grant=desk.permit.grant,
             review_until=until,

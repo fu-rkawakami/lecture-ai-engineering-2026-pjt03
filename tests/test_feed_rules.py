@@ -296,3 +296,108 @@ def test_single_publisher_description_matches_page_identity():
             _page(bad.encode(), url, "Cohere")
     with pytest.raises(Invalid):
         _page(page.encode(), url, "Other")
+
+
+def _crowd(isolated, monkeypatch, count, *, attribution="Example"):
+    from test_discovery_pipeline import CURVE, DATA, HUB, RELEASE
+
+    from pjt03.common.config import encoded
+
+    calls, get, search = services(isolated, monkeypatch)
+    default = get.side_effect
+    curve = encoded(
+        dict(
+            DATA,
+            cite_as=attribution,
+            data_through="2026-12-16",
+            releases=[
+                dict(
+                    RELEASE,
+                    id=f"release-{i}",
+                    day="2026-12-16",
+                    source=f"https://example.org/other/{i}",
+                )
+                for i in range(count)
+            ],
+        )
+    )
+
+    def many(url, allowed, **kw):
+        if url == CURVE:
+            return curve
+        if url == HUB.format("createdAt"):
+            return encoded([dict(id="Example/Rain-1.0", sha="abc")])
+        return default(url, allowed, **kw)
+
+    get.side_effect = many
+    assert wake(isolated) == "WAITING"
+    view = call(isolated, "admin/discovery")
+    assert all(i["url"] != URL and i["routes"] != ["hf_hub"] for i in view["items"])
+    return view, calls, get, search
+
+
+@pytest.mark.parametrize("cap", ["items", "bytes"])
+def test_rule_registered_after_discovery_finds_hidden_matches(isolated, monkeypatch, cap):
+    store, clock = isolated
+    view, calls, get, search = _crowd(
+        isolated,
+        monkeypatch,
+        202 if cap == "items" else 100,
+        attribution="字" * 1200 if cap == "bytes" else "Example",
+    )
+    assert (len(view["items"]) == 100) == (cap == "items")
+    call(isolated, PATH, RULE)
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert calls.count("article") == 2
+    assert get.call_count == 4 and search.call_count == 2
+    get.assert_called_with(FEED, (FEED,), kind="rss")
+    board = store.get(discovery.BOARD, view["day"])
+    (registered,) = board["requests"]
+    assert len(registered["ids"]) == 2
+    assert set(registered["ids"]) <= board["refs"].keys()
+    assert registered["rights"]["routes"] == ["hf_hub", "web_search"]
+    assert len(board["view"]["items"]) <= 100
+    assert board["view"]["total"] == view["total"] - 1
+    (product,) = [i for i in board["view"]["items"] if i["url"] == URL]
+    assert product["verified"] and product["automatic"] and product["reason"] == "DRAFT_REVIEW"
+    assert not call(isolated, "v1/news")["items"]
+
+
+def test_incomplete_snapshot_cannot_drive_an_automatic_fetch(isolated, monkeypatch):
+    store, clock = isolated
+    view, calls, get, search = _crowd(isolated, monkeypatch, 100)
+    call(isolated, PATH, RULE)
+    pk = f"DISCOVERY#{view['day']}#hf_hub"
+    row = store.get(pk, "RUN#createdAt")
+    row["status"] = "HELD"
+    store.commit(row)
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert calls.count("article") == 1
+    assert get.call_count == 3 and search.call_count == 2
+    assert not store.get(discovery.BOARD, view["day"])["requests"]
+
+
+def test_failed_grant_does_not_displace_a_visible_item(isolated, monkeypatch):
+    from pjt03.common.config import Hold
+    from pjt03.operations import releases
+
+    store, clock = isolated
+    view, _, _, _ = _crowd(isolated, monkeypatch, 202)
+    call(isolated, PATH, dict(RULE, hub_org="Example"))
+    before = store.get(discovery.BOARD, view["day"])
+    denied = []
+
+    def reject(*args):
+        denied.append(True)
+        raise Hold("INVALID_PERMISSION")
+
+    monkeypatch.setattr(releases, "grant_draft", reject)
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert denied
+    after = store.get(discovery.BOARD, view["day"])
+    assert after["requests"] == before["requests"] == []
+    assert after["refs"] == before["refs"]
+    assert [i["id"] for i in after["view"]["items"]] == [i["id"] for i in before["view"]["items"]]

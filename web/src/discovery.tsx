@@ -63,6 +63,21 @@ export const states = new Map([
 ]);
 
 const reasons = new Map([
+  ["INCOMPLETE_MAX_OUTPUT_TOKENS", "検索の出力が上限に達しました。"],
+  ["INCOMPLETE_MAX_TOOL_CALLS", "検索ツールの呼び出しが上限に達しました。"],
+  ["INCOMPLETE_CONTENT_FILTER", "検索がコンテンツフィルターで中断されました。"],
+  ["RESPONSE_INCOMPLETE", "検索の応答が完了しませんでした。"],
+  ["RESPONSE_ERROR", "検索サービスからエラーが返されました。"],
+  ["MODEL_MISMATCH", "検索モデルが設定と一致しません。"],
+  ["USAGE_INVALID", "検索の利用量を検証できません。"],
+  ["CACHE_USAGE", "検索で想定外のキャッシュ利用がありました。"],
+  ["OUTPUT_SHAPE", "検索の出力形式を確認できません。"],
+  ["UNEXPECTED_OUTPUT", "検索に未対応の出力が含まれています。"],
+  ["CALL_INCOMPLETE", "検索ツールの処理が完了しませんでした。"],
+  ["ACTION_MISMATCH", "検索に未対応の操作が含まれています。"],
+  ["NO_SEARCH", "検索を実行した記録がありません。"],
+  ["USAGE_UNKNOWN", "利用量や操作の内訳が未確定です。"],
+  ["COST_OVERRUN", "利用上限を超えたため、処理を停止しました。"],
   ["AUTO_FAILED", "公式RSSを照合できませんでした。"],
   ["AUTO_UNMATCHED", "公式RSSから一致する発表を特定できませんでした。"],
   ["AUTO_AMBIGUOUS", "複数の許可範囲に該当します。個別に確認してください。"],

@@ -16,6 +16,7 @@ from pjt03.common.config import (
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.model_policy import request_issue
 
+REPAIR_POLICY = "owner-repair-v1"
 MAX_DRAFT_EVENTS = 6  # Distinct events per issue, including failed drafts.
 PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 
@@ -126,6 +127,24 @@ EXAMPLE_TOKENS = {
 }
 
 
+def _repair_key(event_id, stage):
+    # A policy change or prompt change must never create a second repair slot.
+    return digest(encoded(["auto_repair", event_id, stage]))
+
+
+def can_repair(store, day, event, sender):
+    """Resume pre-policy drafts with their original cache and no additional calls."""
+    if (
+        store.settings != OperationsLedger("early")
+        or getattr(sender, "recovery_day", None) is not None
+        or getattr(sender, "comparison", False)
+    ):
+        return False
+    key = digest(encoded([event.event_id, "article", None]))
+    initial = store.get("PROBE#" + day.isoformat(), "RUN#" + key)
+    return not initial or initial.get("repair_policy") == REPAIR_POLICY
+
+
 @dataclass(frozen=True)
 class Attempt:
     pk: str
@@ -176,6 +195,7 @@ class Budget:
         review_version: int | None = None,
         comparison: bool = False,
         rewrite_version: int | None = None,
+        repair_phase: str | None = None,
     ) -> Attempt:
         if (
             not all(
@@ -197,6 +217,32 @@ class Budget:
         ):
             raise Hold("ROUTE_DENIED")
         key = digest(encoded([event_id, stage, request_hash if simulated else review_version]))
+        if repair_phase is not None:
+            if (
+                self.store.settings != OperationsLedger("early")
+                or repair_phase not in ("initial", "repair")
+                or stage not in ("article", "check", "question")
+                or simulated
+                or comparison is not False
+                or review_version is not None
+                or rewrite_version is not None
+                or selected != ROUTES[stage]
+            ):
+                raise Hold("ROUTE_DENIED")
+            if repair_phase == "repair":
+                prior = {
+                    "article": digest(encoded([event_id, "check", None])),
+                    "check": _repair_key(event_id, "article"),
+                    "question": _repair_key(event_id, "check"),
+                }[stage]
+                previous = self.store.get(pk, "RUN#" + prior)
+                if (
+                    previous.get("status") != "SETTLED"
+                    or previous.get("repair_policy") != REPAIR_POLICY
+                    or self.store.get("NEWS", event_id)
+                ):
+                    raise Hold("REVISION_MISMATCH")
+                key = _repair_key(event_id, stage)
         if rewrite_version is not None:
             current = self.store.get("NEWS", event_id)
             if (
@@ -241,6 +287,11 @@ class Budget:
             raise Hold("OUTCOME_UNKNOWN")
         if run["status"] == "SETTLED":
             raise Hold("ALREADY_SETTLED")
+        if repair_phase == "repair" and run["status"] == "STOPPED":
+            # A later interruption of another story must not pause on this
+            # completed failure forever or send the same correction again.
+            prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+            raise Hold(prior.get("reason") or "ROUTE_BLOCKED")
         stop_row = None
         if not simulated:
             stop_row = self.store.get("PROBE_STOP", selected.provider) or dict(
@@ -306,6 +357,8 @@ class Budget:
             route=asdict(selected),
             request_hash=request_hash,
         )
+        if repair_phase is not None:
+            run.update(repair_policy=REPAIR_POLICY, repair_phase=repair_phase)
         ticket = Attempt(pk, key, run["attempt_no"])
         attempt = dict(
             pk=pk,
@@ -320,6 +373,8 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
+        if repair_phase is not None:
+            attempt.update(repair_phase=repair_phase, repair_policy=REPAIR_POLICY)
         if rewrite_version is not None:
             attempt["rewrite_version"] = rewrite_version
         if comparison:
@@ -436,7 +491,11 @@ class Budget:
             row["reason"] = reason
         if failed_check:
             row["failed_check"] = failed_check
-        if outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
+        if (
+            outcome == "TEMPORARY_FAILURE"
+            and ticket.number < 3
+            and row.get("repair_phase") != "repair"
+        ):
             run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
         else:
             run.update(status="SETTLED" if outcome == "DONE" and not stop_route else "STOPPED")

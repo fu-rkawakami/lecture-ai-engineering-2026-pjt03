@@ -100,3 +100,33 @@ def test_intraday_update_retains_calendar_day():
     from pjt03.discovery.cloud_notes import entries
 
     assert entries(feed().replace(b"T00:00:00", b"T12:34:00")) == entries(feed())
+
+
+def test_preview_id_requires_matching_status_and_exact_name():
+    preview = FEATURE.replace("(GA)", "(Preview)").replace("gemini-marble", "gemini-marble-preview")
+    (note,) = cn.notes(feed(preview), DAY, NOW)
+    assert note.release == "Preview"
+    assert (
+        cn.resolve_note(feed(preview), note.product, note.release, ANNOUNCED, NOW)[2] == note.facts
+    )
+    for other in (
+        preview.replace("(Preview)", "(GA)"),
+        preview.replace("-preview", "-preview-1218"),
+        preview.replace("-preview", "-preview2"),
+        preview.replace("-preview", "-beta"),
+        preview.replace("gemini-marble", "copy-gemini-marble"),
+    ):
+        with pytest.raises(Invalid):
+            cn.notes(feed(other), DAY, NOW)
+
+
+def test_ambiguous_product_is_held_even_if_one_body_is_unusable():
+    other = FEATURE.replace("Marble", "Stone").replace("marble", "stone")
+    duplicate = FEATURE.replace("one", "<script>one</script>")
+    data = feed(FEATURE + other + duplicate)
+    (only,), held = cn.screen(data, DAY, NOW)
+    assert held == 2 and only.product == "Gemini Stone"
+    with pytest.raises(Invalid):
+        cn.resolve_note(data, "Gemini Marble", "GA", ANNOUNCED, NOW)
+    with pytest.raises(Invalid):
+        cn.notes(feed(other + duplicate.replace("<strong>", "<strong hidden='true'>")), DAY, NOW)

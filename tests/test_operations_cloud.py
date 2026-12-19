@@ -303,3 +303,64 @@ def test_extension_follows_current_feed_grant(job):
     assert _can_extend(desk.store, row, limit)
     remove(desk, key)
     assert not _can_extend(desk.store, row, limit)
+
+
+def test_isolated_rejection_does_not_contaminate_other_sections(job):
+    desk, journal = job
+    register(desk)
+    desk.clock.advance(3600)
+    bad = (
+        FEATURE.replace("Marble", "Stone").replace("marble", "stone") + "<p hidden='true'>skip</p>"
+    )
+    journal.runs.get.return_value = feed(bad + FEATURE)
+    (event,), calls = updates.collect(desk, DAY, journal)
+    assert event.lead.title == "Gemini Marble (GA)"
+    marker = desk.store.get("CLOUD_NOTES", DAY.isoformat())
+    assert marker["matched"] == marker["held"] == 1
+    cached = desk.store.get("CACHE", marker["snapshot"])
+    assert b"stone" not in encoded(cached).lower()
+    assert b"stone" not in calls[event.event_id].request(event, "select", {})[1].lower()
+    assert len(desk.store.get("SETUP", "READY")["primary_approvals"]) == 1
+    journal.runs.get.assert_called_once_with(cloud.FEED, (cloud.FEED,), kind="rss")
+
+
+@pytest.mark.parametrize("permitted", [True, False])
+def test_terminal_paper_failure_does_not_skip_an_independently_approved_feed(
+    job, isolated, monkeypatch, permitted
+):
+    import json
+
+    from test_discovery_pipeline import CURVE, DATA, RELEASE
+    from test_operations import call, mock_services, wake
+
+    from pjt03.daily.harvest import HarvestError
+    from pjt03.editorial.selection import ROOT
+
+    desk, _ = job
+    desk.clock.at = minute(DAY - timedelta(days=1), 16)
+    if permitted:
+        register(desk)
+    calls = mock_services(isolated, monkeypatch)
+    rss = Mock(side_effect=HarvestError("INVALID_FEED"))
+    monkeypatch.setattr("pjt03.daily.jobs.collect", rss)
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    notes = feed(
+        FEATURE.replace("in one region.", "in one region. " + sample["facts"][0]).replace(
+            "See ", sample["facts"][1] + " See "
+        )
+    )
+    old = encoded(dict(DATA, data_through="2026-12-18", releases=[dict(RELEASE, day="2026-11-01")]))
+    get = Mock(side_effect=lambda url, allowed, **kw: {CURVE: old, cloud.FEED: notes}[url])
+    monkeypatch.setattr(discovery, "safe_get", get)
+    assert wake(isolated) == ("WAITING" if permitted else "FAILED")
+    assert not calls and get.call_count == 1
+    assert not call(isolated, "admin/discovery")["items"]
+    if permitted:
+        desk.clock.at = minute(DAY - timedelta(days=1), 18, 3)
+        assert wake(isolated) == "PARTIAL"
+        assert desk.store.get("NIGHT", DAY.isoformat())["reason"] == "INVALID_FEED"
+        assert calls == ["select", "article", "check", "question"]
+        assert get.call_count == 2 and rss.call_count == 1
+        get.assert_called_with(cloud.FEED, (cloud.FEED,), kind="rss")
+        (draft,) = call(isolated, "admin/desk")["articles"]
+        assert draft["release_granted"] and not call(isolated, "v1/news")["items"]

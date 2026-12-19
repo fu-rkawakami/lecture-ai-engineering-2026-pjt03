@@ -196,6 +196,8 @@ class Desk:
             ready_at=millis(self.now()),
             with_question=False,
         )
+        if "auto_repair" in record:
+            row.update(auto_repair=record["auto_repair"], previous=record["previous"])
         if extra := early.carry_limit(day, self.permit.purpose, self.permit.until):
             row["carry_until"] = extra
             if not early.carry_deadline(row):
@@ -270,6 +272,8 @@ class Desk:
                 and not any(e["action"] == "reject" for e in row.get("operator_log", []))
             ):
                 view["expired"] = True
+            if "auto_repair" in row:
+                view["auto_repair"] = row["auto_repair"]
             if "previous" in row and millis(now) // 1000 < row["review_until"]:
                 view["previous"] = row["previous"]
             view["editable"] = (

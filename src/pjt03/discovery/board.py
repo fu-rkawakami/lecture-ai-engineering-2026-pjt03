@@ -23,7 +23,7 @@ def _status(rows):
     return "PARTIAL" if states.intersection({"EMPTY", "DONE"}) else "HELD"
 
 
-def project(batch: Batch, day: date, enabled: tuple[str, ...]) -> dict:
+def project(batch: Batch, day: date, enabled: tuple[str, ...], *, limit: int | None = 100) -> dict:
     hits = {reference(h): h for r in batch.results for h in r.items}
     counts = Counter(h.route for h in hits.values())
     held = Counter(arxiv=batch.paper_holds)
@@ -84,6 +84,6 @@ def project(batch: Batch, day: date, enabled: tuple[str, ...]) -> dict:
         day=day.isoformat(),
         enabled=bool(enabled),
         routes=routes,
-        items=items[:100],
+        items=items[:limit],
         total=len(items),
     )

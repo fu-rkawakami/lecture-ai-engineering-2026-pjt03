@@ -17,7 +17,7 @@ from pjt03.editorial.course_index import hints
 from pjt03.editorial.paper_pilot import DAILY_LIMITS, REWRITE_INPUT, inputs
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
-from pjt03.run_control.costs import ROUTES, Budget
+from pjt03.run_control.costs import REPAIR_POLICY, ROUTES, Budget
 from pjt03.run_control.model_policy import classify_failure
 
 
@@ -121,13 +121,34 @@ class Calls:
         self.validate(event, now)
         return now
 
-    def __call__(self, event, stage, *, review_version=None, rewrite_version=None, **fields):
+    def __call__(
+        self,
+        event,
+        stage,
+        *,
+        review_version=None,
+        rewrite_version=None,
+        repair_phase=None,
+        **fields,
+    ):
         desk = self.desk
         store = desk.store
         permit = desk.permit
         desk.check(desk.now())
         self.validate(event, desk.now())
         route, limits = ROUTES[stage], DAILY_LIMITS[stage]
+        if repair_phase is not None and (
+            store.settings != OperationsLedger("early")
+            or repair_phase not in ("initial", "repair")
+            or stage not in ("article", "check", "question")
+            or review_version is not None
+            or rewrite_version is not None
+            or getattr(self, "recovery_day", None) is not None
+            or getattr(self, "comparison", False)
+        ):
+            raise Hold("PURPOSE_DENIED")
+        if ("repair_request" in fields) != (repair_phase == "repair" and stage == "article"):
+            raise Hold("PURPOSE_DENIED")
         if "course_matches" in fields:
             raise Hold("PURPOSE_DENIED")
         matches = []
@@ -143,7 +164,7 @@ class Calls:
             fields.pop("course_matches")
             matches = []
             prompt, data = self.request(event, stage, fields)
-        if rewrite_version is not None and stage == "article":
+        if (rewrite_version is not None or repair_phase == "repair") and stage == "article":
             limits = REWRITE_INPUT, limits[1]
         fingerprint = digest(
             encoded(
@@ -157,15 +178,16 @@ class Calls:
                     limits,
                     digest(prompt.encode()),
                     digest(data),
+                    *([REPAIR_POLICY, repair_phase] if repair_phase else []),
                     *(["rewrite", rewrite_version] if rewrite_version is not None else []),
                 ]
             )
         )
         cached = store.get("CACHE", fingerprint)
         if cached:
-            if (rewrite_version is not None or getattr(self, "comparison", False)) and cached.get(
-                "expires_at", 0
-            ) * 1000 <= millis(desk.now()):
+            if (
+                repair_phase or rewrite_version is not None or getattr(self, "comparison", False)
+            ) and cached.get("expires_at", 0) * 1000 <= millis(desk.now()):
                 raise Hold("RECOVERY_UNAVAILABLE")
             if digest(cached["text"].encode()) != cached["hash"]:
                 raise Hold("REVISION_MISMATCH")
@@ -192,6 +214,7 @@ class Calls:
                 simulated=False,
                 review_version=review_version,
                 rewrite_version=rewrite_version,
+                repair_phase=repair_phase,
                 comparison=getattr(self, "comparison", False),
             )
         except Hold as exc:
@@ -206,6 +229,8 @@ class Calls:
             at = self.guard(event)
             if matches and hints(event, stage, route.provider, at) != matches:
                 raise Hold("PERMISSION_CHANGED")
+            if repair_phase and store.get("NEWS", event.event_id):
+                raise Hold("REVISION_MISMATCH")
             if rewrite_version is not None:
                 current = store.get("NEWS", event.event_id)
                 if (
@@ -247,7 +272,11 @@ class Calls:
                 retry_at=decision.retry_at,
                 bad_request=reply.bad_request(),
             )
-            if decision.outcome == "TEMPORARY_FAILURE" and ticket.number < 3:
+            if (
+                decision.outcome == "TEMPORARY_FAILURE"
+                and ticket.number < 3
+                and repair_phase != "repair"
+            ):
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)
         out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
