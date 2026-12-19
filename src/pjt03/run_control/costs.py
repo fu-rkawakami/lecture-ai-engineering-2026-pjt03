@@ -175,6 +175,7 @@ class Budget:
         simulated: bool = True,
         review_version: int | None = None,
         comparison: bool = False,
+        rewrite_version: int | None = None,
     ) -> Attempt:
         if (
             not all(
@@ -196,6 +197,24 @@ class Budget:
         ):
             raise Hold("ROUTE_DENIED")
         key = digest(encoded([event_id, stage, request_hash if simulated else review_version]))
+        if rewrite_version is not None:
+            current = self.store.get("NEWS", event_id)
+            if (
+                type(rewrite_version) is not int
+                or rewrite_version < 1
+                or comparison is not False
+                or simulated
+                or review_version is not None
+                or stage not in ("article", "check", "question")
+                or current.get("state") != "REWRITE"
+                or current.get("rewrite_version") != rewrite_version
+                or current.get("due") != day.isoformat()
+                or not current.get("rewrite_used")
+            ):
+                raise Hold("REVISION_MISMATCH")
+            # One rewrite per issue and event. Keep the pending lock and daily
+            # provider counters shared with the first draft, even on restart.
+            key = digest(encoded(["rewrite", event_id, stage]))
         if comparison is not False:
             # One separately identifiable comparison per settled production operation.
             # Pending requests, issue draft slots and provider limits remain shared.
@@ -301,6 +320,8 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
+        if rewrite_version is not None:
+            attempt["rewrite_version"] = rewrite_version
         if comparison:
             attempt["comparison"] = True
         changes = [run, attempt, total, pending]

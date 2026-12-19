@@ -29,12 +29,15 @@ type Control = {
 type Source = { id: string; name: string; url: string; enabled: boolean; revision: number };
 export type Draft = Partial<StoryBody> & {
   judge?: "pass" | "hold" | "unknown";
-  history?: { version: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
+  history?: { version: number; edition?: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
   id: string;
   version: number;
   date: string;
   state: string;
   editable: boolean;
+  returnable?: boolean;
+  edition?: number;
+  previous?: Partial<Record<keyof typeof articleFields, string>>;
   release_granted?: boolean;
   title: string;
   summary: string;
@@ -276,6 +279,8 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
   const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
   const source = sourceUrl(item.url);
   const canEdit = item.editable === true && !audit;
+  const canRewrite = item.returnable === true && !audit;
+  const rewriteTooLong = Array.from(reason.trim()).length > 300;
   const actions: [string, string][] = [];
   if (audit) actions.push(["assess", "判定を記録"]);
   if (item.state === "READY") {
@@ -283,6 +288,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
     if (q) actions.push(["approve_both", "記事と設問を承認"]);
   }
   if (item.state === "READY" || item.state === "HELD") actions.push(["reject", "却下"]);
+  if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
   if (item.state === "APPROVED" && q && !item.with_question)
     actions.push(["approve_question", "設問を追加承認"]);
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
@@ -300,7 +306,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
       <ReviewSummary
         status={item.state} title={item.title} primary={item.primary}
         origin={item.release_granted ? "製品ニュース" : "論文"}
-        date={item.date} version={item.version}
+        date={item.date} version={item.edition ?? item.version}
       />
       {timed && (
         <div className={ui.tools}>
@@ -309,7 +315,8 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
         </div>
       )}
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
-      {item.issue && <p className={styles.note}>保留理由　{item.issue}</p>}
+      {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。定期処理で改稿・再照合します。承認するまで掲載されません。</p>}
+      {item.issue && <p className={styles.note}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
       {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
       {(item.flags ?? []).map((flag) => (
         <p className={styles.note} key={flag.code + flag.claim}>
@@ -350,6 +357,14 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
         </section>
       </div>
       <Claims item={item} active={selected} select={setSelected} fields={articleFields} />
+      {item.previous && (
+        <details>
+          <summary>改稿前の原稿と比較</summary>
+          {Object.entries(item.previous).map(([key, value]) => (
+            <p key={key}><b>{articleFields[key as keyof typeof articleFields] ?? key}　</b>{value}</p>
+          ))}
+        </details>
+      )}
       <History item={item} fields={{ ...articleFields, ...questionFields, answer: "正解" }} />
       {evaluate && (
         <div className={ui.human}>
@@ -386,7 +401,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
             </label>
           )}
           <label>
-            判断の理由{actions.some(([action]) => action.startsWith("approve")) && "（承認時は任意）"}
+            {canRewrite ? "判断の理由・修正指示" : "判断の理由"}{actions.some(([action]) => action.startsWith("approve")) && "（承認時は任意）"}
             <textarea
               autoComplete="off"
               maxLength={2000}
@@ -395,6 +410,12 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
+          {canRewrite && (
+            <p className={styles.note}>
+              差し戻す場合は、元の出典をもとに直す点を300字以内で入力してください。AIによる改稿は1記事1回、配信当日6時30分までに依頼してください。個人情報・秘密情報は入力しないでください。
+              {rewriteTooLong && <strong role="alert">300字を超えるため差し戻せません。</strong>}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {actions.map(([action, label]) => (
               <Button
@@ -402,6 +423,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
                 variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
                 disabled={
                   editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
+                  (action === "rewrite" && rewriteTooLong) ||
                   (action === "verify" && !checked) ||
                   (audit && human === "unknown") ||
                   (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
@@ -409,8 +431,13 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
                 onClick={() =>
                   void submit(
                     action === "verify" || action === "remove" ? "pilot/decision" : "decision",
-                    { id: item.id, version: item.version, action, reason: reason.trim(), confirmed: checked },
-                    (action.startsWith("approve") && human === "error" ? "事実確認は「誤りあり」です。\n" : "") +
+                    { id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked },
+                    action === "rewrite"
+                      ? "原稿を差し戻しますか？\n\n修正指示　" + reason.trim() +
+                        "\n\nこの指示・原稿・出典をGeminiに送り、改稿をOpenAIで再照合します。出典は追加されません。改稿後に承認が必要です。"
+                      : action === "reject" && item.returnable !== undefined
+                      ? "「" + item.title + "」を却下しますか？ 記事と設問は掲載されず、候補と生成枠が残っていれば次の候補を試します。"
+                      : (action.startsWith("approve") && human === "error" ? "事実確認は「誤りあり」です。\n" : "") +
                       "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
                   )
                 }

@@ -15,7 +15,7 @@ _OUTCOMES = {
     ("pass", "error"): "fn",
     ("pass", "correct"): "tn",
 }
-_EDITS = {"edit_article", "edit_question"}
+_EDITS = {"edit_article", "edit_question", "ai_rewrite"}
 _FIELDS = FIELDS.keys() | BODY_LABELS.keys() | QUIZ.keys()
 
 

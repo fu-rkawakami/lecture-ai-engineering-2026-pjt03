@@ -15,6 +15,7 @@ const state: Record<string, string> = {
   HIDDEN: "取り下げ",
   REJECTED: "却下",
   RECHECK: "再照合待ち",
+  REWRITE: "改稿待ち",
   PREVIEW: "確認前",
   VERIFIED: "確認済み",
   REMOVED: "取り下げ",

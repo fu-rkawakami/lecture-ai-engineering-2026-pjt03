@@ -15,6 +15,11 @@ ISSUE = "ISSUE"
 MAX_AGE = 72 * 3600 * 1000
 
 
+def occupied(rows, day):
+    """Rejected and withdrawn drafts consume attempts but release their shortlist slots."""
+    return sum(r["due"] == day and r["state"] not in ("REJECTED", "HIDDEN") for r in rows)
+
+
 def decision_key(store, key, version):
     """Keep legacy keys intact. A new grant can redact all decisions with Query."""
     if store.settings == OperationsLedger("daily"):
@@ -52,7 +57,7 @@ def _view(row, private=False):
             item,
             with_question=row["with_question"],
             flags=_flags(row),
-            issue=row.get("issue", ""),
+            issue=row.get("issue") or row.get("rewrite_issue", ""),
             **row["evidence"],
         )
     item.pop("why", None)
@@ -118,7 +123,9 @@ class Desk:
         self.check(self.now())
         grant = self.permit.grant if self.permit.purpose != "demo" else None
         protected = [
-            r for r in rows if "release" in r and r["state"] in ("READY", "APPROVED", "PUBLISHED")
+            r
+            for r in rows
+            if "release" in r and r["state"] in ("READY", "APPROVED", "PUBLISHED", "REWRITE")
         ]
         if protected:
             binding = self.store.get("SETUP", "READY")
@@ -128,7 +135,7 @@ class Desk:
         else:
             self.store.commit(*rows, active_grant=grant)
 
-    def enqueue(self, day, event, record, *, release=None):
+    def enqueue(self, day, event, record, *, release=None, related=()):
         self.check(self.now())
         story = event.lead
         eid = event.event_id
@@ -183,7 +190,7 @@ class Desk:
             with_question=False,
         )
         row["proof_binding"] = proof_binding(row)
-        self._commit(row)
+        self._commit(row, *related)
         return True
 
     def rows(self):
@@ -192,7 +199,20 @@ class Desk:
         self.check(self.now())
         return rows
 
+    def can_return(self, row):
+        return (
+            self.permit.purpose in ("daily", "early")
+            and row["state"] in ("READY", "HELD", "REJECTED")
+            and not row.get("rewrite_used")
+            and bool(row.get("selection") and row["evidence"].get("facts"))
+            and self.now() < minute(date.fromisoformat(row["due"]), 6, 30)
+            and millis(self.now()) < row["review_until"] * 1000
+            and self._usable(row)
+        )
+
     def admin(self):
+        rows = self.rows()
+
         def current(row):
             view = _view(row, True)
             if "release" in row:
@@ -200,14 +220,28 @@ class Desk:
             if self.permit.purpose in ("early", "daily"):
                 view.update(
                     judge=quality.judge(row),
+                    returnable=self.can_return(row)
+                    and (row["state"] != "REJECTED" or occupied(rows, row["due"]) < 3),
+                    edition=quality.edition(row),
                     history=[
                         {
                             k: entry[k]
-                            for k in ("version", "action", "seconds", "human", "fields", "at")
+                            for k in (
+                                "version",
+                                "action",
+                                "seconds",
+                                "human",
+                                "fields",
+                                "at",
+                                "edition",
+                            )
+                            if k in entry
                         }
                         for entry in row.get("operator_log", [])
                     ],
                 )
+            if "previous" in row and millis(self.now()) // 1000 < row["review_until"]:
+                view["previous"] = row["previous"]
             view["editable"] = (
                 self.permit.purpose in ("daily", "rehearsal", "early")
                 and "release" not in row
@@ -221,7 +255,7 @@ class Desk:
 
         return [
             current(r)
-            for r in sorted(self.rows(), key=lambda r: (r["state"] != "READY", -r["published_at"]))
+            for r in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"]))
             if self._usable(r) and ("supplement" not in r or is_approved(r))
         ]
 
@@ -256,7 +290,12 @@ class Desk:
         note = plain(reason, jp=False)
         if self.permit.purpose in ("daily", "early"):
             quality.record(row, now, action, review)
-        if action == "hide" and row["state"] in ("PUBLISHED", "APPROVED"):
+        related = ()
+        if action == "rewrite":
+            from pjt03.daily.followup import request_rewrite
+
+            related = request_rewrite(self, row, note, confirmed)
+        elif action == "hide" and row["state"] in ("PUBLISHED", "APPROVED"):
             row.update(state="HIDDEN", hidden_at=millis(now))
         elif (
             action == "approve_question" and row["state"] == "APPROVED" and not row["with_question"]
@@ -306,7 +345,7 @@ class Desk:
             grant=row["grant"],
             seal=row.get("seal"),
         )
-        self._commit(row, log)
+        self._commit(row, log, *related)
 
     def publish(self):
         now = self.now()
@@ -334,7 +373,13 @@ class Desk:
                 and (row.get("deadline") or cutoff + 1) > cutoff
             ):
                 candidates += 1
-            if row["due"] > key or row["state"] not in ("APPROVED", "READY", "RECHECK", "HELD"):
+            if row["due"] > key or row["state"] not in (
+                "APPROVED",
+                "READY",
+                "RECHECK",
+                "REWRITE",
+                "HELD",
+            ):
                 continue
             if (
                 not 0 <= at - row["published_at"] <= MAX_AGE

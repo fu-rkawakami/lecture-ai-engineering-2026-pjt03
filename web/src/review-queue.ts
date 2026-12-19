@@ -30,7 +30,7 @@ export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; bat
 type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
 
 const priority: Record<string, number> = {
-  READY: 0, PREVIEW: 0, HELD: 1, AUDIT: 1, RECHECK: 1, APPROVED: 2, PUBLISHED: 3,
+  READY: 0, PREVIEW: 0, HELD: 1, AUDIT: 1, RECHECK: 1, REWRITE: 1, APPROVED: 2, PUBLISHED: 3,
 };
 
 export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): ReviewRow[] {

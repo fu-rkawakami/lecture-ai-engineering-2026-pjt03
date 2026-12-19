@@ -7,7 +7,7 @@ from pjt03.common.clock import millis
 from pjt03.common.config import Hold, OperationsLedger, Source, digest, encoded
 from pjt03.daily import early, quality
 from pjt03.daily.calls import Calls, Pause, check_input
-from pjt03.daily.desk import MAX_AGE, Desk, minute
+from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.inbox import pk_for
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.paper_pilot import edit_events
@@ -255,7 +255,7 @@ def review_nomination(store, clock, permit, proposal_hash):
         and not store.get("ISSUE", due.isoformat())
     ):
         raise Hold("PERMISSION_DENIED")
-    saved = sum(r["due"] == due.isoformat() for r in desk.rows())
+    saved = occupied(desk.rows(), due.isoformat())
     if saved >= 3:
         raise Hold("DRAFT_LIMIT")
     choice = cloud_updates.scope(binding, due)

@@ -13,7 +13,7 @@ from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
-from pjt03.editorial.paper_pilot import DAILY_LIMITS, inputs
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, REWRITE_INPUT, inputs
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
 from pjt03.run_control.costs import ROUTES, Budget
@@ -120,7 +120,7 @@ class Calls:
         self.validate(event, now)
         return now
 
-    def __call__(self, event, stage, *, review_version=None, **fields):
+    def __call__(self, event, stage, *, review_version=None, rewrite_version=None, **fields):
         desk = self.desk
         store = desk.store
         permit = desk.permit
@@ -128,6 +128,8 @@ class Calls:
         self.validate(event, desk.now())
         prompt, data = self.request(event, stage, fields)
         route, limits = ROUTES[stage], DAILY_LIMITS[stage]
+        if rewrite_version is not None and stage == "article":
+            limits = REWRITE_INPUT, limits[1]
         fingerprint = digest(
             encoded(
                 [
@@ -140,14 +142,15 @@ class Calls:
                     limits,
                     digest(prompt.encode()),
                     digest(data),
+                    *(["rewrite", rewrite_version] if rewrite_version is not None else []),
                 ]
             )
         )
         cached = store.get("CACHE", fingerprint)
         if cached:
-            if getattr(self, "comparison", False) and cached.get("expires_at", 0) * 1000 <= millis(
-                desk.now()
-            ):
+            if (rewrite_version is not None or getattr(self, "comparison", False)) and cached.get(
+                "expires_at", 0
+            ) * 1000 <= millis(desk.now()):
                 raise Hold("RECOVERY_UNAVAILABLE")
             if digest(cached["text"].encode()) != cached["hash"]:
                 raise Hold("REVISION_MISMATCH")
@@ -173,6 +176,7 @@ class Calls:
                 fingerprint,
                 simulated=False,
                 review_version=review_version,
+                rewrite_version=rewrite_version,
                 comparison=getattr(self, "comparison", False),
             )
         except Hold as exc:
@@ -185,6 +189,15 @@ class Calls:
             raise
         try:
             at = self.guard(event)
+            if rewrite_version is not None:
+                current = store.get("NEWS", event.event_id)
+                if (
+                    current.get("state") != "REWRITE"
+                    or current.get("rewrite_version") != rewrite_version
+                    or current.get("grant") != permit.grant
+                    or millis(at) >= current.get("review_until", 0) * 1000
+                ):
+                    raise Hold("REVISION_MISMATCH")
             if review_version is not None:
                 current = store.get("NEWS", event.event_id)
                 if (

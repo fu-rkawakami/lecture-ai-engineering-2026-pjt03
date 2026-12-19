@@ -87,6 +87,8 @@ def revoke(desk, identifier, version):
         raise Hold("REVISION_MISMATCH")
     fingerprint = row["release"]["rights"]["approval"]
     del binding["release_grants"][fingerprint]
+    row.pop("rewrite_note", None)
+    row.pop("previous", None)
     row.update(state="HIDDEN", hidden_at=millis(now))
     row["evidence"].update(facts=[], original_title="利用許可撤回")
     log = dict(

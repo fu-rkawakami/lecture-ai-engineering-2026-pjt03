@@ -10,7 +10,7 @@ from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.daily import early, quality, route_outcomes
 from pjt03.daily.calls import Calls, Pause
-from pjt03.daily.desk import MAX_AGE, Desk, minute
+from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
@@ -124,7 +124,7 @@ def _night(desk, day):
         reservations = {
             stage: ROUTES[stage].micros(*limits) for stage, limits in DAILY_LIMITS.items()
         }
-        saved = sum(r["due"] == key for r in desk.rows())
+        saved = occupied(desk.rows(), key)
         # An interrupted event may still be eligible. Replaying its cache uses
         # its original slot. Budget.reserve enforces the limit atomically.
         started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
@@ -219,6 +219,9 @@ def _night(desk, day):
                     reason=row["reason"],
                 )
                 store.commit(review, active_grant=permit.grant)
+        from pjt03.daily.followup import save_spares
+
+        save_spares(desk, day, rows, eligible, calls)
         run.update(
             state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
@@ -342,7 +345,9 @@ def _tick(store, clock, permit, *, scheduled_start=None):
     try:
         if now.time() >= early.opening(permit.purpose) or now.time() < time(6, 45):
             day = early.issue_date(now, permit.purpose)
-            result = recheck(desk, day) or _night(desk, day)
+            from pjt03.daily.followup import follow_up
+
+            result = follow_up(desk, day) or recheck(desk, day) or _night(desk, day)
             if type(store.settings) is OperationsLedger:
                 from pjt03.operations.discovery import verify_pending
 

@@ -135,7 +135,9 @@ def _clear_news(store, at):
                 encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
             )
             row["evidence"].update(facts=[], original_title="審査期限終了")
-            if row["state"] in ("READY", "RECHECK", "HELD"):
+            row.pop("rewrite_note", None)
+            row.pop("previous", None)
+            if row["state"] in ("READY", "RECHECK", "REWRITE", "HELD"):
                 row.update(state="REJECTED")
             store.commit(row)
             count += 1

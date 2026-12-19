@@ -28,6 +28,7 @@ TERMS = "https://info.arxiv.org/help/api/tou.html"
 CAP = 600_000
 PAPERS = 10
 DRAFTS = 3
+REWRITE_INPUT = 16384
 LIMITS = {
     "select": (10240, 1536),
     "article": (8192, 2048),
@@ -129,6 +130,11 @@ def inputs(event, stage, *, daily=False, **fields):
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
     prompt = instruction(stage, daily=daily, release=release)
+    rewriting = daily and stage == "article" and "revision_request" in fields
+    if rewriting:
+        prompt += "\n" + (ROOT / "prompts/rewrite.txt").read_text(encoding="utf-8")
+        if release:
+            prompt += "提供経路・地域・対象者の条件がどのサービスにかかるかを明記し、別サービスの利用可否は推測しないでください。"
     data = encoded(
         dict(
             source_data={"version": story.version, "title": story.title, "facts": story.facts},
@@ -136,7 +142,9 @@ def inputs(event, stage, *, daily=False, **fields):
         )
     )
     fmt = len(encoded(response_format(ROUTES[stage]))) if ROUTES[stage].provider == "openai" else 0
-    if len(prompt.encode()) + len(data) + fmt + 512 > LIMITS[stage][0]:
+    if len(prompt.encode()) + len(data) + fmt + 512 > (
+        REWRITE_INPUT if rewriting else LIMITS[stage][0]
+    ):
         raise Hold("INPUT_TOO_LARGE")
     return prompt, data
 
@@ -192,54 +200,55 @@ def edit_events(
         row["rank"] = rank
         if rank > limit or drafted >= DRAFTS:
             continue
-        event = sel.event
-        try:
-            draft = article(invoke(event, "article", selection=selection_data(sel)), sel, banned)
-            result = invoke(
-                event,
-                "check",
-                reference=reference(sel, draft, (grant,)),
-                sentences=sentences(draft),
-                criteria=criteria(sel),
-            )
-            try:
-                proof = verify_claims(draft, sel, (grant,), result)
-            except Hold as exc:
-                # Only an explicit verdict, never a malformed reference, is a judge hold.
-                row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
-                if isinstance(exc, JudgeHold) and on_hold:
-                    on_hold(event, draft, sel, exc.reason)
-                raise
-        except Hold as exc:
-            if exc.reason == "DRAFT_LIMIT":
-                continue  # The ledger filled after selection. Keep DEFERRED.
-            row.update(status="HELD", reason=exc.reason)
-            if isinstance(exc, NumberMismatch):
-                row["number_check"] = exc.detail
-            continue
-        drafted += 1
-        row.update(
-            status="DRAFT", reason="REVIEW_REQUIRED", article=asdict(draft), proof=asdict(proof)
-        )
-        if sel.topic is None:
-            row["question_issue"] = "NO_TOPIC"
-            if on_draft:
-                on_draft(row)
-            continue
-        try:
-            quiz = question(
-                invoke(
-                    event, "question", topic=sel.topic, criteria=criteria(sel), draft=asdict(draft)
-                ),
-                sel,
-                banned,
-            )
-            check_hints(draft, quiz, sel)
-            row["question"] = asdict(quiz)
-        except Hold as exc:
-            row["question_issue"] = exc.reason
-        finally:
-            # A pause in an optional question must not discard a verified article.
-            if on_draft:
-                on_draft(row)
+        generate_selected(sel, row, grant, invoke, banned, on_draft=on_draft, on_hold=on_hold)
+        drafted += row["status"] == "DRAFT"
     return rows
+
+
+def generate_selected(sel, row, grant, invoke, banned, *, on_draft=None, on_hold=None):
+    """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
+    event = sel.event
+    try:
+        draft = article(invoke(event, "article", selection=selection_data(sel)), sel, banned)
+        result = invoke(
+            event,
+            "check",
+            reference=reference(sel, draft, (grant,)),
+            sentences=sentences(draft),
+            criteria=criteria(sel),
+        )
+        try:
+            proof = verify_claims(draft, sel, (grant,), result)
+        except Hold as exc:
+            # Only an explicit verdict, never a malformed reference, is a judge hold.
+            row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
+            if isinstance(exc, JudgeHold) and on_hold:
+                on_hold(event, draft, sel, exc.reason)
+            raise
+    except Hold as exc:
+        if exc.reason == "DRAFT_LIMIT":
+            return  # The ledger filled after selection. Keep DEFERRED.
+        row.update(status="HELD", reason=exc.reason)
+        if isinstance(exc, NumberMismatch):
+            row["number_check"] = exc.detail
+        return
+    row.update(status="DRAFT", reason="REVIEW_REQUIRED", article=asdict(draft), proof=asdict(proof))
+    if sel.topic is None:
+        row["question_issue"] = "NO_TOPIC"
+        if on_draft:
+            on_draft(row)
+        return
+    try:
+        quiz = question(
+            invoke(event, "question", topic=sel.topic, criteria=criteria(sel), draft=asdict(draft)),
+            sel,
+            banned,
+        )
+        check_hints(draft, quiz, sel)
+        row["question"] = asdict(quiz)
+    except Hold as exc:
+        row["question_issue"] = exc.reason
+    finally:
+        # A pause in an optional question must not discard a verified article.
+        if on_draft:
+            on_draft(row)

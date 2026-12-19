@@ -170,7 +170,7 @@ def test_recovery_target_is_not_submitted_again_at_night(job):
     assert len(desk.store.get("SETUP", "READY")["primary_approvals"]) == 2
 
 
-@pytest.mark.parametrize("case", ["pass", "stale", "revoked", "unverified", "changed"])
+@pytest.mark.parametrize("case", ["pass", "stale", "revoked", "unverified", "changed", "rewrite"])
 def test_editor_proposal_requires_independent_check(job, isolated, monkeypatch, case):
     import json
 
@@ -241,6 +241,38 @@ def test_editor_proposal_requires_independent_check(job, isolated, monkeypatch, 
     assert run() == dict(state="DUPLICATE")
     assert store.get(old["pk"], source) == old
     assert calls.count("check") == 1 and "select" not in calls and "article" not in calls
+    if case == "rewrite":
+        from test_daily_followup import change_title
+        from test_operator_quality import save
+
+        from pjt03.daily.followup import follow_up
+
+        (first,) = desk.admin()
+        save(isolated, first, "reject", human="error")
+        (rejected,) = desk.admin()
+        save(isolated, rejected, "rewrite", human="unknown")
+        (queued,) = desk.rows()
+        assert queued["state"] == "REWRITE"
+        clock.at = minute(DAY, 16, 15)
+        store.commit(
+            dict(
+                pk="NIGHT",
+                sk=due.isoformat(),
+                state="WAITING",
+                reason="AWAITING_PRIMARY",
+                retry_at=millis(minute(DAY, 18, 3)),
+                grant=desk.permit.grant,
+            )
+        )
+        change_title(monkeypatch)
+        assert follow_up(desk, due) == dict(state="READY")
+        (revised,) = desk.admin()
+        assert revised["edition"] == 2 and revised["previous"]["title"] == first["title"]
+        assert calls.count("article") == 1 and calls.count("check") == 2
+        assert journal.runs.get.call_count == 1
+        assert not follow_up(desk, due)
+        assert not desk.listing()[0]
+        return
     if case == "pass":
         assert result["state"] == "DRAFT", result
         assert [r["state"] for r in desk.rows()] == ["READY"]

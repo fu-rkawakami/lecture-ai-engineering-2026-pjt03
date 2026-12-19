@@ -330,3 +330,63 @@ def test_issue_refills_only_until_three_ready_or_six_started(
     )
     assert len(store.get(key, "DRAFTS")["events"]) == used + attempts <= 6
     assert not call(isolated, "v1/news")["items"]
+
+
+def test_reject_after_done_fills_from_deferred_until_six_attempts(isolated, monkeypatch):
+    _, clock = isolated
+    clock.at = clock.at.replace(hour=16, minute=0, second=0, microsecond=0)
+    calls = mock_services(isolated, monkeypatch)
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+
+    def feed(self, source, headers):
+        return issue(
+            *(
+                ir(
+                    paper=f"2612.9000{i}",
+                    at=clock.at,
+                    title=sample["title"] + f" Study {i}",
+                    abstract=" ".join(sample["facts"]),
+                )
+                for i in range(1, 9)
+            ),
+            at=clock.at,
+        )
+
+    monkeypatch.setattr(HttpsFeed, "get", feed)
+
+    assert wake(isolated) == "DONE"
+    rows = call(isolated, "admin/desk")["articles"]
+    ready = [r for r in rows if r["state"] == "READY"]
+    seen = {r["id"] for r in ready}
+    assert calls.count("select") == 8
+    assert calls.count("article") == calls.count("check") == calls.count("question") == 3
+    assert len(ready) == 3
+    assert len(seen) == 3
+
+    for attempts, new_count, ready_count in ((4, 1, 3), (5, 1, 3), (6, 1, 3), (6, 0, 2)):
+        row = ready[0]
+        call(
+            isolated,
+            "admin/decision",
+            dict(
+                id=row["id"],
+                version=row["version"],
+                action="reject",
+                reason="誤りあり",
+                confirmed=False,
+            ),
+        )
+        clock.advance(900)
+        assert wake(isolated) == "DONE"
+
+        rows = call(isolated, "admin/desk")["articles"]
+        ready = [r for r in rows if r["state"] == "READY"]
+        ready_ids = {r["id"] for r in ready}
+        assert calls.count("select") == 8
+        assert calls.count("article") == calls.count("check") == calls.count("question") == attempts
+        assert row["id"] not in ready_ids
+        assert len(ready) == ready_count
+        assert len(ready_ids - seen) == new_count
+        seen |= ready_ids
+
+    assert len(seen) == 6

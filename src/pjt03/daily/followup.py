@@ -1,0 +1,306 @@
+"""One operator-requested rewrite or one ranked replacement per scheduled wake."""
+
+from dataclasses import asdict
+
+from pjt03.common.clock import millis
+from pjt03.common.config import Hold
+from pjt03.daily import quality
+from pjt03.daily.approval import proof_binding
+from pjt03.daily.calls import Calls, Pause
+from pjt03.daily.desk import NEWS, minute, occupied
+from pjt03.daily.revision import _context, fields_for
+from pjt03.editorial.events import Event, Story
+from pjt03.editorial.paper_pilot import DRAFTS, generate_selected
+from pjt03.editorial.selection import Selection, check_exclusions
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS
+
+
+def _capacity(desk, key, until):
+    """Serialize concurrent reopen/refill decisions for the last free slot."""
+    sk = "CAPACITY#" + key
+    return desk.store.get("CACHE", sk) or dict(
+        pk="CACHE", sk=sk, grant=desk.permit.grant, expires_at=until
+    )
+
+
+def request_rewrite(desk, row, note, confirmed):
+    if not confirmed or len(note) > 300 or not desk.can_return(row):
+        raise Hold("INVALID_ACTION")
+    related = ()
+    if row["state"] == "REJECTED":
+        related = (_capacity(desk, row["due"], row["review_until"]),)
+        if occupied(desk.rows(), row["due"]) >= DRAFTS:
+            raise Hold("DRAFT_LIMIT")
+    check_exclusions(note, desk.permit.banned)
+    row.update(
+        rewrite_from=row["state"],
+        state="REWRITE",
+        rewrite_used=True,
+        rewrite_note=note,
+        rewrite_version=row["revision"] + 1,
+        with_question=False,
+        retry_at=0,
+    )
+    return related
+
+
+def save_spares(desk, day, rows, eligible, calls):
+    """Freeze only the unattempted shortlist. Never rerun discovery or selection."""
+    if desk.permit.purpose not in ("daily", "early"):
+        return
+    store = desk.store
+    started = set(store.get("PROBE#" + day.isoformat(), "DRAFTS").get("events", ()))
+    remaining = max(0, MAX_DRAFT_EVENTS - len(started))
+    candidates = sorted(
+        (r for r in rows if r["status"] == "DEFERRED" and r["event_id"] not in started),
+        key=lambda r: r["rank"],
+    )
+    entries = []
+    for result in candidates[:remaining]:
+        eid = result["event_id"]
+        story = eligible[eid].lead
+        row = dict(
+            sk=eid,
+            due=day.isoformat(),
+            grant=desk.permit.grant,
+            review_until=millis(minute(day, 7, 15)) // 1000,
+            selection=result["selection"],
+            published_at=story.published_at,
+            description_hash=story.description_hash,
+            item={"url": story.url},
+            evidence=dict(
+                facts=list(story.facts), original_title=story.title, source_version=story.version
+            ),
+        )
+        if eid in calls:
+            row["release"] = dict(rights=calls[eid].rights, version=story.version)
+        entries.append(row)
+    if entries:
+        key = f"SPARES#{day}"
+        previous = store.get("CACHE", key)
+        if not previous:
+            store.commit(
+                dict(
+                    pk="CACHE",
+                    sk=key,
+                    entries=entries,
+                    grant=desk.permit.grant,
+                    expires_at=min(desk.permit.until, millis(minute(day, 6, 45))) // 1000,
+                ),
+                active_grant=desk.permit.grant,
+            )
+
+
+def _source(desk, day, row):
+    if "release" not in row:
+        return _context(desk, row), Calls(desk, day)
+    from pjt03.operations import cloud_updates, discovery
+    from pjt03.operations.releases import ReleaseCalls
+
+    binding = desk.store.get("SETUP", "READY")
+    if not desk._usable(row, binding):
+        raise Hold("PERMISSION_CHANGED")
+    rights = row["release"]["rights"]
+    eid = row["sk"]
+    ev = row["evidence"]
+    if rights["routes"] == ["cloud_notes"]:
+        scope = cloud_updates.scope(binding, day)
+        if not scope:
+            raise Hold("PERMISSION_CHANGED")
+        for pk in ("CLOUD_NOTES", "CLOUD_RECOVERY"):
+            marker = desk.store.get(pk, day.isoformat())
+            if eid not in marker.get("ids", ()):
+                continue
+            events, senders = cloud_updates._resume(desk, day, *scope, marker, comparison=True)
+            sender = senders.get(eid)
+            if not sender or sender.rights != rights:
+                raise Hold("EVIDENCE_CHANGED")
+            event = next(e for e in events if e.event_id == eid)
+            break
+        else:
+            raise Hold("EVIDENCE_REQUIRED")
+    else:
+        board = desk.store.get(discovery.BOARD, day.isoformat())
+        req = next((r for r in board.get("requests", ()) if r.get("rights") == rights), None)
+        if not req or not discovery._current(board, binding, binding["discovery_plan"], desk.now()):
+            raise Hold("PERMISSION_CHANGED")
+        approval = discovery._approval(req, board["refs"])
+        journal = discovery._journal(
+            desk.store, desk.clock, day, desk.permit, binding["discovery_plan"]
+        )
+        primary = approval.primary
+        story = Story(
+            row["item"]["url"],
+            ev["original_title"],
+            row["published_at"],
+            ev["source_version"],
+            tuple(ev["facts"]),
+            primary.announcement,
+            primary.source,
+            row["description_hash"],
+        )
+        event = Event(eid, (story,), routes=tuple(rights["routes"]))
+        sender = ReleaseCalls(desk, day, journal, approval, rights)
+    sender.validate(event, desk.now())
+    if (
+        event.lead.version != ev["source_version"]
+        or event.lead.facts != tuple(ev["facts"])
+        or event.lead.title != ev["original_title"]
+        or event.lead.url != row["item"]["url"]
+    ):
+        raise Hold("EVIDENCE_CHANGED")
+    return Selection(event, **row["selection"]), sender
+
+
+def _generate(desk, day, row, *, rewrite):
+    desk.check(desk.now(), row["grant"])
+    sel, sender = _source(desk, day, row)
+    sender.guard(sel.event)
+    draft = dict(
+        event_id=row["sk"], status="DEFERRED", reason="DRAFT_LIMIT", selection=row["selection"]
+    )
+
+    def invoke(event, stage, **fields):
+        if rewrite:
+            fields["rewrite_version"] = row["rewrite_version"]
+            if stage == "article":
+                fields["revision_request"] = dict(
+                    previous={k: row["item"][k] for k in fields_for(row["item"])},
+                    feedback=row["rewrite_note"],
+                )
+        result = sender(event, stage, **fields)
+        if rewrite and stage == "article" and result == fields["revision_request"]["previous"]:
+            raise Hold("UNCHANGED")
+        return result
+
+    def held(event, article, selection, reason):
+        if rewrite:
+            draft["article"] = asdict(article)
+        elif "release" not in row:
+            quality.save_hold(desk, day, event, article, selection, reason)
+
+    try:
+        generate_selected(sel, draft, row["grant"], invoke, desk.permit.banned, on_hold=held)
+    except Pause:
+        # A quiz is optional. Never resubmit a checked article just for its quiz.
+        if draft["status"] != "DRAFT":
+            raise
+    sender.guard(sel.event)
+    return draft, sel.event
+
+
+def _rewrite(desk, day, row):
+    try:
+        result, _ = _generate(desk, day, row, rewrite=True)
+    except Pause as exc:
+        retry = max(exc.retry_at, millis(desk.now()) + 900_000)
+        if retry < millis(minute(day, 6, 45)):
+            row.update(retry_at=retry)
+            desk._commit(row)
+            return dict(state="WAITING")
+        result = dict(status="HELD", reason=exc.reason)
+    except Hold as exc:
+        result = dict(status="HELD", reason=exc.reason)
+    row.pop("rewrite_note", None)
+    prior = row.pop("rewrite_from")
+    if "article" not in result:
+        # No replacement was produced. Keep the original proof and decision.
+        row.update(state=prior, rewrite_issue=result["reason"])
+        desk._commit(row)
+        return dict(state=prior)
+    row.pop("proof_binding", None)
+    row.update(state="HELD", issue=result["reason"], with_question=False)
+    row["evidence"].update(claims=[], reference="")
+    row.pop("judge_hold", None)
+    item = row["item"]
+    changed = [k for k, v in result["article"].items() if item.get(k) != v]
+    quality.record(row, desk.now(), "ai_rewrite", None, fields=changed)
+    row["previous"] = {k: item[k] for k in fields_for(item)}
+    for k in fields_for(item):
+        item.pop(k, None)
+    item.update(result["article"], question=result.get("question"))
+    row.update(
+        judge_profile=quality.profile(release="release" in row),
+        judge_hold=result.get("check_origin") == "judge",
+    )
+    if result["status"] == "DRAFT":
+        row["evidence"].update(
+            claims=result["proof"]["claims"], reference=result["proof"]["reference"]
+        )
+        row.update(state="READY", ready_at=millis(desk.now()), issue="")
+        row["proof_binding"] = proof_binding(row)
+    desk._commit(row)
+    return dict(state=row["state"])
+
+
+def _refill(desk, day, rows):
+    key = day.isoformat()
+    if not any(r["state"] == "REJECTED" for r in rows) or occupied(rows, key) >= DRAFTS:
+        return None
+    store = desk.store
+    batch = store.get("CACHE", f"SPARES#{day}")
+    if (
+        batch.get("grant") != desk.permit.grant
+        or batch["expires_at"] * 1000 <= millis(desk.now())
+        or batch.get("retry_at", 0) > millis(desk.now())
+    ):
+        return None
+    while batch["entries"]:
+        row = batch["entries"].pop(0)
+        eid = row["sk"]
+        if store.get(NEWS, eid):
+            continue
+        try:
+            result, event = _generate(desk, day, row, rewrite=False)
+        except Hold as exc:
+            result = dict(status="HELD", reason=exc.reason)
+        except Pause as exc:
+            batch["entries"].insert(0, row)
+            batch.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000))
+            store.commit(batch, active_grant=desk.permit.grant)
+            return dict(state="WAITING")
+        related = [batch]
+        if "release" in row:
+            from pjt03.operations import discovery
+
+            board = store.get(discovery.BOARD, key)
+            if board.get("grant") == desk.permit.grant:
+                for req in board.get("requests", ()):
+                    if (
+                        req["status"] == "DRAFT_LIMIT"
+                        and req.get("rights") == row["release"]["rights"]
+                    ):
+                        status = "DRAFT_REVIEW" if result["status"] == "DRAFT" else "DRAFT_HELD"
+                        discovery._outcome(board, req, status, result)
+                        related.append(board)
+                        break
+        review = store.get("REVIEW", eid)
+        if review and review["day"] == key and review["grant"] == desk.permit.grant:
+            review.update(state=result["status"], reason=result["reason"])
+            related.append(review)
+        if result["status"] == "DRAFT":
+            related.append(_capacity(desk, key, batch["expires_at"]))
+            if occupied(desk.rows(), key) >= DRAFTS:
+                return None
+            desk.enqueue(day, event, result, release=row.get("release"), related=related)
+        else:
+            desk._commit(*related)
+        return dict(state="DONE")
+    return None
+
+
+def follow_up(desk, day):
+    if desk.permit.purpose not in ("daily", "early"):
+        return None
+    night = desk.store.get("NIGHT", day.isoformat())
+    if night.get("state") not in ("DONE", "PARTIAL") and (
+        night.get("reason") != "AWAITING_PRIMARY" or night.get("retry_at", 0) <= millis(desk.now())
+    ):
+        return None
+    rows = [r for r in desk.rows() if r["due"] == day.isoformat()]
+    for row in rows:
+        if row["state"] == "REWRITE" and row["retry_at"] <= millis(desk.now()):
+            return _rewrite(desk, day, row)
+    if night.get("state") in ("DONE", "PARTIAL"):
+        return _refill(desk, day, rows)
+    return None

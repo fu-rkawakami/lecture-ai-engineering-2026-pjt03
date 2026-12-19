@@ -147,7 +147,7 @@ export function Claims({ item, active, select, fields }: {
 
 const actions: Record<string, string> = {
   approve: "記事承認", approve_both: "記事・設問承認", approve_question: "設問承認",
-  assess: "事実確認", reject: "却下", hide: "取り下げ", edit_article: "原稿修正", edit_question: "設問修正",
+  rewrite: "差し戻し", ai_rewrite: "AI改稿", assess: "事実確認", reject: "却下", hide: "取り下げ", edit_article: "原稿修正", edit_question: "設問修正",
 };
 const result: Record<string, string> = { correct: "誤りなし", error: "誤りあり", unknown: "未判定" };
 const displayTime = new Intl.DateTimeFormat("ja-JP", {
@@ -163,7 +163,7 @@ export function History({ item, fields }: { item: Draft; fields: Record<string,s
         {item.history.map((h) => (
           <div key={h.version}>
             <time dateTime={h.at}>{displayTime.format(new Date(h.at))}</time>
-            <b>v{h.version}　{actions[h.action] ?? h.action}</b>
+            <b>v{h.edition ?? h.version}　{actions[h.action] ?? h.action}</b>
             {h.fields.length > 0 && <span>{h.fields.map((key) => fields[key] ?? key).join("・")}</span>}
             <span>{result[h.human] ?? "未判定"}　{h.seconds === null ? "未計測" : duration(h.seconds)}</span>
           </div>

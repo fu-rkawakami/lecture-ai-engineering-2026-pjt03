@@ -33,6 +33,12 @@ def judge(row):
     return "unknown"
 
 
+def edition(row):
+    return 1 + sum(
+        e["action"] in ("edit_article", "ai_rewrite") for e in row.get("operator_log", ())
+    )
+
+
 def record(row, now, action, review, *, fields=()):
     seconds, human = None, "unknown"
     if review is not None:
@@ -61,7 +67,8 @@ def record(row, now, action, review, *, fields=()):
         fields=sorted(fields),
         judge=judge(row),
         profile=row.get("judge_profile", ""),
-        round=sum(e["action"] == "edit_article" for e in history),
+        edition=edition(row) + int(action == "ai_rewrite"),
+        round=edition(row) - 1,
     )
     history.append(entry)
     return entry
