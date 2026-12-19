@@ -14,12 +14,14 @@ from pjt03.daily.harvest import DAILY_START
 from pjt03.run_control.costs import PROVIDER_LIMITS, ROUTES, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
 
+from .parsers import citations
 from .primary import early_window
+from .types import Hit, Invalid
 
 ROUTE = ROUTES["select"]
 TOOL_MICROS = 10_000
 OUTPUT_LIMIT = 8192
-MAX_SEARCH_ACTIONS = 3
+MAX_SEARCH_ACTIONS = 10
 QUERIES = {
     "ja": "過去24時間の生成AIモデルの更新、開発ツール、企業導入の発表を探し、発表元への引用リンクを添えてください。",
     "en": "Find AI model updates, developer tools and enterprise deployments announced in the last 24 hours. Cite the original announcements.",
@@ -82,6 +84,32 @@ _INCOMPLETE_REASONS = {
 }
 
 
+@dataclass(frozen=True)
+class Recovered:
+    """Only validated citation metadata may leave an unsettled search."""
+
+    items: tuple[Hit, ...]
+    reason: str = "CALL_INCOMPLETE"
+
+
+_ACTIONS = ("search", "open_page", "find_in_page")
+_STATUSES = ("completed", "failed", "in_progress", "searching", "incomplete", "ignored")
+
+
+def _actions(output):
+    counts = {}
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "web_search_call":
+            continue
+        action = item.get("action")
+        kind = action.get("type") if isinstance(action, dict) else None
+        status = item.get("status")
+        bucket = counts.setdefault(kind if kind in _ACTIONS else "other", {})
+        key = status if status in _STATUSES else ("missing" if status is None else "other")
+        bucket[key] = bucket.get(key, 0) + 1
+    return counts
+
+
 def _diagnostics(reply):
     """Private, bounded observations only. Never use them to release a reservation."""
     if reply.status == 0:
@@ -96,9 +124,8 @@ def _diagnostics(reply):
     output = body.get("output")
     info = {"response": "RECEIVED", "usage_present": isinstance(body.get("usage"), dict)}
     if isinstance(output, list):
-        info["tool_calls"] = sum(
-            isinstance(i, dict) and i.get("type") == "web_search_call" for i in output
-        )
+        info["actions"] = _actions(output)
+        info["tool_calls"] = sum(sum(v.values()) for v in info["actions"].values())
     return info
 
 
@@ -124,24 +151,30 @@ def _incomplete_reason(body):
 
 def _validate_actions(output):
     calls = searches = 0
+    unfinished = False
     for item in output:
         kind = item.get("type")
         if kind == "web_search_call":
-            calls += 1
-            if item.get("status") != "completed":
-                return "CALL_INCOMPLETE", 0
             action = item.get("action")
             action_type = action.get("type") if isinstance(action, dict) else None
-            if action_type == "search":
-                searches += 1
-            elif action_type not in ("open_page", "find_in_page"):
+            if item.get("status") != "completed":
+                unfinished = True
+                if action is not None and action_type not in _ACTIONS:
+                    return "ACTION_MISMATCH", 0
+                continue
+            if action_type not in _ACTIONS:
                 return "ACTION_MISMATCH", 0
+            calls += 1
+            searches += action_type == "search"
         elif kind in ("message", "reasoning"):
             if item.get("status") not in (None, "completed"):
                 return "RESPONSE_INCOMPLETE", 0
         else:
             return "UNEXPECTED_OUTPUT", 0
     # Only search carries a search fee. Every action counts towards the tool cap.
+    if unfinished:
+        # Check the total including unfinished calls before extracting any citations.
+        return "CALL_INCOMPLETE", searches
     if calls > MAX_SEARCH_ACTIONS:
         return "COST_OVERRUN", searches
     return (None, searches) if searches else ("NO_SEARCH", 0)
@@ -173,11 +206,30 @@ def _outcome(reply, at):
     if usage.cache_read or usage.cache_write:
         return _unknown("CACHE_USAGE")
     issue, count = _validate_actions(output)
+    if issue == "CALL_INCOMPLETE":
+        return Decision("UNKNOWN", issue), usage, count
     if issue == "COST_OVERRUN":
         return Decision("CHARGED_FAILURE", issue, stop=True), usage, count
     if issue:
         return _unknown(issue)
     return Decision("DONE", ""), usage, count
+
+
+def _recover(output):
+    hits = {}
+    for item in output:
+        if (
+            item.get("type") != "message"
+            or item.get("role") != "assistant"
+            or item.get("status") != "completed"
+        ):
+            continue
+        try:
+            for hit in citations({"output": [item]}):
+                hits.setdefault(hit.url, hit)
+        except Invalid:
+            continue
+    return Recovered(tuple(hits.values())) if hits else None
 
 
 def check_access(store, day, now, grant, *, denied="PURPOSE_DENIED"):
@@ -319,10 +371,31 @@ class Search:
         self.store.commit(row, total, stop, active_grant=self.grant)
         return row
 
+    def _hold_overrun(self, row, usage):
+        """Do not pretend a failed call was billed. Cover the potential cost and stop."""
+        calls = row["diagnostics"]["tool_calls"]
+        ceiling = max(calls, MAX_SEARCH_ACTIONS) * TOOL_MICROS + ROUTE.micros(
+            max(self.policy.max_inputs, usage.inputs if usage else 0),
+            max(OUTPUT_LIMIT, usage.outputs if usage else 0),
+        )
+        total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        extra = ceiling - row["reserved_micro_usd"]
+        total["reserved_micro_usd"] += extra
+        total["providers"]["openai"]["reserved"] += extra
+        row.update(reason="COST_OVERRUN", reserved_micro_usd=ceiling)
+        stop = self.store.get("PROBE_STOP", "openai")
+        stop.update(stopped=True, reason=row["reason"], stopped_at=row["finished_at"])
+        self.store.commit(row, total, stop)
+
     def _settle(self, row, result, usage=None, count=0):
         row.update(reason=result.reason, finished_at=millis(self.clock.now()))
         if result.outcome == "UNKNOWN":
             row.update(status="UNKNOWN")
+            if row.get("diagnostics", {}).get("tool_calls", 0) > MAX_SEARCH_ACTIONS or (
+                usage and (usage.inputs > self.policy.max_inputs or usage.outputs > OUTPUT_LIMIT)
+            ):
+                self._hold_overrun(row, usage)
+                return
             self.store.commit(row)
             return
         total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
@@ -352,7 +425,7 @@ class Search:
             changes.append(stop)
         self.store.commit(*changes)
 
-    def __call__(self, language: str) -> dict:
+    def __call__(self, language: str) -> dict | Recovered:
         if type(language) is not str or language not in QUERIES:
             raise Hold("ROUTE_DENIED")
         return self._request("TRY#WEB#" + language, QUERIES[language])
@@ -384,11 +457,24 @@ class Search:
         except Hold as exc:
             self._settle(row, Decision("CANCELLED", exc.reason))
             raise
+        recovered = None
         try:
             reply = self.send(body, key)
             outcome = _outcome(reply, self.clock.now())
-            if outcome[0].outcome == "UNKNOWN" and (info := _diagnostics(reply)):
+            if info := _diagnostics(reply):
                 row["diagnostics"] = info
+            decision, usage, searches = outcome
+            if decision.reason == "CALL_INCOMPLETE":
+                row["diagnostics"]["reported_tokens"] = asdict(usage)
+                if (
+                    searches
+                    and info["tool_calls"] <= MAX_SEARCH_ACTIONS
+                    and usage.inputs <= self.policy.max_inputs
+                    and usage.outputs <= OUTPUT_LIMIT
+                ):
+                    recovered = _recover(reply.body["output"])
+                    if recovered:
+                        row["diagnostics"]["recovered_urls"] = len(recovered.items)
         except TimeoutError:
             row["diagnostics"] = {"transport": "TIMEOUT"}
             outcome = _unknown("OUTCOME_UNKNOWN")
@@ -399,6 +485,9 @@ class Search:
         except Conflict:
             raise Hold("RESERVATION_CONFLICT") from None
         if row["reason"]:
+            if recovered and row["reason"] == recovered.reason:
+                self._check()
+                return recovered
             raise Hold(row["reason"])
         self._check()
         return reply.body

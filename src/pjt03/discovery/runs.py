@@ -11,7 +11,7 @@ from pjt03.common.config import Hold, digest, encoded
 
 from .parsers import citations, durability, hub
 from .primary import Refused, safe_get
-from .search import Search, check_access
+from .search import Recovered, Search, check_access
 from .types import Hit, Invalid
 
 CURVE = "https://durabilitycurve.com/chart/releases.json"
@@ -106,9 +106,13 @@ class Runs:
     def partition(self, route):
         return f"DISCOVERY#{self.day}#{route}"
 
-    def _request(self, p, slot):
+    def _request(self, p, slot, row):
         if p.route == "web_search":
-            return "", citations(self.search(slot))
+            result = self.search(slot)
+            if isinstance(result, Recovered):
+                row["reason"] = result.reason
+                return "", result.items
+            return "", citations(result)
         endpoint = REQUESTS[p.route][slot]
         data = json.loads(self.get(endpoint, (endpoint,)))
         if p.route == "durability":
@@ -151,7 +155,7 @@ class Runs:
             return Result(p.route, slot, "HELD", at, reason="RESERVATION_CONFLICT")
         self.check_policy(p)
         try:
-            through, items = self._request(p, slot)
+            through, items = self._request(p, slot, row)
             if through < cursor.get("data_through", "") or len(items) > 2000:
                 raise Invalid()
             if through and len({i.external_id for i in items}) != len(items):

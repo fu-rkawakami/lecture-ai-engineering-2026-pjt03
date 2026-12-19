@@ -63,7 +63,7 @@ def search():
                 sk="READY",
                 purpose="daily",
                 grant="g",
-                limit=60000,
+                limit=130000,
                 until=policy.until,
                 web_search=policy.fingerprint,
             )
@@ -73,7 +73,7 @@ def search():
             clock,
             date(2027, 2, 8),
             "g",
-            60000,
+            130000,
             Mock(return_value="private-key"),
             policy=policy,
             send=Mock(return_value=response()),
@@ -92,9 +92,9 @@ def test_one_search_per_language_even_after_midnight(search):
         assert body["input"] == QUERIES[language]
         assert body["reasoning"] == {"effort": "high"}
         assert body["tools"] == [{"type": "web_search"}]
-        assert body["max_tool_calls"] == 3 and body["store"] is False
+        assert body["max_tool_calls"] == 10 and body["store"] is False
         row = search.store.get("PROBE#2027-02-08", "TRY#WEB#" + language)
-        assert row["reserved_micro_usd"] == 35096
+        assert row["reserved_micro_usd"] == 105096
         assert row["actual_micro_usd"] == 10020
         assert "private-" not in repr(row)
     assert total(search)["spent_micro_usd"] == 20040
@@ -172,13 +172,13 @@ def test_uncertain_cost_retained_without_retry(search, failure):
         search("en")
     with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
         search("en")
-    assert total(search)["reserved_micro_usd"] == 35096
+    assert total(search)["reserved_micro_usd"] == 105096
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         search("ja")
     search.send.assert_called_once()
 
 
-@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("count", [2, 3, 10])
 def test_multiple_search_actions_release_unused_reservation(search, count):
     output = search.send.return_value.body["output"]
     output[:0] = [output[0]] * (count - 1)
@@ -191,10 +191,10 @@ def test_multiple_search_actions_release_unused_reservation(search, count):
 
 def test_excess_actions_charge_all_and_stop(search):
     output = search.send.return_value.body["output"]
-    output[:0] = [output[0]] * 3
+    output[:0] = [output[0]] * 10
     with pytest.raises(Hold, match="COST_OVERRUN"):
         search("ja")
-    assert total(search)["spent_micro_usd"] == 40020
+    assert total(search)["spent_micro_usd"] == 110020
     with pytest.raises(Hold, match="ROUTE_BLOCKED"):
         search("en")
 
@@ -207,7 +207,7 @@ def test_reservation_competes_with_existing_model_spend(search):
             spent_micro_usd=27000,
             providers=dict(openai=dict(spent=27000, reserved=1000)),
             reserved_micro_usd=1000,
-            limit_micro_usd=60000,
+            limit_micro_usd=130000,
         )
     )
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
@@ -352,12 +352,12 @@ def test_incomplete_detail_is_allowlisted(search, value, reason):
         search("ja")
     row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
     assert row["reason"] == reason and "private" not in repr(row)
-    assert total(search)["reserved_micro_usd"] == 35096
+    assert total(search)["reserved_micro_usd"] == 105096
 
 
 def test_auxiliary_cap_and_price_are_separate(search):
     search.send.return_value.body["output"].extend(
-        [dict(type="web_search_call", status="completed", action={"type": "open_page"})] * 3
+        [dict(type="web_search_call", status="completed", action={"type": "open_page"})] * 10
     )
     with pytest.raises(Hold, match="COST_OVERRUN"):
         search("ja")
@@ -400,7 +400,7 @@ def test_search_wire_diagnostics_retain_reservation(search, monkeypatch, failure
     row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
     assert row["status"] == "UNKNOWN"
     assert row["diagnostics"] == {"transport": expected}
-    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] == 35096
+    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] == 105096
     assert "private" not in repr(row)
     assert len(fake.calls) == 1
 
@@ -412,7 +412,153 @@ def test_search_failure_diagnostics_record_only_safe_observations(search):
     with pytest.raises(Hold, match="INCOMPLETE_MAX_OUTPUT_TOKENS"):
         search("en")
     row = search.store.get("PROBE#2027-02-08", "TRY#WEB#en")
-    assert row["diagnostics"] == {"response": "RECEIVED", "usage_present": True, "tool_calls": 2}
+    assert row["diagnostics"] == {
+        "response": "RECEIVED",
+        "usage_present": True,
+        "tool_calls": 2,
+        "actions": {"search": {"completed": 1}, "other": {"missing": 1}},
+    }
     assert "private" not in repr(row)
-    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] == 35096
+    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] == 105096
     assert total(search)["spent_micro_usd"] == 0
+
+
+def partial_reply():
+    from test_discovery_pipeline import reply
+
+    body = reply()
+    msg = body["output"][-1]
+    msg["status"] = "completed"
+    body["output"].insert(
+        1,
+        dict(
+            type="web_search_call",
+            status="failed",
+            action={"type": "open_page", "url": "https://private.example/page"},
+        ),
+    )
+    return WireReply(200, body)
+
+
+def test_partial_open_page_preserves_metadata_and_reservation(search):
+    from pjt03.discovery.search import Recovered
+
+    wire = partial_reply()
+    msg = wire.body["output"][-1]
+    anns = msg["content"][0]["annotations"]
+    anns[1]["end_index"] = 100000
+    anns.append(anns[0])
+    search.send.return_value = wire
+    result = search("ja")
+    assert isinstance(result, Recovered) and len(result.items) == 1
+    assert result.items[0].url == anns[0]["url"]
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    assert row["status"] == "UNKNOWN" and row["reason"] == "CALL_INCOMPLETE"
+    assert row["diagnostics"]["actions"] == {"search": {"completed": 1}, "open_page": {"failed": 1}}
+    assert row["diagnostics"]["recovered_urls"] == 1
+    assert row["diagnostics"]["reported_tokens"]["inputs"] == 100
+    assert total(search)["reserved_micro_usd"] == 105096
+    assert total(search)["spent_micro_usd"] == 0
+    for private in ("private", "https://", "Do not store", "Cited"):
+        assert private not in repr(row)
+    with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
+        search("ja")
+    assert search.send.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "no_search",
+        "unfinished_message",
+        "missing_status",
+        "wrong_role",
+        "over_input",
+        "over_output",
+        "over_calls",
+        "invalid_usage",
+        "bad_model",
+        "other_tool",
+        "invalid_action",
+        "no_citations",
+        "filtered",
+    ],
+)
+def test_partial_search_requires_independently_usable_message(search, problem):
+    wire = partial_reply()
+    body = wire.body
+    output = body["output"]
+    msg = output[-1]
+    match problem:
+        case "no_search":
+            output[0]["status"] = "failed"
+        case "unfinished_message":
+            msg["status"] = "incomplete"
+        case "missing_status":
+            msg.pop("status")
+        case "wrong_role":
+            msg["role"] = "user"
+        case "over_input":
+            body["usage"]["input_tokens"] = 10001
+        case "over_output":
+            body["usage"]["output_tokens"] = 8193
+        case "over_calls":
+            output[:0] = [output[0]] * 10
+        case "invalid_usage":
+            body.pop("usage")
+        case "bad_model":
+            body["model"] = "other"
+        case "other_tool":
+            output.append(dict(type="other"))
+        case "invalid_action":
+            output.append(
+                dict(type="web_search_call", status="completed", action={"type": ["private"]})
+            )
+        case "no_citations":
+            msg["content"][0]["annotations"] = []
+        case "filtered":
+            body["incomplete_details"] = {"reason": "content_filter"}
+    search.send.return_value = wire
+    with pytest.raises(Hold):
+        search("en")
+    assert total(search)["reserved_micro_usd"] >= 105096
+    if problem in ("over_input", "over_output", "over_calls"):
+        with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+            search("ja")
+    assert total(search)["spent_micro_usd"] == 0
+    assert "private" not in repr(search.store.get("PROBE#2027-02-08", "TRY#WEB#en"))
+
+
+def test_diagnostics_never_store_provider_labels(search):
+    body = search.send.return_value.body
+    body["output"].extend(
+        [
+            dict(type="web_search_call", status=["private"], action={"type": {"private": True}}),
+            dict(type="web_search_call", status="private", action={"type": "private"}),
+        ]
+    )
+    with pytest.raises(Hold):
+        search("en")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#en")
+    assert row["diagnostics"]["actions"]["other"] == {"other": 2}
+    assert "private" not in repr(row)
+
+
+@pytest.mark.parametrize("completed", [10, 11])
+def test_partial_overrun_counts_failed_call_and_blocks_next_language(search, completed):
+    wire = partial_reply()
+    output = wire.body["output"]
+    output[:0] = [output[0]] * (completed - 1)
+    search.send.return_value = wire
+    with pytest.raises(Hold, match="COST_OVERRUN"):
+        search("ja")
+    expected = 105096 + (completed - 9) * 10000
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    assert row["status"] == "UNKNOWN"
+    assert row["reserved_micro_usd"] == expected
+    assert total(search)["providers"]["openai"] == {"reserved": expected, "spent": 0}
+    assert total(search)["reserved_micro_usd"] == expected
+    assert "recovered_urls" not in row["diagnostics"]
+    with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+        search("en")
+    assert search.send.call_count == 1

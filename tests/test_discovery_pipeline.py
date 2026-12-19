@@ -155,7 +155,7 @@ def journal():
                 purpose="daily",
                 grant="g",
                 until=UNTIL,
-                limit=50000,
+                limit=250000,
                 discovery={p.route: p.fingerprint for p in POLICIES},
                 web_search=sp.fingerprint,
                 primary_approvals=[APPROVAL.fingerprint],
@@ -172,7 +172,7 @@ def journal():
             clock,
             DAY,
             "g",
-            50000,
+            250000,
             Mock(return_value="key"),
             policy=sp,
             send=Mock(return_value=WireReply(200, reply())),
@@ -537,3 +537,34 @@ def test_pass_cache_shares_rss_without_bypassing_revocation(journal):
     with pytest.raises(Hold, match="PERMISSION_DENIED"):
         journal.resolve_evidence(APPROVAL, cache=cache)
     assert journal.runs.get.call_count == 4
+
+
+def test_recovered_citations_survive_reload_without_charging_or_promoting(journal):
+    from pjt03.daily.route_outcomes import _summary
+    from pjt03.discovery.board import project
+
+    runs = journal.runs
+    body = reply()
+    body["output"][-1]["status"] = "completed"
+    body["output"].insert(
+        1,
+        dict(
+            type="web_search_call",
+            status="failed",
+            action={"type": "open_page", "url": "https://private.example/page"},
+        ),
+    )
+    runs.search.send.return_value = WireReply(200, body)
+    for _ in range(2):
+        batch = journal.prepare(load_papers=papers)
+        report = project(batch, DAY, ["web_search"])
+        result = next(r for r in report["routes"] if r["id"] == "web_search")
+        assert _summary(result) == dict(status="PARTIAL", count=2, reason="CALL_INCOMPLETE")
+        assert any(
+            i["url"] == URL and not i["verified"] and i["routes"] == ["web_search"]
+            for i in report["items"]
+        )
+        assert "Do not store" not in repr(report)
+    assert runs.search.send.call_count == 2
+    total = runs.store.get("PROBE_DAY#2027-02-07", "TOTAL")
+    assert total["reserved_micro_usd"] == 210192 and total["spent_micro_usd"] == 0

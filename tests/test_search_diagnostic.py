@@ -76,7 +76,7 @@ def test_diagnostic_once(probe):
     assert not list(store.query(discovery.BOARD, ""))
     assert store.get(TOTAL, "TOTAL")["providers"]["openai"] == dict(reserved=OLD, spent=10020)
     row = store.get(PK, SK)
-    assert row["reserved_micro_usd"] == 47204
+    assert row["reserved_micro_usd"] == 117204
     for text in ("Do not store", "fake-key", "https://", QUERY):
         assert text not in repr((result, row))
 
@@ -88,14 +88,14 @@ def test_unknown_is_not_replayed(probe):
         state="HELD", reason="OUTCOME_UNKNOWN", diagnostics={"transport": "TIMEOUT"}
     )
     assert run(store, clock) == dict(state="ALREADY_CLAIMED")
-    assert store.get(TOTAL, "TOTAL")["providers"]["openai"]["reserved"] == OLD + 47204
+    assert store.get(TOTAL, "TOTAL")["providers"]["openai"]["reserved"] == OLD + 117204
     send.assert_called_once()
 
 
 def test_old_reservations_count_against_openai_cap(probe):
     store, clock, key, send = probe
     total = store.get(TOTAL, "TOTAL")
-    total["spent_micro_usd"] = total["providers"]["openai"]["spent"] = 3_000_000 - OLD - 47203
+    total["spent_micro_usd"] = total["providers"]["openai"]["spent"] = 3_000_000 - OLD - 117203
     store.commit(total)
     assert run(store, clock)["reason"] == "BUDGET_BLOCKED"
     key.assert_not_called()

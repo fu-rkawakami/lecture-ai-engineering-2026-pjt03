@@ -18,6 +18,9 @@ def _status(rows):
     states = {r.status for r in rows}
     if not states or states == {"RUNNING"}:
         return "PENDING"
+    # DONE on the run means hits were persisted. Cost uncertainty is still visible.
+    if any(r.status == "DONE" and r.reason == "CALL_INCOMPLETE" for r in rows):
+        return "PARTIAL"
     if states <= {"EMPTY", "DONE"}:
         return "DONE" if "DONE" in states else "EMPTY"
     return "PARTIAL" if states.intersection({"EMPTY", "DONE"}) else "HELD"

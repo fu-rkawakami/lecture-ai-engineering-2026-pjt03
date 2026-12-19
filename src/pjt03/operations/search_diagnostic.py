@@ -6,6 +6,7 @@ from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, OperationsLedger
 from pjt03.daily import early
 from pjt03.discovery.parsers import citations
+from pjt03.discovery.search import Recovered
 from pjt03.discovery.types import Invalid
 
 from .discovery import _journal, _plan
@@ -44,6 +45,8 @@ def diagnose(store, clock, permit):
         row = store.get(PK, SK)
         return dict(state="HELD", reason=exc.reason, diagnostics=row.get("diagnostics", {}))
     row = store.get(PK, SK)
+    if isinstance(body, Recovered):
+        return dict(state="PARTIAL", reason=body.reason, citations=len(body.items))
     try:
         count = len(citations(body))
     except Invalid:

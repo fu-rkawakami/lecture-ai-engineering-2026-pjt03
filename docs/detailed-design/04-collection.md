@@ -32,6 +32,12 @@
 
 ### 候補の確定
 
+<a name="partial-search"></a>
+
+**Web検索で一部の操作が失敗した場合**　`Search` は応答全体の完了、モデル、使用量、入力・出力上限、検索の完了を確認する。一部の操作が未完了なら、完了したアシスタントの回答中の `url_citation` だけを検査する。引用位置が範囲内で、見出しと正規化したURLが有効な候補をURLごとにまとめる。応答全体の中断や有効な引用がない場合は保留する。
+
+`Recovered` は候補のメタデータだけを返す。保存に成功した言語の `RUN` は `DONE` と理由 `CALL_INCOMPLETE` を持つ。管理画面と日次集計の経路は `PARTIAL`、費用台帳は `UNKNOWN` のままにする。再読込は保存済みの候補を使う。引用は一次資料を探す手掛かりに限り、確認済みの根拠には数えない。
+
 [候補の収集](../../src/pjt03/operations/discovery.py)では、再試行予定のあるRSSは待機し、他経路の取得結果を再利用する。再試行のない `INVALID_FEED`・`STALE_ISSUE`・`FETCH_REFUSED`・`TEMPORARY_FAILURE`・`FETCH_CONFIG_ERROR` は、確認対象の製品候補が残っていれば候補表に `paper_failure` を記録する。再開時も同じ許可・計画・有効期限を確認し、同じ号のRSSを再取得しない。選定が完了しても `NIGHT` は `PARTIAL` とし、取得の失敗を1件計上する。権限・用途の不一致や結果不明はこの分岐を通さない。
 
 - `discover(route, slot, policy) → RouteResult` は `status, observed_at, data_through?, items[], reason?` を返す。1経路で複数の要求を行うときは検索語・並び順別の実行記録を残す。成功済みの要求は再送しない。
