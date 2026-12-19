@@ -97,11 +97,11 @@ make daily-reader
 
 ### 情報源・ライセンスと利用条件
 
-ニュースを探す経路と、記事の根拠として読者に示す出典を区別します。製品発表は運営者が公式資料を特定し、[取得・保存・AIへの送信・掲載の可否](docs/requirements.md#n01)を確認します。
+現在、製品ニュースは検索や一覧で見つけた後、[利用条件を確認した公式資料](docs/requirements.md#n01)と照合してから原稿にします。候補が多くても、発表の内容を裏付けられなければ記事にはなりません。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は設計段階です。
 
 | 情報源 | 用途と確認状況 | 利用条件 |
 | --- | --- | --- |
-| [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索結果に基づく記述には引用リンクを付け、リンク先の条件も確認します。 |
+| [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索情報の表示には該当箇所に明瞭な引用リンクが必要です。[運営画面の未確認候補への対応](docs/detailed-design/09-web-admin.md#search-citations)は未完了です。リンク先の利用条件は個別に確認します。 |
 | [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示します。 |
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。両方の一覧を取得済み | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認します。 |
 | [Google Cloud リリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes) | Geminiの新機能の提供開始やプレビューを公式発表で確認 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)に従い、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の対象段落に限って日本語に要約・編集し、記事に出典とライセンスを表示します |
