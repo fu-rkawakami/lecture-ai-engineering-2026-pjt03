@@ -112,6 +112,10 @@ def instruction(stage, *, daily=False, release=False):
     folder = ROOT / "prompts"
     template = "release-article" if release and stage == "article" else stage
     prompt = (folder / f"{template}.txt").read_text(encoding="utf-8")
+    if daily and stage == "select":
+        prompt += "\n" + (folder / "daily-select.txt").read_text(encoding="utf-8")
+        if release:
+            prompt += "\n" + (folder / "release-select.txt").read_text(encoding="utf-8")
     if release:
         return prompt + "\n" + (folder / "release.txt").read_text(encoding="utf-8")
     if daily and stage == "article":
@@ -142,6 +146,13 @@ def run(events, grant: str, now: datetime, invoke):
     return edit_events(events, grant, now, invoke, refill=False)
 
 
+def checked_selection(event, output):
+    sel = select(event, output)
+    if copied("\n".join(event.lead.facts), sel.reason):
+        raise Hold("COPY_REVIEW")
+    return sel
+
+
 def edit_events(
     events,
     grant: str,
@@ -160,9 +171,9 @@ def edit_events(
         row = dict(id=event.lead.version, event_id=event.event_id, status="HELD")
         rows.append(row)
         try:
-            sel = select(event, invoke(event, "select", lectures=LECTURES, topics=TOPICS))
-            if copied("\n".join(event.lead.facts), sel.reason):
-                raise Hold("COPY_REVIEW")
+            sel = checked_selection(
+                event, invoke(event, "select", lectures=LECTURES, topics=TOPICS)
+            )
             row["selection"] = selection_data(sel)
             if not sel.included:
                 row.update(status="EXCLUDED", reason="NOT_RELEVANT")

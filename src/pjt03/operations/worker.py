@@ -54,6 +54,15 @@ def execute(store, clock, event, *, lane=None):
         from pjt03.operations.recovery import review_nomination
 
         return review_nomination(store, clock, active(store, now), event["proposal_hash"])
+    if (
+        lane == "job"
+        and store.settings.purpose == "early"
+        and set(event) == {"action", "receipt_hash"}
+        and event["action"] == "compare_prompts"
+    ):
+        from pjt03.operations.comparison import compare
+
+        return compare(store, clock, active(store, now), event["receipt_hash"])
     if set(event) != {"scheduled_at"}:
         raise ValueError
     at = datetime.fromisoformat(event["scheduled_at"])

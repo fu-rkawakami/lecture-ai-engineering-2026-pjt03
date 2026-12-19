@@ -97,7 +97,11 @@ class Calls:
         opening = early.opening(self.desk.permit.purpose)
         start = minute(self.day - timedelta(days=1), opening.hour, opening.minute)
         source_day = getattr(self, "recovery_day", None)
-        if source_day is not None:
+        if getattr(self, "comparison", False):
+            from pjt03.operations.comparison import guard
+
+            guard(self.desk, self.day, event.event_id, now)
+        elif source_day is not None:
             from pjt03.operations.recovery import check_window
 
             check_window(
@@ -141,6 +145,10 @@ class Calls:
         )
         cached = store.get("CACHE", fingerprint)
         if cached:
+            if getattr(self, "comparison", False) and cached.get("expires_at", 0) * 1000 <= millis(
+                desk.now()
+            ):
+                raise Hold("RECOVERY_UNAVAILABLE")
             if digest(cached["text"].encode()) != cached["hash"]:
                 raise Hold("REVISION_MISMATCH")
             return parse_response(cached["text"], stage)
@@ -165,6 +173,7 @@ class Calls:
                 fingerprint,
                 simulated=False,
                 review_version=review_version,
+                comparison=getattr(self, "comparison", False),
             )
         except Hold as exc:
             if exc.reason == "BUDGET_BLOCKED":

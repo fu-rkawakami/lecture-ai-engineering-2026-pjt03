@@ -244,5 +244,12 @@ def test_editor_proposal_requires_independent_check(job, isolated, monkeypatch, 
     if case == "pass":
         assert result["state"] == "DRAFT", result
         assert [r["state"] for r in desk.rows()] == ["READY"]
+        marker = store.get("CLOUD_RECOVERY", due.isoformat())
+        choice = updates.scope(store.get("SETUP", "READY"), due)
+        assert not updates._resume(desk, due, *choice, marker)[0]
+        assert updates._resume(desk, due, *choice, marker, comparison=True)[0] == [event]
+        remove(desk, key)
+        with pytest.raises(Hold):
+            updates._resume(desk, due, *choice, marker, comparison=True)
     else:
         assert result["state"] == "HELD" and not desk.rows()

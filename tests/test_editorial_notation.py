@@ -88,3 +88,63 @@ def test_english_counts_require_the_correct_noun_in_the_same_evidence():
     assert unmatched_facts("5つのデータセット分割を比較。", facts)
     assert unmatched_facts("5つのデータセットサイズを比較。", facts)
     assert not unmatched_facts("1つの手法で評価。", "One method was used.")
+
+
+def test_ranked_sample_preserves_both_counts_and_relation():
+    facts = "Among 80 manually labeled top-scoring records, 51 were relevant."
+    text = "上位80件を人手で判定したところ51件が関連していた。"
+    assert not unmatched_facts(text, facts)
+    assert unmatched_facts(text.replace("51", "50"), facts)
+    assert unmatched_facts(text.replace("80", "51").replace("ところ51", "ところ80"), facts)
+    assert unmatched_facts(text.replace("上位", "下位"), facts)
+    assert unmatched_facts(text.replace("関連", "無関係"), facts)
+    assert unmatched_facts(text, facts.replace("51 were", "51% were"))
+
+
+def test_open_access_locations_are_not_counts_of_papers():
+    source = "A resolver queries three open-access locations until it finds a file."
+    assert not unmatched_facts("3つのオープンアクセス先を調べた。", source)
+    assert unmatched_facts("4つのオープンアクセス先を調べた。", source)
+    assert unmatched_facts("3つのデータセットを調べた。", source)
+    assert unmatched_facts("3つのオープンアクセス先を調べた。", "We found three files.")
+
+
+def test_record_counts_preserve_object_scope_and_thousands():
+    facts = (
+        "With 230 queries per source, we reduced 18,450 raw records to 3,215 relevant records "
+        "and 2,040 validated PDFs."
+    )
+    assert not unmatched_facts(
+        "各文献源へ230件のクエリを送り、生記録18,450件から関連記録3,215件と検証済みPDF2,040件を取得。",
+        facts,
+    )
+    assert not unmatched_facts("検証済みPDF 2040件を得た。", facts)
+    assert not unmatched_facts(
+        "18,450件の生記録から関連記録3,215件と検証済みPDF2,040件が得られた。", facts
+    )
+    for text in (
+        "合計230件のクエリを送った。",
+        "3,215件の生記録",
+        "約3,215件の関連記録",
+        "3,215件の関連記録と質問3,215件",
+        "質問1件から関連記録3,215件",
+        "18,450件の生記録から関連記録18,450件を抽出。",
+        "関連記録18,450件",
+        "生記録3215件",
+        "検証済みPDF3,215件",
+        "関連記録3,215件ずつ",
+        "検証済みPDF2,041件",
+        "未検証済みPDF2,040件",
+        "生記録18,45件",
+        "関連記録3215件、質問3215件",
+    ):
+        assert unmatched_facts(text, facts), text
+    for evidence in (
+        "3215",
+        "3215 relevant records per user.",
+        "3,215 relevant records/hour",
+        "about 3215 relevant records",
+        "32,15 relevant records",
+        "3,215 raw records",
+    ):
+        assert unmatched_facts("関連記録3,215件", evidence)

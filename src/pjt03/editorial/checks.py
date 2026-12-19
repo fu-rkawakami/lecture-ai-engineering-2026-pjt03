@@ -100,6 +100,7 @@ def evidence_quantities(text: str) -> set:
 _COUNT_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
 _COUNT_NOUNS = {
     "データセット": ("dataset", "datasets"),
+    "オープンアクセス先": ("open-access location", "open-access locations"),
     "推薦モデル": (r"recommender (?:architecture|model)", r"recommender (?:architectures|models)"),
     "手法": ("method", "methods"),
     "検索戦略": ("retrieval strategy", "retrieval strategies"),
@@ -121,10 +122,12 @@ _QUALIFIED_COUNT = re.compile(
 # range, an approximation, a rate, or a compound such as 'dataset splits'.
 _COUNT_LEAD = (
     r"(?:^|\b(?:across|using|compares?|compared|with|on|tested|in|evaluate[ds]?|"
-    r"answered|contains?|included|includes|lifted|a) |"
+    r"queries|answered|contains?|included|includes|lifted|a) |"
     r"\b(?:datasets|architectures|models|methods|llms) and )"
 )
-_COUNT_END = r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using)\b)"
+_COUNT_END = (
+    r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using|until)\b)"
+)
 
 
 def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
@@ -147,12 +150,80 @@ def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
     return bool(re.search(rf"{_COUNT_LEAD}{n} {noun}{suffix}{_COUNT_END}", source))
 
 
+# Some English counts become 件 in Japanese. Match the full noun and scope in
+# this claim and the cited evidence only. A bare number cannot license a new unit.
+_RECORD_NOUNS = {
+    "生記録": "raw records",
+    "関連記録": "relevant records",
+    "検証済みpdf": "validated pdfs",
+}
+_GROUPED = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)"
+_RECORD_SOURCE = re.compile(
+    rf"(?:^|\b(?:with|using|reduced|from|to|and|included|retrieved) )({_GROUPED}) "
+    r"(raw records|relevant records|validated pdfs|queries per source)"
+    r"(?=$|[.,;:!?)]| (?:and|to|were)\b)"
+)
+_RECORD_JP = re.compile(
+    rf"(?:(?<![未非])(生記録|関連記録|検証済みpdf) *({_GROUPED}) *件(?!ずつ|ごと|毎|/|あたり|当たり|以上|以下|未満|超|程度|前後|弱|強)"
+    rf"|(?<![a-z0-9.,])({_GROUPED}) *件の(生記録|関連記録|検証済みpdf)(?![一-龯々ァ-ヿーa-z0-9]|ごと|あたり|ずつ)"
+    rf"|(?:各(?:文献源|情報源)(?:に|へ)|(?:文献源|情報源)(?:ごとに|あたり)) *({_GROUPED})件のクエリ(?![ァ-ヿー]))"
+)
+
+
+# Recognize a ranked sample and the relevant subset only as an ordered pair.
+_SAMPLE = re.compile(
+    rf"\bamong ({_GROUPED}) (?:hand-labeled|manually labeled) top-scoring records, "
+    rf"({_GROUPED}) were relevant(?=$|[.,;:]| \()"
+)
+_SAMPLE_JP = re.compile(
+    rf"上位({_GROUPED})件を(?:手動|人手)で(?:評価|判定)したところ[、, ]*"
+    rf"({_GROUPED})件が関連(?:してい(?:た|ました)|すると判定)(?=$|[。,.])"
+)
+
+
+def _record_counts(claim: str, source: str) -> set:
+    valid = {(n.replace(",", ""), noun) for n, noun in _RECORD_SOURCE.findall(source)}
+    translated = set()
+    for match in _SAMPLE_JP.finditer(claim):
+        if _QUALIFIED_COUNT.search(claim[: match.start()]):
+            continue
+        pair = tuple(n.replace(",", "") for n in match.groups())
+        if not any(
+            tuple(n.replace(",", "") for n in row) == pair for row in _SAMPLE.findall(source)
+        ):
+            continue
+        if int(pair[1]) < int(pair[0]) and all(
+            len(re.findall(rf"(?<![0-9]){n}(?![0-9])", claim.replace(",", ""))) == 1 for n in pair
+        ):
+            translated.update((n, "件") for n in pair)
+    raw_end = None
+    for m in _RECORD_JP.finditer(claim):
+        jp, records, leading, following, queries = m.groups()
+        if leading:
+            jp, records = following, leading
+        n = (records or queries).replace(",", "")
+        noun = _RECORD_NOUNS[jp] if jp else "queries per source"
+        prefix = claim[: m.start()]
+        after_raw = jp == "関連記録" and raw_end is not None and prefix[raw_end:] == "から"
+        if (n, noun) not in valid or (_QUALIFIED_COUNT.search(prefix) and not after_raw):
+            continue
+        if len(re.findall(rf"(?<![0-9]){n}(?![0-9])", claim.replace(",", ""))) == 1:
+            translated.add((n, "件"))
+            if jp == "生記録":
+                raw_end = m.end()
+    return translated
+
+
 def unmatched_facts(text: str, basis: str) -> set:
-    missing = quantities(text) - evidence_quantities(basis)
+    # Ensure the digit next to the Latin suffix in PDF123件 is not missed.
+    jp = re.sub(r"(?i)(pdf)(?=[0-9][0-9,]*件)", r"\1 ", fold(text))
+    missing = quantities(jp) - evidence_quantities(basis)
     if not missing:
         return missing
     source = fold(basis)
     claim = fold(text)
+    if any(u == "件" for _, u in missing):
+        missing -= _record_counts(claim, source)
     missing = {(n, u) for n, u in missing if not _translated_measure(claim, source, n, u)}
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()

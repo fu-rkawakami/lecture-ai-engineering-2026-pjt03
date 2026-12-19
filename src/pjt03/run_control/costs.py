@@ -165,6 +165,7 @@ class Budget:
         route: Route | None = None,
         simulated: bool = True,
         review_version: int | None = None,
+        comparison: bool = False,
     ) -> Attempt:
         if (
             not all(
@@ -186,6 +187,25 @@ class Budget:
         ):
             raise Hold("ROUTE_DENIED")
         key = digest(encoded([event_id, stage, request_hash if simulated else review_version]))
+        if comparison is not False:
+            # One separately identifiable comparison per settled production operation.
+            # Pending requests, issue draft slots and provider limits remain shared.
+            if (
+                comparison is not True
+                or simulated
+                or review_version is not None
+                or self.store.settings != OperationsLedger("early")
+                or stage not in ("select", "article", "check")
+            ):
+                raise Hold("ROUTE_DENIED")
+            previous = self.store.get(pk, "RUN#" + key)
+            if (
+                previous.get("status") != "SETTLED"
+                or previous.get("route") != asdict(selected)
+                or previous.get("request_hash") == request_hash
+            ):
+                raise Hold("COMPARISON_DENIED")
+            key = digest(encoded(["comparison", event_id, stage]))
         run = self.store.get(pk, "RUN#" + key) or dict(
             pk=pk, sk="RUN#" + key, attempt_no=0, status="READY"
         )
@@ -272,6 +292,8 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
+        if comparison:
+            attempt["comparison"] = True
         changes = [run, attempt, total, pending]
         if stop_row is not None:
             changes.append(stop_row)

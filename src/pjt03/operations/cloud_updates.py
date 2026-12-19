@@ -107,7 +107,7 @@ def _event(key, rule, day, row):
     return auth, Event(auth.event_id, (story,), routes=("cloud_notes",))
 
 
-def _resume(desk, day, key, rule, marker):
+def _resume(desk, day, key, rule, marker, *, comparison=False):
     # A marker without its matching short-lived snapshot is never a fresh start.
     if (
         marker.get("grant") != desk.permit.grant
@@ -130,7 +130,9 @@ def _resume(desk, day, key, rule, marker):
         rights = row["rights"]
         if auth.fingerprint != rights["approval"]:
             raise Hold("EVIDENCE_CHANGED")
-        if desk.store.get("NEWS", event.event_id) or desk.store.get("REVIEW", event.event_id):
+        if not comparison and (
+            desk.store.get("NEWS", event.event_id) or desk.store.get("REVIEW", event.event_id)
+        ):
             continue
         handler = NoteCalls(desk, day, rights, event)
         handler.validate(event, desk.now())
