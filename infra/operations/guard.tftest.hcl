@@ -120,7 +120,7 @@ run "isolated_early" {
       aws_scheduler_schedule.job["catchup"].schedule_expression == "cron(0,5,10,15 7 * * ? *)" &&
       alltrue([for job in aws_scheduler_schedule.job : (
         job.state == "DISABLED" &&
-        job.start_date == "2026-12-16T05:29:00Z" &&
+        job.start_date == null &&
         job.end_date == "2026-12-27T15:00:00Z" &&
         job.schedule_expression_timezone == "Asia/Tokyo" &&
         job.target[0].retry_policy[0].maximum_retry_attempts == 0

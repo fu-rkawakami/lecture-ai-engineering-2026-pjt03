@@ -93,8 +93,9 @@ resource "aws_scheduler_schedule" "job" {
   state                        = var.enabled ? "ENABLED" : "DISABLED"
   schedule_expression          = each.value
   schedule_expression_timezone = "Asia/Tokyo"
-  start_date                   = local.december ? timeadd(local.early_start, "-1m") : null
-  end_date                     = local.stop
+  # Scheduler rejects a past StartDate on updates. The job checks FIRST_RUN.
+  start_date = null
+  end_date   = local.stop
   flexible_time_window { mode = "OFF" }
   target {
     arn      = aws_lambda_function.runtime[local.targets[each.key]].arn
