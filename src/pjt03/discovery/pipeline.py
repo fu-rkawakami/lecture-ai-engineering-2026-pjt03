@@ -14,6 +14,7 @@ from pjt03.daily.scope import source_event
 from pjt03.editorial.events import Event
 
 from .primary import Primary, Refused, evidence_hash, evidence_version, protected_domain, resolve
+from .publishers import RESEARCH_POSTS
 from .runs import REQUESTS, Policy, Result, Runs, hit_key
 from .types import Hit, Invalid
 
@@ -105,6 +106,9 @@ class Journal:
             raise Hold("PURPOSE_DENIED")
         if self.permit.excluded.intersection((approval.event_id, *approval.related_ids)):
             raise Hold("PURPOSE_DENIED")
+        post = RESEARCH_POSTS.get(approval.primary.announcement.official)
+        if post and (not post.accepts(approval.primary) or len(approval.refs) != 1):
+            raise Hold("PERMISSION_CHANGED")
         for route, key in approval.refs:
             policy = next((p for p in self.policies if p.route == route), None)
             if not policy:
@@ -121,6 +125,17 @@ class Journal:
                     for slot in row["requests"]
                 )
                 or any(protected_domain(d["url"]) for d in row["requests"].values())
+                or (
+                    post
+                    and (
+                        route != "hf_hub"
+                        or row.get("expires_at", 0) * 1000 <= millis(self.runs.clock.now())
+                        or not all(
+                            post.identifies(d) and d["route"] == route
+                            for d in row["requests"].values()
+                        )
+                    )
+                )
             ):
                 raise Hold("PERMISSION_CHANGED")
 

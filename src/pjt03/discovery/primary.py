@@ -276,7 +276,101 @@ def _cohere_metadata(data, url, issuer):
         raise Invalid() from None
 
 
+class _ResearchPost(_BlogMetadata):
+    """Read only structured article metadata and the linked model identifier."""
+
+    def __init__(self):
+        super().__init__()
+        self.links = set()
+        self.published = []
+        self.span = False
+
+    def handle_starttag(self, tag, attrs):
+        if (
+            self.target == "h1"
+            and tag == "span"
+            and not self.span
+            and set(_unique(attrs)) <= {"class"}
+        ):
+            self.span = True
+            return
+        if tag == "a":
+            self.links.add(_unique(attrs).get("href"))
+        if tag == "meta" and _unique(attrs).get("property") == "article:published_time":
+            self.published.append(dict(attrs).get("content"))
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.span:
+            if tag != "span":
+                raise Invalid()
+            self.span = False
+            return
+        super().handle_endtag(tag)
+
+
+def _model_facts(model, text, published):
+    # Reject changed subjects, qualifications and negations. Omit the vendor's
+    # performance superlative. Only normalized facts travel to the editor.
+    name = f"{model.product} {model.release}"
+    match = re.fullmatch(
+        re.escape(name)
+        + r" is a ([1-9][0-9]{0,3})-billion-parameter dense multimodal language model"
+        + r" that achieves best-in-class agentic and coding performance"
+        + r" on a Mac or PC with a single consumer GPU\.",
+        text,
+    )
+    if not match or not model.repository.endswith(f"-{match[1]}B"):
+        raise Invalid()
+    return [
+        f"{model.issuer} announced {name} on {published.date().isoformat()}.",
+        f"{name} is a dense multimodal language model with {match[1]} billion parameters ({int(match[1]) * 10}億).",
+        f"{model.issuer} describes local use on a Mac or PC with one consumer GPU.",
+        f"The tasks highlighted by {model.issuer} are coding and agentic tasks.",
+    ]
+
+
+def _research_metadata(data, url, issuer, model):
+    doc = _ResearchPost()
+    try:
+        doc.feed(data.decode("utf-8"))
+        doc.close()
+        (post,) = doc.posts
+        (heading,) = doc.headings
+        (stamp,) = doc.published
+        title = post["headline"]
+        published = datetime.fromisoformat(stamp)
+        text = post["description"]
+        if (
+            issuer != model.issuer
+            or issuer != "Meta"
+            or post["mainEntityOfPage"] != url
+            or not title.startswith(f"{model.product} {model.release}: ")
+            or doc.target
+            or doc.canonical != [url]
+            or post["@context"] != "https://schema.org"
+            or post["url"] != url
+            or post["publisher"]["@type"] != "Organization"
+            or post["publisher"]["name"] != "Meta AI"
+            or post["datePublished"] != stamp
+            or not published.tzinfo
+            or title != heading
+            or not isinstance(text, str)
+            or "<" in text
+            or not text.strip()
+            or model.model not in doc.links
+        ):
+            raise Invalid()
+        return title, published, _model_facts(model, text, published)
+    except KeyError, ValueError, TypeError, AttributeError, RecursionError, AssertionError:
+        raise Invalid() from None
+
+
 def _page(data, url=None, issuer=None):
+    from .publishers import RESEARCH_POSTS
+
+    if url in RESEARCH_POSTS:
+        return _research_metadata(data, url, issuer, RESEARCH_POSTS[url])
     if url and re.fullmatch(r"https://cohere\.com/blog/[a-z0-9-]+", url):
         return _cohere_metadata(data, url, issuer)
     doc = _Article()

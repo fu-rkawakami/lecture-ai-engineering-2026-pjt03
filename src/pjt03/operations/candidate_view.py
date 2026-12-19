@@ -31,6 +31,45 @@ def mark_candidates(items, batch, desk):
                 item["cited"] = True
 
 
+def restore_publisher_flags(report, board, binding, permit, store, day, now):
+    """Older boards lack first_seen. Reconstruct hints without modifying the board."""
+    from pjt03.common.clock import millis
+    from pjt03.discovery.publishers import RESEARCH_POSTS
+    from pjt03.discovery.runs import REQUESTS
+
+    if any("first_seen" in i for i in report["items"]):
+        return
+    report["items"] = [dict(i) for i in report["items"]]
+    pk = f"DISCOVERY#{day}#hf_hub"
+    for item in report["items"]:
+        if not item["reviewable"] or item["routes"] != ["hf_hub"]:
+            continue
+        official = next(
+            (url for url, post in RESEARCH_POSTS.items() if post.identifies(item)), None
+        )
+        ref = board["refs"].get(item["id"])
+        if not official or not ref or ref[0] != "hf_hub" or token(tuple(ref)) != item["id"]:
+            continue
+        hit = store.get(pk, ref[1])
+        if (
+            hit.get("change") == "NEW"
+            and hit.get("grant") == permit.grant
+            and hit.get("policy") == binding["discovery"]["hf_hub"]
+            and millis(now) < min(hit.get("until", 0), hit.get("expires_at", 0) * 1000)
+            and any(
+                slot in REQUESTS["hf_hub"]
+                and RESEARCH_POSTS[official].identifies(data)
+                and store.get(pk, "RUN#" + slot).get("status") == "DONE"
+                for slot, data in hit.get("requests", {}).items()
+            )
+            and not any(
+                eid in permit.excluded or store.get("NEWS", eid)
+                for eid in (digest(encoded(("source", u))) for u in (official, item["url"]))
+            )
+        ):
+            item["first_seen"] = True
+
+
 def present(report, board, binding, day):
     from pjt03.discovery.cloud_notes import PAGE
 

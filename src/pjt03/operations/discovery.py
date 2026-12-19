@@ -17,6 +17,7 @@ from pjt03.daily.harvest import DAILY_START, Harvest, HarvestError
 from pjt03.discovery.board import project, token
 from pjt03.discovery.pipeline import Approval, Batch, Journal, reference
 from pjt03.discovery.primary import Primary, safe_get
+from pjt03.discovery.publishers import RESEARCH_POSTS
 from pjt03.discovery.runs import REQUESTS, Policy, Runs
 from pjt03.discovery.search import Search, SearchPolicy, send_search
 from pjt03.discovery.types import Invalid, clean_url
@@ -353,8 +354,10 @@ def dashboard(store, clock):
                 can_register=(not row["refresh_papers"] or bool(row.get("pending_empty")))
                 and len(row["requests"]) < 10,
             )
-            from .candidate_view import present
+            from .candidate_view import present, restore_publisher_flags
 
+            if report["can_draft"] and report["can_register"]:
+                restore_publisher_flags(report, row, binding, permit, store, day, now)
             present(report, row, binding, day)
             progress = row.get("progress") or progress
     if progress:
@@ -456,6 +459,19 @@ def register(store, clock, data):
     _validate(data, day, row["refs"])
     req = dict(data, reviewed=now.date().isoformat(), expires=row["expires_at"] * 1000)
     a = _approval(req, row["refs"])
+    if post := RESEARCH_POSTS.get(data["official"]):
+        matches = [i for i in row["view"]["items"] if i["id"] in data["ids"]]
+        if (
+            not post.accepts(a.primary)
+            or len(a.refs) != 1
+            or a.refs[0][0] != "hf_hub"
+            or len(matches) != 1
+            or not matches[0]["reviewable"]
+            or matches[0]["verified"]
+            or not post.identifies(matches[0])
+            or token(a.refs[0]) != matches[0]["id"]
+        ):
+            raise Hold("INVALID_PERMISSION")
     if a.event_id in permit.excluded or any(
         r["official"] == data["official"] or set(r["ids"]).intersection(data["ids"])
         for r in row["requests"]

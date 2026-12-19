@@ -230,7 +230,14 @@ def _close_sock(sock: Any) -> None:
         sock.shutdown(socket.SHUT_RDWR)
 
 
-def _send_http(route: Route, headers: dict[str, str], payload: bytes, factory: Any) -> WireReply:
+def _send_http(
+    route: Route, headers: dict[str, str], payload: bytes, factory: Any, *, diagnose: bool = False
+) -> WireReply:
+    def uncertain(reason):
+        # Opt in only for the search ledger. Never echo a provider's response or exception.
+        return WireReply(0, {}, reason if diagnose else "")
+
+    deadline = None
     host, path = ENDPOINTS[route.provider]
     make = factory or HTTPSConnection
     conn = resp = watch = None
@@ -249,13 +256,17 @@ def _send_http(route: Route, headers: dict[str, str], payload: bytes, factory: A
         if type(status) is not int or not 100 <= status <= 599:
             return WireReply(0, {})
         ra, raw = _retry_after(resp), resp.read(MAX_REPLY_BYTES + 1)
-        if monotonic() >= deadline or type(raw) is not bytes:
+        if monotonic() >= deadline:
+            return uncertain("TIMEOUT")
+        if type(raw) is not bytes:
             return WireReply(0, {})
         if status == 200:
-            if len(raw) > MAX_REPLY_BYTES or getattr(resp, "length", 0):
-                return WireReply(0, {})
+            if len(raw) > MAX_REPLY_BYTES:
+                return uncertain("REPLY_TOO_LARGE")
+            if getattr(resp, "length", 0):
+                return uncertain("REPLY_TRUNCATED")
             body = _parse_json(raw)
-            return WireReply(200, body, "", ra) if body is not None else WireReply(0, {})
+            return WireReply(200, body, "", ra) if body is not None else uncertain("INVALID_JSON")
         err = _parse_json(raw) if len(raw) <= MAX_REPLY_BYTES else None
         error = (err or {}).get("error")
         param = error.get("param") if status == 400 and isinstance(error, dict) else None
@@ -263,7 +274,13 @@ def _send_http(route: Route, headers: dict[str, str], payload: bytes, factory: A
         return WireReply(
             status, {}, _error_code(route.provider, err) if err else "", ra, field_name
         )
-    except OSError, HTTPException:
+    except TimeoutError:
+        return uncertain("TIMEOUT")
+    except (OSError, HTTPException) as exc:
+        if deadline is not None and monotonic() >= deadline:
+            return uncertain("TIMEOUT")
+        if isinstance(exc, http.client.IncompleteRead):
+            return uncertain("REPLY_TRUNCATED")
         return WireReply(0, {})
     finally:
         if watch is not None:

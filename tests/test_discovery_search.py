@@ -364,3 +364,55 @@ def test_auxiliary_cap_and_price_are_separate(search):
     assert total(search)["spent_micro_usd"] == 10020
     with pytest.raises(Hold, match="ROUTE_BLOCKED"):
         search("en")
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("timeout", "TIMEOUT"),
+        ("oversized", "REPLY_TOO_LARGE"),
+        ("truncated", "REPLY_TRUNCATED"),
+        ("interrupted", "REPLY_TRUNCATED"),
+        ("malformed", "INVALID_JSON"),
+    ],
+)
+def test_search_wire_diagnostics_retain_reservation(search, monkeypatch, failure, expected):
+    from http.client import IncompleteRead
+
+    from test_model_adapters import FakeHTTP, FakeResponse
+
+    from pjt03.adapters import models
+    from pjt03.discovery.search import send_search
+
+    errors = {
+        "timeout": TimeoutError("private-timeout"),
+        "oversized": FakeResponse(200, b"x" * (models.MAX_REPLY_BYTES + 1)),
+        "truncated": FakeResponse(200, b"{}", length=1),
+        "interrupted": IncompleteRead(b"private-partial-response"),
+        "malformed": FakeResponse(200, b'{"private":false,"private":true}'),
+    }
+    fake = FakeHTTP(errors[failure])
+    monkeypatch.setattr(models, "HTTPSConnection", fake)
+    client = replace(search, send=send_search)
+    for _ in range(2):
+        with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
+            client("ja")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    assert row["status"] == "UNKNOWN"
+    assert row["diagnostics"] == {"transport": expected}
+    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] == 35096
+    assert "private" not in repr(row)
+    assert len(fake.calls) == 1
+
+
+def test_search_failure_diagnostics_record_only_safe_observations(search):
+    body = search.send.return_value.body
+    body.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    body["output"].insert(1, {"type": "web_search_call", "action": {"type": "private-action"}})
+    with pytest.raises(Hold, match="INCOMPLETE_MAX_OUTPUT_TOKENS"):
+        search("en")
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#en")
+    assert row["diagnostics"] == {"response": "RECEIVED", "usage_present": True, "tool_calls": 2}
+    assert "private" not in repr(row)
+    assert total(search)["reserved_micro_usd"] == row["reserved_micro_usd"] == 35096
+    assert total(search)["spent_micro_usd"] == 0

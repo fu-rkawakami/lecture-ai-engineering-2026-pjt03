@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from urllib.parse import urlsplit
 
+from .publishers import publisher_model
 from .types import Invalid, clean_url
 
 
@@ -93,11 +94,22 @@ def prioritize(items, excluded):
         and i["reason"] == "EVIDENCE_REQUIRED"
     ]
     hubs = [i for i in choices if i["routes"] == ["hf_hub"]]
+    # When the publisher is present, don't spend another priority slot on a
+    # re-upload or fine-tune. Leave all IDs available for individual review.
+    bases = [i["title"].casefold().split("/", 1) for i in hubs if publisher_model(i)]
+
+    def variant(item):
+        org, _, name = item["title"].casefold().partition("/")
+        return not publisher_model(item) and any(
+            org != publisher and (name == base or name.startswith((base + "-", base + "_")))
+            for publisher, base in bases
+        )
+
     pairs = defaultdict(list)
     for web in choices:
         if web["routes"] == ["web_search"]:
             for hub in hubs:
-                if _matches(hub["title"], web["title"]):
+                if not variant(hub) and _matches(hub["title"], web["title"]):
                     pairs[web["id"]].append(hub["id"])
                     pairs[hub["id"]].append(web["id"])
 
@@ -105,9 +117,11 @@ def prioritize(items, excluded):
         k = item["id"]
         if len(pairs[k]) == 1 and len(pairs[pairs[k][0]]) == 1:
             return 0, "", min(k, pairs[k][0])
-        if _announcement(item):
+        if publisher_model(item):
             return 1, "", k
-        return (2 if _versioned(item["title"].split("/")[-1]) else 3, item["routes"][0], k)
+        if _announcement(item):
+            return 2, "", k
+        return (3 if _versioned(item["title"].split("/")[-1]) else 4, item["routes"][0], k)
 
     groups = defaultdict(list)
     for item in choices:
@@ -118,6 +132,8 @@ def prioritize(items, excluded):
     for group in sorted(groups):
         members = groups[group]
         # Suppress only a repeated suggestion, not the source or its separate ID.
+        if any(variant(i) for i in members if i["routes"] == ["hf_hub"]):
+            continue
         models = {
             i["title"].split("/", 1)[1].casefold()
             for i in members

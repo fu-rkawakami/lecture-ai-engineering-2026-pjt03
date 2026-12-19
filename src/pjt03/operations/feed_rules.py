@@ -11,6 +11,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.discovery.matching import inside
 from pjt03.discovery.primary import protected_domain
+from pjt03.discovery.publishers import RESEARCH_POSTS
 from pjt03.discovery.types import clean_url
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
@@ -56,6 +57,7 @@ def _validate(data, now, limit):
                 raise ValueError
         prefix = urlsplit(data["prefix"])
         issuer = data["issuer"]
+        post = RESEARCH_POSTS.get(data["feed"])
         if (
             data["confirmed"] is not True
             or type(data["interval"]) is not int
@@ -65,7 +67,8 @@ def _validate(data, now, limit):
             or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", prefix.path)
             or any(type(data.get(k, False)) is not bool for k in ("page", "unversioned"))
             or (data.get("page") and not inside(data, data["feed"]))
-            or (not data.get("unversioned") and " " in data["product"])
+            or (post and not post.scoped(data))
+            or (not post and not data.get("unversioned") and " " in data["product"])
             or len(data["product"]) > 60
             or not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9-]*(?: [A-Za-z0-9][A-Za-z0-9-]*)*", data["product"]

@@ -72,7 +72,7 @@ def send_search(body: dict, key: str) -> models.WireReply:
         "Accept-Encoding": "identity",
         "Authorization": f"Bearer {key}",
     }
-    return models._send_http(ROUTE, headers, encoded(body), None)
+    return models._send_http(ROUTE, headers, encoded(body), None, diagnose=True)
 
 
 _INCOMPLETE_REASONS = {
@@ -80,6 +80,26 @@ _INCOMPLETE_REASONS = {
     "content_filter": "INCOMPLETE_CONTENT_FILTER",
     "max_tool_calls": "INCOMPLETE_MAX_TOOL_CALLS",
 }
+
+
+def _diagnostics(reply):
+    """Private, bounded observations only. Never use them to release a reservation."""
+    if reply.status == 0:
+        if reply.code in ("TIMEOUT", "REPLY_TOO_LARGE", "REPLY_TRUNCATED", "INVALID_JSON"):
+            return {"transport": reply.code}
+        return {"transport": "UNCONFIRMED"}
+    if reply.status != 200:
+        return {}
+    body = reply.body
+    if not isinstance(body, dict) or not body:
+        return {"response": "EMPTY"}
+    output = body.get("output")
+    info = {"response": "RECEIVED", "usage_present": isinstance(body.get("usage"), dict)}
+    if isinstance(output, list):
+        info["tool_calls"] = sum(
+            isinstance(i, dict) and i.get("type") == "web_search_call" for i in output
+        )
+    return info
 
 
 def _unknown(reason):
@@ -360,6 +380,11 @@ class Search:
         try:
             reply = self.send(body, key)
             outcome = _outcome(reply, self.clock.now())
+            if outcome[0].outcome == "UNKNOWN" and (info := _diagnostics(reply)):
+                row["diagnostics"] = info
+        except TimeoutError:
+            row["diagnostics"] = {"transport": "TIMEOUT"}
+            outcome = _unknown("OUTCOME_UNKNOWN")
         except Exception:
             outcome = Decision("UNKNOWN", "OUTCOME_UNKNOWN"), None, 0
         try:

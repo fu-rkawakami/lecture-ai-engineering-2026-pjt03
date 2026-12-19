@@ -13,6 +13,7 @@ from pjt03.common.clock import millis
 from pjt03.daily.desk import MAX_AGE, minute
 
 from .primary import _field, _page
+from .publishers import RESEARCH_POSTS
 from .types import Invalid
 
 VERSION = r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
@@ -36,6 +37,8 @@ def _hub(rule):
 def eligible(rule, item):
     if not item["reviewable"] or item["verified"] or not item["url"]:
         return False
+    if post := RESEARCH_POSTS.get(rule["feed"]):
+        return post.scoped(rule) and item["routes"] == ["hf_hub"] and post.identifies(item)
     if item["routes"] == ["hf_hub"]:
         return bool(
             not rule.get("page")
@@ -99,7 +102,11 @@ def matches(rule, items, data, day, now):
         title = " ".join(raw_title.split())
         # Only the registered publisher may appear as a site suffix. Preserve
         # the exact heading for approval and count both forms as the same release.
-        match = title_pattern.fullmatch(title.removesuffix(" | " + rule["issuer"]))
+        post = RESEARCH_POSTS.get(rule["feed"])
+        if url in RESEARCH_POSTS and (url != rule["feed"] or not post.scoped(rule)):
+            continue
+        label = title.partition(": ")[0] if post else title.removesuffix(" | " + rule["issuer"])
+        match = title_pattern.fullmatch(label)
         if not match:
             continue
         # Preserve an exact source label for re-verification; never invent a version.
@@ -121,7 +128,11 @@ def matches(rule, items, data, day, now):
             item["id"]
             for item in items
             if eligible(rule, item)
-            and item["url"] == (_hub(rule) + release if item["routes"] == ["hf_hub"] else url)
+            and (
+                (post.identifies(item) and release == post.release and url == rule["feed"])
+                if post
+                else item["url"] == (_hub(rule) + release if item["routes"] == ["hf_hub"] else url)
+            )
         ]
         if 1 <= len(ids) <= 5:
             releases.append(
