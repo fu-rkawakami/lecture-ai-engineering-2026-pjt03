@@ -11,9 +11,10 @@ from pjt03.common.config import digest, encoded
 from pjt03.editorial.selection import ROOT
 from pjt03.evaluation import flag, integer, require
 from pjt03.evaluation.__main__ import reject, unique
-from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.costs import ROUTES, Route
 
-ROUTE = ROUTES["check"]
+# This offline report must reproduce the 15 December wire bytes and prices.
+ROUTE = Route("openai", "gpt-6.2-sol", "medium", 2000, 10000)
 RESERVATION = 49_000
 LIMIT = 1_000_000
 # Canonical JSON independently reproduced from scripts/compare_judge.py at eb500fe.
@@ -25,7 +26,10 @@ def request_set():
     identities = []
     for case in cases():
         instruction, data = case.request()
-        _, body = models._http_request(ROUTE, instruction, data.decode(), 3800, "")
+        _, current = models._http_request(ROUTES["check"], instruction, data.decode(), 3800, "")
+        obj = json.loads(current)
+        obj.update(model=ROUTE.model, reasoning={"effort": ROUTE.effort})
+        body = json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
         identities.append((case.id, digest(body)))
     return digest(encoded(identities))
 

@@ -76,16 +76,24 @@ class Route:
         return (self.input_nano_usd * inputs + self.output_nano_usd * outputs + 999) // 1000
 
 
-HELIUM = Route("google", "gemini-helium", "low", 1500, 7500)
+HELIUM = Route("google", "gemini-helium", "high", 1500, 7500)
 # Keep the previous price for historical receipts only.
 NEON = Route("google", "gemini-4-neon", "low", 3000, 15000)
 HYDROGEN = Route("google", "gemini-4-hydrogen", "low", 1500, 7500)
 NOVA_LITE = Route("bedrock", "amazon.nova-lite-v1:0", "none", 60, 240)
 ROUTES = {
-    "select": Route("openai", "gpt-6-luna", "low", 100, 500),
+    "select": Route("openai", "gpt-6-luna", "high", 100, 500),
     "article": HELIUM,
-    "check": Route("openai", "gpt-6.2-sol", "medium", 2000, 10000),
+    "check": Route("openai", "gpt-6.2-sol", "high", 2000, 10000),
     "question": HELIUM,
+}
+# These exact historical combinations may settle old tickets but never start new requests.
+_PREVIOUS_HELIUM = Route("google", "gemini-helium", "low", 1500, 7500)
+_SETTLEMENT_ONLY = {
+    "select": (Route("openai", "gpt-6-luna", "low", 100, 500),),
+    "article": (NEON, _PREVIOUS_HELIUM),
+    "check": (Route("openai", "gpt-6.2-sol", "medium", 2000, 10000),),
+    "question": (NEON, _PREVIOUS_HELIUM),
 }
 _APPROVED_ROUTES = {
     "select": (ROUTES["select"],),
@@ -101,8 +109,8 @@ def _approved_route(stage: str, route: Route | None, *, settlement=False) -> Rou
         type(n) is int for n in (selected.input_nano_usd, selected.output_nano_usd)
     ):
         raise Hold("ROUTE_DENIED")
-    if settlement and stage in ("article", "question") and selected == NEON:
-        return NEON
+    if settlement and selected in _SETTLEMENT_ONLY.get(stage, ()):
+        return selected
     if selected not in _APPROVED_ROUTES[stage]:
         raise Hold("ROUTE_DENIED")
     return selected

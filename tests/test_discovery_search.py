@@ -90,6 +90,7 @@ def test_one_search_per_language_even_after_midnight(search):
         body, key = search.send.call_args.args
         assert key == "private-key"
         assert body["input"] == QUERIES[language]
+        assert body["reasoning"] == {"effort": "high"}
         assert body["tools"] == [{"type": "web_search"}]
         assert body["max_tool_calls"] == 3 and body["store"] is False
         row = search.store.get("PROBE#2027-02-08", "TRY#WEB#" + language)
@@ -105,8 +106,12 @@ def test_one_search_per_language_even_after_midnight(search):
     assert search.send.call_count == 2
 
 
-def test_search_action_change_requires_new_binding(search, monkeypatch):
-    monkeypatch.setattr("pjt03.discovery.search.MAX_SEARCH_ACTIONS", 4)
+@pytest.mark.parametrize("change", ["actions", "effort"])
+def test_search_change_requires_new_binding(search, monkeypatch, change):
+    if change == "actions":
+        monkeypatch.setattr("pjt03.discovery.search.MAX_SEARCH_ACTIONS", 4)
+    else:
+        monkeypatch.setattr("pjt03.discovery.search.ROUTE", replace(ROUTE, effort="low"))
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         search("ja")
     search.key.assert_not_called()

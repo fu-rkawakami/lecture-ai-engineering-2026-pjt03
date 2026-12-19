@@ -58,16 +58,16 @@
 
 `prepare_many(events, session)` は統合済みの出来事を受け取り、入力順の `Report` で返す。同一IDの重複入力は拒否する。`Session` に時計、費用台帳、許可照会、モデルを選ぶ関数、配信日時、コード版、除外語を注入する。送信は配信日の6時45分00秒未満に限る。手元では `fixed-response-v1` の固定応答だけを許し、実APIの利用量や精度として扱わない。
 
-| stage | 予定する事業者・モデルID | 初回の思考設定 | 測定前に固定する内容 |
+| stage | 予定する事業者・モデルID | 思考設定 | 測定前に固定する内容 |
 | --- | --- | --- | --- |
-| `select` | OpenAI `gpt-6-luna` | `reasoning.effort=low` | 自作の対応表・論点一覧、選定基準 |
-| `article` | Google `gemini-helium` | `generation_config.thinking_level=low` | 選定結果と根拠 |
-| `check` | OpenAI `gpt-6.2-sol` | `reasoning.effort=medium` | 取得版・原稿・判断基準。生成側の自己評価を渡さない |
-| `question` | Google `gemini-helium` | `generation_config.thinking_level=low` | 照合済み版・論点ID・判断基準 |
+| `select` | OpenAI `gpt-6-luna` | `reasoning.effort=high` | 自作の対応表・論点一覧、選定基準 |
+| `article` | Google `gemini-helium` | `generation_config.thinking_level=high` | 選定結果と根拠 |
+| `check` | OpenAI `gpt-6.2-sol` | `reasoning.effort=high` | 取得版・原稿・判断基準。生成側の自己評価を渡さない |
+| `question` | Google `gemini-helium` | `generation_config.thinking_level=high` | 照合済み版・論点ID・判断基準 |
 
 `resolve(event, stage, route)` で各工程を解決する。想定モデル・設定の不一致は `ROUTE_DENIED`。要求ハッシュは設定、論点一覧、コードの版、指示文と入力のハッシュから作る。設定に全出典の許可版、除外語、経路、トークン上限を含める。`Call` は要求ごとに応答のハッシュ、使用量、経過ミリ秒、試算額を記録する。[予約・精算の手順](03-run-control.md#model-cost)と[実キーの使用条件](10-infrastructure.md#api-access)を適用する。
 
-[Gemini Helium](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium) を論文・製品発表で共用する。モデルと推論設定を含む要求ごとにキャッシュを分ける。既存の承認版、生成履歴、照合結果は維持し、新規の生成でNeonへ自動的に戻さない。選定と照合のモデルは維持する。
+[Gemini Helium](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium) を論文・製品発表で共用する。モデルと推論設定を含む要求ごとにキャッシュを分ける。既存の承認版、生成履歴、照合結果は維持し、新規の生成でNeonへ自動的に戻さない。Web検索も選定用のLunaと同じHighを使う。検索設定の照合値には思考レベルを含めるため、変更時には登録済みの旧設定を検証し、対象・期限・費用上限を維持したまま照合値を更新する。旧設定での新規呼び出しは禁止し、過去の費用精算と評価の再現に限り旧設定を使用する。推論を含む出力上限と日額上限は維持し、上限に達しても思考レベルを自動的に下げない。
 
 <a name="events"></a>
 

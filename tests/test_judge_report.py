@@ -141,3 +141,9 @@ def test_cli_does_not_disclose_invalid_input(script, tmp_path, monkeypatch, caps
         script.main()
     assert str(exc.value) == "JUDGE_REPORT_FAILED"
     assert capsys.readouterr() == ("", "")
+
+
+def test_archived_medium_requests_stay_identical(script):
+    assert (
+        script.request_set() == "8e2f5bc41880413f981a2674aa96cf57f6d1c1d1ab173b1421e5c76a1a7d043c"
+    )

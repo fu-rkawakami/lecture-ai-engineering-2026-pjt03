@@ -192,7 +192,7 @@ def test_helium_generation_rates_and_legacy_reporting(budget):
     from pjt03.operations.early_report import model_counts
     from pjt03.run_control.costs import HELIUM, NEON
 
-    assert (HELIUM.model, HELIUM.effort) == ("gemini-helium", "low")
+    assert (HELIUM.model, HELIUM.effort) == ("gemini-helium", "high")
     assert HELIUM.micros(1_000_000, 0) == 1_500_000
     assert HELIUM.micros(0, 1_000_000) == 7_500_000
     assert HELIUM.micros(1, 1) == 9
@@ -210,3 +210,35 @@ def test_helium_generation_rates_and_legacy_reporting(budget):
         "gemini-helium": dict(calls=2, spent=18, pending=0),
         "UNKNOWN": dict(calls=1, spent=0, pending=1),
     }
+
+
+@pytest.mark.parametrize(
+    ("stage", "previous"),
+    [
+        ("select", "low"),
+        ("check", "medium"),
+        ("article", "low"),
+        ("question", "low"),
+    ],
+)
+def test_prior_effort_routes_denied(budget, stage, previous):
+    assert ROUTES[stage].effort == "high"
+    with pytest.raises(Hold, match="ROUTE_DENIED"):
+        budget.reserve(
+            DAY,
+            NOW,
+            "old",
+            stage,
+            "h",
+            route=replace(ROUTES[stage], effort=previous),
+        )
+    budget = replace(budget, limit_micro_usd=10_000)
+    old = replace(ROUTES[stage], effort=previous)
+    with pytest.MonkeyPatch.context() as m:
+        from pjt03.run_control import costs
+
+        m.setitem(costs._APPROVED_ROUTES, stage, (old,))
+        ticket = budget.reserve(DAY, NOW, "before", stage, "original", route=old)
+    budget.settle(ticket, NOW, "UNKNOWN")
+    actual = budget.settle(ticket, NOW, "CHARGED_FAILURE", usage=USAGE)
+    assert actual == old.micros(USAGE.inputs, USAGE.outputs)

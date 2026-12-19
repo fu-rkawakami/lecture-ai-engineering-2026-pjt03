@@ -216,7 +216,9 @@ def test_wire_reply_frozen_and_safe_repr():
         Route("openai", "gpt-4o", "low", 100, 500),
         Route("google", "gemini-4-neon", "low", 3000, 15000),
         Route("google", "gemini-helium", "none", 1500, 7500),
-        Route("google", "gemini-helium", "high", 1500, 7500),
+        Route("google", "gemini-helium", "low", 1500, 7500),
+        Route("openai", "gpt-6-luna", "low", 100, 500),
+        Route("openai", "gpt-6.2-sol", "medium", 2000, 10000),
         Route("bedrock", NOVA_MODEL, "low", 0, 0),
         Route("bedrock", NOVA_MODEL, "none", 0, 0),
         Route("bedrock", "amazon.nova-pro-v1:0", "none", 0, 0),
@@ -308,7 +310,7 @@ def test_bedrock_factory_pinned_config_without_default_creds(monkeypatch):
     client.close()
 
 
-@pytest.mark.parametrize(("route", "effort"), [(OPENAI_SELECT, "low"), (OPENAI_CHECK, "medium")])
+@pytest.mark.parametrize(("route", "effort"), [(OPENAI_SELECT, "high"), (OPENAI_CHECK, "high")])
 def test_openai_responses_request_and_decode(route, effort):
     fake = FakeHTTP(FakeResponse(200, openai_ok('{"a":1}', model=f"{route.model}-2026-12-01")))
     reply = send_once(
@@ -360,8 +362,8 @@ def test_openai_responses_request_and_decode(route, effort):
     assert usage == Usage(20, 10, 10, 0, 0) and usage.outputs == 20
 
 
-@pytest.mark.parametrize("route", [HELIUM, HYDROGEN])
-def test_gemini_interactions_request_and_decode(route, monkeypatch):
+@pytest.mark.parametrize("route,level", [(HELIUM, "high"), (HYDROGEN, "low")])
+def test_gemini_interactions_request_and_decode(route, level, monkeypatch):
     fenced = '```json\n{"a":1}\n```'
     fake = FakeHTTP(FakeResponse(200, gemini_ok(fenced, model=f"models/{route.model}")))
     monkeypatch.setattr(models, "HTTPSConnection", fake)
@@ -385,7 +387,7 @@ def test_gemini_interactions_request_and_decode(route, monkeypatch):
         "response_format": {"type": "text", "mime_type": "application/json"},
         "store": False,
         "cache_control": {"mode": "off"},
-        "generation_config": {"thinking_level": "low", "max_output_tokens": 512},
+        "generation_config": {"thinking_level": level, "max_output_tokens": 512},
     }
     assert "tools" not in sent and "previous_interaction_id" not in sent
     text, usage = decode_reply(route, reply)
