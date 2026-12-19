@@ -172,7 +172,8 @@ def test_next_edition_does_not_reuse_a_published_or_queued_release(isolated, mon
     board = store.get(discovery.BOARD, view["day"])
     assert len(view["rules"]) == 1 and not board["requests"]
     assert all(i["reason"] == "AUTO_DUPLICATE" for i in view["items"] if i["url"] == URL)
-    assert sum(call.args[0] == FEED for call in get.call_args_list) == 2
+    # The second day is excluded before fetching the feed.
+    assert sum(call.args[0] == FEED for call in get.call_args_list) == 1
 
 
 @pytest.mark.parametrize("kind", ["page", "rss"])

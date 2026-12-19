@@ -17,7 +17,7 @@ from pjt03.daily.harvest import DAILY_START, Harvest, HarvestError
 from pjt03.discovery.board import project, token
 from pjt03.discovery.pipeline import Approval, Batch, Journal, reference
 from pjt03.discovery.primary import Primary, safe_get
-from pjt03.discovery.publishers import RESEARCH_POSTS
+from pjt03.discovery.publishers import RESEARCH_POSTS, publication_key
 from pjt03.discovery.runs import REQUESTS, Policy, Runs
 from pjt03.discovery.search import Search, SearchPolicy, send_search
 from pjt03.discovery.types import Invalid, clean_url
@@ -358,6 +358,10 @@ def dashboard(store, clock):
 
             if report["can_draft"] and report["can_register"]:
                 restore_publisher_flags(report, row, binding, permit, store, day, now)
+                prior = _prior_publications(store, permit)
+                for item in report["items"]:
+                    if not item["verified"] and publication_key(item["url"]) in prior:
+                        item.update(reason="AUTO_DUPLICATE", reviewable=False)
             present(report, row, binding, day)
             progress = row.get("progress") or progress
     if progress:
@@ -441,6 +445,31 @@ def _validate(data, day, refs):
         raise Hold("INVALID_PERMISSION") from None
 
 
+def _prior_publications(store, permit):
+    """Check current owner features and daily releases without changing legacy IDs."""
+    urls = set()
+    if permit.purpose == "early":
+        from .products import PK, SK
+
+        batch = store.get(PK, SK)
+        records = batch.get("records")
+        if batch.get("grant") == permit.grant and isinstance(records, dict):
+            for fingerprint, row in records.items():
+                item = row.get("item") if isinstance(row, dict) else None
+                # The feature desk still reports corruption. An untrusted
+                # record cannot suppress unrelated daily drafts.
+                if (
+                    isinstance(item, dict)
+                    and isinstance(item.get("sources"), dict)
+                    and digest(encoded(item)) == fingerprint
+                ):
+                    urls.update(u for u in item["sources"].values() if isinstance(u, str))
+    for row in store.query("NEWS", ""):
+        if row.get("grant") == permit.grant and "release" in row:
+            urls.add(row["item"]["url"])
+    return {publication_key(url) for url in urls}
+
+
 def register(store, clock, data):
     now = clock.now().astimezone(JST)
     day = issue_date(now, store.settings.purpose)
@@ -472,9 +501,14 @@ def register(store, clock, data):
             or token(a.refs[0]) != matches[0]["id"]
         ):
             raise Hold("INVALID_PERMISSION")
-    if a.event_id in permit.excluded or any(
-        r["official"] == data["official"] or set(r["ids"]).intersection(data["ids"])
-        for r in row["requests"]
+    key = publication_key(data["official"])
+    if (
+        a.event_id in permit.excluded
+        or key in _prior_publications(store, permit)
+        or any(
+            publication_key(r["official"]) == key or set(r["ids"]).intersection(data["ids"])
+            for r in row["requests"]
+        )
     ):
         raise Hold("PURPOSE_DENIED")
     if data.get("draft"):
@@ -603,15 +637,20 @@ def collect_releases(desk, day, papers):
 
     journal = _journal(store, desk.clock, day, desk.permit, plan)
     products, calls, cache = [], {}, {}
+    prior = _prior_publications(store, desk.permit)
     if desk.now() >= cutoff:
         from .feed_rules import apply_rules
 
-        apply_rules(desk, journal, board, binding, day, cache)
+        apply_rules(desk, journal, board, binding, day, cache, prior=prior)
     for req in board["requests"]:
         if not req.get("draft") or req["status"] not in ("PENDING", "VERIFIED_DRAFT"):
             continue
         a = _approval(req, board["refs"])
         if store.get("NEWS", a.event_id):
+            continue
+        if publication_key(req["official"]) in prior:
+            _finish(board["view"], req, None, "AUTO_DUPLICATE", a, "")
+            store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
             continue
         pending = req["status"] == "PENDING"
         pin = store.get(f"EVIDENCE#{day}", a.event_id) if not pending else {}

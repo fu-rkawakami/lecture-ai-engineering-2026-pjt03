@@ -11,6 +11,10 @@ ANNOUNCEMENTS = {
     "deepmind.google/blog": "Google",
     "blog.google/technology/ai": "Google",
     "openai.com/index": "OpenAI",
+    "openai.com/ja-JP/index": "OpenAI",
+    "openai.com/zh-Hans-CN/index": "OpenAI",
+    "cloud.google.com/blog/products/business-intelligence": "Google",
+    "blog.google/innovation-and-ai/models-and-research/gemini-models": "Google",
     "www.anthropic.com/news": "Anthropic",
     "api-docs.deepseek.com/news": "DeepSeek",
     "qwen.ai/blog": "Qwen",
@@ -101,6 +105,13 @@ def recognized_issuer(url):
     if path.startswith("huggingface.co/"):
         return ORGANIZATIONS.get(path.removeprefix("huggingface.co/"), "")
     return ANNOUNCEMENTS.get(path, "")
+
+
+def publication_key(url):
+    """For comparing releases only. Never fetch the derived address."""
+    if recognized_issuer(url) == "OpenAI" and url.startswith("https://openai.com/"):
+        return "https://openai.com/index/" + url.rstrip("/").rsplit("/", 1)[1]
+    return url
 
 
 @dataclass(frozen=True)

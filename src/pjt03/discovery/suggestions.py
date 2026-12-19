@@ -4,7 +4,13 @@ import re
 from collections import defaultdict
 from urllib.parse import urlsplit
 
-from .publishers import known_hub_hint, other_providers_model, publisher_model, recognized_issuer
+from .publishers import (
+    known_hub_hint,
+    other_providers_model,
+    publication_key,
+    publisher_model,
+    recognized_issuer,
+)
 from .types import Invalid, clean_url
 
 
@@ -82,6 +88,30 @@ def _announcement(item):
     return bool(brand and brand in (label.replace("-", "") for label in host[:-1]))
 
 
+def _representatives(choices):
+    """Pair one cited translation per announcement, retaining all original rows."""
+    grouped = defaultdict(list)
+    for item in choices:
+        url = item.get("url")
+        if (
+            item["routes"] == ["web_search"]
+            and recognized_issuer(url) == "OpenAI"
+            and url.startswith("https://openai.com/")
+        ):
+            grouped[publication_key(url)].append(item)
+
+    def preference(item):
+        url = item["url"]
+        locale = 0 if "/ja-JP/" in url else 2 if "/zh-Hans-CN/" in url else 1
+        return item.get("cited") is not True, locale, item["id"]
+
+    suppressed = set()
+    for group in grouped.values():
+        preferred = min(group, key=preference)
+        suppressed.update(i["id"] for i in group if i is not preferred)
+    return [i for i in choices if i["id"] not in suppressed]
+
+
 def prioritize(items, excluded):
     """Rank at most three suggestions; keep every original id selectable."""
     choices = [
@@ -94,6 +124,7 @@ def prioritize(items, excluded):
         and i["reason"] == "EVIDENCE_REQUIRED"
         and not other_providers_model(i)
     ]
+    choices = _representatives(choices)
     hubs = [i for i in choices if i["routes"] == ["hf_hub"]]
     # When the publisher is present, don't spend another priority slot on a
     # re-upload or fine-tune. Leave all IDs available for individual review.

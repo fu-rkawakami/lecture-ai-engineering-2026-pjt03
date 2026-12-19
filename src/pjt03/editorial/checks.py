@@ -161,6 +161,11 @@ _SPECIFIC_COUNTS = (
 )
 
 
+def _unique_count(claim: str, n: str) -> bool:
+    # Another digit run (e.g. 12) does not repeat the translated count (2).
+    return re.findall(r"[0-9]+", claim).count(n) == 1
+
+
 def _specific_counts(claim: str, source: str) -> set:
     translated = set()
     # A restricted source count must describe the same subset, not all records.
@@ -185,7 +190,7 @@ def _specific_counts(claim: str, source: str) -> set:
             rf"(?<![a-z0-9.,+/-])([1-9]|1[0-2]){phrase}(?![一-龯々ァ-ヿーa-z0-9])", claim
         ):
             n = m[1]
-            if claim.count(n) != 1 or _QUALIFIED_COUNT.search(claim[: m.start()]):
+            if not _unique_count(claim, n) or _QUALIFIED_COUNT.search(claim[: m.start()]):
                 continue
             match = pattern.format(
                 word=_COUNT_WORDS[int(n)],
@@ -262,21 +267,45 @@ def _record_counts(claim: str, source: str) -> set:
     return translated
 
 
+_STUDY_COUNTS = re.compile(
+    r"(?<![a-z0-9.,+/-])([1-9][0-9]*)(?:つ|種類?)?の(手法|データセット)(?![一-龯々ァ-ヿーa-z0-9])"
+)
+
+
+def _swapped_counts(claim: str, source: str) -> set:
+    """Catch only an explicit reversal of two unique counts, not ambiguous evidence."""
+    pairs = _STUDY_COUNTS.findall(claim)
+    if len(pairs) != 2 or len({noun for _, noun in pairs}) != 2:
+        return set()
+    counts = {noun: n for n, noun in pairs}
+    methods, datasets = counts["手法"], counts["データセット"]
+    if methods == datasets:
+        return set()
+    actual = re.findall(rf"{_COUNT_LEAD}([1-9][0-9]*) (methods?|datasets?){_COUNT_END}", source)
+    if len(actual) == 2 and {(n, noun.rstrip("s")) for n, noun in actual} == {
+        (datasets, "method"),
+        (methods, "dataset"),
+    }:
+        return {(methods, ""), (datasets, "")}
+    return set()
+
+
 def unmatched_facts(text: str, basis: str) -> set:
     # Ensure the digit next to the Latin suffix in PDF123件 is not missed.
     jp = re.sub(r"(?i)(pdf)(?=[0-9][0-9,]*件)", r"\1 ", fold(text))
     missing = quantities(jp) - evidence_quantities(basis)
-    if not missing:
-        return missing
     source = fold(basis)
     claim = fold(text)
+    swapped = _swapped_counts(claim, source)
+    if not missing:
+        return swapped
     if any(u == "件" for _, u in missing):
         missing -= _record_counts(claim, source)
     missing = {(n, u) for n, u in missing if not _translated_measure(claim, source, n, u)}
     missing -= _specific_counts(claim, source)
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()
-        if (n, "") not in missing or claim.count(n) != 1:
+        if (n, "") not in missing or not _unique_count(claim, n):
             continue
         if _QUALIFIED_COUNT.search(claim[: match.start()]):
             continue
@@ -284,7 +313,7 @@ def unmatched_facts(text: str, basis: str) -> set:
         english = _COUNT_NOUNS[noun][n != "1"]
         if re.search(rf"{_COUNT_LEAD}{word} {english}{_COUNT_END}", source):
             missing.remove((n, ""))
-    return missing
+    return missing | swapped
 
 
 @dataclass(frozen=True)

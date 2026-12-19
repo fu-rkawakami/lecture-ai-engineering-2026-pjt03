@@ -11,7 +11,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.discovery.matching import inside
 from pjt03.discovery.primary import protected_domain
-from pjt03.discovery.publishers import RESEARCH_POSTS
+from pjt03.discovery.publishers import RESEARCH_POSTS, publication_key
 from pjt03.discovery.types import clean_url
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
@@ -211,20 +211,27 @@ def _include(board, req, by_id, refs):
     return True
 
 
-def apply_rules(desk, journal, board, binding, day, cache):
+def apply_rules(desk, journal, board, binding, day, cache, *, prior):
     """At cutoff only. Claim once before GET. Persist approvals and board atomically."""
     from pjt03.discovery.matching import matches
 
     from .discovery import _approval, _validate, overflow
     from .releases import grant_draft
 
-    if (
-        not binding.get("feed_rules")
-        or board.get("auto_started")
-        or board.get("ranked")
-        or board.get("refresh_papers")
-        or len(board["requests"]) >= 10
-    ):
+    if board.get("auto_started") or board.get("ranked") or board.get("refresh_papers"):
+        return
+    # Skip already covered URLs before reserving a GET. Persist this outcome
+    # even if there are no other matching feeds for the current batch.
+    duplicates = [
+        item
+        for item in board["view"]["items"]
+        if item.get("reviewable") and publication_key(item["url"]) in prior
+    ]
+    if duplicates:
+        for item in duplicates:
+            item.update(reason="AUTO_DUPLICATE", reviewable=False)
+        desk.store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
+    if not binding.get("feed_rules") or len(board["requests"]) >= 10:
         return
     scopes = list(_scopes(binding, board, day))
     if not scopes:
@@ -235,7 +242,9 @@ def apply_rules(desk, journal, board, binding, day, cache):
         # Missing hits may conceal an ambiguous match. Keep manual work independent.
         return
     refs.update(board["refs"])
-    items = board["view"]["items"] + hidden
+    items = board["view"]["items"] + [
+        item for item in hidden if publication_key(item["url"]) not in prior
+    ]
     offers = list(_offers(scopes, items))
     if not offers:
         return
@@ -288,7 +297,11 @@ def apply_rules(desk, journal, board, binding, day, cache):
             if (
                 approval.event_id in desk.permit.excluded
                 or store.get("NEWS", approval.event_id)
-                or any(r["official"] == data["official"] for r in board["requests"])
+                or publication_key(data["official"]) in prior
+                or any(
+                    publication_key(r["official"]) == publication_key(data["official"])
+                    for r in board["requests"]
+                )
                 or seen.intersection(data["ids"])
             ):
                 for i in data["ids"]:

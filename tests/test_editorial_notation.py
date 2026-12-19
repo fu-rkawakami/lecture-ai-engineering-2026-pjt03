@@ -90,6 +90,23 @@ def test_english_counts_require_the_correct_noun_in_the_same_evidence():
     assert not unmatched_facts("1つの手法で評価。", "One method was used.")
 
 
+@pytest.mark.parametrize(("n", "word"), [(2, "two"), (3, "three"), (4, "four"), (5, "five")])
+def test_translated_count_is_distinct_from_a_digit_in_another_number(n, word):
+    facts = f"We compared {word} methods on {10 + n} datasets."
+    claim = f"{n}つの手法を{10 + n}のデータセットで比較した。"
+    assert not unmatched_facts(claim, facts)
+    assert unmatched_facts(claim.replace("手法", "システム"), facts)
+    assert unmatched_facts(f"約{claim}", facts)
+    assert unmatched_facts(f"{n}つの条件で{claim}", facts)
+    assert unmatched_facts(claim.replace(str(10 + n), "99"), facts)
+
+
+def test_template_count_preserves_a_repeated_number():
+    facts = "From two template families, we created 12 requests."
+    assert not unmatched_facts("2種のテンプレートから12件の依頼を作成。", facts)
+    assert unmatched_facts("2種のテンプレートで2つの手法を評価。", facts)
+
+
 def test_query_and_record_scope_with_different_counters():
     data = "Using 40 queries per source, we reduced 615 raw records to 51 relevant records."
     assert not unmatched_facts("各源へ40件の検索クエリを送った。", data)
@@ -184,3 +201,16 @@ def test_record_counts_preserve_object_scope_and_thousands():
         "3,215 raw records",
     ):
         assert unmatched_facts("関連記録3,215件", evidence)
+
+
+@pytest.mark.parametrize("n", range(2, 6))
+def test_reversed_counts_with_both_digits_in_the_reference(n):
+    facts = f"We compared {n} methods on {10 + n} datasets."
+    assert not unmatched_facts(f"{n}つの手法を{10 + n}のデータセットで比較。", facts)
+    assert not unmatched_facts(f"{10 + n}のデータセットで{n}つの手法を比較。", facts)
+    reversed_claim = f"{10 + n}の手法を{n}のデータセットで比較。"
+    assert unmatched_facts(reversed_claim, facts) == {(str(n), ""), (str(10 + n), "")}
+    # Ambiguous sources are left to the claim-level judge.
+    assert not unmatched_facts(
+        reversed_claim, facts + f" We compared {10 + n} methods on {n} datasets."
+    )

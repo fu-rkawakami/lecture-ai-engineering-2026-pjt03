@@ -13,7 +13,7 @@ from pjt03.common.clock import millis
 from pjt03.daily.desk import MAX_AGE, minute
 
 from .primary import _field, _page
-from .publishers import RESEARCH_POSTS
+from .publishers import RESEARCH_POSTS, publication_key
 from .types import Invalid
 
 VERSION = r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
@@ -34,6 +34,17 @@ def _hub(rule):
     return "https://huggingface.co/" + rule["hub_org"] + "/" + rule["product"] + "-"
 
 
+def _translated_citation(rule, item):
+    # A translated citation is a discovery hint. The evidence URL and the
+    # fetch endpoint are still restricted to the exact approved RSS scope.
+    return (
+        item["routes"] == ["web_search"]
+        and item.get("cited") is True
+        and not rule.get("page")
+        and rule["prefix"] == "https://openai.com/index/"
+    )
+
+
 def eligible(rule, item):
     if not item["reviewable"] or item["verified"] or not item["url"]:
         return False
@@ -46,11 +57,22 @@ def eligible(rule, item):
             and rule["hub_org"]
             and re.fullmatch(re.escape(_hub(rule)) + VERSION, item["url"])
         )
+    url = publication_key(item["url"]) if _translated_citation(rule, item) else item["url"]
     return (
         item["routes"] in (["durability"], ["web_search"])
-        and inside(rule, item["url"])
+        and inside(rule, url)
         and (not rule.get("page") or item["url"] == rule["feed"])
     )
+
+
+def _matches_link(rule, item, post, url, release):
+    if post:
+        return post.identifies(item) and release == post.release and url == rule["feed"]
+    if item["routes"] == ["hf_hub"]:
+        return item["url"] == _hub(rule) + release
+    if _translated_citation(rule, item):
+        return publication_key(item["url"]) == publication_key(url)
+    return item["url"] == url
 
 
 def _entries(rule, data):
@@ -87,7 +109,7 @@ def matches(rule, items, data, day, now):
     title_pattern = re.compile(
         r"(?:Introducing |Announcing )?"
         + re.escape(rule["product"])
-        + ("" if unversioned else r" (" + VERSION + r")")
+        + ("" if unversioned else r"(?: |-(?=[0-9]{1,4}\.))(" + VERSION + r")")
     )
     releases = []
     versions = Counter()
@@ -127,12 +149,7 @@ def matches(rule, items, data, day, now):
         ids = [
             item["id"]
             for item in items
-            if eligible(rule, item)
-            and (
-                (post.identifies(item) and release == post.release and url == rule["feed"])
-                if post
-                else item["url"] == (_hub(rule) + release if item["routes"] == ["hf_hub"] else url)
-            )
+            if eligible(rule, item) and _matches_link(rule, item, post, url, release)
         ]
         if 1 <= len(ids) <= 5:
             releases.append(
