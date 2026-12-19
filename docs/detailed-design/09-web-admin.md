@@ -2,6 +2,14 @@
 
 対象 F04・F07・D02〜D04・X01・[F03](../requirements.md#f03)・[F01](../requirements.md#f01)・[F06](../requirements.md#f06)・[N01](../requirements.md#n01)・[N05](../requirements.md#n05)　｜　基本設計 [案A](../basic-design.md#static-web)・[A04 情報源](../basic-design.md#admin-sources)・[監視](../basic-design.md#operations)　｜　実装 `web/`・`contracts/openapi.yaml`・`src/pjt03/reader/`・`src/pjt03/entrypoints/owner_preview.py`・`src/pjt03/entrypoints/preview.py`・`src/pjt03/administration/`・`src/pjt03/entrypoints/sources.py`　｜　試験 [Web受入](11-testing.md#web-test)・[T01](../requirements.md#t01)・[T05](../requirements.md#t05)・[T08](../requirements.md#t08)・[T10](../requirements.md#t10)
 
+<a name="screen-priority"></a>
+
+## 端末ごとに優先する操作
+
+- **受講生**　スマートフォンで記事を探し、読む流れを優先する。検索欄を残し、幅600px以下では講義・期間の絞り込みを開閉式にする。
+- **運営者**　PCで出典と原稿を比較し、編集・分析・設定を行う。幅700px以下では[原稿と出典](../../web/src/operations.module.css)と[修正前後の比較](../../web/src/review.module.css)をそれぞれ1列にする。スマートフォンでは出典と原稿の確認、承認・却下、AIへの差し戻し、運転状況・費用の確認を優先する。
+- スマートフォン専用の運営ページやAPIは設けない。長文編集・AI評価・情報源設定も既存の共通画面に残し、操作の可否は画面幅にかかわらず同じ条件で判定する。
+
 <a name="early"></a>
 
 ## 認証と12月の閲覧範囲
