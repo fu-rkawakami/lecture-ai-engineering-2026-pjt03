@@ -90,6 +90,42 @@ def test_english_counts_require_the_correct_noun_in_the_same_evidence():
     assert not unmatched_facts("1つの手法で評価。", "One method was used.")
 
 
+def test_query_and_record_scope_with_different_counters():
+    data = "Using 40 queries per source, we reduced 615 raw records to 51 relevant records."
+    assert not unmatched_facts("各源へ40件の検索クエリを送った。", data)
+    assert unmatched_facts("各源へ40件ずつ検索した。", data)
+    assert unmatched_facts("各源へ40件ずつ検索しなかった。", data)
+    assert not unmatched_facts("615件の記録から関連記録51件を得た。", data)
+    for claim in ("40件ずつ検索した。", "各源へ40件ずつ配布した。", "615件の記録を得た。"):
+        assert unmatched_facts(claim, data)
+    assert unmatched_facts("各源へ40件ずつ検索した。", "Using 40 queries in total.")
+
+
+def test_counter_and_restriction_belong_to_the_specific_noun():
+    data = (
+        "From four template families we made requests. "
+        "A resolver queries two open-access locations. Results appeared in only one source."
+    )
+    assert not unmatched_facts("2か所のオープンアクセス先。", data)
+    assert not unmatched_facts("4種のテンプレート。", "From four template families.")
+    subset = "82% of relevant records appeared in only one source."
+    statement = "関連記録の82%は1つの文献源のみに含まれる。"
+    assert not unmatched_facts(statement, subset)
+    assert not unmatched_facts(statement.replace("82", "81"), subset.replace("82", "81"))
+    assert unmatched_facts(statement.replace("82", "83"), subset)
+    assert unmatched_facts(statement.replace("含まれる", "含まれない"), subset)
+    assert unmatched_facts(
+        "関連記録は1つの文献源のみに含まれる。", "Seven records appeared in only one source."
+    )
+    assert unmatched_facts("1つの文献源のみではない。", data)
+    assert unmatched_facts("1つの文献源のみ。", "Found in one source.")
+    assert unmatched_facts("1つの文献源のみ。", "Not only one source, but several.")
+    assert unmatched_facts("4種のテンプレート。", "From four templates.")
+    assert unmatched_facts("4種のテンプレート。", "From about four template families.")
+    assert unmatched_facts("2か所のデータセット。", data)
+    assert unmatched_facts("約2か所のオープンアクセス先。", data)
+
+
 def test_ranked_sample_preserves_both_counts_and_relation():
     facts = "Among 80 manually labeled top-scoring records, 51 were relevant."
     text = "上位80件を人手で判定したところ51件が関連していた。"

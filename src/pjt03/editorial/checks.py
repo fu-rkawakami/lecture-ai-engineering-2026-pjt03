@@ -100,7 +100,6 @@ def evidence_quantities(text: str) -> set:
 _COUNT_WORDS = "zero one two three four five six seven eight nine ten eleven twelve".split()
 _COUNT_NOUNS = {
     "データセット": ("dataset", "datasets"),
-    "オープンアクセス先": ("open-access location", "open-access locations"),
     "推薦モデル": (r"recommender (?:architecture|model)", r"recommender (?:architectures|models)"),
     "手法": ("method", "methods"),
     "検索戦略": ("retrieval strategy", "retrieval strategies"),
@@ -122,12 +121,10 @@ _QUALIFIED_COUNT = re.compile(
 # range, an approximation, a rate, or a compound such as 'dataset splits'.
 _COUNT_LEAD = (
     r"(?:^|\b(?:across|using|compares?|compared|with|on|tested|in|evaluate[ds]?|"
-    r"queries|answered|contains?|included|includes|lifted|a) |"
+    r"answered|contains?|included|includes|lifted|a) |"
     r"\b(?:datasets|architectures|models|methods|llms) and )"
 )
-_COUNT_END = (
-    r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using|until)\b)"
-)
+_COUNT_END = r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using)\b)"
 
 
 def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
@@ -150,6 +147,56 @@ def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
     return bool(re.search(rf"{_COUNT_LEAD}{n} {noun}{suffix}{_COUNT_END}", source))
 
 
+# Keep counters and scope words tied to their own noun. "One source"
+# alone does not support "only one source", nor a template count a family count.
+_SPECIFIC_COUNTS = (
+    (
+        r"(?:つ|か所|箇所)のオープンアクセス先",
+        r"(?:^|\b(?:queries|using|across|with) ){word} open-access location{suffix}(?=$|[.,;:]| until\b)",
+    ),
+    (
+        r"種類?のテンプレート",
+        r"(?:^|\b(?:from|using|across|with) ){word} template famil{family}(?=$|[.,;:]| (?:are|were|is|was)\b)",
+    ),
+)
+
+
+def _specific_counts(claim: str, source: str) -> set:
+    translated = set()
+    # A restricted source count must describe the same subset, not all records.
+    subset = re.search(
+        r"関連記録の([1-9][0-9]?(?:\.[0-9]+)?|100)%は(?:いずれか)?1つの(?:文献源|情報源)"
+        r"(?:のみ|だけ)に含まれ(?:る|た|ていた)?(?=$|[、。,.])",
+        claim,
+    )
+    if (
+        subset
+        and len(re.findall(r"(?<![0-9.,])1(?![0-9.,])", claim)) == 1
+        and not _QUALIFIED_COUNT.search(claim[: subset.start()])
+    ):
+        pct = re.escape(subset[1])
+        if re.search(
+            rf"(?:^|[.:;] ){pct}% of relevant records appeared in only one source(?=$|[.,;:])",
+            source,
+        ):
+            translated.add(("1", ""))
+    for phrase, pattern in _SPECIFIC_COUNTS:
+        for m in re.finditer(
+            rf"(?<![a-z0-9.,+/-])([1-9]|1[0-2]){phrase}(?![一-龯々ァ-ヿーa-z0-9])", claim
+        ):
+            n = m[1]
+            if claim.count(n) != 1 or _QUALIFIED_COUNT.search(claim[: m.start()]):
+                continue
+            match = pattern.format(
+                word=_COUNT_WORDS[int(n)],
+                suffix="" if n == "1" else "s",
+                family="y" if n == "1" else "ies",
+            )
+            if re.search(match, source):
+                translated.add((n, ""))
+    return translated
+
+
 # Some English counts become 件 in Japanese. Match the full noun and scope in
 # this claim and the cited evidence only. A bare number cannot license a new unit.
 _RECORD_NOUNS = {
@@ -165,8 +212,9 @@ _RECORD_SOURCE = re.compile(
 )
 _RECORD_JP = re.compile(
     rf"(?:(?<![未非])(生記録|関連記録|検証済みpdf) *({_GROUPED}) *件(?!ずつ|ごと|毎|/|あたり|当たり|以上|以下|未満|超|程度|前後|弱|強)"
-    rf"|(?<![a-z0-9.,])({_GROUPED}) *件の(生記録|関連記録|検証済みpdf)(?![一-龯々ァ-ヿーa-z0-9]|ごと|あたり|ずつ)"
-    rf"|(?:各(?:文献源|情報源)(?:に|へ)|(?:文献源|情報源)(?:ごとに|あたり)) *({_GROUPED})件のクエリ(?![ァ-ヿー]))"
+    rf"|(?<![a-z0-9.,])({_GROUPED}) *件の(生記録|関連記録|検証済みpdf|記録(?=から関連記録))(?![一-龯々ァ-ヿーa-z0-9]|ごと|あたり|ずつ)"
+    rf"|(?:各(?:文献源|情報源|源)(?:に|へ)|(?:文献源|情報源)(?:ごとに|あたり)) *({_GROUPED})件"
+    r"の(?:検索)?クエリ(?![ァ-ヿー]))"
 )
 
 
@@ -200,7 +248,7 @@ def _record_counts(claim: str, source: str) -> set:
     for m in _RECORD_JP.finditer(claim):
         jp, records, leading, following, queries = m.groups()
         if leading:
-            jp, records = following, leading
+            jp, records = "生記録" if following == "記録" else following, leading
         n = (records or queries).replace(",", "")
         noun = _RECORD_NOUNS[jp] if jp else "queries per source"
         prefix = claim[: m.start()]
@@ -225,6 +273,7 @@ def unmatched_facts(text: str, basis: str) -> set:
     if any(u == "件" for _, u in missing):
         missing -= _record_counts(claim, source)
     missing = {(n, u) for n, u in missing if not _translated_measure(claim, source, n, u)}
+    missing -= _specific_counts(claim, source)
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()
         if (n, "") not in missing or claim.count(n) != 1:
