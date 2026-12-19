@@ -10,7 +10,7 @@ from test_operations import env as env
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
-from pjt03.common.config import Hold
+from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import Desk, minute
 from pjt03.discovery import cloud_notes as cloud
@@ -168,3 +168,81 @@ def test_recovery_target_is_not_submitted_again_at_night(job):
     (other,), _ = updates.collect(desk, issue, journal)
     assert other.lead.title == "Gemini Marble (GA)"
     assert len(desk.store.get("SETUP", "READY")["primary_approvals"]) == 2
+
+
+@pytest.mark.parametrize("case", ["pass", "stale", "revoked", "unverified", "changed"])
+def test_editor_proposal_requires_independent_check(job, isolated, monkeypatch, case):
+    import json
+
+    from test_operations import mock_services
+
+    from pjt03.editorial.selection import ROOT
+    from pjt03.operations.worker import execute
+
+    desk, journal = job
+    store, clock = isolated
+    calls = mock_services(isolated, monkeypatch)
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    facts = sample["facts"]
+    clock.at = minute(DAY, 10)
+    key = register(desk)
+    due = DAY + timedelta(days=1)
+    source = (DAY - timedelta(days=1)).isoformat()
+    journal.runs.day = due
+    journal.runs.get.return_value = feed(
+        FEATURE.replace("in one region.", "in one region. " + facts[0]).replace(
+            "See ", facts[1] + " See "
+        )
+    )
+    (event,), _ = updates.collect(desk, due, journal, recovery_title="Gemini Marble (GA)")
+    old = dict(
+        pk="RECOVERY_RUN",
+        sk=source,
+        state="DONE",
+        grant=desk.permit.grant,
+        due=due.isoformat(),
+        products=[dict(event_id=event.event_id, state="EXCLUDED", reason="NOT_RELEVANT")],
+    )
+    data = dict(
+        pk="CACHE",
+        sk="EDITOR_PROPOSAL#" + source,
+        event_id=event.event_id,
+        grant=desk.permit.grant,
+        checksum=store.get("CLOUD_RECOVERY", due.isoformat())["checksum"],
+        due=due.isoformat(),
+        expires_at=millis(clock.at) // 1000 + 3600,
+        selection=sample["responses"]["select"],
+        article=sample["responses"]["article"],
+    )
+    if case == "stale":
+        data["checksum"] = "bad"
+    if case == "revoked":
+        remove(desk, key)
+    if case == "unverified":
+        data["article"]["summary"] += "全員が無料で利用できる。"
+    store.commit(old, data)
+
+    expected = digest(encoded(data))
+    if case == "changed":
+        data["article"]["title"] = "差し替えた記事"
+        store.commit(data)
+
+    def run():
+        return execute(
+            store, clock, dict(action="check_nomination", proposal_hash=expected), lane="job"
+        )
+
+    if case in ("stale", "revoked", "changed"):
+        with pytest.raises(Hold):
+            run()
+        assert not calls
+        return
+    result = run()
+    assert run() == dict(state="DUPLICATE")
+    assert store.get(old["pk"], source) == old
+    assert calls.count("check") == 1 and "select" not in calls and "article" not in calls
+    if case == "pass":
+        assert result["state"] == "DRAFT", result
+        assert [r["state"] for r in desk.rows()] == ["READY"]
+    else:
+        assert result["state"] == "HELD" and not desk.rows()

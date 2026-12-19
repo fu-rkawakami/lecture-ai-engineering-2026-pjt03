@@ -100,7 +100,14 @@ class Calls:
         if source_day is not None:
             from pjt03.operations.recovery import check_window
 
-            check_window(self.desk, source_day, self.day, event, now)
+            check_window(
+                self.desk,
+                source_day,
+                self.day,
+                event,
+                now,
+                nomination=getattr(self, "nomination", False),
+            )
         elif not start <= now < minute(self.day, 6, 45):
             raise Pause("WINDOW_CLOSED")
         if self.desk.clock.monotonic() - self.start >= 600:

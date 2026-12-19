@@ -75,8 +75,8 @@ def _papers(desk, source_day, due, snapshot):
     return events
 
 
-def check_window(desk, source_day, due, event, now):
-    row = desk.store.get(RECEIPT, source_day.isoformat())
+def check_window(desk, source_day, due, event, now, *, nomination=False):
+    row = desk.store.get("EDITOR_CHECK" if nomination else RECEIPT, source_day.isoformat())
     if not (
         desk.store.settings == OperationsLedger("early")
         and desk.permit.purpose == "early"
@@ -210,4 +210,112 @@ def recover(store, clock, permit):
         k: v
         for k, v in receipt.items()
         if k in ("state", "products_counts", "papers_counts", "cloud_failure", "reason")
+    }
+
+
+def review_nomination(store, clock, permit, proposal_hash):
+    """Review one editor proposal against a previously excluded, pinned Cloud note."""
+    desk = Desk(store, clock, permit)
+    now = desk.now()
+    if (
+        store.settings != OperationsLedger("early")
+        or permit.purpose != "early"
+        or not early.FIRST_RUN <= now < early.LAST
+        or not 8 <= now.hour < early.OPEN.hour - 1
+    ):
+        raise Hold("WINDOW_CLOSED")
+    desk.check(now)
+    source_day = now.date() - timedelta(days=1)
+    key = source_day.isoformat()
+    due = now.date() + timedelta(days=1)
+    previous = store.get(RECEIPT, key)
+    if store.get("EDITOR_CHECK", key):
+        return dict(state="DUPLICATE")
+    proposal = store.get("CACHE", "EDITOR_PROPOSAL#" + key)
+    binding = store.get("SETUP", "READY")
+    marker = store.get("CLOUD_RECOVERY", due.isoformat())
+    if not (
+        previous.get("state") == "DONE"
+        and previous.get("grant") == permit.grant
+        and previous["due"] == due.isoformat()
+        and proposal_hash == digest(encoded(proposal))
+        and proposal.get("grant") == permit.grant
+        and proposal["due"] == previous["due"]
+        and proposal["expires_at"] * 1000 > millis(now)
+        and proposal["checksum"] == marker.get("checksum")
+        and proposal["checksum"]
+        and proposal["selection"].get("strength") in ("強", "中")
+        and any(
+            x["event_id"] == proposal["event_id"]
+            and x["state"] == "EXCLUDED"
+            and x["reason"] == "NOT_RELEVANT"
+            for x in previous.get("products", [])
+        )
+        and not store.get("NIGHT", due.isoformat())
+        and not store.get("ISSUE", due.isoformat())
+    ):
+        raise Hold("PERMISSION_DENIED")
+    saved = sum(r["due"] == due.isoformat() for r in desk.rows())
+    if saved >= 3:
+        raise Hold("DRAFT_LIMIT")
+    choice = cloud_updates.scope(binding, due)
+    if not choice:
+        raise Hold("PERMISSION_CHANGED")
+    notes, senders = cloud_updates._resume(desk, due, *choice, marker)
+    if len(notes) != 1 or notes[0].event_id != proposal["event_id"]:
+        raise Hold("EVIDENCE_CHANGED")
+    event = notes[0]
+    sender = senders[event.event_id]
+    sender.recovery_day = source_day
+    sender.nomination = True
+    receipt = dict(
+        pk="EDITOR_CHECK",
+        sk=key,
+        grant=permit.grant,
+        due=due.isoformat(),
+        state="RUNNING",
+        started=millis(now),
+        event_ids=[event.event_id],
+        proposal_hash=digest(encoded(proposal)),
+    )
+    store.commit(receipt, active_grant=permit.grant, setup_revision=binding["revision"])
+
+    def invoke(item, stage, **fields):
+        if stage in ("select", "article"):
+            return proposal["selection" if stage == "select" else "article"]
+        return sender(item, stage, **fields)
+
+    def enqueue(row):
+        sender.guard(event)
+        if not desk.enqueue(
+            due,
+            event,
+            row,
+            release=dict(rights=sender.rights, version=event.lead.version, editor_proposal=True),
+        ):
+            raise Hold("RECOVERY_CONFLICT")
+
+    try:
+        (row,) = edit_events(
+            notes,
+            permit.grant,
+            minute(due, 7),
+            invoke,
+            refill=False,
+            already=saved,
+            on_draft=enqueue,
+            banned=permit.banned,
+        )
+        receipt.update(
+            state=row["status"],
+            reason=row["reason"],
+            origin=row.get("check_origin", ""),
+            question_issue=row.get("question_issue", ""),
+        )
+    except (Hold, Pause) as exc:
+        receipt.update(state="HELD", reason=exc.reason)
+    receipt.update(finished=millis(desk.now()))
+    store.commit(receipt, active_grant=permit.grant)
+    return {
+        k: v for k, v in receipt.items() if k in ("state", "reason", "origin", "question_issue")
     }
