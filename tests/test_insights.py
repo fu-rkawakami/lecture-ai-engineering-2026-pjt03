@@ -252,3 +252,107 @@ def test_issue_spend_uses_only_settled_attempts_including_previous_evening(env):
         None,
         500,
     ]
+
+
+def test_attach_visibility_sums_all_dates_and_separates_history_and_features(env):
+    from pjt03.operations.insights import attach_visibility
+
+    store, _ = env
+    store.commit(
+        dict(pk="NIGHT", sk=DAY, grant=GRANT, state="DONE", received=2, skipped=0),
+        dict(pk="ISSUE", sk=DAY, grant=GRANT, ids=["a", "b"]),
+        dict(pk="NIGHT", sk="2026-12-16", grant=GRANT, state="DONE", received=0, skipped=0),
+        dict(pk="ISSUE", sk="2026-12-16", grant=GRANT, ids=[]),
+    )
+    data = insights(store, AT, GRANT)
+    days_ref = data["days"]
+    listing = [
+        dict(date=DAY, private_feature=False, title="private", summary="private"),
+        dict(date=DAY, private_feature=True, title="private", body="private"),
+        dict(date="2026-12-15", private_feature=True, id="private"),
+        dict(date="2026-12-01", title="private"),
+        dict(date="2026-12-10", private_feature=True, title="private"),
+    ]
+
+    attach_visibility(data, listing)
+
+    assert data["days"] is days_ref
+    assert "private" not in json.dumps(data)
+    assert type(data["visible_total"]) is int and data["visible_total"] == 5
+
+    by_day = {d["day"]: d for d in data["days"]}
+    assert by_day[DAY]["published"] == 2
+    assert by_day[DAY]["visible"] == 2
+    assert by_day[DAY]["features"] == 1
+
+    assert by_day["2026-12-16"]["published"] == 0
+    assert by_day["2026-12-16"]["visible"] == 0
+    assert by_day["2026-12-16"]["features"] == 0
+
+    assert by_day["2026-12-15"]["published"] is None
+    assert by_day["2026-12-15"]["visible"] == 1
+    assert by_day["2026-12-15"]["features"] == 1
+
+    assert by_day["2026-12-14"]["published"] is None
+    assert by_day["2026-12-14"]["visible"] is None
+
+
+def test_attach_visibility_empty_listing_distinguishes_vacant_from_missing(env):
+    from pjt03.operations.insights import attach_visibility
+
+    store, _ = env
+    store.commit(dict(pk="ISSUE", sk=DAY, grant=GRANT, ids=[]))
+    data = insights(store, AT, GRANT)
+
+    attach_visibility(data, [])
+
+    assert type(data["visible_total"]) is int and data["visible_total"] == 0
+    missing, vacant = data["days"][-2:]
+    assert vacant["published"] == 0
+    assert vacant["visible"] == 0
+    assert vacant["features"] == 0
+    assert missing["published"] is None
+    assert missing["visible"] is None
+
+
+def test_zero_reason_distinguishes_vacant_from_missing_and_preserves_privacy():
+    from pjt03.operations.insights import zero_reason
+
+    assert zero_reason(dict(state="DONE", received=0), None) is None
+    assert zero_reason(dict(state="DONE", received=0), {}) is None
+    assert zero_reason(dict(state="DONE", received=0), dict(ids=["a"])) is None
+
+    empty = zero_reason(
+        dict(state="DONE", received=0, skipped=0, related=0, held=0),
+        dict(ids=[]),
+    )
+    assert isinstance(empty, str) and "収集" in empty
+
+    pending = zero_reason(dict(state="DONE", received=3), dict(ids=[], pending=2))
+    assert isinstance(pending, str) and "承認" in pending
+
+    failed = zero_reason(dict(state="FAILED", reason="private"), dict(ids=[]))
+    assert isinstance(failed, str) and failed
+    assert any("\u3040" <= ch <= "\u9fff" for ch in failed)
+    assert "private" not in failed
+
+    no_night = zero_reason({}, dict(ids=[]))
+    assert isinstance(no_night, str) and no_night
+    assert any("\u3040" <= ch <= "\u9fff" for ch in no_night)
+
+
+def test_zero_reason_only_counts_rejections_by_morning_cutoff():
+    from pjt03.common.clock import millis
+    from pjt03.operations.insights import zero_reason
+
+    issue = dict(ids=[], cutoff=millis(AT))
+    night = dict(state="DONE", received=1)
+    event = dict(action="reject", at=AT.isoformat())
+    drafts = [_row("a", event, state="REJECTED")]
+    assert "却下" in zero_reason(night, issue, drafts)
+    event["at"] = (AT + timedelta(milliseconds=1)).isoformat()
+    assert "却下" not in zero_reason(night, issue, drafts)
+    event["at"] = millis(AT)
+    assert "却下" in zero_reason(night, issue, drafts)
+    event["at"] = "2026-12-16T09:00:00"
+    assert "却下" not in zero_reason(night, issue, drafts)

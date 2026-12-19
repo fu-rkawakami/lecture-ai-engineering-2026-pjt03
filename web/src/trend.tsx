@@ -2,11 +2,26 @@
 import { useState } from "react";
 import ui from "./insights.module.css";
 
-type Key = "received" | "published" | "seconds" | "cost";
+type Key = "visible" | "published" | "received" | "seconds" | "cost";
+
+type TrendDay = {
+  day: string;
+  visible: number | null;
+  features: number;
+  zero_reason?: string | null;
+  received: number | null;
+  published: number | null;
+  seconds: number | null;
+  cost: number | null;
+};
+
+const count = (v: number) => `${v.toLocaleString("ja-JP")}件`;
+const shortCount = (v: number) => (v >= 1e4 ? `${Math.round(v / 1e3)}k` : `${v}`);
 
 const METRICS: { key: Key; label: string; fmt: (v: number) => string; full: (v: number) => string }[] = [
-  { key: "received", label: "収集件数", fmt: (v) => (v >= 1e4 ? `${Math.round(v / 1e3)}k` : `${v}`), full: (v) => `${v.toLocaleString("ja-JP")}件` },
-  { key: "published", label: "掲載件数", fmt: (v) => (v >= 1e4 ? `${Math.round(v / 1e3)}k` : `${v}`), full: (v) => `${v.toLocaleString("ja-JP")}件` },
+  { key: "visible", label: "現在公開中", fmt: shortCount, full: count },
+  { key: "published", label: "朝の掲載", fmt: shortCount, full: count },
+  { key: "received", label: "収集件数", fmt: shortCount, full: count },
   {
     key: "seconds",
     label: "確認時間",
@@ -29,12 +44,39 @@ const md = (s: string) => {
   return m && d ? `${Number(m)}/${Number(d)}` : s;
 };
 
-export function Trend({ days }: { days: { day: string; received: number | null; published: number | null; seconds: number | null; cost: number | null }[] }) {
-  const [key, setKey] = useState<Key>("received");
+const missing = (key: Key) => (key === "visible" ? "配信・追加なし" : "未測定");
+
+const breakdown = (d: TrendDay, key: Key) => {
+  if (key === "visible") {
+    if (d.visible === null) return d.published === null ? "" : `朝の掲載 ${count(d.published)}`;
+    const regular = Math.max(0, d.visible - d.features);
+    if (d.visible === 0 && d.features === 0 && (d.published === null || d.published === 0)) return "";
+    const parts = [`通常 ${count(regular)}`, `手動追加 ${count(d.features)}`];
+    if (d.published !== null && d.published !== regular) parts.push(`朝の掲載 ${count(d.published)}`);
+    return parts.join("・");
+  }
+  if (key === "published") {
+    if (d.visible === null || (d.published === 0 && d.visible === 0 && d.features === 0)) return "";
+    return d.features > 0
+      ? `現在公開中 ${count(d.visible)}・うち手動追加 ${count(d.features)}`
+      : `現在公開中 ${count(d.visible)}`;
+  }
+  return "";
+};
+
+export function Trend({ days }: { days: TrendDay[] }) {
+  const [key, setKey] = useState<Key>("visible");
   const [hover, setHover] = useState<number | null>(null);
   const metric = METRICS.find((m) => m.key === key) ?? METRICS[0];
   const list = days.slice(-7);
   const max = list.reduce((a, d) => Math.max(a, d[key] ?? 0), 0);
+  const selected = hover !== null && hover < list.length ? list[hover] : null;
+  const isPub = key === "visible" || key === "published";
+  const selectedVal = selected ? selected[key] : null;
+  const selectedDetail = selected ? breakdown(selected, key) : "";
+  const zeroNotes = isPub && selected === null
+    ? list.filter((d) => d.zero_reason && (d[key] === 0 || d[key] === null))
+    : [];
 
   return (
     <section aria-label="7日推移">
@@ -49,7 +91,7 @@ export function Trend({ days }: { days: { day: string; received: number | null; 
         {list.map((d,i) => {
           const v = d[key];
           const h = v === null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
-          const desc = d.day + " " + metric.label + " " + (v === null ? "未測定" : metric.full(v));
+          const desc = d.day + " " + metric.label + " " + (v === null ? missing(key) : metric.full(v));
           return (
             <li key={d.day}>
               <button type="button" aria-label={desc} aria-pressed={hover === i}
@@ -62,11 +104,23 @@ export function Trend({ days }: { days: { day: string; received: number | null; 
           );
         })}
       </ol>
-      <p className={ui.note} aria-live="polite">
-        {hover === null ? "日付を選ぶと詳しい値を表示します。" :
-          list[hover].day + "　" + metric.label + "　" +
-          (list[hover][key] === null ? "未測定" : metric.full(list[hover][key]!))}
-      </p>
+      <div aria-live="polite">
+        <p className={ui.note}>
+          {selected === null
+            ? "日付を選ぶと詳しい値や内訳を表示します。"
+            : selected.day + "　" + metric.label + "　" +
+              (selectedVal === null ? missing(key) : metric.full(selectedVal)) +
+              (selectedDetail ? `（${selectedDetail}）` : "")}
+        </p>
+        {selected && isPub && selected.zero_reason && (
+          <p className={ui.note}>{selected.zero_reason}</p>
+        )}
+        {zeroNotes.map((d) => (
+          <p key={d.day} className={ui.note}>
+            {md(d.day)}（0件）：{d.zero_reason}
+          </p>
+        ))}
+      </div>
     </section>
   );
 }

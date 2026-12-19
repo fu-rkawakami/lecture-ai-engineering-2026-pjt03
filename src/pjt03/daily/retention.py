@@ -1,12 +1,13 @@
 """Explicit expiry on the local or operations ledger. Stop writers before revoking a ledger."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from botocore.exceptions import ClientError
 
 from pjt03.adapters.dynamo import Store, pack, unpack
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
+from pjt03.daily import early
 from pjt03.daily.inbox import pk_for
 from pjt03.editorial.selection import Hold
 
@@ -125,20 +126,52 @@ def expire_news(store, now):
     return _clear_news(store, millis(now) // 1000)
 
 
+def _can_extend(store, row, limit):
+    """Recheck the live grant through the extended purge, including a withdrawn feed."""
+    from pjt03.operations.releases import allowed
+
+    if store.settings.purpose != "early":
+        return False
+    binding = store.get("SETUP", "READY")
+    if (
+        binding.get("purpose") != "early"
+        or binding.get("grant") != row["grant"]
+        or binding.get("until", 0) <= limit * 1000
+        or "revoked" in binding
+        or "paused" in binding
+    ):
+        return False
+    if "release" not in row:
+        return True
+    return allowed(binding, row["release"]["rights"], datetime.fromtimestamp(limit, UTC))
+
+
 def _clear_news(store, at):
     count = 0
     # The viewer only needs the signed, reviewed output. Clear the evidence at
     # the end of review, even if an unapproved article never got a listing.
     for row in store.query("NEWS", ""):
-        if row.get("review_until", at + 1) <= at and row["evidence"].get("facts"):
-            row["retired_hash"] = digest(
-                encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
-            )
-            row["evidence"].update(facts=[], original_title="審査期限終了")
-            row.pop("rewrite_note", None)
-            row.pop("previous", None)
+        if "review_until" in row and row["review_until"] <= at and row["evidence"].get("facts"):
+            limit = early.carry_deadline(row)
+            if limit and at < limit and _can_extend(store, row, limit):
+                if "previous" in row or "rewrite_note" in row:
+                    row.pop("previous", None)
+                    row.pop("rewrite_note", None)
+                    store.commit(row)
+                continue
+            redact_evidence(row)
             if row["state"] in ("READY", "RECHECK", "REWRITE", "HELD"):
-                row.update(state="REJECTED")
+                row.update(state="REJECTED", expired=True)
             store.commit(row)
             count += 1
     return count
+
+
+def redact_evidence(row):
+    """Remove source text while preserving the binding for a signed edition."""
+    row["retired_hash"] = digest(
+        encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
+    )
+    row["evidence"].update(facts=[], original_title="審査期限終了")
+    row.pop("rewrite_note", None)
+    row.pop("previous", None)

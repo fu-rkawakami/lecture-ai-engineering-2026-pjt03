@@ -2,6 +2,7 @@
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute
 
@@ -28,6 +29,8 @@ def grant_draft(binding, req, approval, plan, day, permit):
 
         rights["rule_id"] = approval.rule_id
         rights["until"] = min(until, _expires(binding["feed_rules"][approval.rule_id]["until"]))
+    if extra := early.carry_limit(day, permit.purpose, rights["until"]):
+        rights["carry_until"] = extra
     req["rights"] = rights
     binding.setdefault("release_grants", {})[approval.fingerprint] = digest(encoded(rights))
 

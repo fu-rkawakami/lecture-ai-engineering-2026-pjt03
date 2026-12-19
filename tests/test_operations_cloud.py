@@ -285,3 +285,21 @@ def test_editor_proposal_requires_independent_check(job, isolated, monkeypatch, 
             updates._resume(desk, due, *choice, marker, comparison=True)
     else:
         assert result["state"] == "HELD" and not desk.rows()
+
+
+def test_extension_follows_current_feed_grant(job):
+    from pjt03.daily.retention import _can_extend
+
+    desk, journal = job
+    desk.clock.at = minute(DAY, 10)
+    key = register(desk)
+    due = DAY + timedelta(days=1)
+    journal.runs.day = due
+    (event,), calls = updates.collect(desk, due, journal, recovery_title="Gemini Marble (GA)")
+    rights = calls[event.event_id].rights
+    limit = rights["review_until"] + 86400
+    assert rights["carry_until"] == limit
+    row = dict(grant=desk.permit.grant, release=dict(rights=rights))
+    assert _can_extend(desk.store, row, limit)
+    remove(desk, key)
+    assert not _can_extend(desk.store, row, limit)

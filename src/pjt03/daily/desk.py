@@ -1,10 +1,10 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import OperationsLedger
-from pjt03.daily import quality
+from pjt03.daily import early, quality
 from pjt03.daily.approval import article_seal, is_approved, proof_binding
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
@@ -12,7 +12,14 @@ from pjt03.learning.scoring import feedback
 
 NEWS = "NEWS"
 ISSUE = "ISSUE"
-MAX_AGE = 72 * 3600 * 1000
+MAX_AGE = early.MAX_AGE
+
+
+def approval_cutoff(row):
+    day = date.fromisoformat(row["due"])
+    if early.carry_deadline(row):
+        day += timedelta(days=1)
+    return minute(day, 6, 45)
 
 
 def occupied(rows, day):
@@ -189,6 +196,10 @@ class Desk:
             ready_at=millis(self.now()),
             with_question=False,
         )
+        if extra := early.carry_limit(day, self.permit.purpose, self.permit.until):
+            row["carry_until"] = extra
+            if not early.carry_deadline(row):
+                row.pop("carry_until")
         row["proof_binding"] = proof_binding(row)
         self._commit(row, *related)
         return True
@@ -240,7 +251,26 @@ class Desk:
                         for entry in row.get("operator_log", [])
                     ],
                 )
-            if "previous" in row and millis(self.now()) // 1000 < row["review_until"]:
+            now = self.now()
+            if self.permit.purpose == "early" and row["state"] == "READY":
+                first = date.fromisoformat(row["due"])
+                cutoff = approval_cutoff(row)
+                next_day = now > minute(first, 6, 45)
+                view.update(
+                    approval_day=(
+                        first + timedelta(days=int(next_day and now <= cutoff))
+                    ).isoformat(),
+                    approval_last=cutoff.date().isoformat(),
+                    carried=next_day and now <= cutoff,
+                    approval_closed=now > cutoff,
+                )
+            if row.get("expired") or (
+                row["state"] == "REJECTED"
+                and row.get("retired_hash")
+                and not any(e["action"] == "reject" for e in row.get("operator_log", []))
+            ):
+                view["expired"] = True
+            if "previous" in row and millis(now) // 1000 < row["review_until"]:
                 view["previous"] = row["previous"]
             view["editable"] = (
                 self.permit.purpose in ("daily", "rehearsal", "early")
@@ -249,7 +279,7 @@ class Desk:
                 and row["state"] in ("READY", "APPROVED", "HELD")
                 and self.now() < minute(date.fromisoformat(row["due"]), 6, 45)
             )
-            if self.permit.purpose != "demo" and millis(self.now()) // 1000 >= row["review_until"]:
+            if self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(row):
                 view.update(facts=[], original_title="審査期限終了")
             return view
 
@@ -276,7 +306,7 @@ class Desk:
         now = self.now()
         self.check(now, row["grant"])
         if "release" in row and action.startswith("approve"):
-            if now > minute(date.fromisoformat(row["due"]), 6, 45):
+            if now > approval_cutoff(row):
                 raise Hold("WINDOW_CLOSED")
             if not self._usable(row):
                 raise Hold("PERMISSION_CHANGED")
@@ -317,11 +347,9 @@ class Desk:
         elif action == "reject":
             row.update(state="REJECTED")
         elif action in ("approve", "approve_both"):
-            if self.permit.purpose == "early" and now > minute(
-                date.fromisoformat(row["due"]), 6, 45
-            ):
+            if self.permit.purpose == "early" and now > approval_cutoff(row):
                 raise Hold("WINDOW_CLOSED")
-            if self.permit.purpose != "demo" and millis(now) // 1000 >= row["review_until"]:
+            if self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(row):
                 raise Hold("WINDOW_CLOSED")
             if row.get("proof_binding") != proof_binding(row):
                 raise Hold("REVISION_MISMATCH")
@@ -336,6 +364,15 @@ class Desk:
             row["seal"] = article_seal(row)
         else:
             raise Hold("INVALID_ACTION")
+        if (
+            row.get("carry_until")
+            and row["state"] in ("APPROVED", "REJECTED", "HIDDEN")
+            and millis(now) >= early.evidence_end(row) * 1000
+            and row["evidence"].get("facts")
+        ):
+            from pjt03.daily.retention import redact_evidence
+
+            redact_evidence(row)
         log = dict(
             **decision_key(self.store, id, version),
             at=millis(now),
@@ -364,6 +401,8 @@ class Desk:
         pending = stale = candidates = 0
         for row in self.rows():
             if not self._usable(row):
+                continue
+            if row.get("carry_until") and day > date.fromisoformat(row["due"]) + timedelta(days=1):
                 continue
             if (
                 (row["due"] == key or row["due"] < key and row["state"] in ("APPROVED", "READY"))

@@ -15,7 +15,7 @@ from pjt03.daily.revision import edit
 from pjt03.editorial.selection import Hold, exact
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import inspection, trial
-from pjt03.operations.insights import insights
+from pjt03.operations.insights import attach_visibility, insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
 from pjt03.run_control.costs import PROVIDER_LIMITS
@@ -122,7 +122,14 @@ def dashboard(store, clock):
             result["product_holds"] = held_reviews(store, clock)
             desk.check(desk.now())
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
-        metrics["published"] = sum(r["state"] == "PUBLISHED" for r in articles)
+        reader = desk
+        if early:
+            from pjt03.operations.products import PublishedDesk
+
+            reader = PublishedDesk(store, clock, desk.permit, os.environ["OWNER_SUB"])
+        listing, _ = reader.listing()
+        attach_visibility(result["insights"], listing)
+        metrics["published"] = len(listing)
     return result
 
 

@@ -12,12 +12,16 @@ type Day = {
   state: string | null;
   monitor: string | null;
   awaiting_primary?: boolean;
+  visible: number | null;
+  features: number;
+  zero_reason?: string | null;
   route_outcomes?: Record<string,{status:string; count:number|null; reason:string}>;
 } & Record<"received"|"eligible"|"related"|"drafts"|"approved"|"published"|"edited"|
   "held"|"questions"|"approved_questions"|"seconds"|"cost", number | null>;
 
 export type Insights = {
   days: Day[];
+  visible_total: number;
   quality: Matrix & {
     paired:{count:number;fixed:number;introduced:number;persistent:number};
     before: Matrix; after: Matrix; profiles: Record<string,Matrix>;
@@ -40,6 +44,14 @@ const fields:Record<string,string> = {
 const ratio = (n:number|null,d:number|null) => n===null || !d ? "未測定" :
   (100*n/d).toFixed(1)+"%（"+n+"/"+d+"）";
 const money = (n:number|null) => n===null ? "未確定" : "$"+(n/1e6).toFixed(6);
+const visibleSummary = (d:Day) => {
+  if (d.visible === null) return "—（配信・追加なし）";
+  const total = d.visible.toLocaleString("ja-JP") + " 件";
+  if (d.visible === 0 && d.features === 0) return total;
+  const regular = Math.max(0, d.visible - d.features).toLocaleString("ja-JP");
+  const manual = d.features.toLocaleString("ja-JP");
+  return `${total}（通常 ${regular} 件・手動追加 ${manual} 件）`;
+};
 
 function Pairs({rows}:{rows:[string,string][]}) {
   return <dl className={ui.pairs}>{rows.map(([k,v])=>
@@ -64,7 +76,11 @@ export function Performance({data}:{data:Insights}) {
     <dl className={ui.flow}>
       {stages.map(([k,title])=><div key={k}><dt>{title}</dt><dd>{d[k]??"—"}</dd></div>)}
     </dl>
-    <p className={ui.note}>前夜の処理を翌朝の配信日に集計します。承認済みは現在の件数、朝の掲載は掲載時点の件数です。「—」は未測定です。</p>
+    <Pairs rows={[
+      ["現在公開中", visibleSummary(d)],
+    ]}/>
+    {d.zero_reason && <p className={ui.note}>{d.zero_reason}</p>}
+    <p className={ui.note}>前夜の処理を翌朝の配信日に集計します。承認済みと現在公開中は現在の件数、朝の掲載は掲載時点の件数です。「—」は未測定または記録なしです。</p>
     <div className={ui.split}>
       <Pairs rows={[
         ["保留", d.held===null ? "未測定" : d.held+" 件"],
@@ -87,7 +103,7 @@ export function Performance({data}:{data:Insights}) {
       <p className={ui.note}>各情報源の取得件数には、ほかの情報源と重複する候補も含みます。</p>
     </section>}
     <h2>直近の7配信日</h2>
-    <p className={ui.note}>監視結果が正常だった割合　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
+    <p className={ui.note}>全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　監視結果が正常だった割合　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
     <Trend days={days}/>
     <p className={ui.note}>確認時間は保存した操作の合計です。推論費用は失敗を含む配信分の記録から計算した推定額で、精算待ちのある日は表示しません。日額上限の集計は日本時間の予約日が基準です。</p>
   </section>;

@@ -1,10 +1,12 @@
 # PJT03 詳細設計書
 
-**v2.0.0**　2026年12月19日 更新　｜　[版管理](../../README.md#versioning)
+**v2.1.0**　2026年12月19日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
 [教材検索](05-editorial.md#course-index)は既定で無効。[受講生限定の試読](08-trial-evaluation.md#trial-ui)・[講義判定の比較](08-trial-evaluation.md#lecture-match)は架空データで検証し、実教材・実参加者での検証とは区別する。
+
+[本人限定の繰り越し](06-delivery.md#one-more-day)と[現在公開中の件数](08-trial-evaluation.md#current-listing)は、過去の朝の掲載記録に影響しない。
 
 **API費用の内訳**　[本人限定の照会と表示](09-web-admin.md#api-costs)で、予約日基準の利用額と未精算額を区別する。
 

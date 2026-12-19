@@ -81,6 +81,10 @@ def test_private_feature(isolated):
     assert call(isolated, BASE + "decision", decision)["ok"]
     with pytest.raises(Hold):
         call(isolated, BASE + "decision", decision)
+    desk = call(isolated, "admin/desk")
+    assert desk["metrics"]["published"] == desk["insights"]["visible_total"] == 1
+    day = next(d for d in desk["insights"]["days"] if d["day"] == str(isolated[1].now().date()))
+    assert day["visible"] == day["features"] == 1 and day["published"] is None
     article = call(isolated, BASE + "read")["items"][0]
     assert article["date"] == ITEM["date"]
     assert article["listed"] == isolated[1].now().astimezone(early.JST).date().isoformat()
@@ -93,6 +97,7 @@ def test_private_feature(isolated):
     grade = call(isolated, BASE + "answer", answer)
     assert grade["choice"] and not grade["reason"]
     assert call(isolated, BASE + "decision", dict(decision, version=2, action="withdraw"))["ok"]
+    assert call(isolated, "admin/desk")["insights"]["visible_total"] == 0
     assert not call(isolated, BASE + "read")["items"]
     with pytest.raises(ApiError):
         call(isolated, BASE + "answer", dict(answer, version=3))

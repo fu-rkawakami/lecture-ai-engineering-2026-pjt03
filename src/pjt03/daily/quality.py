@@ -4,6 +4,7 @@ from dataclasses import asdict
 
 from pjt03.common.clock import millis
 from pjt03.common.config import digest
+from pjt03.daily import early
 from pjt03.editorial.paper_pilot import instruction
 from pjt03.editorial.selection import Hold, exact, plain
 from pjt03.run_control.costs import ROUTES
@@ -52,7 +53,7 @@ def record(row, now, action, review, *, fields=()):
                 human != "unknown"
                 and (
                     row["state"] not in ("READY", "HELD", "AUDIT")
-                    or millis(now) // 1000 >= row.get("review_until", 0)
+                    or millis(now) // 1000 >= early.evidence_end(row)
                 )
             )
         ):

@@ -39,6 +39,11 @@ export type Draft = Partial<StoryBody> & {
   edition?: number;
   previous?: Partial<Record<keyof typeof articleFields, string>>;
   release_granted?: boolean;
+  approval_day?: string;
+  approval_last?: string;
+  approval_closed?: boolean;
+  carried?: boolean;
+  expired?: boolean;
   title: string;
   summary: string;
   explanation: string;
@@ -284,13 +289,13 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
   const rewriteTooLong = Array.from(reason.trim()).length > 300;
   const actions: [string, string][] = [];
   if (audit) actions.push(["assess", "判定を記録"]);
-  if (item.state === "READY") {
+  if (item.state === "READY" && !item.approval_closed) {
     actions.push(["approve", q ? "記事のみ承認" : "記事を承認"]);
     if (q) actions.push(["approve_both", "記事と設問を承認"]);
   }
   if (item.state === "READY" || item.state === "HELD") actions.push(["reject", "却下"]);
   if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
-  if (item.state === "APPROVED" && q && !item.with_question)
+  if (item.state === "APPROVED" && q && !item.with_question && (!daily || item.facts?.length))
     actions.push(["approve_question", "設問を追加承認"]);
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
   if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
@@ -305,10 +310,17 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
   return (
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <ReviewSummary
-        status={item.state} title={item.title} primary={item.primary}
+        status={item.expired || item.approval_closed ? "EXPIRED" : item.carried ? "CARRIED" : item.state} title={item.title} primary={item.primary}
         origin={item.release_granted ? "製品ニュース" : "論文"}
-        date={item.date} version={item.edition ?? item.version}
+        date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />
+      {item.approval_day && !item.approval_closed && (
+        <p className={styles.note}>
+          {item.carried && "前回の締切を過ぎた原稿です。"}
+          {item.approval_day} 6時45分までに承認すると、当日朝の掲載候補になります。
+          {item.approval_day !== item.approval_last ? "未承認の場合は翌日に一度だけ繰り越します。" : "これ以降の繰り越しはありません。"}
+        </p>
+      )}
       {timed && (
         <div className={ui.tools}>
           <div>確認時間　<b>{duration(timer.elapsed)}</b>{timer.paused && "　停止中"}</div>
@@ -571,7 +583,7 @@ function ReviewQueue({ desk, batch, send, daily }: {
   desk?: Desk; batch?: FeatureBatch | null; send: Send; daily: boolean;
 }) {
   const rows = reviewRows(desk?.articles ?? [], batch);
-  const ready = rows.filter(row => row.item.state === "READY").length;
+  const ready = rows.filter(row => row.item.state === "READY" && !("approval_closed" in row.item && row.item.approval_closed)).length;
   return (
     <section aria-label="原稿の確認">
       <h2>原稿の確認{!desk?.preview && <small className={styles.count}>確認待ち {ready}件{(!desk || batch === null) && "（一部のみ）"}</small>}</h2>
@@ -667,8 +679,10 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
         const r = await admin<{ ok: boolean }>(path, payload);
         if (!r.ok) throw Error();
         if (feature) {
-          // A decision changes the batch version, not the other draft forms.
           setBatch(await admin<FeatureBatch>("products/desk"));
+          const updated = await admin<Desk>(endpoint).catch(() => undefined);
+          if (!updated) return "判断を保存しました。掲載件数を再取得できなかったため、「更新」で確認してください。";
+          setDesk(updated);
         } else {
           setResults(undefined);
           setReport("");
@@ -721,7 +735,7 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
           <legend className="sr-only">記事と配信の管理</legend>
           <dl className={styles.stats}>
             <div>
-              <dt>日次掲載</dt>
+              <dt>現在公開中</dt>
               <dd>{desk.metrics.published} 件</dd>
             </div>
             <div>

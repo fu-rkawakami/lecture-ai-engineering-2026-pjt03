@@ -1,8 +1,8 @@
 """Separate owner-only run. Dates and inputs cannot be set by a web request."""
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
-from pjt03.common.clock import JST
+from pjt03.common.clock import JST, millis
 
 START = datetime(2026, 12, 16, tzinfo=JST)
 LAST = datetime(2026, 12, 27, tzinfo=JST)
@@ -16,6 +16,50 @@ END_RUN = datetime.combine(LAST.date(), OPEN, JST)
 URL = "https://rss.arxiv.org/rss/cs.IR"
 SOURCE_ID = "arxiv_cs_ir"
 POLICY_ID = "arxiv-cs-ir-early-v1"
+
+
+# Only newly granted owner drafts. The original due date and morning log stay immutable.
+CARRY_FIRST = date(2026, 12, 20)
+MAX_AGE = 72 * 3600 * 1000
+
+
+def carry_limit(day, purpose, until):
+    """Return seconds like review_until. Require permission through the next purge."""
+    if purpose != "early" or not CARRY_FIRST <= day < LAST.date():
+        return None
+    limit = millis(datetime.combine(day + timedelta(days=1), time(7, 15), JST))
+    return limit // 1000 if limit < until else None
+
+
+def carry_deadline(row):
+    """Only READY evidence may survive the original purge. Do not extend legacy rows."""
+    if (
+        row.get("state") != "READY"
+        or not row.get("carry_until")
+        or row.get("expired")
+        or row.get("retired_hash")
+        or not row.get("evidence", {}).get("facts")
+    ):
+        return None
+    day = date.fromisoformat(row["due"])
+    limit = row["carry_until"]
+    rights = row.get("release", {}).get("rights")
+    if (
+        limit != carry_limit(day, "early", millis(STOP))
+        or limit != row["review_until"] + 86400
+        or (
+            rights is not None
+            and (rights.get("carry_until") != limit or rights["until"] <= limit * 1000)
+        )
+        or limit * 1000 > row["published_at"] + MAX_AGE
+        or (row.get("deadline") and row["deadline"] <= limit * 1000)
+    ):
+        return None
+    return limit
+
+
+def evidence_end(row):
+    return carry_deadline(row) or row.get("review_until", 0)
 
 
 def opening(purpose: str) -> time:

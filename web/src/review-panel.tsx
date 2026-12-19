@@ -8,6 +8,8 @@ import styles from "./operations.module.css";
 
 const state: Record<string, string> = {
   READY: "確認待ち",
+  EXPIRED: "期限切れ",
+  CARRIED: "繰り越し中",
   AUDIT: "照合保留・評価専用",
   HELD: "保留",
   APPROVED: "承認済み",
@@ -25,7 +27,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, f
   status: string; title: string; primary: number; origin: string;
   date: string; version: number; feature?: boolean;
 }) {
-  const ready = status === "READY";
+  const ready = status === "READY" || status === "CARRIED";
   const timing = feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補";
   return (
     <summary>

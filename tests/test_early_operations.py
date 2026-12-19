@@ -390,3 +390,116 @@ def test_reject_after_done_fills_from_deferred_until_six_attempts(isolated, monk
         seen |= ready_ids
 
     assert len(seen) == 6
+
+
+@pytest.mark.parametrize(
+    "decision", ["approve_both", "expire", "reject", "after_cutoff", "missed", "revoked"]
+)
+def test_one_more_morning_only(isolated, monkeypatch, decision):
+    store, clock = isolated
+    clock.at = early.START.replace(day=21, hour=16, minute=0)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+
+    def view():
+        return call(isolated, "admin/desk")["articles"][0]
+
+    def decide(action):
+        d = view()
+        return call(
+            isolated,
+            "admin/decision",
+            dict(
+                id=d["id"],
+                version=d["version"],
+                action=action,
+                confirmed=True,
+                reason="原稿確認済み",
+            ),
+        )
+
+    assert view()["approval_last"] == "2026-12-23"
+    if decision == "revoked":
+        from pjt03.daily.retention import expire
+
+        binding = store.get("SETUP", "READY")
+        binding["revoked"] = True
+        store.commit(binding)
+        assert expire(store, clock.at.replace(day=22, hour=7, minute=15))
+        (row,) = store.query("NEWS", "")
+        assert not row["evidence"]["facts"] and row["expired"]
+        return
+    if decision == "after_cutoff":
+        clock.at = clock.at.replace(day=22, hour=6, minute=46)
+        decide("approve")
+    if decision == "reject":
+        decide("reject")
+    clock.at = clock.at.replace(day=22, hour=7, minute=0)
+    wake(isolated)
+    assert not call(isolated, "v1/news")["items"]
+    clock.advance(900)
+    wake(isolated)
+    if decision == "reject":
+        assert not view()["facts"] and not view().get("expired")
+        return
+    if decision == "after_cutoff":
+        assert not view()["facts"]
+        clock.at = clock.at.replace(day=23, hour=7, minute=0)
+        wake(isolated)
+        assert call(isolated, "v1/news")["items"][0]["date"] == "2026-12-23"
+        days = call(isolated, "admin/desk")["insights"]["days"]
+        assert [(d["visible"], d["published"]) for d in days[-2:]] == [(0, 0), (1, 1)]
+        return
+    assert view()["carried"] and view()["facts"]
+    assert view()["approval_day"] == "2026-12-23"
+    clock.at = clock.at.replace(day=23, hour=6, minute=45)
+    if decision == "expire":
+        clock.advance(1)
+        assert view()["approval_closed"]
+        with pytest.raises(Hold, match="WINDOW_CLOSED"):
+            decide("approve")
+    else:
+        decide("approve" if decision == "missed" else decision)
+        assert not view()["facts"]
+    clock.at = clock.at.replace(hour=7, minute=0, second=0)
+    if decision == "missed":
+        clock.at = clock.at.replace(day=24)
+        wake(isolated)
+        assert not call(isolated, "v1/news")["items"]
+        return
+    wake(isolated)
+    assert len(call(isolated, "v1/news")["items"]) == int(decision != "expire")
+    clock.advance(900)
+    wake(isolated)
+    assert not view()["facts"]
+    assert bool(view().get("expired")) == (decision == "expire")
+    assert calls == ["rss", "select", "article", "check", "question"]
+
+
+def test_extra_day_requires_full_permission_and_freshness():
+    day = early.LAST.date() - timedelta(days=1)
+    stop = int(early.STOP.timestamp() * 1000)
+    limit = early.carry_limit(day, "early", stop)
+    assert limit
+    assert not early.carry_limit(day, "daily", stop)
+    assert not early.carry_limit(early.LAST.date(), "early", stop)
+    assert not early.carry_limit(day, "early", limit * 1000)
+    row = dict(
+        due=day.isoformat(),
+        state="READY",
+        evidence=dict(facts=["根拠"]),
+        review_until=limit - 86400,
+        carry_until=limit,
+        published_at=limit * 1000 - early.MAX_AGE,
+    )
+    assert early.carry_deadline(row) == limit
+    assert not early.carry_deadline(dict(row, retired_hash="removed"))
+    assert not early.carry_deadline(dict(row, expired=True))
+    assert not early.carry_deadline(dict(row, state="HELD"))
+    assert not early.carry_deadline(dict(row, published_at=row["published_at"] - 1))
+    assert not early.carry_deadline(dict(row, deadline=limit * 1000))
+    rights = dict(until=limit * 1000 + 1, carry_until=limit)
+    row["release"] = dict(rights=rights)
+    assert early.carry_deadline(row) == limit
+    rights["until"] -= 1
+    assert not early.carry_deadline(row)

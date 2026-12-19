@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import JST, utc
+from pjt03.common.clock import JST, millis, utc
 from pjt03.daily import early
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
 
@@ -102,6 +102,55 @@ def _cost(attempts, night, eligible):
     return total
 
 
+def attach_visibility(data, listing):
+    """Use the authorized reader listing only. Never expose article data in analytics."""
+    visible = Counter(item["date"] for item in listing)
+    features = Counter(item["date"] for item in listing if item.get("private_feature"))
+    data["visible_total"] = sum(visible.values())
+    for day in data["days"]:
+        key = day["day"]
+        day["visible"] = visible[key] if key in visible or day["published"] is not None else None
+        day["features"] = features[key]
+
+
+def _rejected_by(entry, cutoff):
+    if entry.get("action") != "reject":
+        return False
+    at = entry.get("at")
+    if isinstance(at, str):
+        try:
+            at = millis(datetime.fromisoformat(at))
+        except ValueError, OverflowError:
+            return False
+    return type(at) is int and 0 < at <= cutoff
+
+
+def zero_reason(night, issue, drafts=()):
+    """Explain a frozen morning result without exposing operator notes or model output."""
+    if not issue or issue.get("ids") != []:
+        return None
+    if issue.get("pending"):
+        return f"締切までに承認が完了しなかった原稿が{issue['pending']}件ありました（照合・修正中を含む）。"
+    if issue.get("stale"):
+        return "記事の鮮度または対応期限の条件を満たしませんでした。"
+    if issue.get("partial") or night.get("state") != "DONE":
+        return "収集・選定処理に未完了または未確認の工程があります。"
+    if night.get("received") == 0:
+        return "収集後に選定へ進める素材が0件でした。追加情報源の検出数とは異なります。"
+    if night.get("skipped") == night.get("received") and night.get("received"):
+        return "収集分はすべて除外対象でした。"
+    if drafts and all(
+        any(_rejected_by(a, issue.get("cutoff", 0)) for a in row.get("operator_log", ()))
+        for row in drafts
+    ):
+        return "確認原稿はすべて締切までに却下されました。"
+    if night.get("held"):
+        return "選定・生成・照合で保留があり、掲載可能な原稿が残りませんでした。"
+    if night.get("related") == 0:
+        return "講義との関連条件を満たす候補がありませんでした。"
+    return "掲載条件を満たす承認済み原稿がありませんでした。"
+
+
 def insights(store: Store, now: datetime, grant: str) -> dict:
     """Attribute drafts to their scheduled issue and published counts to the actual issue."""
     local = utc(now).astimezone(JST)
@@ -172,6 +221,8 @@ def aggregate(store, dates, grant, *, detail=None):
             seconds=_measure(drafts[day] + scores[day], quality),
             **summary,
         )
+        if not detail and (reason := zero_reason(night, issue, drafts[day])):
+            daily["zero_reason"] = reason
         if night.get("route_outcomes"):
             daily["route_outcomes"] = night["route_outcomes"]
         if night.get("state") == "WAITING" and night.get("reason") == "AWAITING_PRIMARY":
