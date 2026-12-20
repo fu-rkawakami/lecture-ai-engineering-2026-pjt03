@@ -252,3 +252,78 @@ def test_heading_only_is_restricted_even_when_judge_says_match():
             assert err.value.reason == "EVIDENCE_REQUIRED"
         else:
             claims.verify_claims(changed, sel, ("test",), reply)
+
+
+@pytest.mark.parametrize("suffix", ["", "を", "や", "も", "に", "、", "。"])
+@pytest.mark.parametrize(
+    "stage,label",
+    [
+        ("GA", "一般提供"),
+        ("General Availability", "一般提供"),
+        ("Preview", "プレビュー"),
+        ("Public Preview", "公開プレビュー"),
+        ("Public Preview", "パブリックプレビュー"),
+    ],
+)
+def test_matching_stage_as_a_clause(stage, label, suffix):
+    from pjt03.editorial.claims import heading_supports
+
+    assert heading_supports(f"Gemini Marble ({stage})", f"{label}である点{suffix}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "プレビューではない点",
+        "プレビューである点はない",
+        "プレビューである点や料金",
+        "プレビューである点をも",
+        "プレビューである点以外",
+        "プレビューである点とは限らない",
+        "既定モデルである点",
+        "早期プレビューである点",
+        "プライベートプレビューである点",
+        "公開プレビューである点",
+        "無料である点",
+        "一般提供である点",
+        "一部企業向けプレビューである点",
+        "プレビューである点。無料",
+    ],
+)
+def test_stage_clause_never_licenses_conditions_or_other_stages(text):
+    from pjt03.editorial.claims import heading_supports
+
+    assert not heading_supports("Gemini Marble (Preview)", text)
+
+
+def test_separate_stage_clause_preserves_following_finding_for_repair():
+    from pjt03.editorial import claims
+
+    event = paper(("cloud_notes",))
+    label = "Gemini Marble (Preview)"
+    lead = replace(event.lead, title=label, facts=(*event.lead.facts, label))
+    selected = pilot.checked_selection(
+        replace(event, stories=(lead,)), SAMPLE["responses"]["select"]
+    )
+    draft = pilot.article(SAMPLE["responses"]["article"], selected, ())
+    stage = "プレビューである点や"
+    draft = replace(draft, title=stage + "料金は無料。" + draft.title.split("。")[1])
+    reply = deepcopy(SAMPLE["responses"]["check"])
+    reply["reference"] = claims.reference(selected, draft, ("test",))
+    first = reply["claims"][0]
+    first.update(verdict="不足", evidence=[], reason="料金は不明")
+    reply["claims"].insert(
+        0,
+        dict(
+            first, verdict="一致", evidence=[len(lead.facts) - 1], end=len(stage), reason="提供段階"
+        ),
+    )
+    for c in reply["claims"][2:]:
+        c["premise_ids"] = [i + 1 for i in c["premise_ids"]]
+    issues = claims.findings(draft, selected, ("test",), reply)
+    assert [(i["field"], i["category"]) for i in issues] == [("title", "不足")]
+    with pytest.raises(claims.JudgeHold):
+        claims.verify_claims(draft, selected, ("test",), reply)
+    first.update(verdict="一致", evidence=[len(lead.facts) - 1])
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        claims.verify_claims(draft, selected, ("test",), reply)

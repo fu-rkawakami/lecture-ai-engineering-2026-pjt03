@@ -1,6 +1,6 @@
 # PJT03 AIE受講生向けニュース共有ツール 基本設計書
 
-**v2.20.0**　2026年12月20日 更新　｜　[版管理](../README.md#versioning)
+**v2.20.1**　2026年12月20日 更新　｜　[版管理](../README.md#versioning)
 
 **設計の基準**　[要件定義書](./requirements.md)・PJT03 発注書 第1.0版
 

@@ -155,7 +155,14 @@ def heading_supports(title: str, text: str) -> bool:
         availability += ("公開プレビュー", "パブリックプレビュー", "public preview")
     # Do not allow arbitrary Japanese suffixes (prices, defaults, dates, audiences).
     labels = sorted((*name.split(" in "), *availability), key=len, reverse=True)
-    value = fold(text)
+    value = fold(text).strip()
+    # A claim can end at the particle before a separately evidenced clause.
+    # Keep the suffix out of the general grammar so it cannot qualify other facts.
+    stage_fact = re.fullmatch(
+        r"(一般提供|プレビュー|公開プレビュー|パブリックプレビュー)である点[をやもに、。]?", value
+    )
+    if stage_fact:
+        return stage_fact[1] in availability
     if not any(label in value for label in labels):
         return False
     for label in labels:
