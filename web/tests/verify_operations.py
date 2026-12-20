@@ -235,9 +235,10 @@ CANDIDATES = dict(
                 MATCH,
                 id=str(i),
                 title=f"架空の候補{i}",
-                routes=["hf_hub"],
+                routes=["durability"] if i == 7 else ["hf_hub"],
                 verified=False,
-                url=None,
+                url=HOME + "sample-release" if i == 7 else None,
+                publisher_hint="架空研究所" if i == 7 else None,
                 reason="EVIDENCE_REQUIRED",
                 reviewable=True,
                 attribution="",
@@ -403,7 +404,9 @@ def check_discovery(page, reads, posts):
     expect(panel).to_contain_text("原稿を作成しました。")
     expect(panel).to_contain_text("一次資料の確認が必要です。")
     links = panel.get_by_role("list").get_by_role("link")
-    expect(links).to_have_count(2)
+    expect(links).to_have_count(3)
+    expect(links.nth(1)).to_have_attribute("href", HOME + "sample-release")
+    expect(links.nth(1)).to_contain_text("架空研究所の公式発表候補")
     expect(links.first).to_have_attribute("href", MATCH["url"])
     expect(links.first).to_have_attribute("rel", "noopener noreferrer")
     expect(links.last).to_have_attribute("href", "https://news.example.test/story")

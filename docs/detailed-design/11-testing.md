@@ -511,3 +511,7 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 - [別URLの試験](../../tests/test_release_identity.py)で却下済みの再登録を防ぎ、提供段階が不明な候補を比較用に残す。[論文の修正](../../tests/test_paper_repair_findings.py)では複数の指摘、入力上限、再照合での保留を検査する。
 - [工程の集計](../../tests/test_pipeline_outcomes.py)と[運営画面の集計](../../tests/test_insights.py)で終点の重複、旧記録と未完了日の除外、自由記述の混入を検査する。
 - [夜間処理の中断試験](../../tests/test_daily_cycle.py)で通過原稿を保存した直後に中断し、再開後の通過数が1件、追加のAI呼び出しが0件であることを検査する。修正稿の生成または再照合が失敗したときは、最初の指摘を最終判定に含めない。
+
+### 発表一覧を使う再生試験（T01・T02）
+
+[実行手順と検証記録](../evaluation/release-replay.md)に従い、[日付と欠測](../../tests/test_discovery_replay.py)と[企業・版の照合](../../tests/test_publisher_links.py)を検査する。候補が対応しても根拠確保・原稿作成は0件のまま、未来の発表・第三者の派生版・同名の別URLから対応先を推定しないことを確かめる。

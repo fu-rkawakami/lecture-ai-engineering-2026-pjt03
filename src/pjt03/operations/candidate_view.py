@@ -6,30 +6,57 @@ from pjt03.common.config import digest, encoded
 from pjt03.discovery.board import token
 from pjt03.discovery.matching import eligible
 from pjt03.discovery.pipeline import reference
-from pjt03.discovery.publishers import known_hub_hint, reference_page
+from pjt03.discovery.publisher_links import correlate, official_hit
+from pjt03.discovery.publishers import (
+    known_hub_hint,
+    other_providers_model,
+    recognized_issuer,
+    reference_page,
+)
 from pjt03.discovery.suggestions import cited, linkable, prioritize
 
 from .feed_rules import _scopes
 
 
 def mark_candidates(items, batch, desk):
-    """Only an actual annotation from this collection slot authorizes a link."""
+    """Keep search citations and independently identified publisher links separate."""
+    ids = {item["id"] for item in items if not item["verified"]}
+    # Match only this edition's visible, still unverified links, never an older
+    # snapshot, a future release or an unrelated model with a similar name.
     metadata = {
-        token(reference(h)): (reference(h)[1] in result.initial, cited(h))
+        key: (h, reference(h)[1] in result.initial)
         for result in batch.results
-        if result.route in ("web_search", "hf_hub")
+        if result.route in ("web_search", "hf_hub", "durability") and result.status == "DONE"
         for h in result.items
+        if (key := token(reference(h))) in ids
     }
+    links = correlate(h for h, _ in metadata.values())
     for item in items:
-        if item["id"] in metadata:
-            new, annotation = metadata[item["id"]]
-            if new:
-                # A different discovery route can find a previously decided release.
-                eid = digest(encoded(("source", item["url"])))
-                if eid not in desk.permit.excluded and not desk.store.get("NEWS", eid):
-                    item["first_seen"] = True
-            if annotation:
-                item["cited"] = True
+        if item["id"] not in metadata or item["verified"]:
+            continue
+        hit, new = metadata[item["id"]]
+        if item.get("url") != hit.url or item.get("title") != hit.title:
+            continue
+        if hit.route == "durability":
+            if issuer := official_hit(hit):
+                item["publisher_hint"] = issuer
+            continue
+        if new:
+            # A different discovery route can find a previously decided release.
+            eid = digest(encoded(("source", item["url"])))
+            if eid not in desk.permit.excluded and not desk.store.get("NEWS", eid):
+                item["first_seen"] = True
+        if cited(hit):
+            item["cited"] = True
+            if (
+                recognized_issuer(hit.url)
+                and not hit.url.startswith("https://huggingface.co/")
+                and not other_providers_model(item)
+            ):
+                item["publisher_hint"] = recognized_issuer(hit.url)
+        if hit.route == "hf_hub" and hit.url in links:
+            item["publisher_reference"] = links[hit.url]
+            item["publisher_hint"] = recognized_issuer(hit.url)
 
 
 def restore_publisher_flags(report, board, binding, permit, store, day, now):
@@ -109,9 +136,19 @@ def _stop(item):
     reason = item["reason"]
     if reason == "OUTSIDE_WINDOW":
         return "鮮度切れ"
+    if (
+        reason == "EVIDENCE_REQUIRED"
+        and item.get("publisher_hint")
+        and item["routes"] != ["hf_hub"]
+    ):
+        return "公式リンク候補・資料の確認待ち"
+    if reason == "EVIDENCE_REQUIRED" and item.get("routes") == ["durability"]:
+        return "公式発表のリンク未特定"
     if reason == "EVIDENCE_REQUIRED" and item.get("routes") == ["hf_hub"]:
         if item.get("first_seen") is not True:
             return "Hub・既出または初検出の対象外"
+        if item.get("publisher_hint"):
+            return "Hub・公式発表との対応を確認"
         # Ranking hint from the 18 registered orgs only; not proof of permission or official status.
         if isinstance(item.get("title"), str) and known_hub_hint(item):
             return "Hub・登録企業の新着を確認"

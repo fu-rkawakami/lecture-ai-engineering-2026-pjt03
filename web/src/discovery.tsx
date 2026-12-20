@@ -30,6 +30,7 @@ type Candidate = {
   cited?: boolean;
   priority?: number;
   publisher_reference?: string;
+  publisher_hint?: string;
   url: string | null;
   reason: string;
   attribution: string;
@@ -144,17 +145,20 @@ function PublisherReference({ item }: { item: Candidate }) {
     <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
       提供元の資料を見る <ExternalLink size={14} aria-hidden />
     </a>
-    <small>発表日・利用条件は未確認</small>
+    <small>{item.publisher_hint && "The Durability Curveにも対応する発表候補あり · "}発表日・利用条件は未確認</small>
   </div>;
 }
 
 function SourceLink({ item }: { item: Candidate }) {
   if (!item.url) return null;
-  const url = (item.verified || item.cited === true) && sourceUrl(item.url);
+  const hinted = !item.verified && item.routes.length === 1 &&
+    (item.routes[0] === "durability" || (item.routes[0] === "web_search" && item.cited === true))
+    && item.publisher_hint && item.reason === "EVIDENCE_REQUIRED";
+  const url = (item.verified || item.cited === true || hinted) && sourceUrl(item.url);
   if (url) {
     return (
       <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-        {url.hostname} <ExternalLink size={14} aria-hidden />
+        {hinted && item.publisher_hint + "の公式発表候補 · "}{url.hostname} <ExternalLink size={14} aria-hidden />
       </a>
     );
   }
