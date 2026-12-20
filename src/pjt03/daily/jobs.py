@@ -291,6 +291,8 @@ def _night(desk, day):
             technical=failures,
             reason=events.source_failure,
         )
+        if permit.purpose == "early":
+            run["validation_counts"] = pipeline.validation_counts(rows, checked)
     except HarvestError as exc:
         run.update(
             state="WAITING" if exc.retry_at and not exc.block else "FAILED",

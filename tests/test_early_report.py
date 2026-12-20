@@ -151,8 +151,11 @@ def test_report_separates_publication_probe_and_incomplete_search(isolated, monk
     assert wake(isolated) == "OK"
     day = clock.at.date().isoformat()
     night = store.get("NIGHT", day)
+    assert night["validation_counts"] == {}
+    assert rows(call(isolated, PATH))[0]["機械検査の主な理由"] == "なし"
     night.update(
         state="PARTIAL",
+        validation_counts={"UNCHECKED_TEXT": 1},
         reason="DISCOVERY_PARTIAL",
         route_outcomes=dict(
             durability=dict(status="DONE", count=37, reason="=secret"),
@@ -171,6 +174,9 @@ def test_report_separates_publication_probe_and_incomplete_search(isolated, monk
     assert first["The Durability Curve件数"] == "37"
     assert first["Hugging Face Hub件数"] == "0" and not second["Hugging Face Hub件数"]
     assert first["機械検査保留"] == "1" and first["照合AI保留"] == "0"
+    assert first["機械検査の主な理由"] == "照合範囲 1件"
+    assert "照合範囲 1件" in result["markdown"]
+    assert not second["機械検査の主な理由"]
     assert not second["機械検査保留"] and not second["arXiv件数"]
     assert "=secret" not in str(result)
     md = result["markdown"]
@@ -178,6 +184,14 @@ def test_report_separates_publication_probe_and_incomplete_search(isolated, monk
     assert "掲載件数が未確認の日は0日" in md
     assert "新着を1件以上掲載した記録がある日は0/1" in md
     assert "DONE 37 | EMPTY 0 | HELD COST_OVERRUN" in md
+    for invalid in (None, {"=secret": 1}, {"NUMBER_MISMATCH": 2}):
+        night = store.get("NIGHT", day)
+        night["validation_counts"] = invalid
+        store.commit(night)
+        report = call(isolated, PATH)
+        assert "=secret" not in str(report)
+        assert not rows(report)[0]["機械検査の主な理由"]
+        assert rows(report)[0]["機械検査保留"] == "1"
     night = store.get("NIGHT", day)
     night.update(
         route_outcomes=dict(

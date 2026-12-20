@@ -62,3 +62,53 @@ def measured(night):
     if data["repaired"] - data["repaired_passed"] > held:
         return None
     return {key: data[key] for key in FIELDS}
+
+
+_VALIDATION_LABELS = {
+    "NUMBER_MISMATCH": "数値・単位",
+    "DATE_ROLE_MISMATCH": "日付の用途",
+    "UNCHECKED_TEXT": "照合範囲",
+    "BAD_REFERENCE": "参照番号",
+    "REVISION_MISMATCH": "版の不一致",
+    "EVIDENCE_REQUIRED": "出典",
+    "PREMISE_REQUIRED": "考察の前提",
+    "INVALID_OUTPUT": "応答形式",
+    "OTHER": "その他",
+}
+
+
+def validation_counts(rows, checked):
+    """One primary reason per final machine hold. Never persist model text."""
+    counts = {}
+    for row in rows:
+        if _outcome(row, checked) != "validation_hold":
+            continue
+        reason = row.get("reason")
+        detail = row.get("number_check")
+        if (
+            reason == "NUMBER_MISMATCH"
+            and isinstance(detail, dict)
+            and detail.get("category") == "DATE_ROLE_MISMATCH"
+        ):
+            reason = "DATE_ROLE_MISMATCH"
+        if not isinstance(reason, str) or reason not in _VALIDATION_LABELS:
+            reason = "OTHER"
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
+def validation_text(counts, total):
+    """Reject partial, inconsistent or legacy records. Render only trusted labels."""
+    if type(total) is not int or not isinstance(counts, dict):
+        return None
+    if (
+        any(k not in _VALIDATION_LABELS or type(v) is not int or v <= 0 for k, v in counts.items())
+        or sum(counts.values()) != total
+    ):
+        return None
+    return (
+        "、".join(
+            f"{title} {counts[key]}件" for key, title in _VALIDATION_LABELS.items() if key in counts
+        )
+        or "なし"
+    )

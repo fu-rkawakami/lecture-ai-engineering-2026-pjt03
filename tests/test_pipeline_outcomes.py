@@ -188,3 +188,57 @@ def test_repaired_pass_survives_a_pause_alongside_an_unrelated_hold():
     assert counts["previous"] == 1
     assert counts["passed"] == counts["repaired"] == counts["repaired_passed"] == 1
     assert counts["judge_hold"] == 1
+
+
+def test_validation_counts_filters_and_normalizes():
+    from pjt03.daily.pipeline import validation_counts, validation_text
+
+    def row(key, **fields):
+        return (
+            dict(
+                event_id=key,
+                status="HELD",
+                selection={"included": True},
+                check_origin="validation",
+                reason="NUMBER_MISMATCH",
+            )
+            | fields
+        )
+
+    cases = [
+        row("amount"),
+        row(
+            "date",
+            number_check={"category": "DATE_ROLE_MISMATCH"},
+            auto_repair={"reason": "private"},
+        ),
+        row("unknown", reason="private"),
+        row("list", reason=["private"]),
+        row("judge", check_origin="judge"),
+        row("done", status="DRAFT"),
+        row("later", status="DEFERRED"),
+        row("excluded", status="EXCLUDED"),
+        row("unselected", selection=None),
+        row("error", check_origin=None),
+    ]
+    counts = validation_counts(cases, {r["event_id"] for r in cases})
+    assert counts == {"NUMBER_MISMATCH": 1, "DATE_ROLE_MISMATCH": 1, "OTHER": 2}
+    assert validation_text(counts, 4) == "数値・単位 1件、日付の用途 1件、その他 2件"
+
+
+def test_validation_text_rejects_invalid_or_incomplete_counts():
+    from pjt03.daily.pipeline import validation_text
+
+    invalid = [
+        ({"UNKNOWN": 1}, 1),
+        ({"OTHER": True}, 1),
+        ({"OTHER": 1}, True),
+        ({"OTHER": -1}, -1),
+        ({"NUMBER_MISMATCH": 1}, 2),
+        (None, 1),
+        ({"OTHER": 1}, None),
+        ({"OTHER": 0}, 0),
+        ({}, 1),
+        ([], 0),
+    ]
+    assert all(validation_text(c, t) is None for c, t in invalid)

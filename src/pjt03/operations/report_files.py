@@ -3,6 +3,7 @@
 import csv
 from io import StringIO
 
+from pjt03.daily.pipeline import validation_text
 from pjt03.daily.route_outcomes import recorded_outcome
 
 COLUMNS = dict(
@@ -119,6 +120,10 @@ def _breakdown(day):
     for key, title in STAGES.items():
         fields[title] = _count(day["pipeline"].get(key))
         cells.append(show(fields[title]))
+    fields["機械検査の主な理由"] = validation_text(
+        day.get("validation_counts"), fields["機械検査保留"]
+    )
+    cells.append(show(fields["機械検査の主な理由"]))
     return fields, "| " + " | ".join(cells) + " |"
 
 
@@ -217,9 +222,12 @@ def export_files(days, quality, as_of):
             "",
             "arXivは前日のRSS保存件数。他の3経路は取得時点の状態と件数。重複や既出を含むため、上表の収集（編集に渡した候補）とは合計が一致しない。",
             "DONEは取得、EMPTYは0件、PARTIALは一部取得、HELDは保留、PENDINGは未確認。「—」は記録なし。照合は日次処理の最終判定で、掲載承認とは別に数える。",
+            "機械検査の理由は原稿ごとに最終検査で最初に止まった理由を1件数える。内訳が確認できない日は「—」とする。",
             "",
-            "| 配信日 | arXiv | " + " | ".join([*ROUTES.values(), *STAGES.values()]) + " |",
-            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: |",
+            "| 配信日 | arXiv | "
+            + " | ".join([*ROUTES.values(), *STAGES.values()])
+            + " | 機械検査の主な理由 |",
+            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
             *(line for _, line in breakdown),
             "",
             "## 集計時点までの全記録（判定前の日を含む）",

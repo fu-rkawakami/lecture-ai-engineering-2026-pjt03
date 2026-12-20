@@ -125,6 +125,7 @@ def report(store, clock, permit):
             fetches=run.get("attempt_no"),
             rss_count=run.get("count") if run.get("status") == "DONE" else None,
             pipeline=pipeline.measured(night) or {},
+            validation_counts=night.get("validation_counts"),
             attempts=check.get("attempts"),
             published_at=stamp(issue.get("at")) if issue else None,
             checked_at=stamp(confirmed_at(issue, check)),
