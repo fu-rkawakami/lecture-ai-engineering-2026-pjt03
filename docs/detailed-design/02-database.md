@@ -169,7 +169,7 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 
 本人用の `NIGHT` は有効な追加経路別の `route_outcomes` と設定のハッシュ `route_plan` を保持する。未取得を0件と数えない。`DISCOVERY_BOARD` の許可・計画・配信日が一致する場合だけ件数と成否を転記する。平日最初の空応答の試行番号を `RUN.empty_attempt` に残し、次の確認時刻を `retry_at` に記録する。完了した号は再取得しない。
 
-`NIGHT.pipeline` は選定が完了した `DONE`・`PARTIAL` の最終回について[工程別の整数件数](../../src/pjt03/daily/pipeline.py)を保存する。各候補の終点は `excluded / selection_hold / deferred / generation_hold / judge_hold / validation_hold / check_error / passed` の一つ。`repaired` と `repaired_passed` は内数、開始時に枠を使っていた `previous` は外数。照合に進んだIDは実行中だけ保持する。再開時は再選定した行について照合結果のキャッシュ利用も含めて数え直す。過去の行への追記はしない。
+`NIGHT.pipeline` は選定が完了した `DONE`・`PARTIAL` の最終回について[工程別の整数件数](../../src/pjt03/daily/pipeline.py)を保存する。各候補の終点は `excluded / selection_hold / deferred / generation_hold / judge_hold / validation_hold / check_error / passed` の一つ。`repaired` と `repaired_passed` は内数、夜間処理の開始前から枠を使っていた `previous` は外数。照合に進んだIDは実行中だけ保持する。再開時は再選定した行について照合結果のキャッシュ利用も含めて数え直す。夜間処理で保存した通過原稿には同じ書き込みで `NEWS.night_pass`（配信日 `day`、自動修正の有無 `repaired`）を付ける。再開時は同じ許可・配信日の保存済み通過分を一度だけ加算し、既存枠から除く。保存後の却下は掲載枠を空けるが、照合結果は維持する。過去の行への追記はしない。
 
 製品の新規原稿は専用のGoogle Cloud経路を除き、`NEWS.release.rights.announcement_key` を許可のハッシュに含める。権限確認や証拠の流用にこの比較キーを使わない。
 

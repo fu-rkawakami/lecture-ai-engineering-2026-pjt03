@@ -132,7 +132,9 @@ def _night(desk, day):
                 ROUTES["article"].micros(REWRITE_INPUT, DAILY_LIMITS["article"][1])
                 + reservations["check"]
             )
-        saved = occupied(desk.rows(), key)
+        existing = desk.rows()
+        saved = occupied(existing, key)
+        resumed = [r for r in existing if r.get("night_pass", {}).get("day") == key]
         # An interrupted event may still be eligible. Replaying its cache uses
         # its original slot. Budget.reserve enforces the limit atomically.
         started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
@@ -170,9 +172,9 @@ def _night(desk, day):
             if handler := calls.get(event.event_id):
                 handler.validate(event, desk.now())
                 release_info = dict(rights=handler.rights, version=event.lead.version)
-                desk.enqueue(day, event, row, release=release_info)
+                desk.enqueue(day, event, row, release=release_info, night=True)
             else:
-                desk.enqueue(day, event, row)
+                desk.enqueue(day, event, row, night=True)
 
         paper_calls = Calls(desk, day)
 
@@ -254,7 +256,9 @@ def _night(desk, day):
         run.update(
             state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
-            pipeline=pipeline.summarize(rows, checked, saved),
+            pipeline=pipeline.summarize(
+                rows, checked, saved - occupied(resumed, key), resumed=resumed
+            ),
             related=saved
             + sum(bool(r.get("selection")) and r["status"] != "EXCLUDED" for r in rows),
             held=counts["HELD"],

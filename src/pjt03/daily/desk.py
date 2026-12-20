@@ -150,7 +150,7 @@ class Desk:
         else:
             self.store.commit(*rows, active_grant=grant)
 
-    def enqueue(self, day, event, record, *, release=None, related=()):
+    def enqueue(self, day, event, record, *, release=None, related=(), night=False):
         self.check(self.now())
         story = event.lead
         eid = event.event_id
@@ -204,6 +204,9 @@ class Desk:
             ready_at=millis(self.now()),
             with_question=False,
         )
+        if night:
+            # Persist beside the draft so a timeout cannot lose an accepted check.
+            row["night_pass"] = dict(day=day.isoformat(), repaired="auto_repair" in record)
         if not record.get("question") and record.get("question_issue"):
             row["question_issue"] = record["question_issue"]
         if "auto_repair" in record:

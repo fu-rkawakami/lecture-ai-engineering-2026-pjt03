@@ -510,3 +510,4 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 - 12月20日のGoogle Cloud公式フィードで対象見出し9節のうち2節に箇条書きがあった。これは構造の観測結果で、掲載できる件数は未確認。[架空のAtom](../../tests/test_cloud_sections.py)で箇条の順序、異なる条件の混同防止、不正構造の保留、配信日と許可別の予約額を検査する。
 - [別URLの試験](../../tests/test_release_identity.py)で却下済みの再登録を防ぎ、提供段階が不明な候補を比較用に残す。[論文の修正](../../tests/test_paper_repair_findings.py)では複数の指摘、入力上限、再照合での保留を検査する。
 - [工程の集計](../../tests/test_pipeline_outcomes.py)と[運営画面の集計](../../tests/test_insights.py)で終点の重複、旧記録と未完了日の除外、自由記述の混入を検査する。
+- [夜間処理の中断試験](../../tests/test_daily_cycle.py)で通過原稿を保存した直後に中断し、再開後の通過数が1件、追加のAI呼び出しが0件であることを検査する。修正稿の生成または再照合が失敗したときは、最初の指摘を最終判定に含めない。

@@ -179,3 +179,12 @@ def test_contradictory_repair_totals_are_not_displayed():
 
     counts = summarize([], set(), 0)
     assert measured(dict(state="DONE", pipeline=dict(counts, repaired=1))) is None
+
+
+def test_repaired_pass_survives_a_pause_alongside_an_unrelated_hold():
+    earlier = dict(state="REJECTED", night_pass=dict(day="2026-12-21", repaired=True))
+    held = dict(status="HELD", selection={"included": True}, check_origin="judge")
+    counts = summarize([held], set(), 1, resumed=[earlier])
+    assert counts["previous"] == 1
+    assert counts["passed"] == counts["repaired"] == counts["repaired_passed"] == 1
+    assert counts["judge_hold"] == 1

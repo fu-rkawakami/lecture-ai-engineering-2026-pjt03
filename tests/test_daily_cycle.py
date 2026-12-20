@@ -104,6 +104,21 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         clock = FixtureClock(evening)
         desk = Desk(store, clock, permit)
         paths = local_reader(desk)
+        if purpose == "daily":
+            from pjt03.daily.calls import Pause
+
+            enqueue = Desk.enqueue
+
+            def save_then_pause(*args, **kwargs):
+                assert enqueue(*args, **kwargs)
+                raise Pause("TIME_SLICE")
+
+            with monkeypatch.context() as m:
+                m.setattr(Desk, "enqueue", save_then_pause)
+                tick(store, clock, permit)
+            interrupted = store.get("NIGHT", morning.date().isoformat())
+            assert interrupted["state"] == "WAITING" and "pipeline" not in interrupted
+            clock.advance(900)
         tick(store, clock, permit)
         expected = ["feed", "select", "article", "check", "question"]
         assert calls == expected

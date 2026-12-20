@@ -18,16 +18,18 @@ def paper(routes=("arxiv",), *, queries=False):
     return replace(pilot.load_batch(rows, manifest(rows))[0], routes=routes)
 
 
-def replay(*, malformed=False, routes=("arxiv",), number=False, recheck_fails=False):
+def replay(*, malformed=False, routes=("arxiv",), number=False, recheck_fails=False, fail_at=None):
     event = paper(routes, queries=number)
     answers = SAMPLE["responses"]
     selected = pilot.checked_selection(event, answers["select"])
-    row = {}
+    row = dict(selection=pilot.selection_data(selected), event_id=event.event_id)
     requests = []
 
     def invoke(event, stage, *, repair_phase, **fields):
         prompt, data = pilot.inputs(event, stage, daily=True, **fields)
         requests.append((stage, prompt, json.loads(data)))
+        if repair_phase == "repair" and stage == fail_at:
+            raise Hold("INPUT_TOO_LARGE")
         reply = deepcopy(answers[stage])
         if stage == "article":
             if repair_phase == "repair":
@@ -119,3 +121,13 @@ def test_multiple_claims_in_a_sentence_are_grouped_and_hints_are_bounded():
     claims = [SimpleNamespace(sentence=i // 2, field="detail", verdict="矛盾") for i in range(28)]
     hints = pilot._other_findings(issue, claims)
     assert [hint["position"] for hint in hints] == list(range(2, 10))
+
+
+@pytest.mark.parametrize("stage", ["article", "check"])
+def test_failed_repair_does_not_inherit_first_judge_verdict(stage):
+    from pjt03.daily.pipeline import summarize
+
+    row, _ = replay(fail_at=stage)
+    assert row["status"] == "HELD" and "check_origin" not in row
+    counts = summarize([row], {row["event_id"]}, 0)
+    assert counts["check_error"] == 1 and counts["judge_hold"] == 0

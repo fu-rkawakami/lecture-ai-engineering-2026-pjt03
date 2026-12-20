@@ -31,9 +31,15 @@ def _outcome(row, checked):
     return "check_error" if row["event_id"] in checked else "generation_hold"
 
 
-def summarize(rows, checked, previous):
+def summarize(rows, checked, previous, *, resumed=()):
     counts = dict.fromkeys(FIELDS, 0)
     counts["previous"] = previous
+    # The night job excludes all saved NEWS from selection on resume.
+    # A rejection frees a slot but never changes a past model verdict.
+    counts["passed"] = len(resumed)
+    counts["repaired"] = counts["repaired_passed"] = sum(
+        r["night_pass"]["repaired"] for r in resumed
+    )
     for row in rows:
         key = _outcome(row, checked)
         counts[key] += 1
