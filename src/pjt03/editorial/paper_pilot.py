@@ -12,6 +12,7 @@ from pjt03.editorial.checks import article, check_hints, copied, question
 from pjt03.editorial.claims import (
     JudgeHold,
     NumberMismatch,
+    compare_findings,
     criteria,
     reference,
     selection_data,
@@ -19,6 +20,7 @@ from pjt03.editorial.claims import (
     validated_claims,
     verify_claims,
 )
+from pjt03.editorial.claims import findings as all_findings
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.selection import LECTURES, ROOT, TOPICS, Hold, exact, priority, select
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES
@@ -185,6 +187,13 @@ def inputs(event, stage, *, daily=False, edition=None, **fields):
     limit = REWRITE_INPUT if rewriting or repairing else LIMITS[stage][0]
     available = limit - len(prompt.encode()) - fmt - 512
     data = encoded(payload)
+    if release and repairing and (edition is None or edition >= GROUNDED_EDITION):
+        if fields["repair_request"].get("other_findings"):
+            prompt += (
+                "\nother_findings にも必ず全件対応する。position は項目内の文番号（1始まり）。"
+                "同じ文の複数の指摘もすべて検査し、根拠のない限定を削る。"
+            )
+            available = limit - len(prompt.encode()) - fmt - 512
     if repairing and not release:
         # Optional hints must never crowd out the original draft, evidence or first finding.
         request = fields["repair_request"]
@@ -238,6 +247,7 @@ def edit_events(
     on_draft=None,
     on_hold=None,
     can_repair=None,
+    product_review=False,
     already=0,
     started_elsewhere=0,
     banned=(),
@@ -276,10 +286,16 @@ def edit_events(
             banned,
             on_draft=on_draft,
             on_hold=on_hold,
+            product_review=product_review,
             auto_repair=bool(can_repair and can_repair(sel.event)),
         )
         drafted += row["status"] == "DRAFT"
     return rows
+
+
+def _display(issues):
+    # Matching keys exist only while comparing versions, never in the owner response.
+    return [{k: x[k] for k in ("field", "kind", "position", "category", "reason")} for x in issues]
 
 
 def generate_selected(
@@ -294,11 +310,16 @@ def generate_selected(
     auto_repair=False,
     with_question=True,
     on_finding=None,
+    product_review=False,
 ):
     """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
     event = sel.event
     phase = {"repair_phase": "initial"} if auto_repair else {}
     repair_hints = {}
+    compare_product = (
+        product_review and auto_repair and event.routes and "arxiv" not in event.routes
+    )
+    initial_findings = []
 
     def verify(draft):
         result = invoke(
@@ -310,10 +331,27 @@ def generate_selected(
             **phase,
         )
         try:
-            return verify_claims(draft, sel, (grant,), result)
+            proof = verify_claims(draft, sel, (grant,), result)
+            if compare_product and phase["repair_phase"] == "repair":
+                row["repair_comparison"] = compare_findings(initial_findings, [])
+            return proof
         except Hold as exc:
             # Only an explicit verdict, never a malformed reference, is a judge hold.
             row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
+            if compare_product and isinstance(exc, (JudgeHold, NumberMismatch)):
+                issues = all_findings(draft, sel, (grant,), result, anchors=True)
+                if phase["repair_phase"] == "initial":
+                    initial_findings.extend(issues)
+                    if len(issues) > 1:
+                        # No model-authored prose, and never drop an issue to fit the budget.
+                        repair_hints["other_findings"] = [
+                            {k: x[k] for k in ("field", "position", "kind", "category")}
+                            for x in issues[1:]
+                        ]
+                else:
+                    row["repair_comparison"] = compare_findings(initial_findings, issues)
+                    row["held_article"] = asdict(draft)
+                    row["held_findings"] = _display(issues)
             if on_finding is not None and isinstance(exc, (JudgeHold, NumberMismatch)):
                 # Only after the complete response has passed structural validation.
                 # Never add free-text reasons to the public row or to the next prompt.
@@ -365,6 +403,9 @@ def generate_selected(
             revised = article(output, sel, banned)
             if revised == draft:
                 row["check_origin"] = origin
+                if compare_product:
+                    row["held_article"] = previous
+                    row["held_findings"] = _display(initial_findings)
                 raise  # Keep the original hold, including its origin and numeric category.
             if asdict(revised).keys() != previous.keys():
                 raise Hold("INVALID_OUTPUT") from None

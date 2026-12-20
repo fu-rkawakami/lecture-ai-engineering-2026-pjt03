@@ -204,6 +204,9 @@ class Desk:
             ready_at=millis(self.now()),
             with_question=False,
         )
+        if record.get("manual_history"):
+            row["operator_log"] = record["manual_history"]
+            row["product_corrected"] = record.get("product_corrected", False)
         if night:
             # Persist beside the draft so a timeout cannot lose an accepted check.
             row["night_pass"] = dict(day=day.isoformat(), repaired="auto_repair" in record)
@@ -211,6 +214,8 @@ class Desk:
             row["question_issue"] = record["question_issue"]
         if "auto_repair" in record:
             row.update(auto_repair=record["auto_repair"], previous=record["previous"])
+        if release and "repair_comparison" in record:
+            row["repair_comparison"] = record["repair_comparison"]
         if extra := early.carry_limit(day, self.permit.purpose, self.permit.until):
             row["carry_until"] = extra
             if not early.carry_deadline(row):

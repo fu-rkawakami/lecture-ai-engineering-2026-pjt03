@@ -406,3 +406,86 @@ def test_tool_preview_and_model_launch_are_distinct_and_scoped(job, stage):
         calls[event.event_id].guard(event)
     assert updates.collect(desk, DAY, journal)[0] == events
     assert journal.runs.get.call_count == 1
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_issue_with_heading_multiple_findings_and_one_repair(job, isolated, monkeypatch, held):
+    """Full fixture edition with an empty paper route and one fresh product release."""
+    import json
+
+    from test_discovery_pipeline import CURVE, DATA, RELEASE
+    from test_operations import call, mock_services, wake
+
+    from pjt03.adapters import models
+    from pjt03.daily.harvest import HarvestError
+    from pjt03.editorial.selection import ROOT
+
+    day = DAY + timedelta(days=2)
+    desk, _ = job
+    desk.clock.at = minute(day - timedelta(days=1), 16)
+    register(desk)
+    calls = mock_services(isolated, monkeypatch)
+    monkeypatch.setattr("pjt03.daily.jobs.collect", Mock(side_effect=HarvestError("INVALID_FEED")))
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    notes = (
+        feed(
+            FEATURE.replace("in one region.", "in one region. " + sample["facts"][0]).replace(
+                "See ", sample["facts"][1] + " See "
+            )
+        )
+        .replace(b"December 18", b"December 20")
+        .replace(b"December_18", b"December_20")
+        .replace(b"2026-12-18", b"2026-12-20")
+    )
+    old = encoded(dict(DATA, data_through="2026-12-20", releases=[dict(RELEASE, day="2026-11-01")]))
+    get = Mock(side_effect=lambda url, allowed, **kw: {CURVE: old, cloud.FEED: notes}[url])
+    monkeypatch.setattr(discovery, "safe_get", get)
+    send = models.send_once
+    payloads = []
+
+    def scripted(route, instruction, data, *args, **kwargs):
+        reply = send(route, instruction, data, *args, **kwargs)
+        stage = calls[-1]
+        payload = json.loads(data)
+        payloads.append(payload)
+        result = json.loads(reply.body["text"])
+        if stage == "article" and "repair_request" in payload:
+            result["title"] += "の検証"
+        if stage == "check":
+            if calls.count("check") == 1:
+                result["claims"][0].update(verdict="不足", reason="見出しの対象を確認")
+                result["claims"][3].update(verdict="不足", reason="国内向けの根拠なし")
+            elif held:
+                result["claims"][3].update(verdict="不足", reason="条件が不明")
+        reply.body["text"] = json.dumps(result, ensure_ascii=False)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", scripted)
+    assert wake(isolated) == "WAITING"
+    desk.clock.at = minute(day - timedelta(days=1), 18, 3)
+    assert wake(isolated) == "PARTIAL"
+    assert calls == ["select", "article", "check", "article", "check"] + (
+        [] if held else ["question"]
+    )
+    assert all(req["source_data"] == payloads[0]["source_data"] for req in payloads)
+    assert len(payloads[3]["repair_request"]["other_findings"]) == 1
+    night = desk.store.get("NIGHT", day.isoformat())
+    assert night["repair_comparison"] == dict(
+        pairs=1, resolved=2 - int(held), persisting=int(held), added=0
+    )
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["state"] == ("HELD" if held else "READY")
+    assert draft["facts"][-1] == "Gemini Marble (GA)"
+    assert not call(isolated, "v1/news")["items"]
+    if held:
+        from test_release_edit import edit
+
+        monkeypatch.setattr(models, "send_once", send)
+        edit(isolated, draft, title=draft["title"].removesuffix("の検証"))
+        desk.clock.advance(900)
+        wake(isolated)
+        (verified,) = call(isolated, "admin/desk")["articles"]
+        assert verified["state"] == "READY" and verified["id"] != draft["id"]
+        assert verified["facts"] == draft["facts"]
+        assert calls[-1] == "check" and calls.count("check") == 3
+        assert not call(isolated, "v1/news")["items"]

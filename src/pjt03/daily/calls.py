@@ -162,6 +162,7 @@ class Calls:
         stage,
         *,
         review_version=None,
+        release_lease=None,
         rewrite_version=None,
         repair_phase=None,
         **fields,
@@ -212,10 +213,20 @@ class Calls:
         fingerprint = self.fingerprint(
             event, stage, limits, prompt, data, repair_phase, rewrite_version
         )
+        if release_lease is not None:
+            from pjt03.operations.release_edit import validate_request
+
+            if stage != "check" or review_version is None or rewrite_version is not None:
+                raise Hold("PURPOSE_DENIED")
+            validate_request(desk, self.day, event.event_id, review_version, release_lease)
+            fingerprint = digest(encoded(["release_review", review_version, fingerprint]))
         cached = store.get("CACHE", fingerprint)
         if cached:
             if (
-                repair_phase or rewrite_version is not None or getattr(self, "comparison", False)
+                repair_phase
+                or release_lease is not None
+                or rewrite_version is not None
+                or getattr(self, "comparison", False)
             ) and cached.get("expires_at", 0) * 1000 <= millis(desk.now()):
                 raise Hold("RECOVERY_UNAVAILABLE")
             if digest(cached["text"].encode()) != cached["hash"]:
@@ -269,7 +280,9 @@ class Calls:
                     or millis(at) >= current.get("review_until", 0) * 1000
                 ):
                     raise Hold("REVISION_MISMATCH")
-            if review_version is not None:
+            if release_lease is not None:
+                validate_request(desk, self.day, event.event_id, review_version, release_lease)
+            elif review_version is not None:
                 current = store.get("NEWS", event.event_id)
                 if (
                     current.get("review_version") != review_version

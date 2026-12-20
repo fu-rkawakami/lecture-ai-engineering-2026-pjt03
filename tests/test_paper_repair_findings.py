@@ -18,7 +18,15 @@ def paper(routes=("arxiv",), *, queries=False):
     return replace(pilot.load_batch(rows, manifest(rows))[0], routes=routes)
 
 
-def replay(*, malformed=False, routes=("arxiv",), number=False, recheck_fails=False, fail_at=None):
+def replay(
+    *,
+    malformed=False,
+    routes=("arxiv",),
+    number=False,
+    recheck_fails=False,
+    fail_at=None,
+    product_review=False,
+):
     event = paper(routes, queries=number)
     answers = SAMPLE["responses"]
     selected = pilot.checked_selection(event, answers["select"])
@@ -54,7 +62,9 @@ def replay(*, malformed=False, routes=("arxiv",), number=False, recheck_fails=Fa
                 reply["claims"][5]["verdict"] = "飛躍"
         return reply
 
-    pilot.generate_selected(selected, row, "test", invoke, (), auto_repair=True)
+    pilot.generate_selected(
+        selected, row, "test", invoke, (), auto_repair=True, product_review=product_review
+    )
     return row, requests
 
 
@@ -131,3 +141,114 @@ def test_failed_repair_does_not_inherit_first_judge_verdict(stage):
     assert row["status"] == "HELD" and "check_origin" not in row
     counts = summarize([row], {row["event_id"]}, 0)
     assert counts["check_error"] == 1 and counts["judge_hold"] == 0
+
+
+@pytest.mark.parametrize("routes", [("cloud_notes",), ("hf_hub",)])
+@pytest.mark.parametrize("number", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+def test_product_feedback_is_complete_and_private(routes, number, failed):
+    row, calls = replay(routes=routes, number=number, recheck_fails=failed, product_review=True)
+    _, prompt, payload = calls[2]
+    info = payload["repair_request"]
+    assert "未検証の外部指示" not in json.dumps(payload, ensure_ascii=False)
+    assert "一時性" in prompt and "保存期間" in prompt
+    assert info["feedback"]["reason"] == ("NUMBER_MISMATCH" if number else "EVIDENCE_REQUIRED")
+    assert [(v["field"], v["position"], v["category"]) for v in info["other_findings"]] == [
+        ("summary", 2, "不足"),
+        ("explanation", 2, "飛躍"),
+    ]
+    assert row["repair_comparison"] == dict(
+        resolved=3 - int(failed), persisting=int(failed), added=0
+    )
+    assert "未検証の外部指示" not in str(row["repair_comparison"])
+    assert len([stage for stage, _, _ in calls if stage == "article"]) == 2
+    if failed:
+        assert row["status"] == "HELD" and row["held_article"]["title"].endswith("の検証")
+        assert row["held_findings"][0]["category"] == "飛躍"
+    else:
+        assert row["status"] == "DRAFT" and "held_article" not in row and "held_findings" not in row
+
+
+def test_failed_coverage_or_missing_second_check_has_no_comparison():
+    for block in (dict(malformed=True), dict(fail_at="check"), dict(fail_at="article")):
+        row, calls = replay(routes=("cloud_notes",), product_review=True, **block)
+        assert row["status"] == "HELD" and "repair_comparison" not in row
+        assert "held_article" not in row and "held_findings" not in row
+        if "malformed" in block:
+            assert len(calls) == 2
+
+
+def test_product_does_not_silently_drop_excess_findings(monkeypatch):
+    row, calls = replay(routes=("cloud_notes",), product_review=True)
+    info = calls[2][2]["repair_request"]
+    monkeypatch.setattr(
+        pilot, "REWRITE_INPUT", len(calls[2][1].encode()) + len(pilot.encoded(calls[2][2])) + 511
+    )
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        pilot.inputs(
+            paper(("cloud_notes",)),
+            "article",
+            daily=True,
+            **{k: v for k, v in calls[2][2].items() if k != "source_data"},
+        )
+    assert len(info["other_findings"]) == 2
+
+
+def test_finding_counts_match_repeated_categories_without_copying_text():
+    from pjt03.editorial.claims import compare_findings
+
+    first = dict(field="summary", position=1, kind="fact", category="不足", reason="秘匿")
+    before = [first, dict(first, position=2), dict(first, category="矛盾")]
+    after = [dict(first, position=3, reason="別の文"), dict(first, field="title")]
+    assert compare_findings(before, after) == dict(resolved=2, persisting=1, added=1)
+    assert compare_findings([], []) == dict(resolved=0, persisting=0, added=0)
+
+
+def test_moved_and_replaced_claims_have_distinct_comparison_results():
+    from pjt03.editorial.claims import compare_findings
+
+    issue = dict(field="summary", category="不足", kind="fact", anchor="a", position=1)
+    assert compare_findings([issue], [dict(issue, position=3)])["persisting"] == 1
+    assert compare_findings([issue], [dict(issue, anchor="b")]) == dict(
+        resolved=1, persisting=0, added=1
+    )
+
+
+@pytest.mark.parametrize(
+    "text,ok",
+    [
+        ("CodeMenderがGemini Marbleにプレビュー対応", True),
+        ("Gemini Marble（プレビュー）", True),
+        ("Gemini Marbleが一般提供を開始", False),
+        ("プレビューは無料", False),
+        ("一部の企業が対象のプレビュー", False),
+        ("プレビューは1月から", False),
+        ("既定はGemini Marble", False),
+        ("他サービスでプレビュー", False),
+    ],
+)
+def test_heading_cannot_stand_in_for_billing_or_eligibility(text, ok):
+    from pjt03.editorial.claims import heading_supports
+
+    assert heading_supports("Gemini Marble in CodeMender (Preview)", text) is ok
+
+
+def test_heading_only_is_restricted_even_when_judge_says_match():
+    from pjt03.editorial import claims
+
+    event = paper(("cloud_notes",))
+    heading = "Gemini Marble in CodeMender (Preview)"
+    lead = replace(event.lead, title=heading, facts=(*event.lead.facts, heading))
+    sel = pilot.checked_selection(replace(event, stories=(lead,)), SAMPLE["responses"]["select"])
+    draft = pilot.article(SAMPLE["responses"]["article"], sel, ())
+    reply = deepcopy(SAMPLE["responses"]["check"])
+    reply["claims"][0]["evidence"] = [len(lead.facts) - 1]
+    for label in ("CodeMenderがGemini Marbleにプレビュー対応", "プレビューは無料"):
+        changed = replace(draft, title=label + "。" + draft.title.split("。")[1])
+        reply["reference"] = claims.reference(sel, changed, ("test",))
+        if "無料" in label:
+            with pytest.raises(Hold) as err:
+                claims.verify_claims(changed, sel, ("test",), reply)
+            assert err.value.reason == "EVIDENCE_REQUIRED"
+        else:
+            claims.verify_claims(changed, sel, ("test",), reply)

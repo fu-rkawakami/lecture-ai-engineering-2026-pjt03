@@ -1,6 +1,7 @@
 """Validate the independent reader's coverage and bind it to one draft."""
 
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass
 
 from pjt03.common.config import digest, encoded
@@ -137,6 +138,35 @@ class NumberMismatch(Hold):
         )
 
 
+def heading_supports(title: str, text: str) -> bool:
+    """A section label alone supports its product and stage, never terms of use."""
+    name, _, stage = fold(title).rpartition(" (")
+    if stage not in ("ga)", "general availability)", "preview)", "public preview)"):
+        return False
+    availability = (
+        ("一般提供", "ga", "general availability")
+        if "preview" not in stage
+        else (
+            "プレビュー",
+            "preview",
+        )
+    )
+    if stage == "public preview)":
+        availability += ("公開プレビュー", "パブリックプレビュー", "public preview")
+    # Do not allow arbitrary Japanese suffixes (prices, defaults, dates, audiences).
+    labels = sorted((*name.split(" in "), *availability), key=len, reverse=True)
+    value = fold(text)
+    if not any(label in value for label in labels):
+        return False
+    for label in labels:
+        value = value.replace(label, " ")
+    return not re.sub(
+        r"[\s。、,:・「」『』()！？.!?]+|提供|開始|対応|され|した|する|です|ます|として|から|での|には|への|に|を|へ|で|が|の|は|と|中|版|だ|た|し|in",
+        "",
+        value,
+    )
+
+
 def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict):
     """Validate the response in order. Exhaust it before counting any evaluation verdict."""
     d = exact(reply, "reference claims")
@@ -178,6 +208,14 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
                 raise Hold()
             if verdict == "一致" and not refs:
                 raise Hold("EVIDENCE_REQUIRED")
+            if (
+                verdict == "一致"
+                and selection.event.routes == ("cloud_notes",)
+                and refs == (len(lead.facts) - 1,)
+                and lead.facts[-1] == lead.title
+                and not heading_supports(lead.title, text)
+            ):
+                raise Hold("EVIDENCE_REQUIRED")
         elif c["kind"] == "inference":
             if (
                 refs
@@ -215,28 +253,66 @@ _REJECTIONS = {
 }
 
 
-def verify_claims(
-    draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
-) -> Proof:
-    lead = selection.event.lead
-    checked: list[Claim] = []
-    # A negative cannot be credited or trigger a rewrite until the entire reply is valid.
-    claims = tuple(validated_claims(draft, selection, grants, reply))
+def _issues(lead, claims):
+    """Call only after validating all spans, evidence indices and premises."""
     for claim in claims:
         part = dict(field=claim.field, sentence=claim.sentence)
         if reason := _REJECTIONS.get(claim.verdict):
-            raise JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict))
+            yield claim, JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict))
+            continue
         if claim.kind == "fact":
             basis = "\n".join(lead.facts[i] for i in claim.evidence)
             basis_values = evidence_quantities(basis)
         else:
-            basis = "\n".join(checked[i].text for i in claim.premise_ids)
+            basis = "\n".join(claims[i].text for i in claim.premise_ids)
             basis_values = quantities(basis)
         if claim.kind == "fact" and claim.field in ("title", "summary", "detail"):
             missing = unmatched_facts(claim.text, basis)
         else:
             missing = quantities(claim.text, measured_only=True) - basis_values
         if missing:
-            raise NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
-        checked.append(claim)
-    return Proof(reply["reference"], lead.source.source_id, lead.version, tuple(checked))
+            yield claim, NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
+
+
+def findings(draft, selection, grants, reply, *, anchors=False):
+    """Private diagnostic data. Never put free text into feedback or durable metrics."""
+    claims = tuple(validated_claims(draft, selection, grants, reply))
+    first = {}
+    for claim in claims:
+        first.setdefault(claim.field, claim.sentence)
+    return [
+        dict(
+            field=claim.field,
+            position=claim.sentence - first[claim.field] + 1,
+            category=issue.detail["category"],
+            kind=claim.kind,
+            reason=claim.reason if isinstance(issue, JudgeHold) else "",
+            **({"anchor": digest(fold(claim.text).strip().encode())} if anchors else {}),
+        )
+        for claim, issue in _issues(selection.event.lead, claims)
+    ]
+
+
+def compare_findings(before, after):
+    """Compare validated groups with multiplicity, not semantic identity of claims."""
+
+    def counts(items):
+        return Counter((x["field"], x["kind"], x["category"], x.get("anchor")) for x in items)
+
+    initial, final = counts(before), counts(after)
+    return dict(
+        resolved=(initial - final).total(),
+        persisting=(initial & final).total(),
+        added=(final - initial).total(),
+    )
+
+
+def verify_claims(
+    draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
+) -> Proof:
+    lead = selection.event.lead
+    # A negative cannot be credited or trigger a rewrite until the entire reply is valid.
+    claims = tuple(validated_claims(draft, selection, grants, reply))
+    for _, issue in _issues(lead, claims):
+        raise issue
+    return Proof(reply["reference"], lead.source.source_id, lead.version, claims)

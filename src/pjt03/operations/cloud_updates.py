@@ -16,6 +16,8 @@ from pjt03.operations.releases import allowed, grant_draft
 
 from .release_identity import note_id
 
+HEADING_EDITION = date(2026, 12, 21)
+
 SCOPE = dict(
     feed=cloud.FEED,
     prefix="https://docs.cloud.google.com/gemini-enterprise-agent-platform/",
@@ -183,7 +185,9 @@ def collect(desk, day, journal, *, recovery_title=None):
     if store.get("SETUP", "READY").get("revision") != binding["revision"]:
         raise Hold("PERMISSION_CHANGED")
     data = journal.fetch_endpoint(cloud.FEED, (cloud.FEED,), kind="rss")
-    notes, held = cloud.screen(data, day, desk.now())
+    # Version only fresh acquisitions. Reopened snapshots keep their original
+    # fact numbers, approval and request fingerprints, even within this edition.
+    notes, held = cloud.screen(data, day, desk.now(), include_heading=day >= HEADING_EDITION)
     recovered = store.get("CLOUD_RECOVERY", day.isoformat()) if not recovery else {}
     rows = []
     ids = []

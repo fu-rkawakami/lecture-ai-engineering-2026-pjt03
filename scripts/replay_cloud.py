@@ -15,7 +15,9 @@ from pjt03.editorial.selection import LECTURES, TOPICS, Hold
 STAGES = ("select", "article", "check")
 
 
-def sample(data: bytes, start: date, observed: datetime) -> tuple[cloud.Note, ...]:
+def sample(
+    data: bytes, start: date, observed: datetime, *, include_heading=False
+) -> tuple[cloud.Note, ...]:
     """At most two distinct release sections, latest first. Not a freshness grant."""
     if observed.utcoffset() is None:
         raise ValueError
@@ -24,7 +26,7 @@ def sample(data: bytes, start: date, observed: datetime) -> tuple[cloud.Note, ..
         if when.date() < start or when > observed:
             continue
         try:
-            sections = tuple(cloud._sections(html))
+            sections = tuple(cloud._sections(html, include_heading=include_heading))
         except ValueError, ParseError, DefusedXmlException:
             # Never salvage a paragraph from an unsupported day.
             continue
@@ -91,7 +93,7 @@ def evaluate_repair(event, invoke, grant, banned, *, save):
         return invoke(item, stage, **fields)
 
     def record(phase, issue, text, reason):
-        # Only the first actionable finding is used for a daily product repair.
+        # Keep one private example per version. Repair uses all validated findings.
         origin = "judge" if isinstance(issue, claims.JudgeHold) else "validation"
         # The field, kind and category come from the closed sets in verify_claims.
         marker = dict(
@@ -108,8 +110,18 @@ def evaluate_repair(event, invoke, grant, banned, *, save):
 
     row = {"status": "DEFERRED"}
     generate_selected(
-        selected, row, grant, call, banned, auto_repair=True, with_question=False, on_finding=record
+        selected,
+        row,
+        grant,
+        call,
+        banned,
+        auto_repair=True,
+        with_question=False,
+        on_finding=record,
+        product_review=True,
     )
+    if "repair_comparison" in row:
+        summary["repair_comparison"] = row["repair_comparison"]
     if row["status"] == "DRAFT":
         return dict(summary, state="VERIFIED", claims=len(row["proof"]["claims"]))
     if "check_origin" in row:

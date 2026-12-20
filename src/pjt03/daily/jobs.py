@@ -16,7 +16,7 @@ from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
-from pjt03.editorial.paper_pilot import DRAFTS, REWRITE_INPUT, edit_events
+from pjt03.editorial.paper_pilot import DRAFTS, GROUNDED_EDITION, REWRITE_INPUT, edit_events
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, can_repair
 from pjt03.run_control.policy import LEASE_MS
@@ -208,6 +208,7 @@ def _night(desk, day):
             refill=True,
             on_draft=checkpoint,
             on_hold=capture,
+            product_review=day >= GROUNDED_EDITION,
             can_repair=lambda event: can_repair(
                 store, day, event, calls.get(event.event_id, paper_calls)
             ),
@@ -215,6 +216,28 @@ def _night(desk, day):
             started_elsewhere=elsewhere,
             banned=permit.banned,
         )
+        if calls and permit.purpose == "early":
+            from pjt03.operations.release_edit import save_hold
+
+            for result in rows:
+                eid = result["event_id"]
+                if "held_article" in result and eid in calls:
+                    if millis(desk.now()) >= run["until"]:
+                        raise Pause("TIME_SLICE")
+                    save_hold(desk, day, eligible[eid], result, calls[eid])
+                    result.pop("held_article")
+                    result.pop("held_findings")
+            compared = [
+                r["repair_comparison"] for r in (*rows, *resumed) if "repair_comparison" in r
+            ]
+            if compared:
+                run["repair_comparison"] = dict(
+                    pairs=len(compared),
+                    **{
+                        name: sum(item[name] for item in compared)
+                        for name in ("resolved", "persisting", "added")
+                    },
+                )
         counts = Counter(DRAFT=saved)
         failures = (
             finish_batch(

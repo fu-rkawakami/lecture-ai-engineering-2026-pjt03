@@ -59,6 +59,11 @@ export type Draft = Partial<StoryBody> & {
   edition?: number;
   previous?: Partial<Record<keyof typeof articleFields, string>>;
   release_granted?: boolean;
+  release_hold?: boolean;
+  manual_count?: number;
+  edit_closed?: boolean;
+  findings?: { field: string; position: number; category: string; reason: string }[];
+  repair_comparison?: { resolved: number; persisting: number; added: number };
   approval_day?: string;
   approval_last?: string;
   approval_closed?: boolean;
@@ -244,9 +249,11 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
               version: item.version,
               changes,
               reason: form.get("reason"),
-              kind: quiz ? "question" : "article",
+              kind: quiz ? "question" : item.release_hold ? "release_hold" : "article",
             },
-            quiz ? "設問の承認を解除して保存しますか？" : "承認を解除し、次の夜間処理で再照合しますか？",
+            item.release_hold
+              ? "修正稿を保存し、夜間処理で原稿と同じ出典をOpenAIに送って再照合しますか？ 通過後も承認が必要です。"
+              : quiz ? "設問の承認を解除して保存しますか？" : "承認を解除し、次の夜間処理で再照合しますか？",
           );
         }}
       >
@@ -288,11 +295,40 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
         </label>
         {invalid && <p role="alert">{invalid}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={!dirty || blocked}>変更を保存</Button>
+          <Button type="submit" disabled={!dirty || blocked}>{item.release_hold ? "修正して再照合を依頼" : "変更を保存"}</Button>
           {dirty && <Button type="reset" variant="outline">変更を戻す</Button>}
         </div>
       </form>
     </details>
+  );
+}
+
+function HoldFindings({ item }: { item: Draft }) {
+  const counts = item.repair_comparison;
+  const labels = new Map([
+    ["OUTSIDE_PREMISES", "前提にない数値"],
+    ["OUTSIDE_EVIDENCE", "参照先にない数値"],
+    ["VALUE_UNMATCHED", "数値が一致しません"],
+    ["UNIT_DIFFERENCE", "単位が一致しません"],
+  ]);
+  return (
+    <section className={styles.note} aria-label="製品原稿の再照合">
+      <strong>{item.state === "RECHECK" ? "修正稿の再照合待ち" : "照合で確認が必要な箇所"}</strong>
+      {counts && (
+        <p>AI修正前後の指摘（文・項目・種類別の推定）　解消 {counts.resolved}件　継続 {counts.persisting}件　新規 {counts.added}件</p>
+      )}
+      {item.findings?.map((finding, i) => (
+        <p key={i}>
+          <b>{articleFields[finding.field as keyof typeof articleFields]}の第{finding.position}文　{labels.get(finding.category) ?? finding.category}</b>
+          {finding.reason && <><br /><bdi>{finding.reason}</bdi></>}
+        </p>
+      ))}
+      {item.state === "RECHECK"
+        ? <p>確認枠に空きがある場合に夜間処理で再照合します。通過後も朝6時45分までに承認が必要です。</p>
+        : item.editable
+          ? <p>出典を確認し、下の「原稿を編集」から朝6時30分までに修正してください。再照合に通るまで掲載できません。</p>
+          : <p>{item.edit_closed ? "朝6時30分に修正受付を締め切りました。" : (item.manual_count ?? 0) >= 3 ? "手動の再照合依頼が上限の3回に達しました。" : "夜間の原稿作成が終わり、確認枠に空きがあるときに編集できます。"}</p>}
+    </section>
   );
 }
 
@@ -318,7 +354,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
     actions.push(["approve", q ? "記事のみ承認" : "記事を承認"]);
     if (q) actions.push(["approve_both", "記事と設問を承認"]);
   }
-  if (item.state === "READY" || item.state === "HELD") actions.push(["reject", "却下"]);
+  if (item.state === "READY" || (item.state === "HELD" && !item.release_hold)) actions.push(["reject", "却下"]);
   if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
   if (item.state === "APPROVED" && q && !item.with_question && (!daily || item.facts?.length))
     actions.push(["approve_question", "設問を追加承認"]);
@@ -366,7 +402,8 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
       )}
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
       {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。定期処理で改稿・再照合します。承認するまで掲載されません。</p>}
-      {item.issue && <p className={styles.note}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
+      {item.release_hold && <HoldFindings item={item} />}
+      {item.issue && !item.findings?.length && <p className={styles.note}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
       {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
       {(item.flags ?? []).map((flag) => (
         <p className={styles.note} key={flag.code + flag.claim}>
@@ -419,7 +456,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
         </details>
       )}
       <History item={item} fields={{ ...articleFields, ...questionFields, answer: "正解" }} />
-      {evaluate && (
+      {evaluate && (!item.release_hold || canEdit) && (
         <div className={ui.human}>
           <label>
             修正前の原稿の事実確認（{audit ? "必須" : "任意"}）
@@ -503,7 +540,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
           </div>
         </div>
       )}
-      {daily && item.release_granted === true && (
+      {daily && item.release_granted === true && !item.release_hold && (
         <div className="my-5 border-t border-line pt-4">
           <Button
             type="button"

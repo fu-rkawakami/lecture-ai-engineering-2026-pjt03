@@ -302,3 +302,19 @@ def test_setup_revision_change_blocks_private_lookup(findings):
         cache.read("initial")
     with pytest.raises(Hold):
         write("repair", dict(text="修正", judge_reason=None))
+
+
+def test_replay_heading_is_opt_in_and_append_only():
+    (old,) = sample(feed(), START, NOW)
+    (fresh,) = sample(feed(), START, NOW, include_heading=True)
+    assert fresh.facts == (*old.facts, old.title)
+    assert fresh.url == old.url
+
+
+def test_replay_distinguishes_replaced_findings_from_a_pass():
+    passed, _, _ = repair_trial()
+    held, _, _ = repair_trial(repeat=True)
+    assert passed["repair_comparison"] == dict(resolved=1, persisting=0, added=0)
+    assert held["repair_comparison"] == dict(resolved=1, persisting=0, added=1)
+    for kw in (dict(unchanged=True), dict(malformed=True), dict(first=None)):
+        assert "repair_comparison" not in repair_trial(**kw)[0]

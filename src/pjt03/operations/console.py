@@ -120,6 +120,10 @@ def dashboard(store, clock):
             from pjt03.operations.discovery import held_reviews
 
             result["product_holds"] = held_reviews(store, clock)
+            if early:
+                from pjt03.operations import release_edit
+
+                articles.extend(release_edit.samples(desk))
             desk.check(desk.now())
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
         reader = desk
@@ -265,6 +269,11 @@ def route(store, clock, path, method, data):
                 desk.decide(**data, review=review)
         else:
             exact(data, "id version kind changes reason")
+            if data["kind"] == "release_hold":
+                from pjt03.operations import release_edit
+
+                release_edit.request(desk, data, review)
+                return {"ok": True}
             edit(
                 desk,
                 data["id"],

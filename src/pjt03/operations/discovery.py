@@ -697,6 +697,8 @@ def collect_releases(desk, day, papers):
 
 def _outcome(board, req, status, result=None):
     req["status"] = status
+    if result and "repair_comparison" in result:
+        req["repair_comparison"] = result["repair_comparison"]
     for item in board["view"]["items"]:
         if item["id"] == req["rights"]["event"]:
             item["reason"] = status

@@ -873,6 +873,62 @@ def check_long_queue(page, inbox):
     expect(inbox).to_contain_text(DRAFT["title"])
 
 
+def check_product_held(page, inbox):
+    desk_path = "**/api/admin/desk"
+    edit_path = "**/api/admin/edit"
+    item = dict(
+        DRAFT,
+        id="8" * 64,
+        title="架空の製品発表",
+        state="HELD",
+        release_granted=True,
+        release_hold=True,
+        judge="hold",
+        flags=[],
+        claims=[],
+        findings=[
+            dict(field="title", position=1, category="矛盾", reason="発表と対象者が異なります。")
+        ],
+        repair_comparison=dict(resolved=1, persisting=1, added=0),
+    )
+
+    def edit(route):
+        data = route.request.post_data_json
+        assert data["kind"] == "release_hold" and data["id"] == item["id"]
+        assert data["changes"]["title"] == "修正した見出し"
+        item.update(
+            version=4, title=data["changes"]["title"], state="RECHECK", editable=False, findings=[]
+        )
+        route.fulfill(json={"ok": True})
+
+    page.route(desk_path, lambda r: r.fulfill(json=dict(DESK, articles=[item])))
+    page.route(edit_path, edit)
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    refresh.click()
+    expect(state_button(inbox, "all")).to_contain_text("1")
+    state_button(inbox, "held").click()
+    row = inbox.locator('details[name="active-draft"]:visible').first
+    expect(row).to_contain_text(item["title"])
+    row.locator("summary").first.click()
+    expect(row.get_by_text("見出しの第1文", exact=False)).to_be_visible()
+    expect(row).to_contain_text("対象者が異なります")
+    expect(row).to_contain_text("種類別の推定")
+    for name in ("却下", "記事を承認", "差し戻し"):
+        expect(row.get_by_role("button", name=name)).to_have_count(0)
+    row.get_by_text("原稿を編集", exact=True).click()
+    row.locator('textarea[name="title"]').fill("修正した見出し")
+    row.get_by_label("変更理由").fill("対象者を修正")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    row.get_by_role("button", name="修正して再照合を依頼").click()
+    expect(row).to_contain_text("修正した見出し")
+    expect(row.get_by_text("原稿を編集", exact=True)).to_have_count(0)
+    page.unroute(desk_path)
+    page.unroute(edit_path)
+    refresh.click()
+    state_button(inbox, "all").click()
+    expect(inbox).to_contain_text(DRAFT["title"])
+
+
 def check_review_failures(page, feature, lesson, marks):
     inbox = page.get_by_role("region", name="原稿の確認")
     daily = inbox.locator('details[name="active-draft"]').filter(has_text=DRAFT["title"])
@@ -1496,6 +1552,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
             if not early:
                 inbox = page.get_by_role("region", name="原稿の確認")
                 check_long_queue(page, inbox)
+                check_product_held(page, inbox)
                 state_button(inbox, "all").click()
                 row = page.locator('details[name="active-draft"]').filter(has_text=product["title"])
                 row.locator("summary").first.click()

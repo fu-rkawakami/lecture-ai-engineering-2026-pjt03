@@ -10,7 +10,7 @@ from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import NEWS, minute, occupied
 from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
-from pjt03.editorial.paper_pilot import DRAFTS, generate_selected
+from pjt03.editorial.paper_pilot import DRAFTS, GROUNDED_EDITION, generate_selected
 from pjt03.editorial.selection import Selection, check_exclusions
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair
 
@@ -195,6 +195,7 @@ def _generate(desk, day, row, *, rewrite):
             invoke,
             desk.permit.banned,
             on_hold=held,
+            product_review=day >= GROUNDED_EDITION,
             auto_repair=not rewrite and can_repair(desk.store, day, sel.event, sender),
         )
     except Pause:
@@ -202,6 +203,12 @@ def _generate(desk, day, row, *, rewrite):
         if draft["status"] != "DRAFT":
             raise
     sender.guard(sel.event)
+    if "held_article" in draft:
+        from pjt03.operations.release_edit import save_hold
+
+        save_hold(desk, day, sel.event, draft, sender)
+        draft.pop("held_article")
+        draft.pop("held_findings")
     return draft, sel.event
 
 
@@ -321,5 +328,10 @@ def follow_up(desk, day):
         if row["state"] == "REWRITE" and row["retry_at"] <= millis(desk.now()):
             return _rewrite(desk, day, row)
     if night.get("state") in ("DONE", "PARTIAL"):
+        if desk.permit.purpose == "early":
+            from pjt03.operations import release_edit
+
+            if held := release_edit.recheck(desk, day):
+                return held
         return _refill(desk, day, rows)
     return None

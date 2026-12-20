@@ -161,7 +161,7 @@ export function History({ item, fields }: { item: Draft; fields: Record<string,s
       <summary>判断の履歴（{item.history.length}件）</summary>
       <div className={ui.history}>
         {item.history.map((h) => (
-          <div key={h.version}>
+          <div key={`${h.version}:${h.action}:${h.at}`}>
             <time dateTime={h.at}>{displayTime.format(new Date(h.at))}</time>
             <b>v{h.edition ?? h.version}　{actions[h.action] ?? h.action}</b>
             {h.fields.length > 0 && <span>{h.fields.map((key) => fields[key] ?? key).join("・")}</span>}

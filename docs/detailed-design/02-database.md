@@ -171,6 +171,10 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 
 `NIGHT.pipeline` は選定が完了した `DONE`・`PARTIAL` の最終回について[工程別の整数件数](../../src/pjt03/daily/pipeline.py)を保存する。各候補の終点は `excluded / selection_hold / deferred / generation_hold / judge_hold / validation_hold / check_error / passed` の一つ。`repaired` と `repaired_passed` は内数、夜間処理の開始前から枠を使っていた `previous` は外数。照合に進んだIDは実行中だけ保持する。再開時は再選定した行について照合結果のキャッシュ利用も含めて数え直す。夜間処理で保存した通過原稿には同じ書き込みで `NEWS.night_pass`（配信日 `day`、自動修正の有無 `repaired`）を付ける。再開時は同じ許可・配信日の保存済み通過分を一度だけ加算し、既存枠から除く。保存後の却下は掲載枠を空けるが、照合結果は維持する。過去の行への追記はしない。
 
+本人限定の製品ニュースでは、`repair_comparison` に初稿のみの `resolved`、両版の `persisting`、修正稿のみの `added` を残し、夜間処理では比較成立件数 `pairs` も記録する。比較不成立は0件の成功と区別する。
+
+`CACHE / RELEASE_HOLD#<配信日>#<出来事ID>` の `draft` に、製品の保留原稿・根拠・選定結果・指摘・許可版・修正履歴を隔離する。閲覧用IDはこのキーと許可から作り、通常の原稿IDと分ける。期限は審査期限、出典公開から72時間、出典許可期限、運転許可期限の最短。期限切れ・撤回時は読み書きできず、既存の期限切れ処理とTTLで削除する。全文照合に通った場合は保留原稿の除去、枠の確保と未承認の `NEWS` 登録を同じ取引で行う。
+
 製品の新規原稿は専用のGoogle Cloud経路を除き、`NEWS.release.rights.announcement_key` を許可のハッシュに含める。権限確認や証拠の流用にこの比較キーを使わない。
 
 <a name="early-counts"></a>

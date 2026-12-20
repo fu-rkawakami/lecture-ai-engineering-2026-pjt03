@@ -37,7 +37,7 @@ def judge(row):
 def edition(row):
     return (
         1
-        + int("auto_repair" in row)
+        + int("auto_repair" in row or row.get("product_corrected", False))
         + sum(e["action"] in ("edit_article", "ai_rewrite") for e in row.get("operator_log", ()))
     )
 

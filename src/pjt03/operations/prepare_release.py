@@ -11,7 +11,7 @@ from pjt03.discovery.types import Invalid
 from pjt03.editorial import claims
 from pjt03.editorial.checks import article
 from pjt03.editorial.claims import selection_data
-from pjt03.editorial.paper_pilot import DRAFTS, edit_events, generate_selected
+from pjt03.editorial.paper_pilot import DRAFTS, GROUNDED_EDITION, edit_events, generate_selected
 from pjt03.editorial.response import parse_response
 from pjt03.run_control.costs import can_repair, exhausted_check
 from pjt03.run_control.policy import LEASE_MS
@@ -200,11 +200,18 @@ def prepare(store, clock, permit, fingerprint, *, proposal_hash=None):
             minute(day, 7),
             sender,
             refill=True,
+            product_review=day >= GROUNDED_EDITION,
             already=saved,
             on_draft=enqueue,
             can_repair=lambda item: can_repair(store, day, item, sender),
             banned=permit.banned,
         )
+    if "held_article" in row:
+        from .release_edit import save_hold
+
+        save_hold(desk, day, event, row, sender)
+        row.pop("held_article")
+        row.pop("held_findings")
     result = store.get("NEWS", a.event_id)
     if result.get("due") == key and result.get("release", {}).get("rights") == sender.rights:
         status = "DRAFT_REVIEW"

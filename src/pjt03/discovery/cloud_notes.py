@@ -134,7 +134,7 @@ def _body(nodes):
             yield "• " + _paragraph(item, tag="li")
 
 
-def _sections(html):
+def _sections(html, *, include_heading=False):
     # Accept a strict subset of balanced markup. A hidden or unknown node
     # could change the meaning of a sentence if omitted during extraction.
     root = ElementTree.fromstring("<section>" + html + "</section>", forbid_dtd=True)
@@ -153,7 +153,7 @@ def _sections(html):
         if not (match := _LABEL.fullmatch(title)):
             continue
         product, integration, label = match.groups()
-        # Keep the exact heading as evidence, but check uniqueness by release stage.
+        # Keep the exact heading, but check uniqueness by release stage.
         release = {"General Availability": "GA", "Public Preview": "Preview"}.get(label, label)
         # This identity is known even if its body is unusable. Never salvage
         # selected sentences from a rejected section, or lose a duplicate key.
@@ -174,14 +174,21 @@ def _sections(html):
             for line in facts
         ):
             facts = ()
-        if len(content.encode()) > 3200 or not re.search(
+        # Only the body may establish a model/tool match. Append the official
+        # label last to keep all paragraph and bullet indices stable.
+        size = len(content.encode()) + (1 + len(title.encode()) if include_heading else 0)
+        if size > 3200 or not re.search(
             rf"(?<![A-Za-z0-9_.-]){model_id}(?![A-Za-z0-9_-]|\.[0-9])", content
         ):
             facts = ()
+        elif include_heading and facts:
+            facts = (*facts, title)
         yield title, product, release, facts
 
 
-def _notes(data: bytes, target: datetime, now: datetime) -> tuple[tuple[Note, ...], int]:
+def _notes(
+    data: bytes, target: datetime, now: datetime, *, include_heading: bool
+) -> tuple[tuple[Note, ...], int]:
     try:
         at, observed = millis(target), millis(now)
         candidates: dict[tuple[str, str], Note | None] = {}
@@ -190,7 +197,7 @@ def _notes(data: bytes, target: datetime, now: datetime) -> tuple[tuple[Note, ..
             start = millis(when)
             if min(at, observed) < start or max(at, observed) - start > MAX_AGE:
                 continue
-            for title, product, release, facts in _sections(html):
+            for title, product, release, facts in _sections(html, include_heading=include_heading):
                 key = (product.casefold(), release)
                 count += 1
                 if key in candidates or not facts:
@@ -205,21 +212,31 @@ def _notes(data: bytes, target: datetime, now: datetime) -> tuple[tuple[Note, ..
         raise Invalid() from None
 
 
-def screen(data: bytes, day: date, now: datetime) -> tuple[tuple[Note, ...], int]:
+def screen(
+    data: bytes, day: date, now: datetime, *, include_heading: bool = False
+) -> tuple[tuple[Note, ...], int]:
     """Return fresh offers and the count of unusable, individually identified sections."""
-    return _notes(data, minute(day, 7), now)
+    return _notes(data, minute(day, 7), now, include_heading=include_heading)
 
 
-def notes(data: bytes, day: date, now: datetime) -> tuple[Note, ...]:
+def notes(
+    data: bytes, day: date, now: datetime, *, include_heading: bool = False
+) -> tuple[Note, ...]:
     """Only offers fresh at the issue's scheduled 07:00 JST delivery."""
-    return screen(data, day, now)[0]
+    return screen(data, day, now, include_heading=include_heading)[0]
 
 
 def resolve_note(
-    data: bytes, product: str, release: str, announced: date, now: datetime
+    data: bytes,
+    product: str,
+    release: str,
+    announced: date,
+    now: datetime,
+    *,
+    include_heading: bool = False,
 ) -> tuple[str, datetime, tuple[str, ...]]:
     """Revalidate the exact section, including its date, when preparing or approving."""
-    for note in _notes(data, now, now)[0]:
+    for note in _notes(data, now, now, include_heading=include_heading)[0]:
         if (note.product, note.release, note.when.date()) == (product, release, announced):
             return note.title, note.when, note.facts
     raise Invalid()

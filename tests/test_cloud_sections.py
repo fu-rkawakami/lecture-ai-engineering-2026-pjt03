@@ -156,3 +156,92 @@ def test_grounding_counts_towards_input_limit_before_any_send(job, monkeypatch, 
         sender(event, stage, **{"selection" if stage == "article" else "sentences": "あ" * 5000})
     send.assert_not_called()
     assert not list(desk.store.query("PROBE#" + due.isoformat(), "TRY#"))
+
+
+def test_only_the_matching_heading_follows_paragraphs_and_bullets():
+    integration = HTML.replace("Marble (GA)", "Marble in CodeMender (Public Preview)").replace(
+        "Available as", "CodeMender supports"
+    )
+    data = feed(FEATURE + integration)
+    old = cn.notes(data, DAY, NOW)
+    base, tool = cn.notes(data, DAY, NOW, include_heading=True)
+    assert base.facts == (*old[0].facts, "Gemini Marble (GA)")
+    assert tool.facts == (*old[1].facts, "Gemini Marble in CodeMender (Public Preview)")
+    assert tool.release == "Preview"
+    assert cn.resolve_note(
+        data, tool.product, tool.release, ANNOUNCED, NOW, include_heading=True
+    ) == (tool.title, tool.when, tool.facts)
+    assert "CodeMender" not in str(base.facts)
+    assert "(GA)" not in str(tool.facts)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "<h3>Feature</h3><p>Gemini Marble (Preview)</p>",
+        HTML.replace("gemini-marble", "gemini-other"),
+        HTML.replace("Marble (GA)", "Marble in CodeMender (Preview)"),
+        HTML.replace("one region.", "<script>hidden</script>"),
+        HTML + HTML,
+    ],
+)
+def test_official_heading_alone_cannot_validate_a_section(bad):
+    sibling = FEATURE.replace("Marble", "Stone").replace("marble", "stone")
+    (only,), held = cn.screen(feed(bad + sibling), DAY, NOW, include_heading=True)
+    assert only.facts[-1] == "Gemini Stone (GA)"
+    assert held == bad.count("<h3>")
+    with pytest.raises(Invalid):
+        cn.notes(feed(bad), DAY, NOW, include_heading=True)
+
+
+def test_full_evidence_byte_limit_includes_newline_and_heading():
+    title = "Gemini Marble (GA)"
+    text = "gemini-marble の提供"
+    body = text + "x" * (3200 - len((text + "\n" + title).encode()))
+
+    def data(extra):
+        return feed(f"<h3>Feature</h3><p>{title}</p><p>{body}{extra}</p>")
+
+    (exact,) = cn.notes(data(""), DAY, NOW, include_heading=True)
+    assert exact.facts == (body, title)
+    with pytest.raises(Invalid):
+        cn.notes(data("x"), DAY, NOW, include_heading=True)
+    assert cn.notes(data("x"), DAY, NOW)[0].facts == (body + "x",)
+
+
+@pytest.mark.parametrize("old_snapshot", [False, True])
+def test_same_edition_reopen_binds_original_numbering_version_and_approval(
+    job, monkeypatch, old_snapshot
+):
+    from pjt03.discovery.primary import evidence_hash
+
+    desk, journal = job
+    key = register(desk)
+    day = DAY + timedelta(days=2)
+    desk.clock.at = minute(day - timedelta(days=1), 18, 3)
+    journal.runs.day = day
+    journal.runs.get.return_value = feed(HTML)
+    with monkeypatch.context() as m:
+        if old_snapshot:
+            m.setattr(cloud_updates, "HEADING_EDITION", day + timedelta(days=1))
+        (event,), calls = cloud_updates.collect(desk, day, journal)
+    sender = calls[event.event_id]
+    (legacy,) = cn.notes(feed(HTML), day, desk.now())
+    expected = legacy.facts if old_snapshot else (*legacy.facts, legacy.title)
+    assert event.lead.facts == expected
+    assert event.lead.description_hash == evidence_hash(expected)
+    marker = desk.store.get("CLOUD_NOTES", day.isoformat())
+    (row,) = desk.store.get("CACHE", marker["snapshot"])["rows"]
+    assert row["facts"] == list(expected)
+    assert row["rights"] == sender.rights
+    rule = desk.store.get("SETUP", "READY")["feed_rules"][key]
+    alternate = (*expected, legacy.title) if old_snapshot else legacy.facts
+    other_auth, other = cloud_updates._event(key, rule, day, dict(row, facts=alternate))
+    assert other.event_id == event.event_id
+    assert other.lead.version != event.lead.version
+    assert other_auth.fingerprint != sender.rights["approval"]
+    (restored,), resumed = cloud_updates.collect(desk, day, journal)
+    assert restored == event
+    assert resumed[event.event_id].rights == sender.rights
+    resumed[event.event_id].guard(event)
+    assert journal.runs.get.call_count == 1
