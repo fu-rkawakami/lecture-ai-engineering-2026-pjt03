@@ -104,7 +104,8 @@ def _entries(rule, data):
         yield url, title, at, links[url] == 1
 
 
-def matches(rule, items, data, day, now):
+def _releases(rule, data, day, now):
+    """Check source entries only. These rows have no candidate IDs or publication rights."""
     unversioned = rule.get("unversioned", False)
     title_pattern = re.compile(
         r"(?:Introducing |Announcing )?"
@@ -146,15 +147,22 @@ def matches(rule, items, data, day, now):
             or not 0 <= millis(minute(day, 7)) - stamp <= MAX_AGE
         ):
             continue
+        releases.append(
+            dict(official=url, date=at.date().isoformat(), release=release, change=title)
+        )
+    return [r for r in releases if versions[ambiguity_key(r["release"])] == 1]
+
+
+def matches(rule, items, data, day, now):
+    post = RESEARCH_POSTS.get(rule["feed"])
+    linked = []
+    for row in _releases(rule, data, day, now):
         ids = [
             item["id"]
             for item in items
-            if eligible(rule, item) and _matches_link(rule, item, post, url, release)
+            if eligible(rule, item)
+            and _matches_link(rule, item, post, row["official"], row["release"])
         ]
         if 1 <= len(ids) <= 5:
-            releases.append(
-                dict(
-                    ids=ids, official=url, date=at.date().isoformat(), release=release, change=title
-                )
-            )
-    return [r for r in releases if versions[ambiguity_key(r["release"])] == 1]
+            linked.append(dict(ids=ids, **row))
+    return linked

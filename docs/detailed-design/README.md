@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v2.22.1**　2026年12月21日 更新　｜　[版管理](../../README.md#versioning)
+**v2.23.0**　2026年12月21日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -12,7 +12,9 @@
 
 [Google Cloudの公式発表と前日分の復旧](04-collection.md#cloud-notes)は本人限定運転でのみ利用する。
 
-**本人限定運転と通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。日次の取得処理に追加3経路を接続した。[個別登録と公式RSSの継続許可](09-web-admin.md#feed-rules)に対応し、[自動照合](04-collection.md#feed-match)は模擬試験で検証した。[製品ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。製品ニュースの掲載・撤回は模擬応答で確認し、[本人限定の定時掲載](11-testing.md#early)にはarXivだけを使った。
+**本人限定運転と通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの一次資料を照合し、編集用の入力を組み立てる。日次の取得処理に追加3経路を接続した。[個別登録と公式RSSの継続許可](09-web-admin.md#feed-rules)に対応し、[自動照合](04-collection.md#feed-match)は模擬試験で検証した。[製品ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。[初期の本人限定試験](11-testing.md#early)ではarXivを使った。製品ニュースは模擬応答での掲載・撤回を経て、[本人限定の実原稿](../evaluation/release-replay.md)でも掲載と却下を確認した。
+
+**公式RSSによる製品の発見（次期案）**　[対象と制限](04-collection.md#product-intake-next)・[架空例の比較と残る試験](11-testing.md#product-intake-test)。通常の公式RSSを単独で取得する設定はまだ使えない。
 
 **製品候補の確認**　[優先表示・検索の引用・段階別の件数](09-web-admin.md#search-citations)を[模擬試験](11-testing.md#brief-tests)で確認した。[モデル公開の短報](04-collection.md#release-record)は利用許可・版・鮮度の判定のみ。実データの同定・保管、モデル入力、承認・掲載経路とは接続していない。
 
