@@ -143,7 +143,7 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 [起動先の定義](../../infra/operations/schedule.tf)に従い、どの期間も[共通の配信表](02-database.md#delivery-grants)を使う。12月のWebロールには `OWNER_PRODUCTS` に限った期限付きの `GetItem` を加える。読者向けの処理は `DAILY#` 付きのキーに制限する。読者向けの関数には全表走査を許可しない。文字列キーは `pk`・`sk`、TTL属性は `expires_at`。配信・承認、試読、運転記録は別区画に保存する。ログ保持は7日。鍵、原稿、試読の回答、認証情報をログに含めない。実際の復習用プロフィールのオンライン認可、ブラウザを使った自動監視、Slack通知はこの構成の実績に含めない。
 
-運転期限で `job` の通常のDB権限も失効する。[消去手順](../../infra/operations/README.md#cleanup)は `enabled=false` と期限以降の `cleanup_start` で1時間のみ有効になる。旧判断記録を探す12月の走査は表全体が対象だが、返却属性は `pk`・`sk`・`revision` だけに絞る。判断理由は存在と版を更新条件にして除去する。通常運転用は `DAILY#` 内の指定区画に限定し走査しない。
+運転期限で `job` の通常のDB権限も失効する。[消去手順](../../infra/operations/README.md#cleanup)は `enabled=false` と期限以降の `cleanup_start` で1時間のみ有効になる。12月の旧形式の判断記録は、記事を消した後でも専用表の走査で探せる。期限前の許可撤回と期限後の消去の両方で、`job` の `Scan` は `Select=SPECIFIC_ATTRIBUTES` を必須とし、IAMと[消去処理](../../src/pjt03/daily/retention.py)で取得属性を `pk`・`sk`・`revision` に限定する。判断理由は存在と版を更新条件にして除去する。通常運転用は `DAILY#` 内の指定区画に限定し走査しない。
 
 <a name="operations-setup"></a>
 

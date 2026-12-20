@@ -524,7 +524,8 @@ def test_initial_and_repair_ceiling_by_delivery_day(isolated, monkeypatch, day, 
     assert store.get("NIGHT", edition)["max_micro_usd"] == sum(amounts.values()) + repair
 
 
-def test_early_cleanup_without_reason_scan(isolated, monkeypatch):
+@pytest.mark.parametrize("revoked", [True, False], ids=["withdrawal", "expiry"])
+def test_early_cleanup_without_reason_scan(isolated, monkeypatch, revoked):
     from pjt03.operations.worker import execute
 
     store, clock = isolated
@@ -532,20 +533,31 @@ def test_early_cleanup_without_reason_scan(isolated, monkeypatch):
         dict(pk="DECISION#legacy", sk="V#1", reason="remove"),
         dict(pk="DECISION#legacy", sk="V#2", action="approve"),
     )
+    if revoked:
+        binding = store.get("SETUP", "READY")
+        binding["revoked"] = True
+        store.commit(binding)
+        clock.at = early.STOP - timedelta(seconds=1)
+    else:
+        clock.at = early.STOP
     original = store.client.scan
     projections = []
 
     def audit(**kwargs):
         assert "reason" not in str(kwargs)
-        response = original(**kwargs)
+        assert kwargs["Select"] == "SPECIFIC_ATTRIBUTES"
+        names = kwargs["ExpressionAttributeNames"]
+        fields = [part.strip() for part in kwargs["ProjectionExpression"].split(",")]
+        assert {names.get(field, field) for field in fields} == {"pk", "sk", "revision"}
+        response = original(**kwargs, Limit=1)
         projections.extend(set(item) for item in response["Items"])
         return response
 
     monkeypatch.setattr(store.client, "scan", audit)
     monkeypatch.setenv("LIVE_ENABLED", "false")
-    clock.at = early.STOP
-    assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 1}
-    assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 0}
-    assert projections and all(fields == {"pk", "sk", "revision"} for fields in projections)
+    for removed in (1, 0):
+        projections.clear()
+        assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": removed}
+        assert projections == [{"pk", "sk", "revision"}] * 2
     assert "reason" not in store.get("DECISION#legacy", "V#1")
     assert store.get("DECISION#legacy", "V#2")["revision"] == 1

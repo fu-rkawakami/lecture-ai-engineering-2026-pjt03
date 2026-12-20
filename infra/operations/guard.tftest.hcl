@@ -108,7 +108,10 @@ run "isolated_early" {
       local.runtime_access.admin[1].Condition.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
       local.secret_window.DateGreaterThanEquals["aws:CurrentTime"] == "2026-12-16T05:30:00Z" &&
       local.secret_window.DateLessThan["aws:CurrentTime"] == "2026-12-27T15:00:00Z" &&
-      length(local.runtime_access.job) == 2
+      length(local.runtime_access.job) == 3 &&
+      local.decision_projection.StringEquals["dynamodb:Select"] == "SPECIFIC_ATTRIBUTES" &&
+      local.decision_projection.Null["dynamodb:Attributes"] == "false" &&
+      toset(local.decision_projection["ForAllValues:StringEquals"]["dynamodb:Attributes"]) == toset(["pk", "sk", "revision"])
     )
     error_message = "Isolate early data and bound legacy preview and model permissions."
   }
@@ -127,6 +130,19 @@ run "isolated_early" {
       )])
     )
     error_message = "Early collection must stay off until opted in, with no overlap with cs.CL requests."
+  }
+  assert {
+    condition = [
+      for stmt in local.runtime_access.job : jsonencode(stmt.Condition)
+      if contains([for action in flatten([stmt.Action]) : lower(action)], "dynamodb:scan")
+    ] == [jsonencode(merge(local.deadline, local.decision_projection))]
+    error_message = "Every owner Scan must have the restricted projection and its own time window."
+  }
+  assert {
+    condition = alltrue([for action in flatten(local.runtime_access.job[*].Action) :
+      !strcontains(action, "*") && !strcontains(action, "?")
+    ])
+    error_message = "List job actions explicitly so wildcards cannot bypass Scan restrictions."
   }
 }
 
@@ -376,6 +392,19 @@ run "owner_discovery_opt_in" {
     condition     = local.search_active && aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == var.search_secret_arn && !contains(keys(aws_lambda_function.runtime["admin"].environment[0].variables), "SEARCH_SECRET_ARN") && local.search_stop == local.stop
     error_message = "Owner discovery requires a time-limited job-only grant."
   }
+  assert {
+    condition = [
+      for stmt in local.runtime_access.job : jsonencode(stmt.Condition)
+      if contains([for action in flatten([stmt.Action]) : lower(action)], "dynamodb:scan")
+    ] == [jsonencode(merge(local.deadline, local.decision_projection))]
+    error_message = "Every owner Scan must have the restricted projection and its own time window."
+  }
+  assert {
+    condition = alltrue([for action in flatten(local.runtime_access.job[*].Action) :
+      !strcontains(action, "*") && !strcontains(action, "?")
+    ])
+    error_message = "List job actions explicitly so wildcards cannot bypass Scan restrictions."
+  }
 }
 
 run "private_index_job_only" {
@@ -416,16 +445,29 @@ run "cleanup_after_early_stop" {
         stmt.Condition.DateLessThan["aws:CurrentTime"] == "2026-12-27T17:00:00Z" &&
         startswith(stmt.Action, "dynamodb:")
       )]) &&
-      length(local.runtime_access.job) == 8 &&
+      length(local.runtime_access.job) == 9 &&
       one(local.cleanup_keys.PutItem) == "SETUP" &&
       one(local.cleanup_keys.UpdateItem) == "DECISION#*" &&
       !contains(local.cleanup_keys.DeleteItem, "SETUP") &&
-      contains(local.cleanup_keys.DeleteItem, "INBOX#cs.IR") &&
-      local.cleanup_access[5].Action == "dynamodb:Scan" &&
-      local.cleanup_access[5].Condition.StringEquals["dynamodb:Select"] == "SPECIFIC_ATTRIBUTES" &&
-      toset(local.cleanup_access[5].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]) == toset(["pk", "sk", "revision"])
+      contains(local.cleanup_keys.DeleteItem, "INBOX#cs.IR")
     )
     error_message = "Limit legacy cleanup to scoped access for one hour without secret access."
+  }
+  assert {
+    condition = sort([
+      for stmt in local.runtime_access.job : jsonencode(stmt.Condition)
+      if contains([for action in flatten([stmt.Action]) : lower(action)], "dynamodb:scan")
+      ]) == sort([
+      jsonencode(merge(local.deadline, local.decision_projection)),
+      jsonencode(merge(local.cleanup_window, local.decision_projection)),
+    ])
+    error_message = "Every owner Scan must have the restricted projection and its own time window."
+  }
+  assert {
+    condition = alltrue([for action in flatten(local.runtime_access.job[*].Action) :
+      !strcontains(action, "*") && !strcontains(action, "?")
+    ])
+    error_message = "List job actions explicitly so wildcards cannot bypass Scan restrictions."
   }
 }
 

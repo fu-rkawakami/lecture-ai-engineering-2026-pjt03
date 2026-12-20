@@ -97,6 +97,12 @@ locals {
     DateGreaterThanEquals = { "aws:CurrentTime" = var.cleanup_start }
     DateLessThan          = { "aws:CurrentTime" = try(timeadd(var.cleanup_start, "1h"), local.stop) }
   }
+  # Revocation during operation and cleanup after stop use the same legacy scan.
+  decision_projection = {
+    StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+    Null                        = { "dynamodb:Attributes" = "false" }
+    "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "revision"] }
+  }
   cleanup_access = concat(
     [for action, keys in local.cleanup_keys : {
       Effect   = "Allow"
@@ -108,12 +114,8 @@ locals {
       })
     } if var.cleanup_start != ""],
     local.december && var.cleanup_start != "" ? [{
-      Effect = "Allow", Action = "dynamodb:Scan", Resource = local.database
-      Condition = merge(local.cleanup_window, {
-        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
-        Null                        = { "dynamodb:Attributes" = "false" }
-        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "revision"] }
-      })
+      Effect    = "Allow", Action = "dynamodb:Scan", Resource = local.database
+      Condition = merge(local.cleanup_window, local.decision_projection)
     }] : []
   )
   runtime_access = {
@@ -124,7 +126,11 @@ locals {
     )
     # All ordinary job access ends at stop, even when the stack is retained.
     job = concat(
-      local.december ? [{ Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database, Condition = local.deadline }] : [],
+      local.december ? [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.deadline }] : [],
+      local.december ? [{
+        Effect    = "Allow", Action = "dynamodb:Scan", Resource = local.database
+        Condition = merge(local.deadline, local.decision_projection)
+      }] : [],
       local.december ? [] : [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = merge(local.scope, local.deadline) }],
       local.december ? [local.probe_access] : [],
       var.enabled ? [{
