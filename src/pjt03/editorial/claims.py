@@ -5,6 +5,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 
 from pjt03.common.config import digest, encoded
+from pjt03.editorial.calendar_dates import DATE
 from pjt03.editorial.checks import NUMBER, Article, evidence_quantities, quantities, unmatched_facts
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
 
@@ -196,7 +197,11 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
         # A split inside an amount (including decimal and unit) could hide a mismatch.
         if end < len(whole):
             boundary = len(fold(whole[:end]))
-            if any(m.start() < boundary < m.end() for m in NUMBER.finditer(fold(whole))):
+            if any(
+                m.start() < boundary < m.end()
+                for pattern in (DATE, NUMBER)
+                for m in pattern.finditer(fold(whole))
+            ):
                 raise Hold("UNCHECKED_TEXT")
         text = whole[offset:end]
         if not text.strip() or (

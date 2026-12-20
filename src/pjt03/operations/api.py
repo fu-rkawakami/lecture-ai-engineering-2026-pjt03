@@ -105,7 +105,7 @@ def browse(store, clock, subject, role, method, path, params, event):
             return data
         if op := data.get("operation"):
             secret = op["operation_id"]
-            issue = reader._issued[secret]
+            issue = reader.issued_operation(secret)
             store.commit(
                 dict(
                     pk="OP",
@@ -129,8 +129,8 @@ def browse(store, clock, subject, role, method, path, params, event):
             if not row or int(clock.now().timestamp()) >= row["expires_at"]:
                 raise ApiError(409, "OPERATION_EXPIRED")
             expires = datetime.fromtimestamp(row["expires_at"], JST)
-            reader._issued[key] = Operation(
-                row["entry"], tuple(row["versions"]), expires, Role.READER
+            reader.restore_operation(
+                key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
             )
             result = reader.answer(question[1], body)
             if row.get("used"):

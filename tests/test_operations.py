@@ -366,3 +366,36 @@ def test_costs_scoped_to_reservation_month(env):
     assert call(env, "admin/costs")["total"]["month"] == 18
     clock.at = clock.at.replace(day=30, hour=12)
     assert call(env, "admin/costs")["total"]["month"] == 0
+
+
+def test_deployment_boundary_matches_authorized_owner_window():
+    from datetime import UTC
+    from pathlib import Path
+
+    from pjt03.common.clock import CANDIDATE_START
+    from pjt03.daily import early
+    from pjt03.entrypoints import journal
+    from pjt03.operations import preview
+
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "infra/operations/main.tf").read_text()
+    expected = early.STOP.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert ["early_stop", "=", f'"{expected}"'] in [line.split() for line in main.splitlines()]
+    assert preview.STOP == int(early.STOP.timestamp())
+    # Same calendar boundary, independently authorized lifetimes.
+    assert journal.STOP == early.STOP == CANDIDATE_START
+
+
+def test_cleanup_is_repeatable_with_runtime_stopped(env, monkeypatch):
+    from pjt03.operations.worker import execute
+
+    store, clock = env
+    call(env, "admin/setup", registration())
+    store.commit(dict(pk="NEWS", sk="expired"), dict(pk="DECISION", sk="expired", reason="remove"))
+    monkeypatch.setenv("LIVE_ENABLED", "false")
+    clock.advance(60 * 86400)
+    assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 2}
+    assert store.get("SETUP", "READY")["revoked"]
+    assert not store.get("NEWS", "expired")
+    assert "reason" not in store.get("DECISION", "expired")
+    assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 0}

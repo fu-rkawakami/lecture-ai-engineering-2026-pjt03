@@ -2,12 +2,12 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime
 
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, millis, morning_times
 from pjt03.common.config import ConfigError, Source, digest, encoded
 from pjt03.editorial.review import Review
-from pjt03.editorial.selection import Hold, fold, priority
+from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, priority
 
 
 @dataclass
@@ -124,8 +124,8 @@ class Book:
 
     def publish(self, now: datetime, reviews: Iterable[Review]) -> tuple[Listing, ...]:
         day = now.astimezone(JST).date()
-        release = datetime.combine(day, time(7), JST)
-        cutoff = millis(datetime.combine(day, time(6, 45), JST))
+        release, close = morning_times(day)
+        cutoff = millis(close)
         if millis(now) < millis(release):
             raise Hold("TOO_EARLY")
         if day in self.editions:
@@ -183,7 +183,7 @@ class Book:
             key = digest(encoded([day.isoformat(), eid, version]))
             chosen.append(Listing(key, r, version, now))
             published.add(eid)
-            if len(chosen) == 3:
+            if len(chosen) == ISSUE_LIMIT:
                 break
         self.editions[day] = tuple(chosen)
         self._bind()

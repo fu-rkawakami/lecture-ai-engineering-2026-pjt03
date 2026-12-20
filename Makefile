@@ -93,3 +93,7 @@ verify-daily-papers:
 .PHONY: verify-submission
 verify-submission:
 	$(RUN) python scripts/check_submission.py
+
+.PHONY: test-infra
+test-infra: preview-zip
+	sh scripts/test_infra.sh

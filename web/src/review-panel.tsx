@@ -119,9 +119,13 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
         <section>
           <h3>出典と照合</h3>
           <p>見つけた経路　{item.route}</p>
-          {Object.entries(item.sources).map(([name, url]) => sourceUrl(url) &&
-            <p key={name}><a className="text-accent underline underline-offset-4" href={url}
-              target="_blank" rel="noreferrer">{name} ↗</a></p>)}
+          {Object.entries(item.sources).map(([name, url]) => {
+            const link = sourceUrl(url);
+            return link && (
+              <p key={name}><a className="text-accent underline underline-offset-4" href={link.href}
+                target="_blank" rel="noopener noreferrer">{name} ↗</a></p>
+            );
+          })}
           <CloudAttribution urls={Object.values(item.sources)} />
         </section>
       </div>

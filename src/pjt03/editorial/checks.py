@@ -4,6 +4,7 @@ import html
 import re
 from dataclasses import asdict, dataclass
 
+from pjt03.editorial.calendar_dates import separate_dates
 from pjt03.editorial.selection import Hold, Selection, check_exclusions, exact, fold, index, plain
 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
@@ -65,13 +66,14 @@ def copied(source: str, output: str) -> bool:
 
 
 def quantities(text: str, *, measured_only: bool = False) -> set:
+    remainder, dates = separate_dates(fold(text))
     # Remove only well-formed thousands separators, never arbitrary commas.
     normalized = re.sub(
         r"(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d|,\d)",
         lambda m: m[0].replace(",", ""),
-        fold(text),
+        remainder,
     )
-    return {
+    return dates | {
         (n, "ポイント" if POINT_UNIT.fullmatch(u) else UNITS.get(u, u))
         for n, u in NUMBER.findall(normalized)
         if u or not measured_only
@@ -88,7 +90,7 @@ _COUNTED_ITEMS = re.compile(
 
 
 def evidence_quantities(text: str) -> set:
-    values = quantities(text)
+    values = {amount for amount in quantities(text) if amount[1] != "無効日付"}
     for count in _COUNTED_ITEMS.findall(fold(text)):
         if (count, "") in values:
             values.add((count, "件"))

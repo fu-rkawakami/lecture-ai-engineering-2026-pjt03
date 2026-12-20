@@ -79,16 +79,53 @@ locals {
   }
   # Search slots cover 14 overnight batches. Never outlive the deployment.
   search_stop = timecmp(local.stop, "2027-02-20T21:45:00Z") < 0 ? local.stop : "2027-02-20T21:45:00Z"
+  # The cleanup invocation only reads setup, redacts decisions and removes expired material.
+  # Only the early ledger needs a scan (legacy DECISION#<id> partitions).
+  purge_keys = concat(
+    ["CACHE", "QA_HOLD", "QA_SCORE", "INSPECTION", "NEWS", "REVIEW"],
+    local.december ? ["INBOX#cs.IR", "EARLY_RECOVERY", "CLOUD_RECOVERY", "CLOUD_NOTES"] : ["INBOX#cs.CL"]
+  )
+  decisions = local.december ? "DECISION#*" : "DECISION"
+  cleanup_keys = {
+    GetItem    = concat(["SETUP", local.decisions], local.purge_keys)
+    PutItem    = ["SETUP"]
+    Query      = concat(local.purge_keys, local.december ? [] : [local.decisions])
+    DeleteItem = local.purge_keys
+    UpdateItem = [local.decisions]
+  }
+  cleanup_window = var.cleanup_start == "" ? {} : {
+    DateGreaterThanEquals = { "aws:CurrentTime" = var.cleanup_start }
+    DateLessThan          = { "aws:CurrentTime" = try(timeadd(var.cleanup_start, "1h"), local.stop) }
+  }
+  cleanup_access = concat(
+    [for action, keys in local.cleanup_keys : {
+      Effect   = "Allow"
+      Action   = "dynamodb:${action}"
+      Resource = local.database
+      Condition = merge(local.cleanup_window, {
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [for key in keys : "${local.key_prefix}${key}"] }
+      })
+    } if var.cleanup_start != ""],
+    local.december && var.cleanup_start != "" ? [{
+      Effect = "Allow", Action = "dynamodb:Scan", Resource = local.database
+      Condition = merge(local.cleanup_window, {
+        StringEquals                = { "dynamodb:Select" = "SPECIFIC_ATTRIBUTES" }
+        Null                        = { "dynamodb:Attributes" = "false" }
+        "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["pk", "sk", "revision"] }
+      })
+    }] : []
+  )
   runtime_access = {
     web = concat(local.web_access, local.december ? [local.feature_access] : [])
     admin = concat(
       [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = merge(local.deadline, local.scope) }],
       local.december ? [local.preview_access] : []
     )
-    # Allow the explicit cleanup path after the end date, without granting secret access.
+    # All ordinary job access ends at stop, even when the stack is retained.
     job = concat(
-      local.december ? [{ Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database }] : [],
-      local.december ? [] : [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = local.scope }],
+      local.december ? [{ Effect = "Allow", Action = concat(local.mutable, ["dynamodb:Scan"]), Resource = local.database, Condition = local.deadline }] : [],
+      local.december ? [] : [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = merge(local.scope, local.deadline) }],
       local.december ? [local.probe_access] : [],
       var.enabled ? [{
         Effect    = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.openai_secret_arn, var.gemini_secret_arn]
@@ -100,7 +137,8 @@ locals {
           DateGreaterThanEquals = { "aws:CurrentTime" = local.december ? local.early_start : "2027-02-07T09:00:00Z" }
           DateLessThan          = { "aws:CurrentTime" = local.search_stop }
         })
-      }] : []
+      }] : [],
+      local.cleanup_access
     )
     morning = concat([
       local.probe_access,

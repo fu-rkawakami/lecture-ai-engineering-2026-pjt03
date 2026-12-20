@@ -30,6 +30,12 @@ def observation_day(published_at: datetime) -> date:
     return local.date() + timedelta(days=local.time() > time(18))
 
 
+def morning_times(day: date) -> tuple[datetime, datetime]:
+    """Scheduled release and inclusive approval cutoff in Japan."""
+    release = datetime.combine(day, time(7), JST)
+    return release, release - timedelta(minutes=15)
+
+
 def edition_day(slot: datetime) -> date:
     return utc(slot).astimezone(JST).date() + timedelta(days=1)
 

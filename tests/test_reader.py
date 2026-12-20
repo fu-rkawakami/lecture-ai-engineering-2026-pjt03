@@ -382,3 +382,16 @@ def test_cursor_remains_valid_after_last_item_of_page_is_withdrawn(report):
     error(400, "INVALID_INPUT", api.news, **search, cursor=cursor)
     assert rest["next_cursor"] is None
     error(400, "INVALID_INPUT", api.news, lecture_no=3, cursor=cursor)
+
+
+def test_restored_operation_still_expires(reader):
+    original, item = reader
+    detail = original.detail(item.key)
+    data = submission(detail)
+    key = data["operation_id"]
+    pending = original.issued_operation(key)
+    restored = Reader(original.book, original.clock, lambda: Role.READER)
+    restored.restore_operation(key, pending)
+    assert restored.issued_operation(key) == pending
+    restored.clock.at = pending.expires
+    error(409, "OPERATION_EXPIRED", restored.answer, detail["question"]["question_id"], data)

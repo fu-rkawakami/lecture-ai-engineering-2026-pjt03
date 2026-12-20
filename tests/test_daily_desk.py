@@ -35,7 +35,7 @@ def night(desk, day=DAY, state="DONE"):
     desk.store.commit(dict(pk="NIGHT", sk=day.isoformat(), state=state, grant=desk.permit.grant))
 
 
-def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None):
+def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None, deadline=None):
     item = sample()
     lead = SimpleNamespace(
         title=item["original_title"],
@@ -54,10 +54,10 @@ def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None):
             primary=4,
             related=[5],
             topic="K04",
-            relation="実践",
+            relation="更新" if deadline else "実践",
             strength=strength,
             reason=item["why"],
-            deadline=None,
+            deadline=millis(deadline) if deadline else None,
         ),
         proof=dict(reference="authored", claims=item["claims"]),
         question=item["question"],
@@ -256,3 +256,28 @@ def test_flagged_claim_needs_operator_acknowledgement(desk):
         desk.decide("flag", view["version"], "approve", "未確認")
     desk.decide("flag", view["version"], "approve", "出典と比較条件を確認", confirmed=True)
     assert desk.admin()[0]["state"] == "APPROVED"
+
+
+@pytest.mark.parametrize("delay", [0, 5, 10])
+@pytest.mark.parametrize("offset, first", [(0, True), (5, False)])
+def test_rank_uses_scheduled_morning_on_first_success(desk, delay, offset, first):
+    night(desk)
+    for key, age in zip("abcd", [15, 16, 17, 18], strict=True):
+        due = MORNING + timedelta(days=7, minutes=offset) if key == "d" else None
+        queue(desk, key, age=age, deadline=due)
+        desk.decide(key, 1, "approve", "確認済み")
+    desk.clock.at = MORNING + timedelta(minutes=delay)
+    expected = ["d", "a", "b"] if first else ["a", "b", "c"]
+    assert desk.publish()["ids"] == expected
+    # Once committed, the issue must replay without another selection.
+    desk.clock.advance(60)
+    assert desk.publish()["ids"] == expected
+
+
+def test_late_wake_rechecks_actual_expiry(desk):
+    night(desk)
+    queue(desk, "expired", deadline=MORNING + timedelta(minutes=5))
+    desk.decide("expired", 1, "approve", "確認済み")
+    desk.clock.at = MORNING + timedelta(minutes=5)
+    issue = desk.publish()
+    assert issue["ids"] == [] and issue["stale"] == 1

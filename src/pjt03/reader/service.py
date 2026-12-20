@@ -89,6 +89,16 @@ class Reader:
         self._lock = Lock()
         self.counter = AnonymousCounter()
 
+    def issued_operation(self, key: str) -> Operation:
+        """Return an immutable snapshot for the persistence adapter."""
+        with self._lock:
+            return self._issued[key]
+
+    def restore_operation(self, key: str, operation: Operation) -> None:
+        """Restore a bound receipt. answer() still verifies expiry, role and versions."""
+        with self._lock:
+            self._issued[key] = operation
+
     def _role(self) -> Role:
         role = self._authorize()
         if role is None:

@@ -6,7 +6,7 @@ from pjt03.common.clock import JST, millis
 
 START = datetime(2026, 12, 16, tzinfo=JST)
 LAST = datetime(2026, 12, 27, tzinfo=JST)
-STOP = datetime(2026, 12, 28, tzinfo=JST)
+STOP = LAST + timedelta(days=1)
 OPEN = time(16)
 EMPTY_RECHECK = time(17)
 # Leave the 18:00 slot to the independent cs.CL collector.

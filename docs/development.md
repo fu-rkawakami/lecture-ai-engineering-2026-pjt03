@@ -63,11 +63,12 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | `make verify-submission` | ステージ済みのファイルとGit履歴に含まれる既知の鍵形式、READMEの必須項目を確認します。 |
 | `make check` | 静的検査、通常試験（`make test`）、収集デモ（`make demo`）。[架空の4項目](detailed-design/04-collection.md#example)から初回2件、再実行時0件を追加します。 |
 | `make check-contract` | [契約試験](detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](../web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行します。定義を変更したときは `npm --prefix web run generate` で型を更新します。 |
+| `make test-infra` | プレビュー用ZIPを生成し、5構成のTerraformモック試験を実行します。実環境の状態ファイルと認証情報は使いません。 |
 | `make daily-test` | 収集・掲載・費用管理を含む[日次処理の結合試験](detailed-design/11-testing.md#daily-test)。 |
 | `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現します。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査します。初回はPlaywrightを取得します。 |
 
-[GitHub ActionsのCI](../.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動します。Python側は全履歴を使い、`make check-local` と `make verify-submission` を実行します。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査します。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とします。
+[GitHub ActionsのCI](../.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動します。Python側は全履歴を使い、`make check-local`、`make verify-submission`、`make test-infra` を実行します。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査します。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とします。
 
 DynamoDB Localを含めて試す場合はDockerを用意し、8000番ポートを空けます。[試験スクリプト](../scripts/test_local.sh)が一時DBを起動・停止します。静的検査と収集デモも含める場合は `make check-local` を使います。
 

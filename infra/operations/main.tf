@@ -60,6 +60,20 @@ variable "until" {
   }
 }
 
+variable "cleanup_start" {
+  description = "Optional one-hour cleanup window after stop, only with all schedules disabled."
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition = var.cleanup_start == "" || try(
+      !var.enabled && endswith(var.cleanup_start, "Z") && timecmp(var.cleanup_start, local.stop) >= 0,
+      false
+    )
+    error_message = "Disable the runtime and choose a UTC cleanup start at or after the deployment stop."
+  }
+}
+
 variable "owner_sub" {
   description = "Cognito sub of the sole operator in this new pool. Empty disables operator access."
   type        = string

@@ -13,6 +13,7 @@ MODULES = (
     "adapters/dynamo",
     "adapters/models",
     "editorial/events",
+    "editorial/calendar_dates",
     "editorial/checks",
     "editorial/claims",
     "editorial/response",

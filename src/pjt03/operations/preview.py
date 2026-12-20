@@ -6,6 +6,7 @@ from datetime import datetime
 
 from pjt03.common.clock import JST
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily import early
 from pjt03.editorial import paper_pilot
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.saved_papers import checked_rows
@@ -16,7 +17,7 @@ from pjt03.reader.drafts import DraftShelf
 from pjt03.reader.service import Operation, Reader, Role
 
 PK = "DEV_PREVIEW"
-STOP = int(datetime(2026, 12, 28, tzinfo=JST).timestamp())
+STOP = int(early.STOP.timestamp())
 
 
 def owner():
@@ -183,7 +184,7 @@ def route(store, clock, path, method, query, body):
         result = reader.detail(match[1], **query)
         op = result["operation"]
         token = op["operation_id"]
-        issue = reader._issued[token]
+        issue = reader.issued_operation(token)
         until = min(STOP, int(issue.expires.timestamp()))
         op["operation_expires_at"] = datetime.fromtimestamp(until, JST).isoformat()
         store.commit(
@@ -206,11 +207,14 @@ def route(store, clock, path, method, query, body):
         receipt = store.get(PK, "OP#" + digest(encoded([owner(), token])))
         if receipt.get("seal") != row["seal"] or clock.now().timestamp() >= receipt["expires_at"]:
             raise ApiError(409, "OPERATION_EXPIRED")
-        reader._issued[token] = Operation(
-            receipt["entry"],
-            tuple(receipt["versions"]),
-            datetime.fromtimestamp(receipt["expires_at"], JST),
-            Role.READER,
+        reader.restore_operation(
+            token,
+            Operation(
+                receipt["entry"],
+                tuple(receipt["versions"]),
+                datetime.fromtimestamp(receipt["expires_at"], JST),
+                Role.READER,
+            ),
         )
         result = reader.answer(match[1], body)
     else:

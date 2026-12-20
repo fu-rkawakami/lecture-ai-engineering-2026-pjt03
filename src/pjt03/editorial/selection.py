@@ -19,6 +19,7 @@ TOPICS = json.loads(TOPIC_BYTES)
 LECTURE_BYTES = (ROOT / "config" / "lectures.json").read_bytes()
 LECTURES = json.loads(LECTURE_BYTES)
 TOPIC_HASH = digest(TOPIC_BYTES + b"\x00" + LECTURE_BYTES)
+ISSUE_LIMIT = 3
 WEEK_MS = 7 * 86400 * 1000
 RELATIONS = ("実践", "発展", "反例", "更新", "再考")
 
@@ -193,15 +194,37 @@ def priority(item: Selection, delivery_at: datetime) -> tuple:
         raise Hold("NOT_RELEVANT")
     if item.deadline is not None and item.deadline <= at:
         raise Hold("DEADLINE_PASSED")
-    urgent = item.deadline is not None and item.deadline <= at + WEEK_MS
+    return publication_rank(
+        scheduled_at=at,
+        strength=item.strength,
+        deadline=item.deadline,
+        multi_route=item.event.multi_route,
+        published_at=item.event.lead.published_at,
+        url=item.event.lead.url,
+        event_id=item.event.event_id,
+    )
+
+
+def publication_rank(
+    *,
+    scheduled_at: int,
+    strength: str,
+    deadline: int | None,
+    multi_route: bool,
+    published_at: int,
+    url: str,
+    event_id: str,
+) -> tuple:
+    """Rank at the scheduled release. Eligibility is checked at actual publication."""
+    urgent = deadline is not None and deadline <= scheduled_at + WEEK_MS
     return (
-        item.strength != "強",
+        strength != "強",
         not urgent,
-        item.deadline if urgent else 0,
-        not item.event.multi_route,
-        -item.event.lead.published_at,
-        item.event.lead.url,
-        item.event.event_id,
+        deadline if urgent else 0,
+        not multi_route,
+        -published_at,
+        url,
+        event_id,
     )
 
 

@@ -522,3 +522,30 @@ def test_initial_and_repair_ceiling_by_delivery_day(isolated, monkeypatch, day, 
     assert amounts["question"] == ROUTES["question"].micros(10240, question)
     repair = ROUTES["article"].micros(16384, cap) + amounts["check"]
     assert store.get("NIGHT", edition)["max_micro_usd"] == sum(amounts.values()) + repair
+
+
+def test_early_cleanup_without_reason_scan(isolated, monkeypatch):
+    from pjt03.operations.worker import execute
+
+    store, clock = isolated
+    store.commit(
+        dict(pk="DECISION#legacy", sk="V#1", reason="remove"),
+        dict(pk="DECISION#legacy", sk="V#2", action="approve"),
+    )
+    original = store.client.scan
+    projections = []
+
+    def audit(**kwargs):
+        assert "reason" not in str(kwargs)
+        response = original(**kwargs)
+        projections.extend(set(item) for item in response["Items"])
+        return response
+
+    monkeypatch.setattr(store.client, "scan", audit)
+    monkeypatch.setenv("LIVE_ENABLED", "false")
+    clock.at = early.STOP
+    assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 1}
+    assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 0}
+    assert projections and all(fields == {"pk", "sk", "revision"} for fields in projections)
+    assert "reason" not in store.get("DECISION#legacy", "V#1")
+    assert store.get("DECISION#legacy", "V#2")["revision"] == 1

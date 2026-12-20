@@ -103,7 +103,16 @@ terraform -chdir=infra/operations plan -out="$WORK/operations.tfplan"
 
 停止時は運営画面で一時停止し、`TF_VAR_enabled=false` で再計画・反映する。3スケジュールの停止と編集・検索用のシークレット参照権限解除を確認する。期限だけではリソースは削除されない。
 
+<a name="cleanup"></a>
+
 ## 期限後の消去確認
+
+期限で日次ジョブの通常のDB権限も失効する。次の手順で消去専用の権限を一時的に有効にする。配信・観測の期間、利用許可、`until` は延長しない。
+
+1. 既存の構成と状態ファイルを使い、`TF_VAR_enabled=false` で停止する。定期起動の停止、処理中の書き込みの終了、秘密情報の参照権限の解除を確認する。
+2. `TF_VAR_cleanup_start` に運転終了以降の消去開始時刻をUTCの `YYYY-MM-DDThh:mm:ssZ` で設定する。計画を確認し、対象のジョブに限って変更を適用する。無指定なら追加の権限は付かない。適用時刻が遅れても、開始から1時間で失効する。
+3. 時間内に次の空イベントを実行する。12月の旧形式では孤立した判断記録も探すため、専用表のキーと版だけを走査する。通常版は `DAILY#` 内の指定区画だけを扱う。
+
 
 利用期限を迎えた後、対象アカウントと日次関数の停止状態を確認して、通常配信用の関数を空イベントで同期実行する。期限内の動作確認にはこのコマンドを使わない。消去範囲は[期限処理](../../src/pjt03/daily/retention.py)に従う。記事、要旨、応答、保留記録と判断理由の消去は表全体の削除とは異なる。
 
@@ -115,4 +124,4 @@ aws lambda invoke --region us-east-1 --function-name pjt03-course-operations-job
 cat "$WORK/cleanup.json"
 ```
 
-`FunctionError` がなく `state` が `EXPIRED` であることを確認し、再実行で `removed` が0になるまで照合する。試読用記録、監査記録、利用者、書き出し済み資料は各期限に合わせて別途整理する。環境全体を廃止する場合は専用の状態で `terraform -chdir=infra/operations plan -destroy` を確認し、承認された対象だけを削除する。
+`FunctionError` がなく `state` が `EXPIRED` であることを確認し、再実行で `removed` が0になるまで照合する。確認後は `unset TF_VAR_cleanup_start` とし、停止状態のまま再計画・適用して一時権限の除去を確認する。時間切れの場合は残件ゼロとみなさず、改めて消去時間帯を指定する。試読用記録、監査記録、利用者、書き出し済み資料は各期限に合わせて別途整理する。環境全体を廃止する場合は専用の状態で `terraform -chdir=infra/operations plan -destroy` を確認し、承認された対象だけを削除する。

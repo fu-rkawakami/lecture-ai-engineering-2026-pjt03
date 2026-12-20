@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, time, timedelta
 
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, millis, morning_times
 from pjt03.common.config import OperationsLedger
 from pjt03.daily import early, quality
 from pjt03.daily.approval import (
@@ -12,12 +12,12 @@ from pjt03.daily.approval import (
     proof_binding,
     question_approval,
 )
+from pjt03.daily.publication import ISSUE, prepare_issue
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
 
 NEWS = "NEWS"
-ISSUE = "ISSUE"
 MAX_AGE = early.MAX_AGE
 
 
@@ -25,7 +25,7 @@ def approval_cutoff(row):
     day = date.fromisoformat(row["due"])
     if early.carry_deadline(row):
         day += timedelta(days=1)
-    return minute(day, 6, 45)
+    return morning_times(day)[1]
 
 
 def occupied(rows, day):
@@ -42,21 +42,6 @@ def decision_key(store, key, version):
 
 def minute(day, hour, minute=0):
     return datetime.combine(day, time(hour, minute), JST)
-
-
-def _rank(row, at):
-    item = row["item"]
-    due = row.get("deadline")
-    soon = bool(due and due <= at + 7 * 86400000)
-    return (
-        item["strength"] != "強",
-        not soon,
-        due if soon else 0,
-        not row.get("multi_route", False),
-        -row["published_at"],
-        item["url"],
-        row["sk"],
-    )
 
 
 def _view(row, private=False):
@@ -465,86 +450,19 @@ class Desk:
         now = self.now()
         day = now.date()
         key = day.isoformat()
-        if now.time() < time(7):
+        if now < morning_times(day)[0]:
             raise Hold("TOO_EARLY")
         self.check(now)
         existing = self.store.get(ISSUE, key)
         if existing:
             self.check(now, existing["grant"])
             return existing
-        cutoff = millis(minute(day, 6, 45))
-        at = millis(now)
-        ready = []
-        attachments = []
-        pending = stale = candidates = 0
-        for row in self.rows():
-            if not self._usable(row):
-                continue
-            if attachment := approved_attachment(row):
-                if (
-                    not attachment["activated_revision"]
-                    and attachment["scheduled_for"] == key
-                    and now.time() < time(7, 15)
-                    and attachment["approved_at"] <= cutoff
-                    and (not row.get("deadline") or row["deadline"] > at)
-                ):
-                    row["question_approval"] = question_approval(
-                        row, attachment["approved_at"], key, activated_revision=row["revision"] + 1
-                    )
-                    attachments.append(row)
-                continue
-            if row.get("carry_until") and day > date.fromisoformat(row["due"]) + timedelta(days=1):
-                continue
-            if (
-                (row["due"] == key or row["due"] < key and row["state"] in ("APPROVED", "READY"))
-                and row.get("ready_at", 0) <= cutoff
-                and not row.get("listed")
-                and 0 <= cutoff - row["published_at"] <= MAX_AGE
-                and (row.get("deadline") or cutoff + 1) > cutoff
-            ):
-                candidates += 1
-            if row["due"] > key or row["state"] not in (
-                "APPROVED",
-                "READY",
-                "RECHECK",
-                "REWRITE",
-                "HELD",
-            ):
-                continue
-            if (
-                not 0 <= at - row["published_at"] <= MAX_AGE
-                or (row.get("deadline") or at + 1) <= at
-            ):
-                stale += 1
-            elif row["state"] != "APPROVED" or row["approved_at"] > cutoff or not is_approved(row):
-                pending += 1
-            else:
-                ready.append(row)
-        selected = sorted(ready, key=lambda r: _rank(r, at))[:3]
-        for rank, row in enumerate(selected, 1):
-            row.update(
-                state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1
-            )
-        night = self.store.get("NIGHT", key)
-        partial = night.get("state") != "DONE" or night.get("grant") != self.permit.grant
-        issue = dict(
-            pk=ISSUE,
-            sk=key,
-            at=at,
-            grant=self.permit.grant,
-            ids=[r["sk"] for r in selected],
-            seals=[r["seal"] for r in selected],
-            pending=pending,
-            candidates=candidates,
-            cutoff=cutoff,
-            stale=stale,
-            carry=len(ready) - len(selected),
-            partial=partial,
+        eligible = (row for row in self.rows() if self._usable(row))
+        issue, changes = prepare_issue(
+            eligible, self.store.get("NIGHT", key), now, self.permit.grant
         )
         self.check(self.now())
-        if attachments:
-            issue["question_updates"] = [row["sk"] for row in attachments]
-        self._commit(issue, *selected, *attachments)
+        self._commit(issue, *changes)
         return issue
 
     def detail(self, id):

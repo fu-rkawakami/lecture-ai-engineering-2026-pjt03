@@ -24,9 +24,9 @@ def _decisions(store):
         TableName=store.table,
         ConsistentRead=True,
         Select="SPECIFIC_ATTRIBUTES",
-        FilterExpression="begins_with(pk, :prefix) AND attribute_exists(#reason)",
+        FilterExpression="begins_with(pk, :prefix)",
         ProjectionExpression="pk, sk, #rev",
-        ExpressionAttributeNames={"#reason": "reason", "#rev": "revision"},
+        ExpressionAttributeNames={"#rev": "revision"},
         ExpressionAttributeValues=pack({":prefix": store.partition("DECISION#")}),
     )
     while True:
@@ -56,6 +56,9 @@ def _purge(store, row, *, redact=False, expiry=None):
         request["ExpressionAttributeValues"].update(pack({":expiry": expiry}))
     try:
         if redact:
+            # The legacy scan only projects keys and revision. Never bump an
+            # already-redacted decision or count it twice on a second pass.
+            request["ConditionExpression"] += " AND attribute_exists(#reason)"
             request["ExpressionAttributeNames"]["#reason"] = "reason"
             request["ExpressionAttributeValues"].update(pack({":next": revision + 1}))
             store.client.update_item(**request, UpdateExpression="SET #rev = :next REMOVE #reason")

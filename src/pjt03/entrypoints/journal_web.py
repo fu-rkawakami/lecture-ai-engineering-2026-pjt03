@@ -89,7 +89,7 @@ def api(client, clock, path, method, event):
         data = reader.detail(detail[1], **params)
         if "operation" in data:
             key = data["operation"]["operation_id"]
-            op = reader._issued[key]
+            op = reader.issued_operation(key)
             client.put_item(
                 TableName=NAME,
                 Item=pack(
@@ -117,7 +117,11 @@ def api(client, clock, path, method, event):
                 client.delete_item(
                     TableName=NAME,
                     Key=pack(dict(pk="OP", sk=digest(key.encode()))),
-                    ConditionExpression="attribute_exists(pk)",
+                    ConditionExpression="#day = :day AND expires_at > :now",
+                    ExpressionAttributeNames={"#day": "day"},
+                    ExpressionAttributeValues=pack(
+                        {":day": day.isoformat(), ":now": int(clock.now().timestamp())}
+                    ),
                     ReturnValues="ALL_OLD",
                 )["Attributes"]
             )
@@ -128,7 +132,9 @@ def api(client, clock, path, method, event):
         expires = datetime.fromtimestamp(row["expires_at"], JST)
         if row["day"] != day.isoformat() or expires <= clock.now():
             raise ApiError(409, "OPERATION_EXPIRED")
-        reader._issued[key] = Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
+        reader.restore_operation(
+            key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
+        )
         return reader.answer(answer[1], body)
     raise ApiError(404, "UNAVAILABLE")
 

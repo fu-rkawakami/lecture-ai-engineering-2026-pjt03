@@ -399,3 +399,73 @@ run "reject_external_course_index" {
   }
   expect_failures = [var.course_index_layer_arn]
 }
+
+run "cleanup_after_early_stop" {
+  command = plan
+  variables {
+    owner_sub     = "00000000-0000-0000-0000-000000000000"
+    early         = true
+    cleanup_start = "2026-12-27T16:00:00Z"
+  }
+  assert {
+    condition = (
+      local.runtime_access.job[0].Condition.DateLessThan["aws:CurrentTime"] == local.early_stop &&
+      length(local.cleanup_access) == 6 &&
+      alltrue([for stmt in local.cleanup_access : (
+        stmt.Condition.DateGreaterThanEquals["aws:CurrentTime"] == var.cleanup_start &&
+        stmt.Condition.DateLessThan["aws:CurrentTime"] == "2026-12-27T17:00:00Z" &&
+        startswith(stmt.Action, "dynamodb:")
+      )]) &&
+      length(local.runtime_access.job) == 8 &&
+      one(local.cleanup_keys.PutItem) == "SETUP" &&
+      one(local.cleanup_keys.UpdateItem) == "DECISION#*" &&
+      !contains(local.cleanup_keys.DeleteItem, "SETUP") &&
+      contains(local.cleanup_keys.DeleteItem, "INBOX#cs.IR") &&
+      local.cleanup_access[5].Action == "dynamodb:Scan" &&
+      local.cleanup_access[5].Condition.StringEquals["dynamodb:Select"] == "SPECIFIC_ATTRIBUTES" &&
+      toset(local.cleanup_access[5].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]) == toset(["pk", "sk", "revision"])
+    )
+    error_message = "Limit legacy cleanup to scoped access for one hour without secret access."
+  }
+}
+
+run "cleanup_after_daily_stop" {
+  command = plan
+  variables {
+    cleanup_start = "2027-02-26T15:00:00Z"
+  }
+  assert {
+    condition = (
+      local.runtime_access.job[0].Condition.DateLessThan["aws:CurrentTime"] == var.until &&
+      length(local.runtime_access.job) == 6 &&
+      alltrue([for stmt in local.cleanup_access : (
+        stmt.Action != "dynamodb:Scan" &&
+        stmt.Condition.DateLessThan["aws:CurrentTime"] == "2027-02-26T16:00:00Z" &&
+        alltrue([for key in stmt.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] : startswith(key, "DAILY#")])
+      )]) &&
+      contains(local.cleanup_keys.Query, "DECISION") &&
+      contains(local.cleanup_keys.DeleteItem, "INBOX#cs.CL")
+    )
+    error_message = "Daily cleanup must never scan or touch owner data."
+  }
+}
+
+run "reject_cleanup_before_stop" {
+  command = plan
+  variables {
+    cleanup_start = "2027-02-26T14:59:59Z"
+  }
+  expect_failures = [var.cleanup_start]
+}
+
+run "reject_cleanup_with_live_job" {
+  command = plan
+  variables {
+    enabled           = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    cleanup_start     = "2027-02-26T15:00:00Z"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+  }
+  expect_failures = [var.cleanup_start]
+}
