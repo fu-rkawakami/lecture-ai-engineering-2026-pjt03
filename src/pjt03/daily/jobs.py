@@ -8,7 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
-from pjt03.daily import early, quality, route_outcomes
+from pjt03.daily import early, pipeline, quality, route_outcomes
 from pjt03.daily.calls import Calls, Pause, daily_limits
 from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -176,7 +176,11 @@ def _night(desk, day):
 
         paper_calls = Calls(desk, day)
 
+        checked = set()
+
         def invoke(event, stage, **fields):
+            if stage == "check":
+                checked.add(event.event_id)
             return calls.get(event.event_id, paper_calls)(event, stage, **fields)
 
         def capture(event, draft, selection, reason):
@@ -250,6 +254,7 @@ def _night(desk, day):
         run.update(
             state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
+            pipeline=pipeline.summarize(rows, checked, saved),
             related=saved
             + sum(bool(r.get("selection")) and r["status"] != "EXCLUDED" for r in rows),
             held=counts["HELD"],

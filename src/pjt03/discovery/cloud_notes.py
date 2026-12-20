@@ -104,8 +104,8 @@ _LABEL = re.compile(
 )
 
 
-def _paragraph(element):
-    if element.tag != "p" or element.attrib or (element.tail or "").strip():
+def _paragraph(element, *, tag="p"):
+    if element.tag != tag or element.attrib or (element.tail or "").strip():
         raise Invalid()
     for child in element.iter():
         if child is element:
@@ -118,6 +118,20 @@ def _paragraph(element):
     if not text or "<" in text or not text.isprintable():
         raise Invalid()
     return text
+
+
+def _body(nodes):
+    """Keep every condition, including lists, in order or reject the entire section."""
+    for node in nodes:
+        if node.tag != "ul":
+            yield _paragraph(node)
+            continue
+        if node.attrib or (node.text or "").strip() or (node.tail or "").strip() or not len(node):
+            raise Invalid()
+        for item in node:
+            # Use one evidence item per bullet. Never combine mentions of a
+            # service and a model ID across separate list items.
+            yield "• " + _paragraph(item, tag="li")
 
 
 def _sections(html):
@@ -144,7 +158,7 @@ def _sections(html):
         # This identity is known even if its body is unusable. Never salvage
         # selected sentences from a rejected section, or lose a duplicate key.
         try:
-            facts = tuple(_paragraph(p) for p in root[i + 2 : end])
+            facts = tuple(_body(root[i + 2 : end]))
         except Invalid:
             facts = ()
         content = "\n".join(facts)

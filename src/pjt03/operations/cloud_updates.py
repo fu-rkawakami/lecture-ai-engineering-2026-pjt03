@@ -1,7 +1,7 @@
 """One optional, explicitly licensed publisher. Never follow links found in Atom."""
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
@@ -13,6 +13,8 @@ from pjt03.discovery.primary import evidence_hash, evidence_version
 from pjt03.editorial.events import Event, Story
 from pjt03.operations import feed_rules
 from pjt03.operations.releases import allowed, grant_draft
+
+from .release_identity import note_id
 
 SCOPE = dict(
     feed=cloud.FEED,
@@ -46,8 +48,7 @@ class _NoteApproval(Approval):
         a = self.primary.announcement
         # One stable public URL contains many independent announcements.
         # Preserve existing GA/Preview IDs if only the stage wording changes.
-        identity = f"{a.product} ({a.release})"
-        return digest(encoded([a.official, a.day.isoformat(), identity]))
+        return note_id(a.product, a.release, a.day.isoformat())
 
 
 class NoteCalls(Calls):
@@ -55,6 +56,8 @@ class NoteCalls(Calls):
         super().__init__(desk, day)
         self.rights = rights
         self.expected = event
+        # Preserve fingerprints of the previous editions, including recovery runs.
+        self.publisher_check = day >= date(2026, 12, 21) and rights.get("check_cap") == 8192
 
     def validate(self, event, now):
         binding = self.desk.store.get("SETUP", "READY")

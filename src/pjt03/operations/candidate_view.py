@@ -118,6 +118,8 @@ def _stop(item):
         return "Hub・その他の新着を確認"
     if reason in {"PERMISSION_DENIED", "PERMISSION_CHANGED", "EVIDENCE_REQUIRED"}:
         return "利用許可・資料の確認待ち"
+    if reason == "REVIEW_OVERLAP":
+        return "同日・同名の発表を確認"
     if reason == "AUTO_LIMIT":
         return "自動照合の取得先上限"
     if reason == "AUTO_AMBIGUOUS":

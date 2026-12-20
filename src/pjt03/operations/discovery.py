@@ -25,6 +25,8 @@ from pjt03.editorial.events import Announcement
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
+from .release_identity import add_aliases, covered, mark_overlap
+
 BOARD = "DISCOVERY_BOARD"
 EMPTY = Batch((), (), {}, {}, 0)
 
@@ -156,6 +158,7 @@ def overflow(journal, board, day):
         raise Hold("EVIDENCE_CHANGED")
     references = (reference(h) for row in rows for h in row.items)
     refs = {token(ref): list(ref) for ref in references}
+    mark_overlap(items, batch, journal.runs.store, journal.permit.grant)
     return [dict(i, reviewable=True) for i in items], refs
 
 
@@ -221,6 +224,7 @@ def discover(desk, day, papers):
             raise Hold("PERMISSION_CHANGED")
         row["revision"] = existing["revision"]
     mark_candidates(view["items"], batch, desk)
+    mark_overlap(view["items"], batch, store, desk.permit.grant)
     for item in view["items"]:
         item["reviewable"] = item["id"] in refs and _allowed(item["url"])
         if item["reviewable"]:
@@ -472,10 +476,15 @@ def _prior_publications(store, permit):
                     and digest(encoded(item)) == fingerprint
                 ):
                     urls.update(u for u in item["sources"].values() if isinstance(u, str))
+    identities = set()
     for row in store.query("NEWS", ""):
         if row.get("grant") == permit.grant and "release" in row:
             urls.add(row["item"]["url"])
-    return {publication_key(url) for url in urls}
+            if key := row["release"].get("rights", {}).get("announcement_key"):
+                identities.add(key)
+    prior = {publication_key(url) for url in urls}
+    add_aliases(prior)
+    return prior | identities
 
 
 def register(store, clock, data):
@@ -509,14 +518,10 @@ def register(store, clock, data):
             or token(a.refs[0]) != matches[0]["id"]
         ):
             raise Hold("INVALID_PERMISSION")
-    key = publication_key(data["official"])
     if (
         a.event_id in permit.excluded
-        or key in _prior_publications(store, permit)
-        or any(
-            publication_key(r["official"]) == key or set(r["ids"]).intersection(data["ids"])
-            for r in row["requests"]
-        )
+        or covered(data, _prior_publications(store, permit), row["requests"])
+        or any(set(r["ids"]).intersection(data["ids"]) for r in row["requests"])
     ):
         raise Hold("PURPOSE_DENIED")
     if data.get("draft"):
@@ -656,7 +661,7 @@ def collect_releases(desk, day, papers):
         a = _approval(req, board["refs"])
         if store.get("NEWS", a.event_id):
             continue
-        if publication_key(req["official"]) in prior:
+        if covered(req, prior):
             _finish(board["view"], req, None, "AUTO_DUPLICATE", a, "")
             store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
             continue

@@ -6,6 +6,8 @@ from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute
 
+from .release_identity import announcement_key
+
 
 def grant_draft(binding, req, approval, plan, day, permit):
     # The URL-fetch grant still ends at the board deadline. Publication of the
@@ -24,6 +26,10 @@ def grant_draft(binding, req, approval, plan, day, permit):
         until=until,
         routes=sorted({route for route, _ in approval.refs}),
     )
+    if approval.primary.kind != "cloud_notes":
+        if not (identity := announcement_key(req)):
+            raise Hold("INVALID_PERMISSION")
+        rights["announcement_key"] = identity
     if permit.purpose == "early":
         rights["check_cap"] = 8192
     if approval.rule_id is not None:

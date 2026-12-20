@@ -7,7 +7,17 @@ import { names, states as routeStates, reason } from "./discovery";
 import { Trend } from "./trend";
 import ui from "./insights.module.css";
 
+type Pipeline = Record<
+  "excluded" | "selection_hold" | "deferred" | "generation_hold" | "judge_hold" |
+  "validation_hold" | "check_error" | "passed" | "repaired" | "repaired_passed" | "previous",
+  number
+>;
+
 type Day = {
+  pipeline?: Pipeline;
+  discovery_stops?: Record<string, number>;
+  discovery?: Record<"merged" | "fresh" | "evidence" | "drafted", number | null>;
+  durability_dated_count?: number;
   day: string;
   state: string | null;
   monitor: string | null;
@@ -29,7 +39,7 @@ export type Insights = {
   };
 };
 const stages = [
-  ["received","収集"],["eligible","選定対象"],["related","講義関連"],
+  ["received","受取素材"],["eligible","選定対象"],["related","関連・既存"],
   ["drafts","確認原稿"],["approved","承認済み"],["published","朝の掲載"],
 ] as const;
 const states: Record<string,string> = {
@@ -59,6 +69,64 @@ function Pairs({rows}:{rows:[string,string][]}) {
     <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
 }
 
+const count = (n:number | null) => n === null ? "未測定" : n.toLocaleString("ja-JP") + " 件";
+const checked = (p:Pipeline) => p.judge_hold + p.validation_hold + p.check_error + p.passed;
+
+function StageReport({d}:{d:Day}) {
+  const p = d.pipeline;
+  const pending = d.state === "RUNNING" || d.state === "WAITING";
+  if (!p) return <p className={ui.note}>
+    {pending ? "選定・照合の内訳は処理が終わると表示されます。" :
+      "この配信日には選定・照合の内訳が記録されていません。"}
+  </p>;
+  const outcomes: [string, number][] = [
+    ["講義との関連なし", p.excluded], ["選定を保留", p.selection_hold],
+    ["作成枠の上限", p.deferred], ["照合前に生成を保留", p.generation_hold],
+    ["照合AIが指摘", p.judge_hold], ["プログラムの検査で保留", p.validation_hold],
+    ["照合・再修正が未完了", p.check_error],
+  ];
+  const stops = outcomes.filter(([,n]) => n > 0);
+  const total = outcomes.reduce((n,[,v]) => n + v,p.passed);
+  return <section className={ui.group} aria-label="選定と照合の内訳">
+    <h3>選定と照合の内訳</h3>
+    <div className={ui.steps}>
+      <Pairs rows={[
+        ["今回の選定対象", count(total)],
+        ["原稿を生成して照合へ", count(checked(p))],
+        ["照合通過", count(p.passed)],
+      ]}/>
+      <div>
+        {stops.length ? <Pairs rows={stops.map(([k,n]) => [k,count(n)])}/> :
+          <p className={ui.note}>{total ? "全件が照合を通過しました。" : "新たに選定した素材はありません。"}</p>}
+      </div>
+    </div>
+    <p className={ui.note}>自動修正を試みた原稿 {p.repaired} 件（うち通過 {p.repaired_passed} 件）。
+      処理開始時の既存原稿 {p.previous} 件は上の内訳に含みません。</p>
+  </section>;
+}
+
+function CheckSummary({days}:{days:Day[]}) {
+  const records = days.flatMap(d => d.pipeline ? [d.pipeline] : []);
+  if (!records.length) return null;
+  const sum = (key:keyof Pipeline) => records.reduce((n,p) => n + p[key],0);
+  const reached = records.reduce((n,p) => n + checked(p),0);
+  return <section className={ui.group} aria-label="自動照合の集計">
+    <h2>自動照合の結果</h2>
+    <p className={ui.note}>直近7配信日のうち内訳のある {records.length} 日分。最後に完了した選定処理で原稿ごとに最終結果を1回数えます。人の評価による正確さは下の表で確認できます。</p>
+    <div className={ui.steps}>
+      <Pairs rows={[
+        ["照合対象",count(reached)],["照合通過",count(sum("passed"))],
+        ["自動修正後の通過率",ratio(sum("repaired_passed"),sum("repaired"))],
+      ]}/>
+      <Pairs rows={[
+        ["照合AIが指摘", count(sum("judge_hold"))],
+        ["プログラムの検査で保留", count(sum("validation_hold"))],
+        ["照合・再修正が未完了", count(sum("check_error"))],
+      ]}/>
+    </div>
+  </section>;
+}
+
 export function Performance({data}:{data:Insights}) {
   const [date,setDate] = useState("");
   const {days}=data;
@@ -74,9 +142,16 @@ export function Performance({data}:{data:Insights}) {
     <p className={ui.note}>
       夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : statusLabel(d.state)}　　 朝の監視　{statusLabel(d.monitor)}
     </p>
+    {d.discovery && <p className={ui.snapshot}>
+      初回集計　候補の統合後 {count(d.discovery.merged)}　／　鮮度確認 {count(d.discovery.fresh)}　／　根拠確保 {count(d.discovery.evidence)}　／　確認原稿 {count(d.discovery.drafted)}
+      {d.discovery_stops && <span className={ui.stops}>原稿に進まなかった理由　{Object.entries(d.discovery_stops)
+        .sort((a,b) => b[1]-a[1]).map(([label,n]) => label+" "+count(n)).join("　／　")}</span>}
+    </p>}
     <dl className={ui.flow}>
       {stages.map(([k,title])=><div key={k}><dt>{title}</dt><dd>{d[k]??"—"}</dd></div>)}
     </dl>
+    <p className={ui.note}>受取素材は論文と利用可能な製品発表です。関連・既存には選定前からある原稿を含みます。</p>
+    <StageReport d={d}/>
     <Pairs rows={[
       ["現在公開中", visibleSummary(d)],
     ]}/>
@@ -98,7 +173,9 @@ export function Performance({data}:{data:Insights}) {
       <h3>追加情報源の取得状況</h3>
       <Pairs rows={Object.entries(d.route_outcomes).map(([id,row]) => [
         names.get(id) ?? id,
-        [routeStates.get(row.status) ?? "未確認", row.count===null ? "" : row.count+" 件",
+        [routeStates.get(row.status) ?? "未確認", row.count===null ? "" :
+          id === "durability" ? "全期間 " + count(row.count) +
+            (d.durability_dated_count === undefined ? "" : "　直近 " + count(d.durability_dated_count)) : count(row.count),
           row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
       ])}/>
       <p className={ui.note}>各情報源の取得件数には、ほかの情報源と重複する候補も含みます。</p>
@@ -125,6 +202,7 @@ export function Quality({data}:{data:Insights}) {
   const q=data.quality, r=scores(q);
   const edits=Object.entries(q.field_counts).sort((a,b)=>b[1]-a[1]);
   return <section className={ui.report}>
+    <CheckSummary days={data.days}/>
     <h2>照合AIと人の判定</h2>
     <p className={ui.note}>直近7配信日で人が事実確認した原稿 {r.count} 件。承認や却下だけの原稿は含みません。</p>
     <div className={ui.split}>
@@ -140,7 +218,7 @@ export function Quality({data}:{data:Insights}) {
     </div>
     <p className={ui.note}>人が誤りありとした原稿を基準に検出率と見逃し率を、誤りなしとした原稿を基準に誤保留率を算出します。設問だけの変更は同じ原稿として扱い、原稿の版ごとに最後の有効判定を採用し、分母が0なら未測定です。</p>
     <h2>原稿の修正前後</h2>
-    <p className={ui.note}>同じ論文で初稿と修正後の両方を判定したものは {q.paired.count} 件です。修正が複数回あるときは最後に判定した版と比べます。</p>
+    <p className={ui.note}>同じ記事で初稿と修正後の両方を判定したものは {q.paired.count} 件です。修正が複数回あるときは最後に判定した版と比べます。</p>
     {q.paired.count>0 && <Pairs rows={[
       ["誤りを解消",q.paired.fixed+" 件"],
       ["誤りが残った",q.paired.persistent+" 件"],

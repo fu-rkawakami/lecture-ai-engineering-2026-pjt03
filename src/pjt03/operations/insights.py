@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, millis, utc
-from pjt03.daily import early
+from pjt03.daily import early, pipeline
 from pjt03.daily.approval import approved_attachment
 from pjt03.daily.quality import first_draft_id
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
@@ -19,6 +19,29 @@ _OUTCOMES = {
 }
 _EDITS = {"edit_article", "edit_question", "ai_rewrite"}
 _FIELDS = FIELDS.keys() | BODY_LABELS.keys() | QUIZ.keys()
+
+
+# Only fixed snapshot categories can reach the historic dashboard.
+_DISCOVERY_STOPS = (
+    "利用許可・資料の確認待ち",
+    "同日・同名の発表を確認",
+    "Hub・既出または初検出の対象外",
+    "Hub・登録企業の新着を確認",
+    "Hub・その他の新着を確認",
+    "自動照合の取得先上限",
+    "複数の許可に一致",
+    "資料と一致せず",
+    "既出・対象外",
+    "出典未確定",
+    "鮮度切れ",
+    "原稿作成の許可・対象外",
+    "照合不通過",
+    "選定対象外",
+    "作成枠の上限",
+    "原稿作成保留",
+    "選定に進まず",
+    "一覧上限で内訳未確定",
+)
 
 
 def _summary(rows):
@@ -242,6 +265,27 @@ def aggregate(store, dates, grant, *, detail=None):
             seconds=_measure(_rounds(drafts[day], scores[day]), quality),
             **summary,
         )
+        if not detail:
+            if stages := pipeline.measured(night):
+                daily["pipeline"] = stages
+            discovery = night.get("discovery_progress")
+            if isinstance(discovery, dict) and discovery.get("day") == day:
+                # Only the original merged counts, never a board or free-text reason.
+                daily["discovery"] = {
+                    k: v if type(v := discovery.get(k)) is int and v >= 0 else None
+                    for k in ("merged", "fresh", "evidence", "drafted")
+                }
+                reasons = discovery.get("reasons")
+                if isinstance(reasons, dict):
+                    stops = {
+                        k: n for k in _DISCOVERY_STOPS if type(n := reasons.get(k)) is int and n > 0
+                    }
+                    if stops:
+                        daily["discovery_stops"] = stops
+            dated = night.get("durability_dated_count")
+            total = night.get("route_outcomes", {}).get("durability", {}).get("count")
+            if type(dated) is int and type(total) is int and 0 <= dated <= total:
+                daily["durability_dated_count"] = dated
         if not detail and (reason := zero_reason(night, issue, drafts[day])):
             daily["zero_reason"] = reason
         if night.get("route_outcomes"):

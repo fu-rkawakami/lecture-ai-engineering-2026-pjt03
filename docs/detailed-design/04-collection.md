@@ -82,11 +82,17 @@
 
 **Google Cloud の公式Atom**　[製品名と提供段階](../../src/pjt03/discovery/cloud_notes.py)が特定できる節を単位に検査する。同じ組の重複や本文の不備は該当する節を保留し、構造が壊れて分離できない場合は全体を拒否する。見出しに `in CodeMender` がある場合は、同じ段落にツール名と対象モデルIDの両方があることを求める。発表の識別にはツール名を残し、単体モデルや他サービスの発表と混ぜない。PreviewのモデルIDは指定名または末尾に `-preview` を付けた形を許す。論文の取得が失敗しても有効な専用許可があれば締切後に確認し、論文側の失敗は記録に残す。
 
+段落と同じ階層の属性なしの `ul` は、直下の各 `li` を順番に一つずつ根拠にする。空・入れ子・未対応の構造があれば節全体を保留する。異なる箇条のサービス名とモデルIDを結合しない。
+
 <a name="primary-document"></a>
 
 <a name="language-editions"></a>
 
 ### 多言語の引用と日次原稿の重複
+
+[同一発表の判定](../../src/pjt03/operations/release_identity.py)では、確認済みの公式発表と公式モデルカードの組を同じ出典として扱う。新しい原稿化の申告は発表者・製品・版・日付・変更内容がすべて一致した場合も重複とする。旧原稿に申告の比較キーがなければURLと確認済みの対応だけを使う。根拠の確認だけを行う別URLは申告の一致だけで除外しない。
+
+The Durability Curveで確認したGoogle公式リンクのGemini製品名・日付が既存のGoogle Cloud掲載候補と同じでも、サービスや提供段階は違う場合がある。該当URLを `REVIEW_OVERLAP` とし、自動登録を止めて人が比較する。
 
 - [発表元判定](../../src/pjt03/discovery/publishers.py)はホスト名とディレクトリを完全一致で照合する。Googleでは `cloud.google.com/blog/products/business-intelligence/` と `blog.google/innovation-and-ai/models-and-research/gemini-models/` も対象。発表元の判定だけでは製品発表かどうかは決まらない。
 - OpenAI の `/index/`、`/ja-JP/index/`、`/zh-Hans-CN/index/` 直下の同一記事名は、末尾のスラッシュを除いた `https://openai.com/index/記事名` を比較キーとする。他は元のURLを使う。候補の識別子と引用先は保持し、優先枠は対象のうち引用を確認できる日本語版、言語指定なし、中国語版の順に一つ使う。

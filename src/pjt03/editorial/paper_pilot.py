@@ -16,6 +16,7 @@ from pjt03.editorial.claims import (
     reference,
     selection_data,
     sentences,
+    validated_claims,
     verify_claims,
 )
 from pjt03.editorial.events import Announcement, Event, Story
@@ -127,6 +128,24 @@ def instruction(stage, *, daily=False, release=False):
     return prompt
 
 
+def _other_findings(issue, claims):
+    """One hint per other flagged sentence, never the judge's free-text reasons."""
+    seen = {issue.detail["sentence"]}
+    positions = {}
+    findings = []
+    for claim in claims:
+        first = positions.setdefault(claim.field, claim.sentence)
+        if claim.sentence in seen or claim.verdict not in ("不足", "矛盾", "前提不足", "飛躍"):
+            continue
+        seen.add(claim.sentence)
+        findings.append(
+            dict(field=claim.field, position=claim.sentence - first + 1, category=claim.verdict)
+        )
+        if len(findings) == 8:
+            break
+    return findings
+
+
 def inputs(event, stage, *, daily=False, **fields):
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
@@ -150,16 +169,41 @@ def inputs(event, stage, *, daily=False, **fields):
         prompt += "\n" + (ROOT / "prompts/rewrite.txt").read_text(encoding="utf-8")
         if release:
             prompt += "提供経路・地域・対象者の条件がどのサービスにかかるかを明記し、別サービスの利用可否は推測しないでください。"
-    data = encoded(
-        dict(
-            source_data={"version": story.version, "title": story.title, "facts": story.facts},
-            **fields,
-        )
+    payload = dict(
+        source_data={"version": story.version, "title": story.title, "facts": story.facts},
+        **fields,
     )
     fmt = len(encoded(response_format(ROUTES[stage]))) if ROUTES[stage].provider == "openai" else 0
-    if len(prompt.encode()) + len(data) + fmt + 512 > (
-        REWRITE_INPUT if rewriting or repairing else LIMITS[stage][0]
-    ):
+    limit = REWRITE_INPUT if rewriting or repairing else LIMITS[stage][0]
+    available = limit - len(prompt.encode()) - fmt - 512
+    data = encoded(payload)
+    if repairing and not release:
+        # Optional hints must never crowd out the original draft, evidence or first finding.
+        request = fields["repair_request"]
+        if request.get("other_findings"):
+            guide = (
+                "\nother_findings は別の指摘箇所。position は各項目内の文番号（1始まり）。"
+                "各文の根拠を個別に確かめ、未確認の前提は他の文からも除く。"
+            )
+            if len(guide.encode()) + len(data) <= available:
+                prompt += guide
+                available -= len(guide.encode())
+            else:
+                payload["repair_request"] = {
+                    k: v for k, v in request.items() if k != "other_findings"
+                }
+                data = encoded(payload)
+        if request["feedback"]["reason"] == "NUMBER_MISMATCH" and any(
+            "queries per source" in fact.lower() for fact in story.facts
+        ):
+            guide = (
+                "\n数値の対象が曖昧なら名詞を補う。各情報源へのクエリ数を示す場合は"
+                "「各情報源にN件の検索クエリを送った」と書き、取得件数と区別する。"
+                "Nは出典にある数に限り、各情報源あたりと確認できない場合は使わない。"
+            )
+            if len(guide.encode()) + len(data) <= available:
+                prompt += guide
+    if len(data) > available:
         raise Hold("INPUT_TOO_LARGE")
     return prompt, data
 
@@ -236,6 +280,7 @@ def generate_selected(
     """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
     event = sel.event
     phase = {"repair_phase": "initial"} if auto_repair else {}
+    repair_hints = {}
 
     def verify(draft):
         result = invoke(
@@ -251,6 +296,15 @@ def generate_selected(
         except Hold as exc:
             # Only an explicit verdict, never a malformed reference, is a judge hold.
             row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
+            if (
+                auto_repair
+                and phase["repair_phase"] == "initial"
+                and (not event.routes or "arxiv" in event.routes)
+                and isinstance(exc, (JudgeHold, NumberMismatch))
+            ):
+                claims = validated_claims(draft, sel, (grant,), result)
+                if findings := _other_findings(exc, claims):
+                    repair_hints["other_findings"] = findings
             if isinstance(exc, JudgeHold) and on_hold and "auto_repair" not in row:
                 on_hold(event, draft, sel, exc.reason)
             raise
@@ -274,7 +328,7 @@ def generate_selected(
                 event,
                 "article",
                 selection=selection,
-                repair_request=dict(previous=previous, feedback=feedback),
+                repair_request=dict(previous=previous, feedback=feedback, **repair_hints),
                 **phase,
             )
             revised = article(output, sel, banned)

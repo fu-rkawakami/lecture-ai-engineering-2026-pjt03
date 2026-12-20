@@ -504,3 +504,9 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 
 - [役割と掲載版](../../tests/test_owner_products.py)で、承認前・取り下げ後の閲覧を拒否し、本人・監視で特集の公開範囲が異なることを確かめる。他の記事の操作で解答中の版が変わらないこと、特集の許可不一致でも論文を読めること、20件目の撤回後に読み飛ばしがないことを検査する。
 - [保存区画](../../tests/test_early_operations.py)で同じ記事IDを両区画に保存する。読者向け記録を走査なしで消去した後も、本人の判断記録が残ることを確認する。[旧原稿](../../tests/test_operator_papers.py)は期限内に旧表からだけ参照できることを検査する。
+
+### 製品発表と論文の選定・照合（T01・T02・T04）
+
+- 12月20日のGoogle Cloud公式フィードで対象見出し9節のうち2節に箇条書きがあった。これは構造の観測結果で、掲載できる件数は未確認。[架空のAtom](../../tests/test_cloud_sections.py)で箇条の順序、異なる条件の混同防止、不正構造の保留、配信日と許可別の予約額を検査する。
+- [別URLの試験](../../tests/test_release_identity.py)で却下済みの再登録を防ぎ、提供段階が不明な候補を比較用に残す。[論文の修正](../../tests/test_paper_repair_findings.py)では複数の指摘、入力上限、再照合での保留を検査する。
+- [工程の集計](../../tests/test_pipeline_outcomes.py)と[運営画面の集計](../../tests/test_insights.py)で終点の重複、旧記録と未完了日の除外、自由記述の混入を検査する。

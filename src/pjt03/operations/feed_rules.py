@@ -16,6 +16,8 @@ from pjt03.discovery.types import clean_url
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
+from .release_identity import covered
+
 MAX_RULES = 18
 MAX_AUTO_FETCHES = 5
 
@@ -168,7 +170,9 @@ def _offers(scopes, items):
     from pjt03.discovery.matching import eligible
 
     for key, rule in scopes:
-        candidates = [item for item in items if eligible(rule, item)]
+        candidates = [
+            item for item in items if item["reason"] != "REVIEW_OVERLAP" and eligible(rule, item)
+        ]
         if candidates:
             yield key, rule, candidates
 
@@ -314,11 +318,7 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
             if (
                 approval.event_id in desk.permit.excluded
                 or store.get("NEWS", approval.event_id)
-                or publication_key(data["official"]) in prior
-                or any(
-                    publication_key(r["official"]) == publication_key(data["official"])
-                    for r in board["requests"]
-                )
+                or covered(data, prior, board["requests"])
                 or seen.intersection(data["ids"])
             ):
                 for i in data["ids"]:

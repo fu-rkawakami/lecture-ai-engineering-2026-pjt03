@@ -107,6 +107,8 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         tick(store, clock, permit)
         expected = ["feed", "select", "article", "check", "question"]
         assert calls == expected
+        stage_counts = store.get("NIGHT", morning.date().isoformat())["pipeline"]
+        assert stage_counts["passed"] == 1 and sum(stage_counts.values()) == 1
         total = store.get("PROBE_DAY#" + evening.date().isoformat(), "TOTAL")
         assert total["reserved_micro_usd"] == 0
         assert total["spent_micro_usd"] == sum(

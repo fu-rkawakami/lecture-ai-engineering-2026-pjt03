@@ -356,3 +356,49 @@ def test_zero_reason_only_counts_rejections_by_morning_cutoff():
     assert "却下" in zero_reason(night, issue, drafts)
     event["at"] = "2026-12-16T09:00:00"
     assert "却下" not in zero_reason(night, issue, drafts)
+
+
+def test_operator_pipeline_preserves_missing_data_and_restricts_projection(env):
+    from pjt03.daily.pipeline import summarize
+
+    store, _ = env
+    counts = summarize(
+        [dict(status="HELD", selection={"title": "secret"}, check_origin="judge")], set(), 1
+    )
+    store.commit(
+        dict(
+            pk="NIGHT",
+            sk=DAY,
+            grant=GRANT,
+            state="PARTIAL",
+            pipeline=dict(counts, raw="secret"),
+            discovery_progress=dict(
+                day=DAY,
+                merged=41,
+                fresh=2,
+                evidence=2,
+                drafted=2,
+                reasons={"secret": 1, "利用許可・資料の確認待ち": 39, "鮮度切れ": True},
+            ),
+            durability_dated_count=2,
+            route_outcomes={"durability": dict(count=226, status="DONE", reason="")},
+        ),
+        dict(pk="NIGHT", sk="2026-12-16", grant=GRANT, state="DONE", held=3),
+        dict(pk="NIGHT", sk="2026-12-15", grant=GRANT, state="WAITING", pipeline=counts),
+        dict(
+            pk="NIGHT",
+            sk="2026-12-14",
+            grant=GRANT,
+            state="DONE",
+            pipeline=dict(counts, passed=True),
+        ),
+        dict(pk="NIGHT", sk="2026-12-13", grant="other", state="DONE", pipeline=counts),
+    )
+    data = insights(store, AT, GRANT)
+    assert "secret" not in json.dumps(data)
+    *earlier, latest = data["days"]
+    assert all("pipeline" not in d for d in earlier)
+    assert latest["pipeline"] == counts
+    assert latest["discovery"] == dict(merged=41, fresh=2, evidence=2, drafted=2)
+    assert latest["discovery_stops"] == {"利用許可・資料の確認待ち": 39}
+    assert latest["durability_dated_count"] == 2

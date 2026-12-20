@@ -96,6 +96,7 @@ const reasons = new Map([
   ["AUTO_FAILED", "公式RSSを照合できませんでした。"],
   ["AUTO_UNMATCHED", "公式RSSから一致する発表を特定できませんでした。"],
   ["AUTO_AMBIGUOUS", "複数の許可範囲に該当します。個別に確認してください。"],
+  ["REVIEW_OVERLAP", "同日・同名の原稿があります。対象サービスと提供段階が異なる発表かを確認してください。"],
   ["AUTO_DUPLICATE", "登録済みまたは対象外の発表です。"],
   ["AWAITING_VERIFICATION", "公式発表を登録しました。資料の照合を待っています。"],
   ["VERIFIED_DRAFT", "出典を確認しました。原稿作成が許可されています。"],

@@ -64,6 +64,23 @@ DESK = dict(
                 day=f"2027-02-{i + 3:02d}",
                 state="WAITING" if i == 6 else "DONE",
                 awaiting_primary=i == 6,
+                pipeline=dict(
+                    excluded=2,
+                    selection_hold=1,
+                    deferred=1,
+                    generation_hold=0,
+                    judge_hold=1,
+                    validation_hold=1,
+                    check_error=0,
+                    passed=2,
+                    repaired=2,
+                    repaired_passed=1,
+                    previous=0,
+                )
+                if i == 5
+                else None,
+                discovery_stops={"利用許可・資料の確認待ち": 38, "鮮度切れ": 1} if i == 5 else None,
+                discovery=dict(merged=41, fresh=3, evidence=2, drafted=2) if i == 5 else None,
                 route_outcomes=dict(
                     hf_hub=dict(status="PARTIAL", count=2, reason="TEMPORARY_FAILURE"),
                     web_search=dict(status="EMPTY", count=0, reason=""),
@@ -1422,6 +1439,18 @@ def check(browser, out, role, width, *, early=False, preview=False):
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("$0.095000", exact=True)).to_be_visible()
+            expect(page.get_by_text("原稿に進まなかった理由", exact=False)).to_contain_text(
+                "利用許可・資料の確認待ち 38 件"
+            )
+            stages = page.get_by_role("region", name="選定と照合の内訳")
+            expect(stages).to_contain_text("照合AIが指摘")
+            expect(stages).to_contain_text("プログラムの検査で保留")
+            expect(stages).to_contain_text("原稿を生成して照合へ4 件")
+            expect(page.get_by_text("初回集計", exact=False)).to_contain_text("41 件")
+            page.get_by_label("配信日", exact=True).select_option("2027-02-07")
+            expect(stages).to_have_count(0)
+            expect(page.get_by_text("この配信日には選定", exact=False)).to_be_visible()
+            page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("追加情報源の取得状況")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             create = page.get_by_role("button", name="レポートを作成", exact=True)
@@ -1444,6 +1473,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             else:
                 expect(create).to_have_count(0)
             page.get_by_role("button", name="AI評価", exact=True).click()
+            expect(page.get_by_role("region", name="自動照合の集計")).to_contain_text(
+                "50.0%（1/2）"
+            )
             for score in ("70.0%", "75.0%", "33.3%", "25.0%", "未測定"):
                 expect(page.get_by_text(score, exact=True).first).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
