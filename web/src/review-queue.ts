@@ -1,18 +1,4 @@
-import type { Draft } from "./operations";
-import type { StoryBody } from "./api";
-
-export type Question = {
-  situation: string;
-  choices: string[];
-  reasons: string[];
-  conditions: string[];
-  rationale: string;
-  answer: [number, number];
-};
-
-export type ReviewArticle = Pick<Draft,
-  "title" | "summary" | "explanation" | "focus" | "discussion" | keyof StoryBody
->;
+import type { Draft, Question, ReviewArticle } from "./review-model";
 
 // Only the operator endpoint returns the full article, answer and rationale.
 type FeatureDraft = {

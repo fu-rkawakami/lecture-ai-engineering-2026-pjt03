@@ -8,7 +8,7 @@ export type PageData = Models["NewsPage"];
 export type Detail = Models["NewsDetail"];
 export type Exercise = Extract<Detail, { kind: "exercise" }>;
 export type Result = Models["Feedback"];
-export type Submission = Models["Submission"];
+type Submission = Models["Submission"];
 export type Index = Models["Index"];
 export type Filter = NonNullable<operations["listNews"]["parameters"]["query"]>;
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type SyntheticEvent } from "react";
-import type { Draft } from "./operations";
+import type { Draft } from "./review-model";
 import ui from "./review.module.css";
 
 export const prompts: Record<string, string> = {

@@ -9,6 +9,7 @@ MODULES = (
     "common/clock",
     "common/config",
     "collection/feed",
+    "adapters/aws",
     "adapters/dynamo",
     "adapters/models",
     "editorial/events",

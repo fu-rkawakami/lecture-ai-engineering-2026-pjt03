@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
 import boto3
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.collection.materials import (
     CAPTURE_END,
     COMPARE_START,
@@ -215,16 +215,6 @@ def _completion_time(path: str, account_id: str, now: datetime) -> datetime:
         raise _OpError("COMPLETION_INVALID") from None
 
 
-def _aws_config() -> Config:
-    return Config(
-        retries={"total_max_attempts": 1},
-        proxies={},
-        connect_timeout=2,
-        read_timeout=5,
-        ignore_configured_endpoint_urls=True,
-    )
-
-
 def _safe_close(client: Any) -> None:
     close = getattr(client, "close", None)
     if callable(close):
@@ -253,7 +243,7 @@ def _build_sts_client(session: Any) -> Any:
             "sts",
             region_name=COURSE_REGION,
             endpoint_url=STS_ENDPOINT,
-            config=_aws_config(),
+            config=short_request_config(),
         )
     except Exception:
         raise _OpError("AWS_CLIENT_ERROR") from None
@@ -269,7 +259,7 @@ def _build_ddb_client(session: Any) -> Any:
             "dynamodb",
             region_name=COURSE_REGION,
             endpoint_url=None,
-            config=_aws_config(),
+            config=short_request_config(),
         )
     except Exception:
         raise _OpError("AWS_CLIENT_ERROR") from None
@@ -288,7 +278,7 @@ def _verify_schedule(session: Any, account_id: str, client: Any = None, *, disab
                 "scheduler",
                 region_name=COURSE_REGION,
                 endpoint_url=SCHEDULER_ENDPOINT,
-                config=_aws_config(),
+                config=short_request_config(),
             )
             if client.meta.endpoint_url != SCHEDULER_ENDPOINT:
                 raise _OpError("ENDPOINT_DENIED")
@@ -324,7 +314,10 @@ def _verify_drain(session, account, now, client=None):
     try:
         if owned:
             client = session.client(
-                "lambda", region_name=COURSE_REGION, endpoint_url=endpoint, config=_aws_config()
+                "lambda",
+                region_name=COURSE_REGION,
+                endpoint_url=endpoint,
+                config=short_request_config(),
             )
             if client.meta.endpoint_url != endpoint:
                 raise _OpError("ENDPOINT_DENIED")

@@ -7,12 +7,13 @@ from contextlib import closing
 
 import boto3
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import Clock, slot_id
 from pjt03.entrypoints.journal import Sandbox
 from pjt03.entrypoints.journal_runs import summary
 from pjt03.entrypoints.observation_watch import NAME, REGION, assess, due, read
-from pjt03.entrypoints.report import _boto_config, _verify_sts_account
+from pjt03.entrypoints.report import _verify_sts_account
 
 
 def observation(ddb, source, now):
@@ -39,7 +40,7 @@ def main():
     args = parser.parse_args()
     try:
         session = boto3.Session(region_name=REGION)
-        config = _boto_config()
+        config = short_request_config()
         _verify_sts_account(session, config, args.account_id)
         now = Clock().now()
         with closing(session.client("dynamodb", config=config)) as ddb:

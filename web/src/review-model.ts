@@ -1,0 +1,118 @@
+import type { StoryBody } from "./api";
+
+export type Question = {
+  situation: string;
+  choices: string[];
+  reasons: string[];
+  conditions: string[];
+  rationale: string;
+  answer: [number, number];
+};
+
+type Repair = { field: string; reason: string };
+
+export type Draft = Partial<StoryBody> & {
+  auto_repair?: Repair;
+  judge?: "pass" | "hold" | "unknown";
+  history?: { version: number; edition?: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
+  id: string;
+  version: number;
+  date: string;
+  state: string;
+  editable: boolean;
+  returnable?: boolean;
+  edition?: number;
+  previous?: Partial<Record<keyof typeof articleFields, string>>;
+  release_granted?: boolean;
+  release_hold?: boolean;
+  manual_count?: number;
+  edit_closed?: boolean;
+  findings?: { field: string; position: number; category: string; reason: string }[];
+  repair_comparison?: { resolved: number; persisting: number; added: number };
+  approval_day?: string;
+  approval_last?: string;
+  approval_closed?: boolean;
+  carried?: boolean;
+  expired?: boolean;
+  title: string;
+  summary: string;
+  explanation: string;
+  focus: string;
+  discussion: string;
+  primary: number;
+  topic?: string;
+  why: string;
+  strength: string;
+  original_title: string;
+  source?: string;
+  url: string;
+  facts: string[];
+  source_version: string;
+  claims: {
+    field?: string;
+    kind: string;
+    text: string;
+    verdict: string;
+    reason: string;
+    evidence: number[];
+    premise_ids: number[];
+  }[];
+  flags: { claim: number; code: string }[];
+  issue?: string;
+  last_reason?: string;
+  with_question: boolean;
+  can_schedule_question?: boolean;
+  question_scheduled_for?: string;
+  question_missed_on?: string;
+  question?: Question;
+};
+
+export type ReviewArticle = Pick<Draft,
+  "title" | "summary" | "explanation" | "focus" | "discussion" | keyof StoryBody
+>;
+
+export type ReviewRecord = {
+  day: string;
+  title: string;
+  state: string;
+  reason: string;
+  check_origin?: "judge" | "validation";
+  auto_repair?: Repair;
+};
+
+export type Send = (path: string, payload: object, confirmText: string, onSaved?: () => void) => Promise<void>;
+
+export const baseFields = {
+  title: "見出し",
+  summary: "要約",
+  explanation: "解説",
+  focus: "着眼点",
+  discussion: "議論の問い",
+};
+export const articleFields = {
+  ...baseFields,
+  detail: "詳しい内容",
+  example: "活用例（架空）",
+  significance: "注目する理由と注意点",
+};
+export const questionFields = {
+  situation: "状況",
+  choices: "判断の選択肢",
+  reasons: "理由の選択肢",
+  conditions: "各案の条件",
+  answer: "正解の番号（判断・理由の順に各1行、1〜3）",
+  rationale: "解説",
+};
+
+export function repairLabel(repair: Repair) {
+  const field = Object.hasOwn(articleFields, repair.field)
+    ? articleFields[repair.field as keyof typeof articleFields] : "本文";
+  const issue = new Map([
+    ["NUMBER_MISMATCH", "数値・単位の不一致"],
+    ["EVIDENCE_REQUIRED", "根拠不足"],
+    ["CONTRADICTION", "出典との矛盾"],
+    ["PREMISE_REQUIRED", "考察の前提不足"],
+    ["INVALID_INFERENCE", "考察の飛躍"],
+  ]).get(repair.reason) ?? "照合保留";
+  return field + "の" + issue;
+}

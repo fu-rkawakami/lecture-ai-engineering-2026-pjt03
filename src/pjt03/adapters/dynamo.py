@@ -6,9 +6,9 @@ from uuid import UUID
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.common.config import (
     LOCAL_ENDPOINT,
     ConfigError,
@@ -69,13 +69,7 @@ def _local_client(endpoint):
         endpoint_url=endpoint,
         aws_access_key_id="fixture",
         aws_secret_access_key="fixture",
-        config=Config(
-            retries={"total_max_attempts": 1},
-            proxies={},
-            connect_timeout=2,
-            read_timeout=5,
-            ignore_configured_endpoint_urls=True,
-        ),
+        config=short_request_config(),
     )
 
 

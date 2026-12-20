@@ -19,6 +19,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.collection.report import SUMMARY_STATUSES, build_observation_report
 from pjt03.common.clock import Clock, utc
@@ -62,16 +63,6 @@ class _BlindedArgumentParser(argparse.ArgumentParser):
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
-
-
-def _boto_config() -> Config:
-    return Config(
-        retries={"total_max_attempts": 1},
-        proxies={},
-        connect_timeout=2,
-        read_timeout=5,
-        ignore_configured_endpoint_urls=True,
-    )
 
 
 def _valid_sts_endpoint(endpoint_url: object) -> bool:
@@ -288,7 +279,7 @@ def generate_course_report(
             raise ConfigError("PURPOSE_DENIED")
     source, activated_at, probe_wait = _load_manifest(manifest_path)
     settings = Settings("course", "observe", None, False)
-    cfg = _boto_config()
+    cfg = short_request_config()
     session = boto3.session.Session(profile_name=profile, region_name=collect.COURSE_REGION)
 
     _verify_sts_account(session, cfg, expected_account)

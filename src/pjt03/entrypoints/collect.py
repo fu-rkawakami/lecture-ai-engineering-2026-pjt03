@@ -12,8 +12,8 @@ from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime, timedelta
 
 import boto3
-from botocore.config import Config
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.adapters.dynamo import Store
 from pjt03.adapters.feed_http import HttpsFeed
 from pjt03.administration.policy import PublicConnection
@@ -406,13 +406,7 @@ def course_client(settings: Settings):
         "dynamodb",
         region_name=COURSE_REGION,
         endpoint_url=None,
-        config=Config(
-            retries={"total_max_attempts": 1},
-            proxies={},
-            connect_timeout=2,
-            read_timeout=5,
-            ignore_configured_endpoint_urls=True,
-        ),
+        config=short_request_config(),
     )
     if client.meta.endpoint_url != COURSE_DYNAMODB_ENDPOINT:
         client.close()

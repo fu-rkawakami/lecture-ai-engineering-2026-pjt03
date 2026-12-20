@@ -7,8 +7,8 @@ from contextlib import closing
 from datetime import timedelta
 
 import boto3
-from botocore.config import Config
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, Clock, millis
 from pjt03.common.config import Settings
@@ -99,13 +99,7 @@ def dispatch(event, context):
     at = clock.now().astimezone(JST)
     if not CANDIDATE_START <= at < CLOSE or (at < CANDIDATE_END and at.hour < 18) or at.minute % 15:
         return dict(state="IDLE")
-    config = Config(
-        retries={"total_max_attempts": 1},
-        proxies={},
-        connect_timeout=2,
-        read_timeout=5,
-        ignore_configured_endpoint_urls=True,
-    )
+    config = short_request_config()
     with closing(
         boto3.client("dynamodb", region_name=REGION, endpoint_url=ENDPOINT, config=config)
     ) as client:

@@ -1,0 +1,382 @@
+import { useState } from "react";
+import { ExternalLink } from "lucide-react";
+import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
+import {
+  articleFields, baseFields, questionFields, repairLabel, type Draft, type Send,
+} from "./review-model";
+import { CloudAttribution } from "./cloud-notes";
+import { sourceUrl } from "./source-url";
+import { Button } from "./ui/button";
+import styles from "./operations.module.css";
+import { ChangePreview, Claims, History, duration, prompts, sourcesFor, useReviewClock } from "./review";
+import ui from "./review.module.css";
+
+type FieldValues = Record<string, string | string[] | number[]>;
+
+function Editor({ item, send, quiz = false, setDirty, blocked }: {
+  item: Draft;
+  send: Send;
+  quiz?: boolean;
+  setDirty: (dirty: boolean) => void;
+  blocked: boolean;
+}) {
+  const labels = quiz ? questionFields : item.detail ? articleFields : baseFields;
+  const initial: FieldValues = Object.fromEntries(
+    Object.keys(labels).map((key) => [
+      key,
+      quiz ? item.question![key as keyof typeof questionFields] : item[key as keyof typeof articleFields] ?? "",
+    ]),
+  );
+  const [invalid, setInvalid] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const dirty = Object.keys(values).length > 0;
+  const title = quiz ? "設問を編集" : "原稿を編集";
+  return (
+    <details>
+      <summary>{title}{dirty && "（未保存）"}</summary>
+      <form
+        autoComplete="off"
+        onReset={() => {
+          setValues({});
+          setInvalid("");
+          setDirty(false);
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (blocked || !dirty) return;
+          const form = new FormData(event.currentTarget);
+          const changes: FieldValues = {};
+          for (const k of Object.keys(labels)) {
+            const text = String(form.get(k)).trim();
+            const lines = text.split(/\r?\n/).map((s) => s.trim());
+            if (
+              !text ||
+              (k === "answer" && (lines.length !== 2 || !lines.every((v) => /^[123]$/.test(v)))) ||
+              (k !== "answer" && Array.isArray(initial[k]) && (lines.length !== 3 || lines.some((v) => !v)))
+            ) {
+              setInvalid("本文、選択肢の行数、正解の番号を確認してください。");
+              return;
+            }
+            changes[k] =
+              k === "answer" ? lines.map((v) => Number(v) - 1) : Array.isArray(initial[k]) ? lines : text;
+          }
+          setInvalid("");
+          void send(
+            "edit",
+            {
+              id: item.id,
+              version: item.version,
+              changes,
+              reason: form.get("reason"),
+              kind: quiz ? "question" : item.release_hold ? "release_hold" : "article",
+            },
+            item.release_hold
+              ? "修正稿を保存し、夜間処理で原稿と同じ出典をOpenAIに送って再照合しますか？ 通過後も承認が必要です。"
+              : quiz ? "設問の承認を解除して保存しますか？" : "承認を解除し、次の夜間処理で再照合しますか？",
+          );
+        }}
+      >
+        {quiz && <Explanation>各選択肢と条件は3行ずつ入力してください。</Explanation>}
+        {Object.entries(labels).map(([key, label]) => {
+          const v = initial[key];
+          const value = Array.isArray(v)
+            ? v.map((n) => (key === "answer" ? Number(n) + 1 : n)).join("\n")
+            : v;
+          return (
+            <div key={key}>
+              <label>
+                {label}
+                <textarea
+                  name={key}
+                  rows={3}
+                  required
+                  disabled={blocked}
+                  value={values[key] ?? value}
+                  onChange={(event) => {
+                    const next = { ...values, [key]: event.target.value };
+                    if (next[key] === value) delete next[key];
+                    setValues(next);
+                    setDirty(Object.keys(next).length > 0);
+                  }}
+                />
+              </label>
+              {key in values && (
+                <ChangePreview before={value} after={Array.isArray(v)
+                  ? values[key].trim().split(/\r?\n/).map((line) => line.trim()).join("\n")
+                  : values[key].trim()} />
+              )}
+            </div>
+          );
+        })}
+        <label>
+          変更理由
+          <textarea name="reason" maxLength={2000} rows={2} required />
+        </label>
+        {invalid && <p role="alert">{invalid}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={!dirty || blocked}>{item.release_hold ? "修正して再照合を依頼" : "変更を保存"}</Button>
+          {dirty && <Button type="reset" variant="outline">変更を戻す</Button>}
+        </div>
+      </form>
+    </details>
+  );
+}
+
+function HoldFindings({ item }: { item: Draft }) {
+  const counts = item.repair_comparison;
+  const labels = new Map([
+    ["OUTSIDE_PREMISES", "前提にない数値"],
+    ["OUTSIDE_EVIDENCE", "参照先にない数値"],
+    ["VALUE_UNMATCHED", "数値が一致しません"],
+    ["UNIT_DIFFERENCE", "単位が一致しません"],
+  ]);
+  return (
+    <section className={styles.note} aria-label="製品原稿の再照合">
+      <strong>{item.state === "RECHECK" ? "修正稿の再照合待ち" : "照合で確認が必要な箇所"}</strong>
+      {counts && (
+        <p>AI修正前後の指摘（文・項目・種類別の推定）　解消 {counts.resolved}件　継続 {counts.persisting}件　新規 {counts.added}件</p>
+      )}
+      {item.findings?.map((finding, i) => (
+        <p key={i}>
+          <b>{articleFields[finding.field as keyof typeof articleFields]}の第{finding.position}文　{labels.get(finding.category) ?? finding.category}</b>
+          {finding.reason && <><br /><bdi>{finding.reason}</bdi></>}
+        </p>
+      ))}
+      {item.state === "RECHECK"
+        ? <p>確認枠に空きがある場合に夜間処理で再照合します。通過後も朝6時45分までに承認が必要です。</p>
+        : item.editable
+          ? <p>出典を確認し、下の「原稿を編集」から朝6時30分までに修正してください。再照合に通るまで掲載できません。</p>
+          : <p>{item.edit_closed ? "朝6時30分に修正受付を締め切りました。" : (item.manual_count ?? 0) >= 3 ? "手動の再照合依頼が上限の3回に達しました。" : "夜間の原稿作成が終わり、確認枠に空きがあるときに編集できます。"}</p>}
+    </section>
+  );
+}
+
+export function DailyReview({ item, send, daily }: { item: Draft; send: Send; daily: boolean }) {
+  const q = item.question;
+  const [checked, setChecked] = useState(false);
+  const [reason, setReason] = useState("");
+  const needsCheck = Boolean(item.flags?.length);
+  const [editingArticle, setEditingArticle] = useState(false);
+  const [editingQuestion, setEditingQuestion] = useState(false);
+  const [selected, setSelected] = useState<number | null>(null);
+  const matched = sourcesFor(item, selected);
+  const [human, setHuman] = useState("unknown");
+  const audit = item.state === "AUDIT";
+  const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
+  const source = sourceUrl(item.url);
+  const canEdit = item.editable === true && !audit;
+  const canRewrite = item.returnable === true && !audit;
+  const rewriteTooLong = Array.from(reason.trim()).length > 300;
+  const actions: [string, string][] = [];
+  if (audit) actions.push(["assess", "判定を記録"]);
+  if (item.state === "READY" && !item.approval_closed && !item.expired) {
+    actions.push(["approve", q ? "記事のみ承認" : "記事を承認"]);
+    if (q) actions.push(["approve_both", "記事と設問を承認"]);
+  }
+  if (item.state === "READY" || (item.state === "HELD" && !item.release_hold)) actions.push(["reject", "却下"]);
+  if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
+  if (item.state === "APPROVED" && q && !item.with_question && (!daily || item.facts?.length))
+    actions.push(["approve_question", "設問を追加承認"]);
+  const scheduleQuestion = item.state === "PUBLISHED" && item.can_schedule_question === true &&
+    !item.question_scheduled_for && !item.with_question && q && item.facts?.length;
+  if (scheduleQuestion) actions.push(["approve_question", "設問を承認して翌朝に追加"]);
+  if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
+  if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
+  if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
+  const timed = !!item.judge && (actions.length > 0 || canEdit);
+  const timer = useReviewClock(timed);
+  const submit: Send = (path, payload, prompt) => send(
+    path,
+    timed ? { ...payload, review: { seconds: timer.read(), human: evaluate ? human : "unknown" } } : payload,
+    prompt,
+  );
+  return (
+    <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
+      <ReviewSummary
+        status={item.expired || item.approval_closed ? "EXPIRED" : item.carried ? "CARRIED" : item.state} title={item.title} primary={item.primary}
+        origin={item.release_granted ? "製品ニュース" : "論文"}
+        date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
+      />
+      {item.state === "PUBLISHED" && item.question_scheduled_for && (
+        <p className={styles.note}>設問は承認済みです。{item.question_scheduled_for} 朝7時の更新で追加予定です。</p>
+      )}
+      {item.state === "PUBLISHED" && item.question_missed_on && (
+        <p className={styles.note}>{item.question_missed_on} の更新で設問を反映できませんでした。記事のみ掲載しています。</p>
+      )}
+      {Boolean(scheduleQuestion) && (
+        <p className={styles.note}>記事のみ掲載中です。審査期限内に設問を承認すると、翌朝の更新でこの記事に追加されます。</p>
+      )}
+      {item.approval_day && !item.approval_closed && (
+        <p className={styles.note}>
+          {item.carried && "前回の締切を過ぎた原稿です。"}
+          {item.approval_day} 6時45分までに承認すると、当日朝の掲載候補になります。
+          {item.approval_day !== item.approval_last ? "未承認の場合は翌日に一度だけ繰り越します。" : "これ以降の繰り越しはありません。"}
+        </p>
+      )}
+      {timed && (
+        <div className={ui.tools}>
+          <div>確認時間　<b>{duration(timer.elapsed)}</b>{timer.paused && "　停止中"}</div>
+          <small>画面を離れるか、60秒操作しないと一時停止します。判断や変更の保存時に記録します。</small>
+        </div>
+      )}
+      {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
+      {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。定期処理で改稿・再照合します。承認するまで掲載されません。</p>}
+      {item.release_hold && <HoldFindings item={item} />}
+      {item.issue && !item.findings?.length && <p className={styles.note}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
+      {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
+      {(item.flags ?? []).map((flag) => (
+        <p className={styles.note} key={flag.code + flag.claim}>
+          主張 {flag.claim}　{prompts[flag.code] ?? flag.code}を確認してください。
+        </p>
+      ))}
+      <div className={styles.columns}>
+        <section>
+          <h3>原稿</h3>
+          <Explanation>
+            関連度 {item.strength}　{item.topic}　{item.why}
+          </Explanation>
+          <ReviewContent article={item} question={q} />
+        </section>
+        <section>
+          <h3>出典と照合</h3>
+          {item.source && <strong><bdi>{item.source}</bdi></strong>}
+          <p><bdi>{item.original_title}</bdi></p>
+          {source && (
+            <a
+              href={source.href}
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+              target="_blank"
+              className="inline-flex max-w-full gap-2 items-center text-accent underline"
+            >
+              <span className="wrap-anywhere">出典を開く　{source.hostname}</span>
+              <ExternalLink size={16} aria-hidden className="shrink-0" />
+            </a>
+          )}
+          <CloudAttribution urls={[item.url]} />
+          <Explanation>出典版　{item.source_version}</Explanation>
+          <ol>
+            {item.facts.map((fact, i) => (
+              <li key={i} className={ui.fact} data-current={matched.includes(i)}>{fact}</li>
+            ))}
+          </ol>
+        </section>
+      </div>
+      <Claims item={item} active={selected} select={setSelected} fields={articleFields} />
+      {item.auto_repair && (
+        <p>初稿で{repairLabel(item.auto_repair)}を検出し、AIが修正しました。第2版は再照合を通過しています。</p>
+      )}
+      {item.previous && (
+        <details>
+          <summary>改稿前の原稿と比較</summary>
+          {Object.entries(item.previous).map(([key, value]) => (
+            <p key={key}><b>{articleFields[key as keyof typeof articleFields] ?? key}　</b>{value}</p>
+          ))}
+        </details>
+      )}
+      <History item={item} fields={{ ...articleFields, ...questionFields, answer: "正解" }} />
+      {evaluate && (!item.release_hold || canEdit) && (
+        <div className={ui.human}>
+          <label>
+            修正前の原稿の事実確認（{audit ? "必須" : "任意"}）
+            <select value={human} onChange={(e) => setHuman(e.target.value)}>
+              <option value="unknown">未判定</option>
+              <option value="correct">誤りなし</option>
+              <option value="error">誤りあり</option>
+            </select>
+          </label>
+          <Explanation>この版の事実を出典と照合し、結果を選んでください。{audit
+            ? "下の「判定を記録」で保存します。"
+            : "承認・却下や編集とは別に集計します。"}</Explanation>
+        </div>
+      )}
+      {canEdit && (
+        <Editor item={item} send={submit} setDirty={setEditingArticle} blocked={editingQuestion} />
+      )}
+      {canEdit && q && (
+        <Editor item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
+      )}
+      {(editingArticle || editingQuestion) && (
+        <p className={styles.note}>未保存の変更があります。先に変更を保存するか、元に戻してください。</p>
+      )}
+      {actions.length > 0 && (
+        <div className={styles.decision}>
+          {(item.state === "PREVIEW" || (needsCheck && item.state === "READY")) && (
+            <label>
+              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+              {item.state === "PREVIEW"
+                ? "主張と設問を出典に照らして確認しました"
+                : "指摘された主張を出典と照合しました"}
+            </label>
+          )}
+          <label>
+            {canRewrite ? "判断の理由・修正指示" : "判断の理由"}{actions.some(([action]) => action.startsWith("approve")) && "（承認時は任意）"}
+            <textarea
+              autoComplete="off"
+              maxLength={2000}
+              rows={2}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          {canRewrite && (
+            <p className={styles.note}>
+              差し戻す場合は、元の出典をもとに直す点を300字以内で入力してください。AIによる改稿は1記事1回、配信当日6時30分までに依頼してください。個人情報・秘密情報は入力しないでください。
+              {rewriteTooLong && <strong role="alert">300字を超えるため差し戻せません。</strong>}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {actions.map(([action, label]) => (
+              <Button
+                key={action}
+                variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
+                disabled={
+                  editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
+                  (action === "rewrite" && rewriteTooLong) ||
+                  (action === "verify" && !checked) ||
+                  (audit && human === "unknown") ||
+                  (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
+                }
+                onClick={() =>
+                  void submit(
+                    action === "verify" || action === "remove" ? "pilot/decision" : "decision",
+                    { id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked },
+                    action === "approve_question" && scheduleQuestion
+                      ? "「" + item.title + "」の設問を承認しますか？ 翌朝7時の更新で追加されます。記事の掲載日は変わりません。"
+                      : action === "rewrite"
+                      ? "原稿を差し戻しますか？\n\n修正指示　" + reason.trim() +
+                        "\n\nこの指示・原稿・出典をGeminiに送り、改稿をOpenAIで再照合します。出典は追加されません。改稿後に承認が必要です。"
+                      : action === "reject" && item.returnable !== undefined
+                      ? "「" + item.title + "」を却下しますか？ 記事と設問は掲載されず、候補と生成枠が残っていれば次の候補を試します。"
+                      : (action.startsWith("approve") && human === "error" ? "事実確認は「誤りあり」です。\n" : "") +
+                      "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
+                  )
+                }
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+      {daily && item.release_granted === true && !item.release_hold && (
+        <div className="my-5 border-t border-line pt-4">
+          <Button
+            type="button"
+            variant="outline"
+            className="text-[#8c270e] hover:bg-[#fff7f3]"
+            onClick={() =>
+              void send(
+                "release/revoke",
+                { id: item.id, version: item.version },
+                "「" + item.title + "」の原稿作成・掲載の許可を撤回しますか？\n掲載と閲覧を停止し、審査用の資料を消去します。元に戻せません。",
+              )
+            }
+          >
+            原稿作成・掲載の許可を撤回
+          </Button>
+        </div>
+      )}
+    </details>
+  );
+}

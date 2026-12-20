@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import boto3
 
+from pjt03.adapters.aws import short_request_config
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import CANDIDATE_START, Clock
 from pjt03.common.config import Hold, Settings
@@ -74,7 +75,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     clock = Clock()
     account, profile = report._validate_aws_inputs(args.account_id, candidate.REGION, os.environ)
-    config = report._boto_config()
+    config = short_request_config()
     session = boto3.session.Session(profile_name=profile, region_name=candidate.REGION)
     report._verify_sts_account(session, config, account)
     with closing(

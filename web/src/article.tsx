@@ -76,7 +76,7 @@ function readingPrompt(card: Card) {
   return perspectives[card.primary];
 }
 
-export function Learning({ card, explanation, relation, children }: {
+function Learning({ card, explanation, relation, children }: {
   card: Card; explanation?: string; relation?: string; children: ReactNode;
 }) {
   return (
@@ -135,7 +135,7 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
   );
 }
 
-export function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
+function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
   canJump?: boolean;
   next?: ReactNode;
   card: Card; sources: { issuer: string; url: string }[]; saved: Saved;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarDays, CheckCheck, ChevronDown, Search, X } from "lucide-react";
 import { Pager } from "./pager";
 import { filtered, groupOf, type Filters, type ReviewRow, type Bucket } from "./review-queue";
-import type { Send } from "./operations";
+import type { Send } from "./review-model";
 import ui from "./review-list.module.css";
 
 const tabs: Record<Bucket, string> = {

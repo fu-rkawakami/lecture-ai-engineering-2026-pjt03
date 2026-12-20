@@ -1,7 +1,8 @@
 import { ChevronDown } from "lucide-react";
 import ui from "./review-list.module.css";
-import type { Send } from "./operations";
-import type { FeatureRow, Question, ReviewArticle } from "./review-queue";
+import type { ReactNode } from "react";
+import type { Question, ReviewArticle, Send } from "./review-model";
+import type { FeatureRow } from "./review-queue";
 import { StorySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
@@ -24,6 +25,10 @@ const state: Record<string, string> = {
   VERIFIED: "確認済み",
   REMOVED: "取り下げ",
 };
+
+export function Explanation({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-slate-600">{children}</p>;
+}
 
 export function ReviewSummary({ status, title, primary, origin, date, version, feature = false }: {
   status: string; title: string; primary: number; origin: string;
