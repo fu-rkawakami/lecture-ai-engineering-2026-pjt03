@@ -68,7 +68,9 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現します。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査します。初回はPlaywrightを取得します。 |
 
-[GitHub ActionsのCI](../.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動します。Python側は全履歴を使い、`make check-local`、`make verify-submission`、`make test-infra` を実行します。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査します。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とします。
+[GitHub ActionsのCI](../.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動します。Python・基盤・Webの3ジョブを並列実行します。Python側は全履歴を使い、`make check-local` と `make verify-submission` を実行します。基盤側は `make test-infra` で5構成を検査します。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査します。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とします。
+
+TerraformのAWSプロバイダーを更新したときは、対象の構成ごとに `terraform -chdir=infra/<構成名> providers lock -platform=darwin_arm64 -platform=linux_amd64` を実行し、MacとCIの両方の検証値を `.terraform.lock.hcl` に記録します。
 
 DynamoDB Localを含めて試す場合はDockerを用意し、8000番ポートを空けます。[試験スクリプト](../scripts/test_local.sh)が一時DBを起動・停止します。静的検査と収集デモも含める場合は `make check-local` を使います。
 
