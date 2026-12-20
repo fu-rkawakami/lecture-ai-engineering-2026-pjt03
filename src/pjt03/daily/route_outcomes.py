@@ -53,6 +53,15 @@ def _summary(row):
     return dict(status=status, count=None if status == "HELD" else count, reason=reason)
 
 
+def recorded_outcome(row):
+    """Read back the stored summary. HELD loses its count at capture, not its reason."""
+    if not isinstance(row, dict):
+        return _summary({})
+    if row.get("status") == "HELD" and row.get("count") is None:
+        return _summary(dict(row, count=0))
+    return _summary(row)
+
+
 def capture(store, run):
     """Never treat a disabled route as required or an unobserved one as empty."""
     if not isinstance(store.settings, OperationsLedger):

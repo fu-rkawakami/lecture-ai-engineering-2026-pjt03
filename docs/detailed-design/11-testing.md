@@ -496,7 +496,7 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 
 [記録試験](../../tests/test_operator_quality.py)と[集計試験](../../tests/test_insights.py)で、保留初稿の隔離、失効、版ごとの判定と修正前後の対、未測定と0の区別を確認する。[ブラウザ試験](../../web/tests/verify_operations.py)は架空応答を使い、先行運転の幅320・390・1180pxで主張の出典、差分、未保存時の承認禁止、新版での計時・人手判定の初期化、保留初稿の判定専用操作、日付と指標の切替を確認する。実際の新着では保存した時間と判定、翌朝の掲載数を照合する。
 
-[先行運転レポート試験](../../tests/test_early_report.py)は11日の境界、監視待ちと欠測、掲載0件、Web復旧、未精算、旧版の確認記録、本人以外や失効後の拒否を確認する。ブラウザでは本人用の模擬APIから2形式を一回の取得で保存する。通常配信の画面には当該操作を表示しない。
+[先行運転レポート試験](../../tests/test_early_report.py)は11日の境界、監視待ちと欠測、掲載0件、Web復旧、未精算、旧版の確認記録、本人以外や失効後の拒否を確認する。検索保留・Web確認成功・掲載0件を同じ日に再現し、3指標の分子がそれぞれ0・1・0になることを検査する。CSVとMarkdownで欠測・0件・保留の区別と自由文の除外を確認する。ブラウザでは本人用の模擬APIから2形式を一回の取得で保存する。通常配信の画面には当該操作を表示しない。
 
 [開発用の採点画面試験](../../scripts/verify_grading_progress.py)は `PYTHONPATH=src uv run --locked --with playwright==1.66.0 python scripts/verify_grading_progress.py`。架空の10件で途中保存・再開、不正ファイル・別段階の拒否、完了版の採点まで確認する。
 

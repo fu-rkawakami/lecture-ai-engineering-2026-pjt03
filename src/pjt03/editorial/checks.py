@@ -4,7 +4,7 @@ import html
 import re
 from dataclasses import asdict, dataclass
 
-from pjt03.editorial.calendar_dates import separate_dates
+from pjt03.editorial.calendar_dates import conflicting_dates, separate_dates
 from pjt03.editorial.selection import Hold, Selection, check_exclusions, exact, fold, index, plain
 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
@@ -134,9 +134,14 @@ def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
         return False
     if unit == "日":
         # A 14-day trial, not an interval such as 7-14 days.
-        if re.search(rf"(?:月|年|/|毎|第|[-~〜])\s*{n}\s*日|{n}\s*日(?:目|付|ごと|あたり)", claim):
+        if re.search(rf"(?:月|年|/|毎|第|[-~〜])\s*{n}\s*日", claim):
             return False
-        return bool(re.search(rf"{_COUNT_LEAD}{n}-day (?=[a-z])", source))
+        # A bare day followed by に or から may be a calendar day.
+        if not re.search(
+            rf"{n}[ \t]*日(?:間(?![際近隔])|の(?:試用|試験|評価|実施|観測|利用)?期間)", claim
+        ):
+            return False
+        return bool(re.search(rf"(?:{_COUNT_LEAD}|\ban ){n}-day (?=[a-z])", source))
     if unit == "問":
         if re.search(rf"(?:毎.|当たり|あたり|につき)\s*{n}問|{n}問(?:ずつ|ごと)", claim):
             return False
@@ -298,7 +303,7 @@ def unmatched_facts(text: str, basis: str) -> set:
     missing = quantities(jp) - evidence_quantities(basis)
     source = fold(basis)
     claim = fold(text)
-    swapped = _swapped_counts(claim, source)
+    swapped = _swapped_counts(claim, source) | conflicting_dates(claim, source)
     if not missing:
         return swapped
     if any(u == "件" for _, u in missing):

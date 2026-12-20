@@ -58,3 +58,35 @@ def separate_dates(text: str) -> tuple[str, set[tuple[str, str]]]:
         return " "
 
     return DATE.sub(extract, text), values
+
+
+_ROLE = re.compile(
+    r"([一-龯々]{0,12})(開始日|締切日|終了日|公開日|更新日)[ \t]*(?:は|が|を|:)[ \t]*$"
+)
+
+
+def _labeled_dates(text):
+    for match in DATE.finditer(text):
+        label = _ROLE.search(text, max(0, match.start() - 48), match.start())
+        if label and match.lastgroup not in ("partial", "invalid"):
+            _, values = separate_dates(match[0])
+            for value, unit in values:
+                if unit == "日付":
+                    yield label[1], label[2], value
+
+
+def conflicting_dates(claim: str, source: str) -> set:
+    """A date present under a different explicit label cannot replace the cited one."""
+    stated = list(_labeled_dates(claim))
+    if not stated:
+        return set()
+    evidence = set(_labeled_dates(source))
+    dates = {value for _, _, value in evidence}
+    conflicts = set()
+    for prefix, role, day in stated:
+        # Distinguish 受付開始日 from 審査開始日 when the same compound exists.
+        exact = {v for p, r, v in evidence if prefix and p == prefix and r == role}
+        allowed = exact or {v for _, r, v in evidence if r == role}
+        if allowed and day in dates and day not in allowed:
+            conflicts.add((day, "日付"))
+    return conflicts

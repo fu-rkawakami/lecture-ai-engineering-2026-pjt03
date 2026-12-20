@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta
 
 from pjt03.common.clock import JST, millis, utc
-from pjt03.daily import early
+from pjt03.daily import early, pipeline
 from pjt03.daily.desk import minute
 from pjt03.daily.inbox import pk_for
 from pjt03.daily.jobs import TECHNICAL
@@ -123,6 +123,8 @@ def report(store, clock, permit):
             reason=reason if reason in REASONS else "OTHER" if reason else None,
             started_at=stamp(starts.get(run.get("attempt_key"))),
             fetches=run.get("attempt_no"),
+            rss_count=run.get("count") if run.get("status") == "DONE" else None,
+            pipeline=pipeline.measured(night) or {},
             attempts=check.get("attempts"),
             published_at=stamp(issue.get("at")) if issue else None,
             checked_at=stamp(confirmed_at(issue, check)),

@@ -128,7 +128,9 @@ class NumberMismatch(Hold):
         super().__init__("NUMBER_MISMATCH")
         source = evidence_quantities("\n".join(facts))
         values = {value for value, _ in basis}
-        if missing <= source:
+        if any(unit == "日付" for _, unit in missing & basis):
+            category = "DATE_ROLE_MISMATCH"
+        elif missing <= source:
             category = "OUTSIDE_PREMISES" if kind == "inference" else "OUTSIDE_EVIDENCE"
         elif all(value in values for value, _ in missing):
             category = "UNIT_DIFFERENCE"
@@ -282,6 +284,10 @@ def _issues(lead, claims):
             missing = unmatched_facts(claim.text, basis)
         else:
             missing = quantities(claim.text, measured_only=True) - basis_values
+        roles = {pair for pair in missing & basis_values if pair[1] == "日付"}
+        if roles:
+            yield claim, NumberMismatch(part, claim.kind, roles, basis_values, lead.facts)
+            missing -= roles
         if missing:
             yield claim, NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
 

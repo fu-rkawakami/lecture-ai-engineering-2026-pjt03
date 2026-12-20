@@ -3,6 +3,8 @@
 import csv
 from io import StringIO
 
+from pjt03.daily.route_outcomes import recorded_outcome
+
 COLUMNS = dict(
     day="配信日",
     status="総合",
@@ -81,11 +83,51 @@ def model_table(days) -> list[str]:
     return lines
 
 
+ROUTES = {
+    "durability": "The Durability Curve",
+    "hf_hub": "Hugging Face Hub",
+    "web_search": "Web検索",
+}
+STAGES = {
+    "judge_hold": "照合AI保留",
+    "validation_hold": "機械検査保留",
+    "check_error": "照合未完了",
+    "passed": "照合通過",
+}
+
+
+def _count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _breakdown(day):
+    """Same projection for both exports, with no URLs, drafts or free text."""
+    fields = {"arXiv件数": _count(day.get("rss_count"))}
+    cells = [day["day"], show(fields["arXiv件数"])]
+    outcomes = day.get("route_outcomes")
+    for key, title in ROUTES.items():
+        row = (
+            recorded_outcome(outcomes[key])
+            if isinstance(outcomes, dict) and key in outcomes
+            else {}
+        )
+        status, count, reason = row.get("status"), row.get("count"), row.get("reason")
+        fields.update({title + "状態": status, title + "件数": count, title + "理由": reason})
+        cells.append(
+            " ".join(str(v) for v in [status, count, reason] if v not in (None, "")) or "—"
+        )
+    for key, title in STAGES.items():
+        fields[title] = _count(day["pipeline"].get(key))
+        cells.append(show(fields[title]))
+    return fields, "| " + " | ".join(cells) + " |"
+
+
 def export_files(days, quality, as_of):
     stream = StringIO(newline="")
     writer = csv.writer(stream)
-    writer.writerow(["集計開始_JST", *COLUMNS.values()])
-    for d in days:
+    breakdown = [_breakdown(d) for d in days]
+    writer.writerow(["集計開始_JST", *COLUMNS.values(), *breakdown[0][0]])
+    for d, (fields, _) in zip(days, breakdown, strict=True):
         values = []
         for key in COLUMNS:
             value = d[key]
@@ -99,13 +141,16 @@ def export_files(days, quality, as_of):
                 "monitor",
                 "reason",
             }:
-                value = value if type(value) is int and value >= 0 else None
+                value = _count(value)
             values.append(value)
-        writer.writerow([as_of, *values])
+        writer.writerow([as_of, *values, *fields.values()])
 
     due = [d for d in days if d["status"] != "PENDING"]
     ok = sum(d["status"] in ("OK", "RECOVERED") for d in due)
     missing = sum(d["status"] == "MISSING" for d in due)
+    web = sum(d["checked_at"] is not None for d in due)
+    published_days = sum(bool(d["published"]) for d in due)
+    unknown_days = sum(d["published"] is None for d in due)
     costs = published = unit = None
     if due and all(d["cost"] is not None for d in due):
         costs = sum(d["cost"] for d in due)
@@ -116,13 +161,17 @@ def export_files(days, quality, as_of):
     lines = [
         "# AIE Journal　先行運転レポート",
         "",
-        f"arXiv cs.IR　｜　2026年12月17日〜27日　｜　集計開始 {as_of}",
+        f"研究・製品ニュース　｜　2026年12月17日〜27日　｜　集計開始 {as_of}",
         "",
         "本人限定の開発記録。時刻は日本時間。2月の正式評価から除外する。",
         "",
         "## 監視期限を迎えた配信日の集計",
         "",
-        f"Webの正常確認率は{rate(ok, len(due))}。期限到来{len(due)}日、うち欠測{missing}日。"
+        f"期限到来{len(due)}日、うち欠測{missing}日。総合正常率は{rate(ok, len(due))}。"
+        f"7時15分までにWeb表示を確認できた日は{rate(web, len(due))}、"
+        f"朝に新着を1件以上掲載した記録がある日は{rate(published_days, len(due))}。"
+        f"掲載件数が未確認の日は{unknown_days}日。",
+        "",
         f"掲載は{show(published)}件、推定費用は{usd(costs)}米ドル、掲載1件あたり{usd(unit)}米ドル。",
         "",
         "## 全11配信日の記録",
@@ -161,8 +210,17 @@ def export_files(days, quality, as_of):
     lines.extend(
         [
             "",
-            "欠測も正常確認率の分母に含める。掲載0件の日もシステムが正常な場合がある。"
+            "欠測も各割合の分母に含める。総合正常は原稿準備・掲載処理・Web照合・監視がそろった日で、再確認での復旧を含む。掲載0件でも正常な場合がある。"
             "「—」は未測定か未確定。未精算が残る日の費用と、その日を含む合計・単価は算出しない。",
+            "",
+            "## 配信日別の取得と照合",
+            "",
+            "arXivは前日のRSS保存件数。他の3経路は取得時点の状態と件数。重複や既出を含むため、上表の収集（編集に渡した候補）とは合計が一致しない。",
+            "DONEは取得、EMPTYは0件、PARTIALは一部取得、HELDは保留、PENDINGは未確認。「—」は記録なし。照合は日次処理の最終判定で、掲載承認とは別に数える。",
+            "",
+            "| 配信日 | arXiv | " + " | ".join([*ROUTES.values(), *STAGES.values()]) + " |",
+            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: |",
+            *(line for _, line in breakdown),
             "",
             "## 集計時点までの全記録（判定前の日を含む）",
             "",
@@ -181,7 +239,7 @@ def export_files(days, quality, as_of):
             f"AIと人の一致率は{rate(tp + tn, tp + fn + fp + tn)}。誤り検出率は{rate(tp, tp + fn)}、"
             f"見逃し率は{rate(fn, tp + fn)}、誤保留率は{rate(fp, tn + fp)}。",
             "",
-            f"同じ論文の初稿と最後に判定した修正版がそろった組は{pair['count']}件。"
+            f"同じ記事の初稿と最後に判定した修正版がそろった組は{pair['count']}件。"
             f"誤りの解消{pair['fixed']}件、残存{pair['persistent']}件、新規発生{pair['introduced']}件。",
             "",
             "本人がAIの判定を見て出典を確認した原稿が対象。承認だけでは正誤を判定しない。"

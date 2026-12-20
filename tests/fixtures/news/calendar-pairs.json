@@ -1,0 +1,74 @@
+[
+  [
+    "iso_day_swap",
+    "The research institute released the open benchmark dataset on 2023-05-12.",
+    "研究機関は2023年5月12日に公開ベンチマークデータセットを提供した。",
+    "研究機関は2023年5月21日に公開ベンチマークデータセットを提供した。"
+  ],
+  [
+    "iso_month_day_transposition",
+    "The safety standard for autonomous agents takes effect on 2028-04-09.",
+    "自律型エージェントの安全基準は2028年4月9日に施行される。",
+    "自律型エージェントの安全基準は2028年9月4日に施行される。"
+  ],
+  [
+    "en_mdy_year_mismatch",
+    "The municipal government completed pilot testing of the translation model on October 18, 2021.",
+    "自治体は2021年10月18日に翻訳モデルの実証実験を完了した。",
+    "自治体は2022年10月18日に翻訳モデルの実証実験を完了した。"
+  ],
+  [
+    "en_dmy_day_mismatch",
+    "The consortium plans to publish the evaluation report on 15 March 2029.",
+    "共同事業体は2029年3月15日に評価報告書を公表する予定だ。",
+    "共同事業体は2029年3月25日に評価報告書を公表する予定だ。"
+  ],
+  [
+    "en_dmy_abbrev_month_mismatch",
+    "The developer updated the inference engine documentation on 07 Nov 2024.",
+    "開発元は2024年11月7日に推論エンジンの文書を更新した。",
+    "開発元は2024年12月7日に推論エンジンの文書を更新した。"
+  ],
+  [
+    "ja_spaced_date_day_mismatch",
+    "医療向け画像解析システムは 2022 年 6 月 3 日 に試験運用を開始した。",
+    "医療向け画像解析システムは2022年6月3日に試験運用を開始した。",
+    "医療向け画像解析システムは2022年6月13日に試験運用を開始した。"
+  ],
+  [
+    "ja_particle_date_role_swap",
+    "AI研究助成金の申請開始日は2027年8月1日で、締切日は2027年8月18日に設定された。",
+    "AI研究助成金の申請締切日は2027年8月18日に設定された。",
+    "AI研究助成金の申請締切日は2027年8月1日に設定された。"
+  ],
+  [
+    "fullwidth_digits_day_mismatch",
+    "大学の研究チームは２０２５年１２月１９日に多言語要約モデルを公開した。",
+    "大学の研究チームは2025年12月19日に多言語要約モデルを公開した。",
+    "大学の研究チームは2025年12月18日に多言語要約モデルを公開した。"
+  ],
+  [
+    "leap_date_mdy_off_by_one",
+    "The industry group froze the training corpus for the legal AI model on February 29, 2024.",
+    "業界団体は2024年2月29日に法務AIモデルの学習コーパスを確定した。",
+    "業界団体は2024年2月28日に法務AIモデルの学習コーパスを確定した。"
+  ],
+  [
+    "date_with_amount_date_mismatch",
+    "The regional data center added 4,800 accelerator units on 2030-06-14 to expand training capacity.",
+    "地域データセンターは2030年6月14日に演算装置4,800台を増設した。",
+    "地域データセンターは2030年6月15日に演算装置4,800台を増設した。"
+  ],
+  [
+    "date_with_amount_amount_mismatch",
+    "国内のクラウド事業者は2020年7月22日にAI研究基盤向けとして250億円の予算を計上した。",
+    "国内のクラウド事業者は2020年7月22日にAI研究基盤向けとして250億円を計上した。",
+    "国内のクラウド事業者は2020年7月22日にAI研究基盤向けとして280億円を計上した。"
+  ],
+  [
+    "date_with_duration_duration_mismatch",
+    "The evaluation committee conducted an 18-day safety audit of the robotics model starting on 2029-10-05.",
+    "評価委員会は2029年10月5日からロボット向けモデルの安全監査を18日間実施した。",
+    "評価委員会は2029年10月5日からロボット向けモデルの安全監査を14日間実施した。"
+  ]
+]

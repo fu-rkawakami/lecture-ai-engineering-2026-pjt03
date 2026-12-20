@@ -40,6 +40,7 @@ def test_owner_scope_and_time_bounds(isolated):
     clock.at = early.LAST.replace(hour=23, minute=59)
     empty = call(isolated, PATH)
     assert empty["due"] == empty["missing"] == 11
+    assert "掲載件数が未確認の日は11日" in empty["markdown"]
     assert "0/11" in empty["markdown"] and all(r["総合"] == "MISSING" for r in rows(empty))
     binding = store.get("SETUP", "READY")
     binding["paused"] = True
@@ -136,3 +137,59 @@ def test_incomplete_receipt_keeps_other_dates(isolated, monkeypatch, pk, key):
     del receipt[key]
     store.commit(receipt)
     assert rows(call(isolated, PATH))[0]["総合"] == "CHECK_REQUIRED"
+
+
+def test_report_separates_publication_probe_and_incomplete_search(isolated, monkeypatch):
+    from pjt03.daily.pipeline import FIELDS
+
+    store, clock = isolated
+    mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+    clock.at = early.START.replace(day=17, hour=7)
+    assert wake(isolated) == "NO_PUBLICATION"
+    clock.advance(900)
+    assert wake(isolated) == "OK"
+    day = clock.at.date().isoformat()
+    night = store.get("NIGHT", day)
+    night.update(
+        state="PARTIAL",
+        reason="DISCOVERY_PARTIAL",
+        route_outcomes=dict(
+            durability=dict(status="DONE", count=37, reason="=secret"),
+            hf_hub=dict(status="EMPTY", count=0),
+            web_search=dict(status="HELD", count=None, reason="COST_OVERRUN"),
+            private=dict(status="=secret", count=1),
+        ),
+        pipeline={**dict.fromkeys(FIELDS, 0), "validation_hold": 1},
+    )
+    store.commit(night)
+    result = call(isolated, PATH)
+    first, second, *_ = rows(result)
+    assert first["総合"] == "CHECK_REQUIRED"
+    assert first["arXiv件数"] == "1"
+    assert first["Web検索理由"] == "COST_OVERRUN" and first["Web検索件数"] == ""
+    assert first["The Durability Curve件数"] == "37"
+    assert first["Hugging Face Hub件数"] == "0" and not second["Hugging Face Hub件数"]
+    assert first["機械検査保留"] == "1" and first["照合AI保留"] == "0"
+    assert not second["機械検査保留"] and not second["arXiv件数"]
+    assert "=secret" not in str(result)
+    md = result["markdown"]
+    assert "総合正常率は0/1" in md and "Web表示を確認できた日は1/1" in md
+    assert "掲載件数が未確認の日は0日" in md
+    assert "新着を1件以上掲載した記録がある日は0/1" in md
+    assert "DONE 37 | EMPTY 0 | HELD COST_OVERRUN" in md
+    night = store.get("NIGHT", day)
+    night.update(
+        route_outcomes=dict(
+            durability=dict(status="DONE", count=True),
+            hf_hub=dict(status="PARTIAL", count=2, reason="=secret"),
+            web_search=dict(status="=secret", count=0),
+        ),
+        pipeline={"passed": 0},
+    )
+    store.commit(night)
+    result = call(isolated, PATH)
+    first = rows(result)[0]
+    assert not first["照合通過"] and not first["The Durability Curve件数"]
+    assert first["Hugging Face Hub件数"] == "2" and first["Web検索状態"] == "PENDING"
+    assert "=secret" not in str(result)

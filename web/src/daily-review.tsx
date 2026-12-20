@@ -129,6 +129,7 @@ function HoldFindings({ item }: { item: Draft }) {
     ["OUTSIDE_EVIDENCE", "参照先にない数値"],
     ["VALUE_UNMATCHED", "数値が一致しません"],
     ["UNIT_DIFFERENCE", "単位が一致しません"],
+    ["DATE_ROLE_MISMATCH", "開始日や締切日など、日付の用途が出典と一致しません"],
   ]);
   return (
     <section className={styles.note} aria-label="製品原稿の再照合">
