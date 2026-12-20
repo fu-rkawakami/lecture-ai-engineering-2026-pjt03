@@ -1,12 +1,13 @@
 """Read-only presentation for source review. Never follow links or grant permissions."""
 
 from collections import Counter
+from datetime import timedelta
 
 from pjt03.common.config import digest, encoded
 from pjt03.discovery.board import token
 from pjt03.discovery.matching import eligible
 from pjt03.discovery.pipeline import reference
-from pjt03.discovery.publisher_links import correlate, official_hit
+from pjt03.discovery.publisher_links import direct_links, official_hit
 from pjt03.discovery.publishers import (
     known_hub_hint,
     other_providers_model,
@@ -18,19 +19,36 @@ from pjt03.discovery.suggestions import cited, linkable, prioritize
 from .feed_rules import _scopes
 
 
-def mark_candidates(items, batch, desk):
+def mark_candidates(items, batch, desk, *, day):
     """Keep search citations and independently identified publisher links separate."""
     ids = {item["id"] for item in items if not item["verified"]}
     # Match only this edition's visible, still unverified links, never an older
     # snapshot, a future release or an unrelated model with a similar name.
-    metadata = {
-        key: (h, reference(h)[1] in result.initial)
-        for result in batch.results
-        if result.route in ("web_search", "hf_hub", "durability") and result.status == "DONE"
-        for h in result.items
-        if (key := token(reference(h))) in ids
-    }
-    links = correlate(h for h, _ in metadata.values())
+    metadata = {}
+    candidates = []
+    start = (day - timedelta(days=3)).isoformat()
+    for result in batch.results:
+        if result.status != "DONE" or result.route not in ("web_search", "hf_hub", "durability"):
+            continue
+        for hit in result.items:
+            if hit.route == "durability" and not start <= (hit.day or "") <= day.isoformat():
+                continue
+            ref = reference(hit)
+            key = token(ref)
+            if key in ids:
+                metadata[key] = hit, ref[1] in result.initial
+            candidates.append(hit)
+    visible = [
+        hit
+        for item in items
+        if item["id"] in metadata
+        and not item["verified"]
+        and item["reason"] == "EVIDENCE_REQUIRED"
+        and (hit := metadata[item["id"]][0]).url == item.get("url")
+        and hit.title == item.get("title")
+        and item["routes"] == [hit.route]
+    ]
+    direct = direct_links(candidates, visible=set(visible))
     for item in items:
         if item["id"] not in metadata or item["verified"]:
             continue
@@ -54,8 +72,8 @@ def mark_candidates(items, batch, desk):
                 and not other_providers_model(item)
             ):
                 item["publisher_hint"] = recognized_issuer(hit.url)
-        if hit.route == "hf_hub" and hit.url in links:
-            item["publisher_reference"] = links[hit.url]
+        if hit.route == "hf_hub" and hit.url in direct and item["reason"] == "EVIDENCE_REQUIRED":
+            item["publisher_reference"], item["publisher_source"] = direct[hit.url]
             item["publisher_hint"] = recognized_issuer(hit.url)
 
 
@@ -123,6 +141,14 @@ def present(report, board, binding, day):
             or (managed and item["url"] == PAGE)
         ):
             excluded.add(item["id"])
+        if (
+            item["routes"] == ["hf_hub"]
+            and not item["verified"]
+            and item["reason"] == "EVIDENCE_REQUIRED"
+            and known_hub_hint(item)
+            and not other_providers_model(item)
+        ):
+            item["hub_publisher"] = recognized_issuer(item["url"])
         if page := reference_page(item):
             item["publisher_reference"] = page
         items.append(item)

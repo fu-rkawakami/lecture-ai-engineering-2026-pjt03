@@ -234,11 +234,14 @@ CANDIDATES = dict(
             dict(
                 MATCH,
                 id=str(i),
-                title=f"架空の候補{i}",
+                title="apple/Example" if i == 4 else f"架空の候補{i}",
                 routes=["durability"] if i == 7 else ["hf_hub"],
                 verified=False,
-                url=HOME + "sample-release" if i == 7 else None,
-                publisher_hint="架空研究所" if i == 7 else None,
+                url={4: "https://huggingface.co/apple/Example", 7: HOME + "sample-release"}.get(i),
+                hub_publisher="Apple" if i == 4 else None,
+                publisher_hint="架空研究所" if i in (5, 6, 7) else None,
+                publisher_reference=HOME + "official-" + str(i) if i in (5, 6) else None,
+                publisher_source={5: "catalog", 6: "web_search"}.get(i),
                 reason="EVIDENCE_REQUIRED",
                 reviewable=True,
                 attribution="",
@@ -404,9 +407,16 @@ def check_discovery(page, reads, posts):
     expect(panel).to_contain_text("原稿を作成しました。")
     expect(panel).to_contain_text("一次資料の確認が必要です。")
     links = panel.get_by_role("list").get_by_role("link")
-    expect(links).to_have_count(3)
-    expect(links.nth(1)).to_have_attribute("href", HOME + "sample-release")
-    expect(links.nth(1)).to_contain_text("架空研究所の公式発表候補")
+    expect(links).to_have_count(6)
+    expect(links.nth(1)).to_have_attribute("href", "https://huggingface.co/apple/Example")
+    expect(links.nth(1)).to_contain_text("Appleのモデルカードを見る")
+    expect(links.nth(2)).to_have_attribute("href", HOME + "official-5")
+    expect(links.nth(3)).to_have_attribute("href", HOME + "official-6")
+    expect(links.nth(2)).to_have_attribute("referrerpolicy", "no-referrer")
+    expect(panel).to_contain_text("Web検索の引用とモデル名が一致")
+    expect(panel).to_contain_text("確認済みの対応表")
+    expect(links.nth(4)).to_have_attribute("href", HOME + "sample-release")
+    expect(links.nth(4)).to_contain_text("架空研究所の公式発表候補")
     expect(links.first).to_have_attribute("href", MATCH["url"])
     expect(links.first).to_have_attribute("rel", "noopener noreferrer")
     expect(links.last).to_have_attribute("href", "https://news.example.test/story")

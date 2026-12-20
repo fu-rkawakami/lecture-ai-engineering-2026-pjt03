@@ -141,7 +141,15 @@ def prioritize(items, excluded):
     for web in choices:
         if web["routes"] == ["web_search"]:
             for hub in hubs:
-                if not variant(hub) and _matches(hub["title"], web["title"]):
+                if hub.get("publisher_source"):
+                    same = (
+                        web.get("cited") is True
+                        and web["url"].rstrip("/") == hub["publisher_reference"].rstrip("/")
+                        and recognized_issuer(web["url"]) == hub.get("publisher_hint")
+                    )
+                else:
+                    same = _matches(hub["title"], web["title"])
+                if same and not variant(hub):
                     pairs[web["id"]].append(hub["id"])
                     pairs[hub["id"]].append(web["id"])
 

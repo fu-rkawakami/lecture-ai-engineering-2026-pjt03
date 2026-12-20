@@ -515,3 +515,7 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 ### 発表一覧を使う再生試験（T01・T02）
 
 [実行手順と検証記録](../evaluation/release-replay.md)に従い、[日付と欠測](../../tests/test_discovery_replay.py)と[企業・版の照合](../../tests/test_publisher_links.py)を検査する。候補が対応しても根拠確保・原稿作成は0件のまま、未来の発表・第三者の派生版・同名の別URLから対応先を推定しないことを確かめる。
+
+### 公式発表の直接照合（T01）
+
+[直接照合のテスト](../../tests/test_direct_links.py)で、発表一覧が空の場合の対応表と引用、引用なし、版違い、複数URL、他社・非表示・保留中の資料を検査する。候補のIDを保ち、引用や確認済み状態をHubへ移さない。PC・スマホ幅でモデルカードと発表資料のリンク、確認経路、未確認表示を確かめる。実データの比較では[取得日ごとの再生結果](../evaluation/release-replay.md)と新規の発見数を区別する。

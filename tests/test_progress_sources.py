@@ -69,5 +69,5 @@ def test_reference_requires_exact_hub_pair_and_grants_nothing(monkeypatch):
         assert publishers.reference_page(dict(item, **patch)) is None
     report = dict(items=[item], can_draft=False, can_register=False)
     candidate_view.present(report, {}, {"purpose": "daily"}, date(2027, 2, 8))
-    assert report["items"] == [dict(item, publisher_reference=reference)]
+    assert report["items"] == [dict(item, publisher_reference=reference, hub_publisher="Apple")]
     assert "publisher_reference" not in item

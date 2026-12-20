@@ -31,6 +31,8 @@ type Candidate = {
   priority?: number;
   publisher_reference?: string;
   publisher_hint?: string;
+  hub_publisher?: string;
+  publisher_source?: "catalog" | "web_search" | "durability";
   url: string | null;
   reason: string;
   attribution: string;
@@ -140,12 +142,18 @@ function PublisherReference({ item }: { item: Candidate }) {
   if (!item.publisher_reference || item.verified || item.routes.length !== 1 ||
       item.routes[0] !== "hf_hub" || item.reason !== "EVIDENCE_REQUIRED") return null;
   const url = sourceUrl(item.publisher_reference);
+  const source = item.publisher_source ?? (item.publisher_hint ? "durability" : "catalog");
+  const label = {
+    catalog: "確認済みの対応表",
+    web_search: "Web検索の引用とモデル名が一致",
+    durability: "The Durability Curveの発表候補と一致",
+  }[source];
   if (!url) return null;
   return <div>
     <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
       提供元の資料を見る <ExternalLink size={14} aria-hidden />
     </a>
-    <small>{item.publisher_hint && "The Durability Curveにも対応する発表候補あり · "}発表日・利用条件は未確認</small>
+    <small>{label} · 発表日・利用条件は未確認</small>
   </div>;
 }
 
@@ -154,11 +162,16 @@ function SourceLink({ item }: { item: Candidate }) {
   const hinted = !item.verified && item.routes.length === 1 &&
     (item.routes[0] === "durability" || (item.routes[0] === "web_search" && item.cited === true))
     && item.publisher_hint && item.reason === "EVIDENCE_REQUIRED";
-  const url = (item.verified || item.cited === true || hinted) && sourceUrl(item.url);
+  const modelCard = item.hub_publisher && !item.verified && item.reason === "EVIDENCE_REQUIRED"
+    && item.routes.length === 1 && item.routes[0] === "hf_hub"
+    && item.url === "https://huggingface.co/" + item.title
+    && /^[a-z0-9_-]+\/[a-z0-9][a-z0-9._-]*$/i.test(item.title);
+  const url = (item.verified || item.cited === true || hinted || modelCard) && sourceUrl(item.url);
   if (url) {
     return (
       <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-        {hinted && item.publisher_hint + "の公式発表候補 · "}{url.hostname} <ExternalLink size={14} aria-hidden />
+        {hinted && item.publisher_hint + "の公式発表候補 · "}
+        {modelCard ? item.hub_publisher + "のモデルカードを見る" : url.hostname} <ExternalLink size={14} aria-hidden />
       </a>
     );
   }

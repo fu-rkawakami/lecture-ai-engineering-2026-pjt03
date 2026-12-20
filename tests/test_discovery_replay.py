@@ -68,7 +68,9 @@ def test_candidate_dashboard_has_only_same_issue_hints(day, linked):
         tuple(Result(h.route, "slot", "DONE", 1, (h,)) for h in (MODEL, curve)), (), {}, {}, 0
     )
     report = project(batch, date(2026, 12, 4), ("durability", "hf_hub"))
-    mark_candidates(report["items"], batch, SimpleNamespace())
+    mark_candidates(
+        report["items"], batch, SimpleNamespace(), day=date.fromisoformat(report["day"])
+    )
     hub = next(i for i in report["items"] if i["routes"] == ["hf_hub"])
     assert hub.get("publisher_reference") == (URL if linked else None)
     assert all(i["reason"] == "EVIDENCE_REQUIRED" and not i["verified"] for i in report["items"])
@@ -91,7 +93,9 @@ def test_web_citation_and_chart_on_same_url_keep_independent_origins(title, hint
         tuple(Result(h.route, "slot", "DONE", 1, (h,)) for h in (search, release)), (), {}, {}, 0
     )
     report = project(batch, date(2026, 12, 2), ("durability", "web_search"))
-    mark_candidates(report["items"], batch, SimpleNamespace())
+    mark_candidates(
+        report["items"], batch, SimpleNamespace(), day=date.fromisoformat(report["day"])
+    )
     web = next(i for i in report["items"] if i["routes"] == ["web_search"])
     curve = next(i for i in report["items"] if i["routes"] == ["durability"])
     assert web["cited"] and bool(web.get("publisher_hint")) == hint

@@ -2,13 +2,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from pjt03.discovery.publisher_links import correlate, official_hit
+from pjt03.discovery.publisher_links import direct_links, official_hit
 
 
 def _h(route, title, url, kind="primary", day="2026-03-15", signal="", eid="1"):
     return SimpleNamespace(
         route=route,
-        external_id=eid,
+        external_id=title if route == "hf_hub" else eid,
         title=title,
         url=url,
         kind=kind,
@@ -228,6 +228,9 @@ def test_correlate_matches_exact_versioned_name_and_skips_bad_candidates():
             ),
         ]
     )
-    assert correlate(hits) == {
-        "https://huggingface.co/mistralai/Example_5.1-Beta": "https://mistral.ai/news/example-5.1-beta",
+    assert direct_links(hits) == {
+        "https://huggingface.co/mistralai/Example_5.1-Beta": (
+            "https://mistral.ai/news/example-5.1-beta",
+            "durability",
+        ),
     }

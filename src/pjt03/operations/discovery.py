@@ -223,7 +223,7 @@ def discover(desk, day, papers):
         if not _current(existing, binding, plan, desk.now()):
             raise Hold("PERMISSION_CHANGED")
         row["revision"] = existing["revision"]
-    mark_candidates(view["items"], batch, desk)
+    mark_candidates(view["items"], batch, desk, day=day)
     mark_overlap(view["items"], batch, store, desk.permit.grant)
     for item in view["items"]:
         item["reviewable"] = item["id"] in refs and _allowed(item["url"])
