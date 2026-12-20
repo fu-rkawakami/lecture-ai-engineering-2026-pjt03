@@ -290,7 +290,7 @@ class Journal:
                 != evidence_version(approval.primary, story.title, story.published_at, checksum)
             ):
                 raise Hold("EVIDENCE_CHANGED")
-        return inputs(event, stage, daily=True, **fields)
+        return inputs(event, stage, daily=True, edition=self.runs.day, **fields)
 
     def prepare(self, approvals=(), *, load_papers=collect) -> Batch:
         self._check()

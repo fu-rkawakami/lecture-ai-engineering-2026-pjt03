@@ -57,7 +57,11 @@ def evaluate(event, invoke, grant, banned):
             sentences=claims.sentences(draft),
             criteria=claims.criteria(selected),
         )
-        proof = claims.verify_claims(draft, selected, grants, result)
+        try:
+            proof = claims.verify_claims(draft, selected, grants, result)
+        except Hold as exc:
+            summary["check_origin"] = "judge" if isinstance(exc, claims.JudgeHold) else "validation"
+            raise
         return dict(summary, state="VERIFIED", claims=len(proof.claims))
     except Hold as exc:
         return dict(summary, state="HELD", reason=exc.reason)

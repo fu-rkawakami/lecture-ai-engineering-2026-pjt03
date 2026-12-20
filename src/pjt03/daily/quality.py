@@ -18,9 +18,9 @@ HELD = {
 }
 
 
-def profile(*, release=False):
+def profile(*, release=False, edition=None):
     route = ROUTES["check"]
-    prompt = instruction("check", daily=True, release=release)
+    prompt = instruction("check", daily=True, release=release, edition=edition)
     return f"{route.model} / {route.effort} / {digest(prompt.encode())}"
 
 

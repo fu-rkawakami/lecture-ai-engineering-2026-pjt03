@@ -16,7 +16,7 @@ from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
-from pjt03.editorial.paper_pilot import DAILY_LIMITS, DRAFTS, REWRITE_INPUT, edit_events
+from pjt03.editorial.paper_pilot import DRAFTS, REWRITE_INPUT, edit_events
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, can_repair
 from pjt03.run_control.policy import LEASE_MS
@@ -122,14 +122,17 @@ def _night(desk, day):
         }
         count = len(eligible)
         # Selection average is a planning signal. Reservations remain authoritative.
+        limits_by_stage = daily_limits(store.settings, day)
         reservations = {
-            stage: ROUTES[stage].micros(*limits)
-            for stage, limits in daily_limits(store.settings, day).items()
+            stage: ROUTES[stage].micros(*limits) for stage, limits in limits_by_stage.items()
         }
+        # A product can use a larger check than a paper. Include its recheck too.
+        if any(getattr(calls.get(eid), "publisher_check", False) for eid in eligible):
+            reservations["check"] = ROUTES["check"].micros(limits_by_stage["check"][0], 8192)
         repair_cost = 0
         if store.settings == OperationsLedger("early"):
             repair_cost = (
-                ROUTES["article"].micros(REWRITE_INPUT, DAILY_LIMITS["article"][1])
+                ROUTES["article"].micros(REWRITE_INPUT, limits_by_stage["article"][1])
                 + reservations["check"]
             )
         existing = desk.rows()

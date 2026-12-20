@@ -508,3 +508,17 @@ def test_extra_day_requires_full_permission_and_freshness():
     assert early.carry_deadline(row) == limit
     rights["until"] -= 1
     assert not early.carry_deadline(row)
+
+
+@pytest.mark.parametrize(("day", "cap", "question"), [(18, 8192, 2560), (21, 16384, 8192)])
+def test_initial_and_repair_ceiling_by_delivery_day(isolated, monkeypatch, day, cap, question):
+    store, clock = isolated
+    clock.at = clock.at.replace(day=day)
+    mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    edition = (clock.at.date() + timedelta(days=1)).isoformat()
+    assert wake(isolated) == "DONE", store.get("NIGHT", edition).get("reason")
+    amounts = {r["stage"]: r["reserved_micro_usd"] for r in store.query("PROBE#" + edition, "TRY#")}
+    assert amounts["article"] == ROUTES["article"].micros(8192, cap)
+    assert amounts["question"] == ROUTES["question"].micros(10240, question)
+    repair = ROUTES["article"].micros(16384, cap) + amounts["check"]
+    assert store.get("NIGHT", edition)["max_micro_usd"] == sum(amounts.values()) + repair

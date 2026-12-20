@@ -71,8 +71,18 @@ def test_independent_bullets_cannot_bind_tool_to_model():
         cn.notes(feed(html), DAY, NOW)
 
 
-@pytest.mark.parametrize(("days", "cap"), [(1, 4096), (2, 8192)])
-def test_publisher_limit_matches_reserved_cost_and_actual_request(job, monkeypatch, days, cap):
+@pytest.mark.parametrize(
+    ("stage", "days", "inputs", "cap"),
+    [
+        ("check", 1, 12288, 4096),
+        ("check", 2, 12288, 8192),
+        ("article", 1, 8192, 8192),
+        ("article", 2, 8192, 16384),
+    ],
+)
+def test_publisher_limit_matches_reserved_cost_and_actual_request(
+    job, monkeypatch, stage, days, inputs, cap
+):
     desk, journal = job
     register(desk)
     due = DAY + timedelta(days=days)
@@ -85,12 +95,14 @@ def test_publisher_limit_matches_reserved_cost_and_actual_request(job, monkeypat
     mock_services((desk.store, desk.clock), monkeypatch)
     send = Mock(wraps=models.send_once)
     monkeypatch.setattr(models, "send_once", send)
-    sender(event, "check", reference="test")
+    sender(event, stage, **({"reference": "test"} if stage == "check" else {"selection": {}}))
+    marker = "同じ製品でも提供経路" if stage == "check" else "必ず summary"
+    assert (marker in send.call_args.args[1]) == (days == 2)
     assert send.call_count == 1 and send.call_args.args[3] == cap
     assert json.loads(send.call_args.args[2])["source_data"]["facts"] == list(event.lead.facts)
     (attempt,) = desk.store.query("PROBE#" + due.isoformat(), "TRY#")
     assert attempt["max_output"] == cap
-    assert attempt["reserved_micro_usd"] == ROUTES["check"].micros(12288, cap)
+    assert attempt["reserved_micro_usd"] == ROUTES[stage].micros(inputs, cap)
     assert not desk.rows()
 
 
@@ -123,4 +135,24 @@ def test_budget_for_old_cap_cannot_fund_new_cap(job, monkeypatch):
     with pytest.raises(Pause, match="BUDGET_BLOCKED"):
         handlers[event.event_id](event, "check", reference="test")
     assert not calls
+    assert not list(desk.store.query("PROBE#" + due.isoformat(), "TRY#"))
+
+
+@pytest.mark.parametrize("stage", ["article", "check"])
+def test_grounding_counts_towards_input_limit_before_any_send(job, monkeypatch, stage):
+    from pjt03.common.config import Hold
+
+    desk, journal = job
+    register(desk)
+    due = DAY + timedelta(days=2)
+    desk.clock.at = minute(due - timedelta(days=1), 18, 3)
+    journal.runs.day = due
+    journal.runs.get.return_value = feed(HTML)
+    (event,), calls = cloud_updates.collect(desk, due, journal)
+    sender = calls[event.event_id]
+    send = Mock()
+    monkeypatch.setattr(models, "send_once", send)
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        sender(event, stage, **{"selection" if stage == "article" else "sentences": "あ" * 5000})
+    send.assert_not_called()
     assert not list(desk.store.query("PROBE#" + due.isoformat(), "TRY#"))

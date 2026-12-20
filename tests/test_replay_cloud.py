@@ -94,3 +94,36 @@ def test_incomplete_reply_is_not_counted_as_judge_rejection(incomplete, reason):
 
     result = evaluate(event, invoke, "f" * 64, ())
     assert (result["stage"], result["state"], result["reason"]) == ("check", "HELD", reason)
+    assert result["check_origin"] == ("validation" if incomplete else "judge")
+
+
+@pytest.mark.parametrize(
+    ("origin", "patch"),
+    [
+        ("judge", {"verdict": "前提不足"}),
+        ("validation", {"verdict": "妥当", "premise_ids": []}),
+    ],
+)
+def test_premise_required_distinguishes_judge_and_validation(origin, patch):
+    event = pilot.load_batch(papers(), manifest(papers()))[0]
+
+    def invoke(e, stage, **payload):
+        result = SAMPLE["responses"][stage]
+        if stage != "check":
+            return result
+        items = result["claims"]
+        target = next(
+            (i for i, item in enumerate(items) if item["kind"] == "inference"),
+            None,
+        )
+        assert target is not None, "SAMPLE check claims must include an inference claim"
+        patched = [dict(item, **patch) if i == target else item for i, item in enumerate(items)]
+        return dict(reference=payload["reference"], claims=patched)
+
+    result = evaluate(event, invoke, "f" * 64, ())
+    assert (
+        result["stage"],
+        result["state"],
+        result["reason"],
+        result["check_origin"],
+    ) == ("check", "HELD", "PREMISE_REQUIRED", origin)

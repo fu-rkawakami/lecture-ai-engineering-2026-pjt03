@@ -191,7 +191,7 @@ class Desk:
             selection=s,
             description_hash=getattr(story, "description_hash", ""),
             evidence=evidence,
-            judge_profile=quality.profile(release=bool(release))
+            judge_profile=quality.profile(release=bool(release), edition=day)
             if self.permit.purpose in ("early", "daily")
             else "",
             state="READY",

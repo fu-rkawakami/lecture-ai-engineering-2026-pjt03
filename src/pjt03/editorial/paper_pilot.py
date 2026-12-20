@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import asdict
-from datetime import datetime
+from datetime import date, datetime
 
 from pjt03.adapters.models import response_format
 from pjt03.collection.feed import normalize
@@ -110,7 +110,10 @@ def _events(rows):
     return tuple(events.values())
 
 
-def instruction(stage, *, daily=False, release=False):
+GROUNDED_EDITION = date(2026, 12, 21)
+
+
+def instruction(stage, *, daily=False, release=False, edition=None):
     folder = ROOT / "prompts"
     # Use a standalone template so long abstracts fit without clipping evidence.
     if daily and stage == "article" and not release:
@@ -122,6 +125,11 @@ def instruction(stage, *, daily=False, release=False):
         if release:
             prompt += "\n" + (folder / "release-select.txt").read_text(encoding="utf-8")
     if release:
+        if edition is None or edition >= GROUNDED_EDITION:
+            if stage == "article":
+                prompt += (folder / "release-grounding.txt").read_text(encoding="utf-8")
+            elif stage == "check":
+                prompt += "\n" + (folder / "release-check.txt").read_text(encoding="utf-8")
         return prompt + "\n" + (folder / "release.txt").read_text(encoding="utf-8")
     supplement = (folder / "paper.txt").read_text(encoding="utf-8")
     prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
@@ -146,10 +154,10 @@ def _other_findings(issue, claims):
     return findings
 
 
-def inputs(event, stage, *, daily=False, **fields):
+def inputs(event, stage, *, daily=False, edition=None, **fields):
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
-    prompt = instruction(stage, daily=daily, release=release)
+    prompt = instruction(stage, daily=daily, release=release, edition=edition)
     if "course_matches" in fields:
         if not daily or stage != "select":
             raise Hold("PURPOSE_DENIED")

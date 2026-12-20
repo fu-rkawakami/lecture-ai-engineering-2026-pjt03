@@ -3,7 +3,7 @@
 import os
 import re
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import timedelta
 
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
@@ -14,7 +14,7 @@ from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.course_index import hints
-from pjt03.editorial.paper_pilot import DAILY_LIMITS, REWRITE_INPUT, inputs
+from pjt03.editorial.paper_pilot import DAILY_LIMITS, GROUNDED_EDITION, REWRITE_INPUT, inputs
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
 from pjt03.run_control.costs import REPAIR_POLICY, ROUTES, Budget
@@ -74,8 +74,12 @@ def check_input(event, permit, now):
 
 def daily_limits(settings, day):
     """Keep the reservation and request fingerprint of in-flight editions."""
-    if settings == OperationsLedger("early") and day >= date(2026, 12, 21):
-        return {**DAILY_LIMITS, "question": (DAILY_LIMITS["question"][0], 8192)}
+    if settings == OperationsLedger("early") and day >= GROUNDED_EDITION:
+        return {
+            **DAILY_LIMITS,
+            "article": (DAILY_LIMITS["article"][0], 16384),
+            "question": (DAILY_LIMITS["question"][0], 8192),
+        }
     return DAILY_LIMITS
 
 
@@ -94,11 +98,14 @@ class Calls:
         self.day = day
         self.start = desk.clock.monotonic()
 
+    def limits(self, stage):
+        return daily_limits(self.desk.store.settings, self.day)[stage]
+
     def validate(self, event, now):
         check_input(event, self.desk.permit, now)
 
     def request(self, event, stage, fields):
-        return inputs(event, stage, daily=True, **fields)
+        return inputs(event, stage, daily=True, edition=self.day, **fields)
 
     def guard(self, event):
         now = self.desk.now()
@@ -164,7 +171,7 @@ class Calls:
         permit = desk.permit
         desk.check(desk.now())
         self.validate(event, desk.now())
-        route, limits = ROUTES[stage], daily_limits(store.settings, self.day)[stage]
+        route, limits = ROUTES[stage], self.limits(stage)
         if repair_phase is not None and (
             store.settings != OperationsLedger("early")
             or repair_phase not in ("initial", "repair", "editor_check")
