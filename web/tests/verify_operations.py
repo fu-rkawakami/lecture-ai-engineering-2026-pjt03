@@ -696,6 +696,104 @@ def check_menu(page):
     expect(perf).to_have_attribute("aria-pressed", "true")
 
 
+def state_button(inbox, key):
+    return inbox.get_by_role("group", name="原稿の状態").locator(f'button[data-tone="{key}"]')
+
+
+def check_long_queue(page, inbox):
+    """Exercise pagination and automatic continuation with 100 fictional drafts."""
+    desk_path = "**/api/admin/desk"
+    post_path = "**/api/admin/decision"
+    items = [
+        dict(
+            DRAFT,
+            id=f"{i:064x}",
+            title=f"架空の原稿 {i:03}",
+            flags=[],
+            state="READY" if i < 12 else ["PUBLISHED", "HELD", "APPROVED", "REJECTED"][i % 4],
+            date="2027-02-09" if i % 2 == 0 else "2027-02-08",
+            release_granted=i % 2 == 0,
+            summary="検索の評価" if i == 10 else "比較の条件",
+        )
+        for i in range(100)
+    ]
+
+    def approve(route):
+        data = route.request.post_data_json
+        assert data["action"] == "approve" and data["id"] == items[10]["id"]
+        items[10].update(version=4, state="APPROVED")
+        route.fulfill(json={"ok": True})
+
+    page.route(desk_path, lambda r: r.fulfill(json=dict(DESK, articles=items)))
+    page.route(post_path, approve)
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    refresh.click()
+    rows = inbox.locator('details[name="active-draft"]:visible')
+    expect(rows).to_have_count(10)
+    expect(state_button(inbox, "ready")).to_contain_text("12")
+    expect(state_button(inbox, "all")).to_contain_text("100")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    nav = inbox.get_by_role("navigation", name="原稿のページ送り")
+    nav.get_by_role("button", name="次へ").click()
+    expect(rows).to_have_count(2)
+    rows.first.locator("summary").first.click()
+    rows.first.get_by_label("判断の理由").fill("編集中")
+    state_button(inbox, "all").click()
+    expect(rows).to_have_count(10)
+    nav.get_by_role("button", name="次へ").click()
+    expect(rows.first).to_contain_text("架空の原稿 010")
+    inbox.get_by_role("combobox", name="原稿の種類").select_option("product")
+    expect(inbox).to_contain_text("1–10 / 50件")
+    inbox.get_by_role("button", name="期間を指定").click()
+    inbox.get_by_label("開始日").fill("2027-02-09")
+    inbox.get_by_label("終了日").fill("2027-02-08")
+    expect(inbox.get_by_role("alert")).to_be_visible()
+    inbox.get_by_label("終了日").fill("2027-02-09")
+    inbox.get_by_role("searchbox").fill("０１０ 検索")
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("架空の原稿 010")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    inbox.get_by_role("button", name="条件をクリア").click()
+    state_button(inbox, "ready").click()
+    nav.get_by_role("button", name="次へ").click()
+    rows.first.locator("summary").first.click()
+    expect(rows.first.get_by_label("判断の理由")).to_have_value("編集中")
+    rows.first.get_by_role("button", name="記事を承認", exact=True).click()
+    expect(rows).to_have_count(1)
+    expect(rows.first.locator("summary").first).to_be_focused()
+    expect(rows.first).to_contain_text("架空の原稿 011")
+    expect(rows.first.get_by_label("判断の理由")).to_be_empty()
+    page.unroute(post_path)
+    # A confirmed decision and a failed reload must not discard other notes or
+    # permit a second submission against the old page.
+    rows.first.get_by_label("判断の理由").fill("確認途中")
+    nav.get_by_role("button", name="前へ").click()
+    rows.first.locator("summary").first.click()
+    rows.first.get_by_label("判断の理由").fill("対象外")
+    failures = []
+
+    def reject(route):
+        failures.append(route.request.post_data_json["action"])
+        items[0].update(version=4, state="REJECTED")
+        route.fulfill(json={"ok": True})
+
+    page.route(post_path, reject)
+    page.route(desk_path, lambda r: r.fulfill(status=503), times=1)
+    rows.first.get_by_role("button", name="却下", exact=True).click()
+    expect(page.get_by_text("保存しましたが、表示は更新前です。", exact=False)).to_be_visible()
+    expect(state_button(inbox, "all")).to_be_disabled()
+    refresh.click()
+    expect(state_button(inbox, "all")).to_be_enabled()
+    expect(rows).to_have_count(10)
+    rows.last.locator("summary").first.click()
+    expect(rows.last.get_by_label("判断の理由")).to_have_value("確認途中")
+    assert failures == ["reject"]
+    page.unroute(desk_path)
+    page.unroute(post_path)
+    refresh.click()
+    expect(inbox).to_contain_text(DRAFT["title"])
+
+
 def check_review_failures(page, feature, lesson, marks):
     inbox = page.get_by_role("region", name="原稿の確認")
     daily = inbox.locator('details[name="active-draft"]').filter(has_text=DRAFT["title"])
@@ -711,12 +809,14 @@ def check_review_failures(page, feature, lesson, marks):
     expect(inbox.get_by_role("alert")).to_contain_text("製品特集")
     expect(special).to_have_count(0)
     expect(daily).to_be_visible()
-    expect(inbox).to_contain_text("確認待ち 1件（一部のみ）")
+    expect(inbox).to_contain_text("一部のみ")
+    expect(state_button(inbox, "ready")).to_contain_text("1")
     page.unroute(path)
     page.route(daily_path, lambda r: r.fulfill(status=503))
     refresh.click()
     expect(inbox.get_by_role("alert")).to_contain_text("日次原稿")
     expect(daily).to_have_count(0)
+    state_button(inbox, "published").click()
     expect(special).to_be_visible()
     page.unroute(daily_path)
 
@@ -746,6 +846,7 @@ def check_review_failures(page, feature, lesson, marks):
     page.route(write_path, decision)
     refresh.click()
     expect(daily).to_be_visible()
+    state_button(inbox, "all").click()
     special.locator("summary").first.click()
     special.get_by_role("button", name="取り下げ").click()
     expect(special.locator("summary").first).to_contain_text("取り下げ")
@@ -1128,7 +1229,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 inbox = page.get_by_role("region", name="原稿の確認")
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
-                expect(inbox.get_by_text("確認待ち 2件")).to_be_visible()
+                expect(state_button(inbox, "ready")).to_contain_text("2")
                 product_log = page.locator("details").filter(
                     has_text="製品ニュースの照合保留（今回1件）"
                 )
@@ -1143,6 +1244,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(log.get_by_text("検査例")).to_contain_text("プログラムの検査")
                 expect(log.get_by_text("過去の記録")).not_to_contain_text("照合AIの判定")
                 log.locator("summary").click()
+                if width <= 700:
+                    compact = page.get_by_role("button", name="集計・費用")
+                    expect(compact).to_have_attribute("aria-expanded", "false")
+                    compact.click()
                 assert "/api/admin/costs" not in reads
                 page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
                 costs = page.get_by_role("region", name="API費用の内訳")
@@ -1155,6 +1260,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
                 expect(costs).to_have_count(0)
                 assert reads.count("/api/admin/costs") == 1
+                if width <= 700:
+                    compact.click()
                 daily_row = rows.filter(has_text=DRAFT["title"])
                 member = rows.filter(has_text=feature["article"]["title"])
                 daily_row.locator("summary").first.click()
@@ -1166,9 +1273,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(member.get_by_text(marks["rationale"])).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 member.get_by_role("button", name="承認してすぐ掲載").click()
-                expect(member.locator("summary").first).to_contain_text("掲載中")
-                expect(inbox.get_by_text("確認待ち 1件")).to_be_visible()
-                daily_row.locator("summary").first.click()
+                expect(state_button(inbox, "ready")).to_contain_text("1")
+                expect(state_button(inbox, "published")).to_contain_text("1")
+                expect(member).to_have_count(0)
+                expect(daily_row.locator("summary").first).to_be_focused()
                 expect(daily_row.get_by_label("判断の理由")).to_have_value("作業中のメモ")
                 assert "すぐ掲載" in confirmations[-1]
                 if width == 1180:
@@ -1280,6 +1388,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.get_by_role("button", name="原稿", exact=True).click()
             if not early:
+                inbox = page.get_by_role("region", name="原稿の確認")
+                check_long_queue(page, inbox)
+                state_button(inbox, "all").click()
                 row = page.locator('details[name="active-draft"]').filter(has_text=product["title"])
                 row.locator("summary").first.click()
                 expect(row.get_by_text(product["source"])).to_be_visible()
@@ -1334,6 +1445,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
             page.get_by_role("checkbox").check()
             expect(page.get_by_role("button", name="却下", exact=True)).to_be_disabled()
             expect(approve).to_be_enabled()
+            if early:
+                # The next pending story has its own editor, unlike a refresh of the same draft.
+                early_desk["articles"] = [dict(DRAFT, id="e" * 64, judge="pass")]
             approve.click()
             expect(page.get_by_text("更新しました。")).to_be_visible()
             path, data = posts[-1]
@@ -1363,7 +1477,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_label("変更理由").fill("表現を訂正")
                 expect(page.get_by_text("0分00秒", exact=True)).not_to_be_visible()
                 early_desk["articles"] = [
-                    dict(DRAFT, title="架空の修正版", version=4, judge="pass")
+                    dict(DRAFT, id="e" * 64, title="架空の修正版", version=4, judge="pass")
                 ]
                 page.get_by_role("button", name="変更を保存", exact=True).click()
                 page.locator("summary").filter(has_text="架空の修正版").click()
@@ -1390,6 +1504,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
                 ]
                 page.get_by_role("button", name="更新", exact=True).click()
+                state_button(inbox, "held").click()
                 page.locator("summary").filter(has_text="照合保留分").click()
                 expect(approve).to_have_count(0)
                 page.get_by_label("判断の理由").fill("保留の根拠を確認")

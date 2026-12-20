@@ -25,9 +25,9 @@
 .page summary { font-weight: 650; padding: 15px 0; }
 .page .note { background: var(--pale); color: #1b4374; font-size: 14px; padding: 11px 14px; margin-top: 16px; }
 .story > summary { font: 700 clamp(17px,2.2vw,20px)/1.65 var(--mincho); }
-.story > summary span { font: 650 13px sans-serif; color: #123d69; display: inline-block; padding: 6px 8px; border-radius: 3px; background: var(--highlight); margin-right: 8px; }
+.story > summary > span:only-child { font: 650 13px sans-serif; color: #123d69; display: inline-block; padding: 6px 8px; border-radius: 3px; background: var(--highlight); margin-right: 8px; }
 .story { overflow-wrap: anywhere; }
-.story > summary span[data-ready="false"] { color: var(--muted); background: var(--pale); }
+
 .story small b { color: var(--ink); font-weight: 650; }
 .story small { display: block; margin-top: 6px; }
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin: 20px 0; align-items: start; }
@@ -77,4 +77,30 @@
 @media (max-width: 600px) {
   .costs :is(th, td) { font-size: 12px; padding: 6px 2px; }
   .costs tbody th { max-width: 6em; }
+}
+
+.compact { display: none; }
+.page [data-warning=true] { color: #965006; }
+.page .queue h2 { margin-top: 19px; font-weight: 700; font-size: 21px; line-height: 1.5; font-family: inherit; }
+.page .queue > p { margin: 3px 0 10px; }
+.page .tabs + .note { margin: 10px 0; padding-block: 7px; }
+@media (max-width: 700px) {
+  .page { margin-top: 6px; }
+  .heading { padding-block: 4px; }
+  .compact {
+    display: flex; align-items: center; justify-content: space-between; gap: 5px;
+    width: 100%; padding: 6px 2px; min-height: 44px; font-size: 13px; font-weight: 600;
+    border-bottom: 1px solid var(--color-line); color: var(--muted);
+  }
+  .compact b { display: inline-flex; align-items: center; color: var(--color-accent); gap: 4px; }
+  .compact[aria-expanded=true] svg { transform: rotate(180deg); }
+  .compact[aria-expanded=false] + .metrics { display: none; }
+  .page .tabs button { padding-block: 7px; min-height: 44px; }
+  .page .tabs + .note { margin: 8px 0; font-size: 13px; padding: 5px 10px; }
+  .page .queue h2 { margin-top: 12px; font-size: 19px; }
+  .page .queue > p { font-size: 13px; }
+}
+.page > fieldset { margin-top: 8px; }
+@media (max-width: 700px) {
+  .page > fieldset { margin-top: 0; }
 }

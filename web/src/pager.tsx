@@ -28,7 +28,9 @@ export function Pager({
   page,
   pages,
   onPage,
+  label = "記事のページ送り",
 }: {
+  label?: string;
   page: number;
   pages: number;
   onPage: (n: number) => void;
@@ -41,7 +43,7 @@ export function Pager({
   const items = buildPageItems(current, pages);
 
   return (
-    <nav aria-label="記事のページ送り" className="pager">
+    <nav aria-label={label} className="pager">
       <button
         type="button"
         disabled={current <= 1}

@@ -1,5 +1,6 @@
 "use client";
 
+import { ReviewList } from "./review-list";
 import { reviewRows, type FeatureBatch, type Question } from "./review-queue";
 import { FeatureReview, ReviewContent, ReviewSummary } from "./review-panel";
 import type { StoryBody } from "./api";
@@ -9,8 +10,8 @@ import { sourceUrl } from "./source-url";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
-import { Performance, Quality, type Insights } from "./insights";
-import { RefreshCw, ExternalLink } from "lucide-react";
+import { Performance, Quality, statusLabel, type Insights } from "./insights";
+import { RefreshCw, ExternalLink, ChevronDown } from "lucide-react";
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -139,7 +140,7 @@ type Desk = {
     spent_micro_usd: number;
   };
 };
-export type Send = (path: string, payload: object, confirmText: string) => Promise<void>;
+export type Send = (path: string, payload: object, confirmText: string, onSaved?: () => void) => Promise<void>;
 type FieldValues = Record<string, string | string[] | number[]>;
 const baseFields = {
   title: "見出し",
@@ -310,7 +311,7 @@ function Review({ item, send, daily }: { item: Draft; send: Send; daily: boolean
   const rewriteTooLong = Array.from(reason.trim()).length > 300;
   const actions: [string, string][] = [];
   if (audit) actions.push(["assess", "判定を記録"]);
-  if (item.state === "READY" && !item.approval_closed) {
+  if (item.state === "READY" && !item.approval_closed && !item.expired) {
     actions.push(["approve", q ? "記事のみ承認" : "記事を承認"]);
     if (q) actions.push(["approve_both", "記事と設問を承認"]);
   }
@@ -621,24 +622,24 @@ function ReviewQueue({ desk, batch, send, daily }: {
   desk?: Desk; batch?: FeatureBatch | null; send: Send; daily: boolean;
 }) {
   const rows = reviewRows(desk?.articles ?? [], batch);
-  const ready = rows.filter(row => row.item.state === "READY" && !("approval_closed" in row.item && row.item.approval_closed)).length;
+  const partial = !desk || batch === null;
   return (
-    <section aria-label="原稿の確認">
-      <h2>原稿の確認{!desk?.preview && <small className={styles.count}>確認待ち {ready}件{(!desk || batch === null) && "（一部のみ）"}</small>}</h2>
+    <section aria-label="原稿の確認" className={styles.queue}>
+      <h2>原稿管理{partial && <small className={styles.count}>一部のみ</small>}</h2>
       <Explanation>
         {desk?.preview
           ? "出典・設問を確認できます。ここでの確認や取り下げは本人のプレビューだけに反映されます。"
           : batch
-            ? "日次原稿は朝6時45分までの承認分が7時の掲載候補です。製品特集は承認するとすぐ本人用に掲載されます。"
-            : "出典と照合して承認します。指摘がある場合は該当箇所を確認してください。朝6時45分までの承認分が7時の掲載候補です。"}
+            ? "日次原稿は6時45分までの承認で朝7時の掲載候補に。製品特集は承認後すぐに本人用に掲載します。"
+            : "出典と照合して承認してください。6時45分までの承認分が朝7時の掲載候補です。"}
       </Explanation>
       {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
       {batch === null && <p role="alert">製品特集を取得できませんでした。「更新」で再確認してください。</p>}
-      {desk && batch !== null && !rows.length && <p>確認する原稿はありません。</p>}
-      {rows.map(row => row.kind === "feature"
-        ? <FeatureReview key={row.key} row={row} send={send} />
-        : <Review key={row.key} item={row.item} send={send} daily={daily} />
-      )}
+      <ReviewList rows={rows} send={send} partial={partial}>
+        {(row, submit) => row.kind === "feature"
+          ? <FeatureReview row={row} send={submit} />
+          : <Review item={row.item} send={submit} daily={daily} />}
+      </ReviewList>
     </section>
   );
 }
@@ -649,6 +650,8 @@ type Section = (typeof tabs)[number];
 export function Operations({ privateFeatures, pilot }: { privateFeatures: boolean; pilot: boolean }) {
   const archive = privateFeatures && pilot;
   const withFeatures = privateFeatures && !pilot;
+  const [stale, setStale] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const [section, setSection] = useState<Section>("原稿");
@@ -702,6 +705,10 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
       }
       const latest = daily.status === "fulfilled" ? daily.value : undefined;
       const special = features.status === "fulfilled" ? features.value : null;
+      if (stale && (!latest || special === null)) {
+        return "再取得できませんでした。原稿を更新するまで操作を停止しています。";
+      }
+      setStale(false);
       setDesk(latest);
       setBatch(special);
       if (!latest || (!latest.insights && (section === "運転実績" || section === "AI評価"))) setSection("原稿");
@@ -709,32 +716,58 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
       return "";
     });
 
-  const send: Send = async (path, payload, confirmText) => {
-    if (locked.current || !window.confirm(confirmText)) return;
+  const send: Send = async (path, payload, confirmText, onSaved) => {
+    if (locked.current || stale || !window.confirm(confirmText)) return;
+    let advanced = false;
     await perform(async () => {
       const feature = path === "products/decision";
+      let saved = false;
       try {
         const r = await admin<{ ok: boolean }>(path, payload);
         if (!r.ok) throw Error();
+        saved = true;
         if (feature) {
           setBatch(await admin<FeatureBatch>("products/desk"));
-          const updated = await admin<Desk>(endpoint).catch(() => undefined);
+          const updated = await admin<Desk>(endpoint).catch(error => {
+            if (error === 401 || error === 403) throw error;
+            return undefined;
+          });
           if (!updated) return "判断を保存しました。掲載件数を再取得できなかったため、「更新」で確認してください。";
           setDesk(updated);
         } else {
           setResults(undefined);
           setReport("");
           setCosts(undefined);
-          setDesk(undefined);
           setDesk(await admin<Desk>(endpoint));
+        }
+        if (onSaved) {
+          advanced = true;
+          onSaved();
         }
         return "更新しました。";
       } catch (error) {
+        if (saved && (error === 401 || error === 403)) {
+          setBatch(undefined);
+          setDesk(undefined);
+          return "保存しました。最新の情報を確認するにはログインし直してください。";
+        }
+        // Do not remount unrelated edits after a confirmed save followed by a failed read.
+        // Remove the affected row and block writes until the next successful refresh.
+        if (saved && (feature || path === "decision") && "id" in payload) {
+          if (feature) setBatch(null);
+          else setDesk(d => d && { ...d, articles: d.articles.filter(a => a.id !== payload.id) });
+          setStale(true);
+          return "保存しましたが、表示は更新前です。「更新」で最新の原稿を取得してください。";
+        }
         if (feature) setBatch(null);
+        if (saved) {
+          setDesk(undefined);
+          return "保存しましたが、再取得できませんでした。「更新」で確認してください。";
+        }
         throw error;
       }
     });
-    window.scrollTo(0, 0);
+    if (!advanced) window.scrollTo(0, 0);
   };
 
   useEffect(() => {
@@ -764,59 +797,69 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
         {busy ? "確認しています…" : notice}
       </div>
       {!desk && batch && !busy && (
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy || stale}>
           <ReviewQueue batch={batch} send={send} daily={false} />
         </fieldset>
       )}
       {desk && (
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy || stale}>
           <legend className="sr-only">記事と配信の管理</legend>
-          <dl className={styles.stats}>
-            <div>
-              <dt>現在公開中</dt>
-              <dd>{desk.metrics.published} 件</dd>
-            </div>
-            <div>
-              <dt>閲覧累計</dt>
-              <dd>{desk.metrics.views} 件</dd>
-            </div>
-            <div>
-              <dt>回答累計</dt>
-              <dd>{desk.metrics.answers} 件</dd>
-            </div>
-            <div>
-              <dt>監視</dt>
-              <dd>{desk.metrics.last_monitor || "記録なし"}</dd>
-            </div>
-            <div>
-              <dt>
-                {control && !archive && !desk.preview ? (
-                  <button
-                    type="button"
-                    className={styles.costToggle}
-                    aria-expanded={!!costs}
-                    aria-controls="api-costs"
-                    onClick={() => {
-                      if (costs) return setCosts(undefined);
-                      void perform(async () => {
-                        const data = await admin<ApiCosts>("costs");
-                        setCosts(data);
-                        setDesk(current => current && {
-                          ...current,
-                          metrics: { ...current.metrics, spent_micro_usd: data.total.today },
+          <button type="button" className={styles.compact} aria-expanded={expanded}
+            aria-controls="metrics" onClick={() => setExpanded(!expanded)}>
+            <span>公開 {desk.metrics.published}件</span>
+            <span data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>
+              監視 {statusLabel(desk.metrics.last_monitor)}
+            </span>
+            <b>集計・費用 <ChevronDown size={15} aria-hidden /></b>
+          </button>
+          <div id="metrics" className={styles.metrics}>
+            <dl className={styles.stats}>
+              <div>
+                <dt>現在公開中</dt>
+                <dd>{desk.metrics.published} 件</dd>
+              </div>
+              <div>
+                <dt>閲覧累計</dt>
+                <dd>{desk.metrics.views} 件</dd>
+              </div>
+              <div>
+                <dt>回答累計</dt>
+                <dd>{desk.metrics.answers} 件</dd>
+              </div>
+              <div>
+                <dt>監視</dt>
+                <dd data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>{statusLabel(desk.metrics.last_monitor)}</dd>
+              </div>
+              <div>
+                <dt>
+                  {control && !archive && !desk.preview ? (
+                    <button
+                      type="button"
+                      className={styles.costToggle}
+                      aria-expanded={!!costs}
+                      aria-controls="api-costs"
+                      onClick={() => {
+                        if (costs) return setCosts(undefined);
+                        void perform(async () => {
+                          const data = await admin<ApiCosts>("costs");
+                          setCosts(data);
+                          setDesk(current => current && {
+                            ...current,
+                            metrics: { ...current.metrics, spent_micro_usd: data.total.today },
+                          });
+                          return "";
                         });
-                        return "";
-                      });
-                    }}
-                  >
-                    本日のAPI費用 · {costs ? "閉じる" : "内訳"}
-                  </button>
-                ) : "本日のAPI費用"}
-              </dt>
-              <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
-            </div>
-          </dl>
-          <div id="api-costs">{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
+                      }}
+                    >
+                      本日のAPI費用 · {costs ? "閉じる" : "内訳"}
+                    </button>
+                  ) : "本日のAPI費用"}
+                </dt>
+                <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
+              </div>
+            </dl>
+            <div id="api-costs">{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
+          </div>
           <div
             className={styles.tabs}
             role="group"

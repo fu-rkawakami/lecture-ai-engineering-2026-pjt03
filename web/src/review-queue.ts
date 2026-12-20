@@ -27,11 +27,9 @@ type FeatureDraft = {
 };
 export type FeatureBatch = { items: FeatureDraft[]; version: number };
 export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; batchVersion: number };
-type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
+export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
 
-const priority: Record<string, number> = {
-  READY: 0, PREVIEW: 0, HELD: 1, AUDIT: 1, RECHECK: 1, REWRITE: 1, APPROVED: 2, PUBLISHED: 3,
-};
+const priority = { ready: 0, held: 1, approved: 2, published: 3, history: 4 };
 
 export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): ReviewRow[] {
   const rows: ReviewRow[] = drafts.map(item => ({
@@ -43,5 +41,72 @@ export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): Review
     }
   }
   // Preserve each API's order within a state. Announcement and issue dates differ.
-  return rows.sort((a, b) => (priority[a.item.state] ?? 4) - (priority[b.item.state] ?? 4));
+  return rows.sort((a, b) => priority[groupOf(a)] - priority[groupOf(b)]);
+}
+
+
+export type Bucket = "ready" | "held" | "approved" | "published" | "history" | "all";
+
+export type Filters = {
+  bucket: Bucket;
+  query: string;
+  kind: "all" | "paper" | "product";
+  from: string;
+  to: string;
+};
+
+export function groupOf(row: ReviewRow): Exclude<Bucket, "all"> {
+  const state = row.item.state;
+  if (row.kind === "daily" && (row.item.expired || row.item.approval_closed)) return "history";
+  if (state === "READY" || state === "PREVIEW") return "ready";
+  if (state === "HELD" || state === "AUDIT" || state === "RECHECK" || state === "REWRITE") {
+    return "held";
+  }
+  if (state === "APPROVED") return "approved";
+  if (state === "PUBLISHED") return "published";
+  return "history";
+}
+
+export function rowDate(row: ReviewRow): string {
+  if (row.kind === "daily" && !row.item.approval_closed && row.item.approval_day) {
+    return row.item.approval_day;
+  }
+  return row.item.date;
+}
+
+function normalizeQuery(text: string): string {
+  return text.normalize("NFKC").toLowerCase();
+}
+
+export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {
+  const terms = normalizeQuery(filters.query).trim().split(/\s+/).filter(Boolean);
+  const from = filters.from.trim();
+  const to = filters.to.trim();
+
+  return rows.filter(row => {
+    if (filters.bucket !== "all" && groupOf(row) !== filters.bucket) {
+      return false;
+    }
+    // The daily desk sets release_granted for a NEWS row with a release.
+    // Unmatched product holds are a separate log, never a reviewable paper.
+    if (filters.kind !== "all") {
+      const isProduct = row.kind === "feature" || Boolean(row.item.release_granted);
+      if (filters.kind === "product" ? !isProduct : isProduct) {
+        return false;
+      }
+    }
+    if (from || to) {
+      const date = rowDate(row);
+      if (from && (!date || date < from)) return false;
+      if (to && (!date || date > to)) return false;
+    }
+    if (terms.length > 0) {
+      const article = row.kind === "feature" ? row.item.article : row.item;
+      const text = `${normalizeQuery(article.title ?? "")}\n${normalizeQuery(article.summary ?? "")}`;
+      if (!terms.every(term => text.includes(term))) {
+        return false;
+      }
+    }
+    return true;
+  });
 }

@@ -36,6 +36,7 @@ const states: Record<string,string> = {
   DONE:"完了", WAITING:"再開待ち", FAILED:"失敗", RUNNING:"処理中",
   PARTIAL:"一部未完了", OK:"正常", CHECK_REQUIRED:"要確認",
 };
+export const statusLabel = (status?: string | null) => status ? states[status] ?? status : "記録なし";
 const fields:Record<string,string> = {
   title:"見出し", summary:"要約", explanation:"解説", focus:"着眼点", discussion:"議論の問い",
   situation:"状況", choices:"判断の選択肢", reasons:"理由の選択肢", conditions:"条件",
@@ -71,7 +72,7 @@ export function Performance({data}:{data:Insights}) {
       </select>
     </div>
     <p className={ui.note}>
-      夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : d.state ? states[d.state] ?? d.state : "記録なし"}　　 朝の監視　{d.monitor ? states[d.monitor] ?? d.monitor : "記録なし"}
+      夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : statusLabel(d.state)}　　 朝の監視　{statusLabel(d.monitor)}
     </p>
     <dl className={ui.flow}>
       {stages.map(([k,title])=><div key={k}><dt>{title}</dt><dd>{d[k]??"—"}</dd></div>)}

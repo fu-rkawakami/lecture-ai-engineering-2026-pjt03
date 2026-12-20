@@ -1,3 +1,5 @@
+import { ChevronDown } from "lucide-react";
+import ui from "./review-list.module.css";
 import type { Send } from "./operations";
 import type { FeatureRow, Question, ReviewArticle } from "./review-queue";
 import { StorySections } from "./story-sections";
@@ -28,16 +30,22 @@ export function ReviewSummary({ status, title, primary, origin, date, version, f
   date: string; version: number; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
-  const timing = feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補";
+  const tone = ready || status === "PREVIEW" ? "ready" : status === "APPROVED" ? "approved" :
+    status === "PUBLISHED" ? "published" : status === "REJECTED" ? "rejected" :
+    ["HELD", "AUDIT", "REWRITE", "RECHECK"].includes(status) ? "held" : "history";
   return (
-    <summary>
-      <span data-ready={ready}>{state[status] ?? status}</span>
-      {title}
-      <small>
-        <b>{origin}</b>　{feature ? "発表日 " : ""}{date}　／　第{primary}回
-        {ready && <>　／　{timing}</>}
-        {!feature && <>　／　原稿 v{version}</>}
-      </small>
+    <summary className={ui.row}>
+      <span className={ui.badge} data-tone={tone}>{state[status] ?? status}</span>
+      <span className={ui.subject}>
+        <strong>{title}</strong>
+        <span className={ui.byline}>
+          <b>{origin}</b><span>第{primary}回</span>
+          {!feature && <span>原稿 v{version}</span>}
+          {ready && <span>{feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補"}</span>}
+        </span>
+      </span>
+      <time dateTime={date}>{feature && "発表日 "}{date}</time>
+      <ChevronDown size={17} aria-hidden />
     </summary>
   );
 }
