@@ -283,7 +283,17 @@ def edit_events(
 
 
 def generate_selected(
-    sel, row, grant, invoke, banned, *, on_draft=None, on_hold=None, auto_repair=False
+    sel,
+    row,
+    grant,
+    invoke,
+    banned,
+    *,
+    on_draft=None,
+    on_hold=None,
+    auto_repair=False,
+    with_question=True,
+    on_finding=None,
 ):
     """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
     event = sel.event
@@ -304,6 +314,19 @@ def generate_selected(
         except Hold as exc:
             # Only an explicit verdict, never a malformed reference, is a judge hold.
             row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
+            if on_finding is not None and isinstance(exc, (JudgeHold, NumberMismatch)):
+                # Only after the complete response has passed structural validation.
+                # Never add free-text reasons to the public row or to the next prompt.
+                detail = exc.detail
+                text = sentences(draft)[detail["sentence"]]["text"]
+                reason = None
+                if isinstance(exc, JudgeHold):
+                    reason = next(
+                        c.reason
+                        for c in validated_claims(draft, sel, (grant,), result)
+                        if c.sentence == detail["sentence"] and c.verdict == detail["category"]
+                    )
+                on_finding(phase.get("repair_phase", "initial"), exc, text, reason)
             if (
                 auto_repair
                 and phase["repair_phase"] == "initial"
@@ -356,6 +379,8 @@ def generate_selected(
             row["number_check"] = exc.detail
         return
     row.update(status="DRAFT", reason="REVIEW_REQUIRED", article=asdict(draft), proof=asdict(proof))
+    if not with_question:
+        return
     if sel.topic is None:
         row["question_issue"] = "NO_TOPIC"
         if on_draft:

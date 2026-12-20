@@ -5,6 +5,9 @@ from datetime import date, timedelta
 
 import pytest
 from test_cloud_notes import FEATURE, NOW, feed
+from test_early_operations import isolated as isolated
+from test_operations import env as env
+from test_operations_cloud import job as job
 from test_paper_pilot import SAMPLE, manifest, papers
 
 from pjt03.editorial import paper_pilot as pilot
@@ -127,3 +130,175 @@ def test_premise_required_distinguishes_judge_and_validation(origin, patch):
         result["reason"],
         result["check_origin"],
     ) == ("check", "HELD", "PREMISE_REQUIRED", origin)
+
+
+def repair_trial(*, first="不足", repeat=False, unchanged=False, malformed=False, save_fails=False):
+    from copy import deepcopy
+    from dataclasses import replace
+
+    event = replace(pilot.load_batch(papers(), manifest(papers()))[0], routes=("cloud_notes",))
+    calls = []
+    saved = {}
+    private = "これは照合用だけの個別の理由です"
+
+    def save(phase, finding):
+        assert phase not in saved
+        if save_fails:
+            raise Hold("PERMISSION_CHANGED")
+        saved[phase] = finding
+
+    def invoke(e, stage, **payload):
+        phase = payload.get("repair_phase")
+        calls.append((stage, phase))
+        assert private not in str(payload)
+        result = deepcopy(SAMPLE["responses"][stage])
+        if stage == "article" and phase == "repair":
+            assert saved["initial"]["text"] == payload["repair_request"]["feedback"]["text"]
+            if not unchanged:
+                result["title"] += "の検証"
+        if stage == "check":
+            result["reference"] = payload["reference"]
+            if phase == "initial" and first:
+                result["claims"][0].update(verdict=first, reason=private)
+                if malformed:
+                    result["claims"].pop()
+            if phase == "repair" and repeat:
+                result["claims"][0].update(verdict="矛盾", reason="修正後にも不一致がある")
+        return result
+
+    outcome = module["evaluate_repair"](event, invoke, "f" * 64, (), save=save)
+    assert private not in str(outcome)
+    assert SAMPLE["responses"]["article"]["summary"] not in str(outcome)
+    assert (
+        calls
+        == [
+            ("select", None),
+            ("article", "initial"),
+            ("check", "initial"),
+            ("article", "repair"),
+            ("check", "repair"),
+        ][: len(calls)]
+    )
+    return outcome, calls, saved
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_replay_rechecks_only_once_and_retains_private_diagnostics(repeat):
+    result, calls, saved = repair_trial(repeat=repeat)
+    assert len(calls) == 5 and result["phase"] == "repair"
+    assert result["initial"]["origin"] == "judge"
+    assert result["initial"]["code"] == "EVIDENCE_REQUIRED"
+    assert saved["initial"]["judge_reason"] == "これは照合用だけの個別の理由です"
+    assert saved["initial"]["text"] == "検索の正答率が上昇。"
+    if repeat:
+        assert result["state"] == "HELD" and result["reason"] == "CONTRADICTION"
+        assert saved["repair"]["judge_reason"] == "修正後にも不一致がある"
+    else:
+        assert result["state"] == "VERIFIED" and result["claims"] > 0
+        assert set(saved) == {"initial"}
+
+
+@pytest.mark.parametrize(
+    "options,state,n,reason",
+    [
+        ({"first": None}, "VERIFIED", 3, None),
+        ({"malformed": True}, "HELD", 3, "UNCHECKED_TEXT"),
+        ({"save_fails": True}, "HELD", 3, "PERMISSION_CHANGED"),
+        ({"unchanged": True}, "HELD", 4, "EVIDENCE_REQUIRED"),
+    ],
+)
+def test_replay_does_not_force_a_repair_or_spend_on_an_unchanged_draft(options, state, n, reason):
+    result, calls, saved = repair_trial(**options)
+    assert (result["state"], len(calls), result.get("reason")) == (state, n, reason)
+    assert bool(saved) == bool(result.get("unchanged")) == (n == 4)
+
+
+@pytest.fixture
+def findings(job):
+    from test_cloud_notes import DAY
+    from test_operations_cloud import register
+
+    from pjt03.operations import cloud_updates
+
+    desk, journal = job
+    key = register(desk)
+    desk.clock.advance(3600)
+    (event,), _ = cloud_updates.collect(desk, DAY, journal)
+    revision = desk.store.get("SETUP", "READY")["revision"]
+    cache = module["FindingCache"](desk, "abc", DAY, key, revision)
+    return cache, cache.writer(event), event
+
+
+def test_private_deadline_from_start_and_no_overwrite(findings):
+    from pjt03.adapters.dynamo import Conflict
+    from pjt03.daily.retention import expire
+
+    cache, write, _ = findings
+    desk = cache.desk
+    data = dict(text="架空の対象文", judge_reason="架空の指摘")
+    write("initial", dict(data, other="不要"))
+    assert cache.read("repair") is None
+    with pytest.raises(Conflict):
+        write("initial", data)
+    desk.clock.advance(3599)
+    write("repair", data)
+    assert cache.read("initial") == cache.read("repair") == data
+    desk.clock.advance(1)
+    for phase in ("initial", "repair"):
+        with pytest.raises(Hold):
+            cache.read(phase)
+    expire(desk.store, desk.now())
+    assert not list(desk.store.query("CACHE", cache.prefix))
+
+
+def test_withdrawal_or_suspension_blocks_private_diagnostics(findings):
+    from test_operations_cloud import remove
+
+    cache, write, event = findings
+    data = dict(text="記事", judge_reason=None)
+    write("initial", data)
+    cache.desk.store.commit(dict(pk="NEWS", sk=event.event_id, state="HIDDEN"))
+    with pytest.raises(Hold):
+        cache.read("initial")
+    remove(cache.desk, cache.rule_id)
+    with pytest.raises(Hold):
+        write("repair", data)
+
+
+@pytest.mark.parametrize("which", ["source", "publication"])
+def test_shorter_source_or_publication_limit_takes_priority(findings, which):
+    from dataclasses import replace
+
+    from pjt03.common.clock import millis
+
+    cache, _, event = findings
+    desk = cache.desk
+    end = millis(desk.now()) + 30_000
+    story = event.lead
+    if which == "source":
+        story = replace(story, source=replace(story.source, expires_at=end))
+    else:
+        story = replace(story, published_at=end - 72 * 3600_000)
+    event = type(event)(event.event_id, (story,), routes=event.routes)
+    write = cache.writer(event)
+    value = dict(text="架空の対象文", judge_reason=None)
+    write("initial", value)
+    desk.clock.advance(29)
+    assert cache.read("initial") == value
+    desk.clock.advance(1)
+    with pytest.raises(Hold):
+        write("repair", value)
+    desk.clock.advance(1)
+    with pytest.raises(Hold):
+        cache.read("initial")
+
+
+def test_setup_revision_change_blocks_private_lookup(findings):
+    cache, write, _ = findings
+    write("initial", dict(text="記事", judge_reason="指摘"))
+    store = cache.desk.store
+    store.commit(store.get("SETUP", "READY"))
+    with pytest.raises(Hold):
+        cache.read("initial")
+    with pytest.raises(Hold):
+        write("repair", dict(text="修正", judge_reason=None))
