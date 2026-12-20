@@ -399,3 +399,52 @@ def test_cleanup_is_repeatable_with_runtime_stopped(env, monkeypatch):
     assert not store.get("NEWS", "expired")
     assert "reason" not in store.get("DECISION", "expired")
     assert execute(store, clock, {}, lane="job") == {"state": "EXPIRED", "removed": 0}
+
+
+@pytest.mark.parametrize("stop_in", [900, 60])
+def test_operation_expiry_matches_stored_seconds_and_deployment(env, monkeypatch, stop_in):
+    from datetime import datetime
+
+    store, clock = env
+    mock_services(env, monkeypatch)
+    start(env)
+    assert wake(env) == "DONE"
+    (draft,) = call(env, "admin/desk")["articles"]
+    key = draft["id"]
+    call(
+        env,
+        "admin/decision",
+        dict(
+            id=key,
+            version=draft["version"],
+            action="approve_both",
+            confirmed=True,
+            reason="照合済み",
+        ),
+    )
+    clock.at = MORNING
+    assert wake(env) == "PUBLISHED"
+    clock.at += timedelta(milliseconds=700)
+    expected = MORNING + timedelta(seconds=stop_in)
+    if stop_in < 900:
+        monkeypatch.setattr(api, "deadline", lambda: int(expected.timestamp()) * 1000 + 900)
+    detail = call(env, "v1/news/" + key, user="reader")
+    op = detail["operation"]
+    assert datetime.fromisoformat(op["operation_expires_at"]) == expected
+    (saved,) = store.query("OP", "")
+    assert saved["expires_at"] == int(expected.timestamp())
+    body = dict(
+        entry_id=key,
+        entry_version=detail["article"]["entry_version"],
+        question_version=detail["question"]["question_version"],
+        operation_id=op["operation_id"],
+        choice=0,
+        reason=1,
+    )
+    url = "v1/practice/" + detail["question"]["question_id"] + "/answers"
+    clock.at = expected - timedelta(milliseconds=1)
+    assert not call(env, url, body, user="reader")["already_counted"]
+    if stop_in == 900:
+        clock.at = expected
+        with pytest.raises(ApiError, match="OPERATION_EXPIRED"):
+            call(env, url, body, user="reader")

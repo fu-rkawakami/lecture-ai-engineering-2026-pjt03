@@ -327,3 +327,28 @@ def test_separate_stage_clause_preserves_following_finding_for_repair():
     first.update(verdict="一致", evidence=[len(lead.facts) - 1])
     with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
         claims.verify_claims(draft, selected, ("test",), reply)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail"),
+    [("2026年4月23日", "間"), ("2026年4月23日", "目"), ("4月", "23日"), ("2026年の4月", "23日")],
+)
+def test_judge_cannot_change_calendar_meaning_by_splitting(prefix, tail):
+    from pjt03.editorial import claims
+
+    event = paper()
+    lead = replace(event.lead, facts=(*event.lead.facts, "Released on April 23, 2026."))
+    selected = pilot.checked_selection(
+        replace(event, stories=(lead,)), SAMPLE["responses"]["select"]
+    )
+    draft = pilot.article(SAMPLE["responses"]["article"], selected, ())
+    draft = replace(draft, title=prefix + tail + "、試験した。" + draft.title.split("。")[1])
+    reply = deepcopy(SAMPLE["responses"]["check"])
+    reply["reference"] = claims.reference(selected, draft, ("test",))
+    first = reply["claims"][0]
+    first.update(verdict="一致", evidence=[len(lead.facts) - 1], end=None)
+    reply["claims"].insert(0, dict(first, end=len(prefix)))
+    for claim in reply["claims"][2:]:
+        claim["premise_ids"] = [i + 1 for i in claim["premise_ids"]]
+    with pytest.raises(Hold, match="UNCHECKED_TEXT"):
+        claims.verify_claims(draft, selected, ("test",), reply)

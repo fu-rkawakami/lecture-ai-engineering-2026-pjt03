@@ -106,13 +106,17 @@ def browse(store, clock, subject, role, method, path, params, event):
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
+            expires_at = min(millis(issue.expires), permit.until, deadline()) // 1000
+            if expires_at <= int(clock.now().timestamp()):
+                raise ApiError(409, "OPERATION_EXPIRED")
+            op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
             store.commit(
                 dict(
                     pk="OP",
                     sk=digest(encoded([subject, secret])),
                     entry=key,
                     versions=list(issue.versions),
-                    expires_at=int(issue.expires.timestamp()),
+                    expires_at=expires_at,
                 )
             )
         if role == "reader":

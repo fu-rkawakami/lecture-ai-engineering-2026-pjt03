@@ -281,3 +281,80 @@ def test_late_wake_rechecks_actual_expiry(desk):
     desk.clock.at = MORNING + timedelta(minutes=5)
     issue = desk.publish()
     assert issue["ids"] == [] and issue["stale"] == 1
+
+
+@pytest.mark.parametrize("delay_at", ["query", "prepare"])
+def test_expiry_during_publication_reselects_without_leaking_stale_writes(
+    desk, monkeypatch, delay_at
+):
+    from pjt03.daily import desk as module
+
+    night(desk)
+    for key, age in [("soon", 12), ("old", 72), ("a", 15), ("b", 16), ("c", 17)]:
+        deadline = MORNING + timedelta(seconds=1) if key == "soon" else None
+        queue(desk, key, age=age, deadline=deadline)
+        desk.decide(key, 1, "approve", "確認済み")
+    desk.clock.at = MORNING
+    original_query = desk.store.query
+    prepare = module.prepare_issue
+
+    def delayed_query(pk, prefix):
+        yield from original_query(pk, prefix)
+        if pk == "NEWS":
+            desk.clock.advance(2)
+
+    def delayed_prepare(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        if desk.now() == MORNING:
+            desk.clock.advance(2)
+        return result
+
+    if delay_at == "query":
+        monkeypatch.setattr(desk.store, "query", delayed_query)
+    else:
+        monkeypatch.setattr(module, "prepare_issue", delayed_prepare)
+    issue = desk.publish()
+    assert issue["ids"] == ["a", "b", "c"]
+    assert (issue["stale"], issue["carry"], issue["at"]) == (2, 0, millis(MORNING) + 2000)
+    for key in ("soon", "old"):
+        assert desk.store.get("NEWS", key)["state"] == "APPROVED"
+    assert desk.publish() == issue
+
+
+@pytest.mark.parametrize(
+    ("expire_fourth", "expire_pending", "counts"),
+    [(True, False, (0, 1, 1)), (False, True, (1, 0, 1)), (True, True, (0, 0, 2))],
+)
+def test_unselected_and_pending_expire_before_issue_commit(
+    desk, monkeypatch, expire_fourth, expire_pending, counts
+):
+    from pjt03.daily import desk as module
+
+    night(desk)
+    for key in "abc":
+        queue(desk, key)
+        desk.decide(key, 1, "approve", "確認済み")
+    queue(
+        desk,
+        "fourth",
+        strength="中",
+        deadline=MORNING + timedelta(seconds=1) if expire_fourth else None,
+    )
+    desk.decide("fourth", 1, "approve", "確認済み")
+    queue(desk, "pending", age=72 if expire_pending else 24)
+    desk.clock.at = MORNING
+    prepare = module.prepare_issue
+
+    def delayed(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        if desk.now() == MORNING:
+            assert (result[0]["carry"], result[0]["pending"]) == (1, 1)
+            desk.clock.advance(2)
+        return result
+
+    monkeypatch.setattr(module, "prepare_issue", delayed)
+    issue = desk.publish()
+    assert issue["ids"] == ["a", "b", "c"]
+    assert (issue["carry"], issue["pending"], issue["stale"]) == counts
+    assert issue["at"] == millis(MORNING) + 2000
+    assert not any(key.startswith("_") for key in desk.store.get("ISSUE", DAY.isoformat()))

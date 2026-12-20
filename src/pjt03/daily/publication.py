@@ -24,6 +24,12 @@ def _rank(row, scheduled_at):
     )
 
 
+def _expires_at(row) -> int:
+    # The freshness limit is inclusive, the response deadline exclusive.
+    aged_out = row["published_at"] + MAX_AGE + 1
+    return min(aged_out, row.get("deadline") or aged_out)
+
+
 def prepare_issue(
     rows: Iterable[dict], night: dict, now: datetime, grant: str
 ) -> tuple[dict, list]:
@@ -33,6 +39,9 @@ def prepare_issue(
     release, close = morning_times(day)
     cutoff = millis(close)
     at = millis(now)
+    # Rebuild if any candidate can change state, even outside the three slots.
+    recheck_at = millis(release + timedelta(days=1))
+    attachment_end = millis(release + timedelta(minutes=15))
     ready = []
     attachments = []
     pending = stale = candidates = 0
@@ -45,6 +54,8 @@ def prepare_issue(
                 and attachment["approved_at"] <= cutoff
                 and (not row.get("deadline") or row["deadline"] > at)
             ):
+                recheck_at = min(recheck_at, attachment_end, row.get("deadline") or attachment_end)
+                row = row.copy()
                 row["question_approval"] = question_approval(
                     row, attachment["approved_at"], key, activated_revision=row["revision"] + 1
                 )
@@ -56,8 +67,7 @@ def prepare_issue(
             (row["due"] == key or row["due"] < key and row["state"] in ("APPROVED", "READY"))
             and row.get("ready_at", 0) <= cutoff
             and not row.get("listed")
-            and 0 <= cutoff - row["published_at"] <= MAX_AGE
-            and (row.get("deadline") or cutoff + 1) > cutoff
+            and row["published_at"] <= cutoff < _expires_at(row)
         ):
             candidates += 1
         if row["due"] > key or row["state"] not in (
@@ -68,19 +78,27 @@ def prepare_issue(
             "HELD",
         ):
             continue
-        if not 0 <= at - row["published_at"] <= MAX_AGE or (row.get("deadline") or at + 1) <= at:
+        expires_at = _expires_at(row)
+        if at < row["published_at"]:
+            recheck_at = min(recheck_at, row["published_at"])
             stale += 1
-        elif row["state"] != "APPROVED" or row["approved_at"] > cutoff or not is_approved(row):
+            continue
+        if at >= expires_at:
+            stale += 1
+            continue
+        recheck_at = min(recheck_at, expires_at)
+        if row["state"] != "APPROVED" or row["approved_at"] > cutoff or not is_approved(row):
             pending += 1
         else:
             ready.append(row)
     scheduled_at = millis(release)
-    selected = sorted(ready, key=lambda r: _rank(r, scheduled_at))[:ISSUE_LIMIT]
+    selected = [r.copy() for r in sorted(ready, key=lambda r: _rank(r, scheduled_at))[:ISSUE_LIMIT]]
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
     partial = night.get("state") != "DONE" or night.get("grant") != grant
     issue = dict(
         pk=ISSUE,
+        _recheck_at=recheck_at,  # consumed before the transaction, never persisted
         sk=key,
         at=at,
         grant=grant,

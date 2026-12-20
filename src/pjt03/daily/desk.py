@@ -119,9 +119,11 @@ class Desk:
             )
         )
 
-    def _commit(self, *rows):
+    def _commit(self, *rows) -> bool:
+        """Return False only when a pending issue needs a fresh selection before writing."""
         self.check(self.now())
         grant = self.permit.grant if self.permit.purpose != "demo" else None
+        conditions = dict(active_grant=grant)
         protected = [
             r
             for r in rows
@@ -129,11 +131,24 @@ class Desk:
         ]
         if protected:
             binding = self.store.get("SETUP", "READY")
-            if not all(self._usable(r, binding) for r in protected):
+            now = self.now()
+            if not all(self._usable(r, binding, at=now) for r in protected):
                 raise Hold("PERMISSION_CHANGED")
-            self.store.commit(*rows, active_grant=grant, setup_revision=binding["revision"])
-        else:
-            self.store.commit(*rows, active_grant=grant)
+            conditions["setup_revision"] = binding["revision"]
+        if rows[0]["pk"] == ISSUE:
+            issue = rows[0]
+            now = self.now()
+            if (
+                now.date().isoformat() != issue["sk"]
+                or millis(now) < issue["at"]
+                or millis(now) >= self.permit.until
+            ):
+                raise Hold("PERMISSION_CHANGED")
+            if millis(now) >= issue.pop("_recheck_at"):
+                return False
+            issue["at"] = millis(now)
+        self.store.commit(*rows, **conditions)
+        return True
 
     def enqueue(self, day, event, record, *, release=None, related=(), night=False):
         self.check(self.now())
@@ -457,13 +472,18 @@ class Desk:
         if existing:
             self.check(now, existing["grant"])
             return existing
-        eligible = (row for row in self.rows() if self._usable(row))
-        issue, changes = prepare_issue(
-            eligible, self.store.get("NIGHT", key), now, self.permit.grant
-        )
-        self.check(self.now())
-        self._commit(issue, *changes)
-        return issue
+        eligible = [row for row in self.rows() if self._usable(row)]
+        night = self.store.get("NIGHT", key)
+        # Each row can enter and then leave its time window at most once.
+        # Rebuild from untouched snapshots before any writes take place.
+        for _ in range(2 * len(eligible) + 1):
+            now = self.now()
+            if now.date() != day:
+                raise Hold("PERMISSION_CHANGED")
+            issue, changes = prepare_issue(eligible, night, now, self.permit.grant)
+            if self._commit(issue, *changes):
+                return issue
+        raise Hold("STORE_CONFLICT")
 
     def detail(self, id):
         row = self.store.get(NEWS, id)

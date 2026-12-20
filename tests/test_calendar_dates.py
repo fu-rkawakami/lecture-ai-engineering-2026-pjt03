@@ -42,3 +42,36 @@ def test_date_and_durations_keep_separate_units():
     assert not unmatched_facts("2024年2月29日から23日間", "February 29, 2024 for 23 days")
     assert quantities("2026年4月23日", measured_only=True) == {("2026-04-23", "日付")}
     assert unmatched_facts("2026年4月23日から23日間", "April 23, 2026")
+
+
+@pytest.mark.parametrize(
+    "basis", ["Sept. 23, 2026", "23 Sept 2026", "2026年 9月 23日", "2026年の9月23日"]
+)
+def test_date_variants_are_one_calendar_value(basis):
+    assert not unmatched_facts("2026年9月23日", basis)
+    assert unmatched_facts("2026年9月22日", basis)
+    assert unmatched_facts("23日間", basis)
+
+
+@pytest.mark.parametrize(
+    ("claim", "basis"),
+    [
+        ("4月30日に提供終了。", "Retired after 30 days in version 4."),
+        ("2026年の4月23日に発表。", "2026 releases, 4 models and 23 days"),
+        ("2026年4月", "2026 releases and 4 models"),
+        ("23日間", "4月23日"),
+        ("4月23日", "April 23, 2026"),
+        ("April 23", "23 versions"),
+        ("2026年4月23日", "2026年 4月\n23日"),
+    ],
+)
+def test_partial_dates_never_supply_quantities(claim, basis):
+    assert unmatched_facts(claim, basis)
+
+
+@pytest.mark.parametrize(
+    "suffix", ["目処に公開", "目途に配信", "間際に発表", "目標", "目安", "目前", "間近"]
+)
+def test_words_starting_with_me_or_ma_do_not_change_the_date(suffix):
+    assert not unmatched_facts("2026年4月30日" + suffix, "Planned for April 30, 2026.")
+    assert unmatched_facts("2026年4月30日" + suffix, "Planned for April 29, 2026.")
