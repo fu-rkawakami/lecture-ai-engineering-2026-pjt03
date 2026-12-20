@@ -1,6 +1,6 @@
 .page {
   max-width: 960px;
-  margin: 12px auto 100px;
+  margin: 0 auto 100px;
   line-height: 1.75;
 }
 .heading { display: flex; justify-content: space-between; align-items: center; border-block: 2px solid; padding: 12px 0; }
@@ -55,7 +55,7 @@
 @media (max-width: 600px) {
   .tabs { flex-wrap: wrap; gap: 0; }
   .tabs button { flex: 1 0 25%; font-size: 14px; }
-  .tabs:has(button:nth-child(5)) button { flex-basis: 33.33%; max-width: none; }
+  .tabs:has(button:nth-of-type(5)) button { flex-basis: 33.33%; max-width: none; }
 }
 
 .costToggle {
@@ -83,9 +83,9 @@
 .page [data-warning=true] { color: #965006; }
 .page .queue h2 { margin-top: 19px; font-weight: 700; font-size: 21px; line-height: 1.5; font-family: inherit; }
 .page .queue > p { margin: 3px 0 10px; }
-.page .tabs + .note { margin: 10px 0; padding-block: 7px; }
+.page .mainPanel > .note { margin: 10px 0; padding-block: 7px; }
 @media (max-width: 700px) {
-  .page { margin-top: 6px; }
+  .page .actions { margin-bottom: 6px; }
   .heading { padding-block: 4px; }
   .compact {
     display: flex; align-items: center; justify-content: space-between; gap: 5px;
@@ -96,11 +96,70 @@
   .compact[aria-expanded=true] svg { transform: rotate(180deg); }
   .compact[aria-expanded=false] + .metrics { display: none; }
   .page .tabs button { padding-block: 7px; min-height: 44px; }
-  .page .tabs + .note { margin: 8px 0; font-size: 13px; padding: 5px 10px; }
+  .page .mainPanel > .note { margin: 8px 0; font-size: 13px; padding: 5px 10px; }
   .page .queue h2 { margin-top: 12px; font-size: 19px; }
   .page .queue > p { font-size: 13px; }
 }
 .page > fieldset { margin-top: 8px; }
 @media (max-width: 700px) {
   .page > fieldset { margin-top: 0; }
+}
+
+.mast { display: flex; flex-direction: column-reverse; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; margin-bottom: 12px; font-size: 14px; }
+.railLabel, .tabs svg { display: none; }
+@media (max-width: 700px) {
+  .compact[aria-expanded=false] ~ .mainPanel > .costPanel { display: none; }
+}
+
+@media (min-width: 1160px) {
+  main.page { width: calc(100% - 4vw); max-width: 1640px; }
+  .mast { flex-direction: row; align-items: center; gap: 20px; border-bottom: 2px solid; }
+  .heading { flex: 1; padding-block: 14px; border: 0; }
+  .heading h1 { font-size: 21px; }
+  .heading span { font-size: 34px; }
+  .actions { margin: 0; padding: 0 0 0 20px; gap: 24px; border-left: 1px solid var(--color-line); }
+  .workspace {
+    display: grid; align-items: start;
+    grid-template-columns: clamp(160px,12vw,190px) minmax(0,1fr);
+    grid-template-areas: "menu metrics" "menu work";
+    column-gap: clamp(22px,1.8vw,32px); margin-top: 22px;
+  }
+  .mainPanel { grid-area: work; }
+  .page .mainPanel > .note { margin-top: 0; }
+  .tabs {
+    grid-area: menu; flex-direction: column; gap: 4px;
+    border: 0; border-right: 1px solid var(--color-line); padding: 0 16px 4px 0;
+    position: sticky; top: 16px;
+  }
+  .tabs button {
+    display: flex; align-items: center; gap: 11px; padding: 10px 12px;
+    width: 100%; max-width: none; flex: none; border: 0; border-radius: 6px; color: #35455b;
+  }
+  .tabs svg { display: block; }
+  .tabs button:hover { background: #f3f6fa; }
+  .tabs button[aria-pressed=true] { background: #e5f0ff; box-shadow: inset 3px 0 var(--color-accent); }
+  .railLabel { font: 650 13px/1.6 sans-serif; color: #536079; letter-spacing: .05em; }
+  .tabs .railLabel { display: block; padding: 6px 12px 10px; }
+  .metrics { grid-area: metrics; }
+  .stats { margin: 0 0 18px; }
+  .stats dd { overflow-wrap: anywhere; }
+}
+@media (min-width: 1440px) {
+  .workspace {
+    grid-template-columns: clamp(160px,12vw,190px) minmax(0,1fr) clamp(190px,13.4vw,222px);
+    grid-template-areas: "menu work metrics";
+  }
+  .metrics {
+    position: sticky; top: 16px; padding: 16px 18px 4px;
+    max-height: calc(100dvh - 32px); overflow-y: auto;
+    background: #f6f8fc; border: 1px solid #dce4ee; border-radius: 9px;
+  }
+  .metrics .railLabel { display: block; margin-bottom: 12px; }
+  .stats { grid-template-columns: 1fr; gap: 0; margin: 0; }
+  .stats div { border: 0; border-top: 1px solid #dae3ef; padding: 11px 0; }
+  .stats dd { line-height: 1.45; margin-top: 2px; }
+}
+@media (min-width: 1160px) and (max-height: 540px) {
+  .tabs, .metrics { position: static; max-height: none; overflow: visible; }
 }

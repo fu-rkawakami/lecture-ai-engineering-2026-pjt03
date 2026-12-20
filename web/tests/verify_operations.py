@@ -700,6 +700,43 @@ def state_button(inbox, key):
     return inbox.get_by_role("group", name="原稿の状態").locator(f'button[data-tone="{key}"]')
 
 
+def check_desktop_layout(page, inbox):
+    original = page.viewport_size
+    menu = page.get_by_role("group", name="運営メニュー")
+    metrics = page.locator("#metrics")
+    draft = menu.get_by_role("button", name="原稿", exact=True)
+    try:
+        for width in (1159, 1160, 1280, 1439, 1440, 1600, 1920):
+            page.set_viewport_size({"width": width, "height": 740})
+            page.evaluate("window.scrollTo(0,0)")
+            left, center, stats = (el.bounding_box() for el in (menu, inbox, metrics))
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            assert center["width"] >= 910
+            if width < 1160:
+                assert left["y"] + left["height"] <= center["y"]
+                continue
+            assert left["x"] + left["width"] <= center["x"]
+            if width < 1440:
+                assert stats["y"] + stats["height"] <= center["y"]
+            else:
+                assert center["x"] + center["width"] <= stats["x"]
+            page.evaluate("window.scrollTo(0,400)")
+            expect(menu).to_be_in_viewport(ratio=1)
+            if width >= 1440:
+                expect(metrics).to_be_in_viewport(ratio=1)
+        draft.press("ArrowDown")
+        expect(menu.get_by_role("button", name="運転実績", exact=True)).to_be_focused()
+        expect(draft).to_have_attribute("aria-pressed", "true")
+        page.keyboard.press("ArrowUp")
+        expect(draft).to_be_focused()
+        page.set_viewport_size({"width": 1440, "height": 430})
+        for el in (menu, metrics):
+            expect(el).to_have_css("position", "static")
+    finally:
+        page.set_viewport_size(original)
+        page.evaluate("window.scrollTo(0,0)")
+
+
 def check_long_queue(page, inbox):
     """Exercise pagination and automatic continuation with 100 fictional drafts."""
     desk_path = "**/api/admin/desk"
@@ -732,12 +769,24 @@ def check_long_queue(page, inbox):
     expect(rows).to_have_count(10)
     expect(state_button(inbox, "ready")).to_contain_text("12")
     expect(state_button(inbox, "all")).to_contain_text("100")
+    if page.viewport_size["width"] == 1180:
+        check_desktop_layout(page, inbox)
+        expect(rows).to_have_count(10)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     nav = inbox.get_by_role("navigation", name="原稿のページ送り")
     nav.get_by_role("button", name="次へ").click()
     expect(rows).to_have_count(2)
     rows.first.locator("summary").first.click()
     rows.first.get_by_label("判断の理由").fill("編集中")
+    original = page.viewport_size
+    if original["width"] == 1180:
+        for size in (1440, 390, 1180):
+            page.set_viewport_size(dict(original, width=size))
+            expect(rows).to_have_count(2)
+            reason = rows.first.get_by_label("判断の理由")
+            expect(reason).to_be_visible()
+            expect(reason).to_have_value("編集中")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     state_button(inbox, "all").click()
     expect(rows).to_have_count(10)
     nav.get_by_role("button", name="次へ").click()
@@ -1248,18 +1297,30 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     compact = page.get_by_role("button", name="集計・費用")
                     expect(compact).to_have_attribute("aria-expanded", "false")
                     compact.click()
+                if width == 1180:
+                    previous_size = page.viewport_size
+                    page.set_viewport_size({"width": 1440, "height": 740})
+                    page.evaluate("window.scrollTo(0,600)")
                 assert "/api/admin/costs" not in reads
                 page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
                 costs = page.get_by_role("region", name="API費用の内訳")
                 expect(costs.get_by_role("row", name="本日 ", exact=False).first).to_contain_text(
                     "$0.0003"
                 )
+                expect(costs).to_be_in_viewport()
+                if width <= 700:
+                    compact.click()
+                    expect(costs).to_be_hidden()
+                    compact.click()
+                    expect(costs).to_be_visible()
                 expect(costs.get_by_role("row", name="今月累計")).to_contain_text("$2.0105")
                 expect(costs.get_by_role("row", name="今月の未精算")).to_contain_text("$0.0005")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
                 expect(costs).to_have_count(0)
                 assert reads.count("/api/admin/costs") == 1
+                if width == 1180:
+                    page.set_viewport_size(previous_size)
                 if width <= 700:
                     compact.click()
                 daily_row = rows.filter(has_text=DRAFT["title"])

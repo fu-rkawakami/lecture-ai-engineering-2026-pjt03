@@ -123,11 +123,14 @@ export function OperationsGate() {
       </Button>
     </>
   );
-  if (role === "trial" || (role === "operator" && manage)) {
+  if (role === "operator" && manage) {
+    return <Operations privateFeatures={privateFeatures} pilot={pilot} actions={actions} />;
+  }
+  if (role === "trial") {
     return (
       <>
         <div className="shell flex flex-wrap items-center gap-2 pt-2 text-sm">{actions}</div>
-        {role === "trial" ? <TrialPanel /> : <Operations privateFeatures={privateFeatures} pilot={pilot} />}
+        <TrialPanel />
       </>
     );
   }

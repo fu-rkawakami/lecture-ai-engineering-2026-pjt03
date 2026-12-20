@@ -11,7 +11,10 @@ import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, statusLabel, type Insights } from "./insights";
-import { RefreshCw, ExternalLink, ChevronDown } from "lucide-react";
+import {
+  RefreshCw, ExternalLink, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
+  ClipboardCheck, Rss, BookOpenCheck, Settings2,
+} from "lucide-react";
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -647,7 +650,14 @@ function ReviewQueue({ desk, batch, send, daily }: {
 const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
-export function Operations({ privateFeatures, pilot }: { privateFeatures: boolean; pilot: boolean }) {
+const sectionIcons = {
+  "原稿": FilesIcon, "運転実績": ChartNoAxesCombined, "AI評価": ClipboardCheck,
+  "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
+};
+
+export function Operations({ privateFeatures, pilot, actions }: {
+  privateFeatures: boolean; pilot: boolean; actions: ReactNode;
+}) {
   const archive = privateFeatures && pilot;
   const withFeatures = privateFeatures && !pilot;
   const [stale, setStale] = useState(false);
@@ -657,6 +667,14 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
   const [section, setSection] = useState<Section>("原稿");
   const [desk, setDesk] = useState<Desk>();
   const [costs, setCosts] = useState<ApiCosts>();
+  const costPanel = useRef<HTMLDivElement>(null);
+  const revealCosts = useRef(false);
+  useEffect(() => {
+    if (costs && revealCosts.current) {
+      revealCosts.current = false;
+      costPanel.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [costs]);
   const [notice, setNotice] = useState("");
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
   const [report, setReport] = useState("");
@@ -784,14 +802,17 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
       (t === "設定" && !archive));
   return (
     <main className={"shell " + styles.page}>
-      <div className={styles.heading}>
-        <h1 ref={heading} tabIndex={-1}>
-          <span lang="en">AIE Journal</span> 運営
-        </h1>
-        <Button variant="ghost" disabled={busy} onClick={refresh}>
-          <RefreshCw size={16} />
-          更新
-        </Button>
+      <div className={styles.mast}>
+        <div className={styles.heading}>
+          <h1 ref={heading} tabIndex={-1}>
+            <span lang="en">AIE Journal</span> 運営
+          </h1>
+          <Button variant="ghost" disabled={busy} onClick={refresh}>
+            <RefreshCw size={16} />
+            更新
+          </Button>
+        </div>
+        <div className={styles.actions}>{actions}</div>
       </div>
       <div role="status" aria-live="polite">
         {busy ? "確認しています…" : notice}
@@ -804,278 +825,298 @@ export function Operations({ privateFeatures, pilot }: { privateFeatures: boolea
       {desk && (
         <fieldset disabled={busy || stale}>
           <legend className="sr-only">記事と配信の管理</legend>
-          <button type="button" className={styles.compact} aria-expanded={expanded}
-            aria-controls="metrics" onClick={() => setExpanded(!expanded)}>
-            <span>公開 {desk.metrics.published}件</span>
-            <span data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>
-              監視 {statusLabel(desk.metrics.last_monitor)}
-            </span>
-            <b>集計・費用 <ChevronDown size={15} aria-hidden /></b>
-          </button>
-          <div id="metrics" className={styles.metrics}>
-            <dl className={styles.stats}>
-              <div>
-                <dt>現在公開中</dt>
-                <dd>{desk.metrics.published} 件</dd>
-              </div>
-              <div>
-                <dt>閲覧累計</dt>
-                <dd>{desk.metrics.views} 件</dd>
-              </div>
-              <div>
-                <dt>回答累計</dt>
-                <dd>{desk.metrics.answers} 件</dd>
-              </div>
-              <div>
-                <dt>監視</dt>
-                <dd data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>{statusLabel(desk.metrics.last_monitor)}</dd>
-              </div>
-              <div>
-                <dt>
-                  {control && !archive && !desk.preview ? (
-                    <button
-                      type="button"
-                      className={styles.costToggle}
-                      aria-expanded={!!costs}
-                      aria-controls="api-costs"
-                      onClick={() => {
-                        if (costs) return setCosts(undefined);
-                        void perform(async () => {
-                          const data = await admin<ApiCosts>("costs");
-                          setCosts(data);
-                          setDesk(current => current && {
-                            ...current,
-                            metrics: { ...current.metrics, spent_micro_usd: data.total.today },
+          <div className={styles.workspace}>
+            <button type="button" className={styles.compact} aria-expanded={expanded}
+              aria-controls="metrics" onClick={() => setExpanded(!expanded)}>
+              <span>公開 {desk.metrics.published}件</span>
+              <span data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>
+                監視 {statusLabel(desk.metrics.last_monitor)}
+              </span>
+              <b>集計・費用 <ChevronDown size={15} aria-hidden /></b>
+            </button>
+            <div id="metrics" className={styles.metrics}>
+              <div className={styles.railLabel}>運転状況</div>
+              <dl className={styles.stats}>
+                <div>
+                  <dt>現在公開中</dt>
+                  <dd>{desk.metrics.published} 件</dd>
+                </div>
+                <div>
+                  <dt>閲覧累計</dt>
+                  <dd>{desk.metrics.views} 件</dd>
+                </div>
+                <div>
+                  <dt>回答累計</dt>
+                  <dd>{desk.metrics.answers} 件</dd>
+                </div>
+                <div>
+                  <dt>監視</dt>
+                  <dd data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>{statusLabel(desk.metrics.last_monitor)}</dd>
+                </div>
+                <div>
+                  <dt>
+                    {control && !archive && !desk.preview ? (
+                      <button
+                        type="button"
+                        className={styles.costToggle}
+                        aria-expanded={!!costs}
+                        aria-controls="api-costs"
+                        onClick={() => {
+                          if (costs) return setCosts(undefined);
+                          void perform(async () => {
+                            const startY = window.scrollY;
+                            const data = await admin<ApiCosts>("costs");
+                            // Compare before inserting the table changes browser scroll anchoring.
+                            revealCosts.current = Math.abs(window.scrollY - startY) < 64;
+                            setCosts(data);
+                            setDesk(current => current && {
+                              ...current,
+                              metrics: { ...current.metrics, spent_micro_usd: data.total.today },
+                            });
+                            return "";
                           });
-                          return "";
-                        });
-                      }}
-                    >
-                      本日のAPI費用 · {costs ? "閉じる" : "内訳"}
-                    </button>
-                  ) : "本日のAPI費用"}
-                </dt>
-                <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
-              </div>
-            </dl>
-            <div id="api-costs">{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
-          </div>
-          <div
-            className={styles.tabs}
-            role="group"
-            aria-label="運営メニュー"
-            onKeyDown={(event) => {
-              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-              const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
-              const index = buttons.findIndex((button) => button === event.target);
-              if (index < 0) return;
-              // Only explicit activation changes the section and unmounts the current form.
-              let next;
-              switch (event.key) {
-                case "ArrowRight": next = (index + 1) % buttons.length; break;
-                case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
-                case "Home": next = 0; break;
-                case "End": next = buttons.length - 1; break;
-                default: return;
-              }
-              event.preventDefault();
-              buttons[next].focus();
-            }}
-          >
-            {sections.map((t) => (
-              <button key={t} aria-pressed={section === t} onClick={() => setSection(t)}>
-                {t}
-              </button>
-            ))}
-          </div>
-          <p className={styles.note}>
-            {desk.preview
-              ? "本人限定の実論文プレビューです。確認しても日次記事には掲載されません。"
-              : control
-                ? (limited ? "本人限定　／　" : "") +
-                  (control.enabled && control.live ? "日次処理が有効" : "停止中") +
-                  "　／　" +
-                  control.source +
-                  (control.live ? "" : "　AWSの定期起動が無効です")
-                : limited
-                  ? "記事の準備中です。"
-                  : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
-          </p>
-          {section === "運転実績" && desk.insights && (
-            <>
-              <Performance data={desk.insights} />
-              {desk.early && <EarlyReport load={() => admin("early-report")} />}
-            </>
-          )}
-          {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
-          {section === "原稿" && (
-            <>
-              <ReviewQueue desk={desk} batch={batch} send={send} daily={(!limited || !!desk.discovery_enabled) && !desk.preview} />
-              {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
-              {!!desk.product_holds?.length && (
-                <ReviewLog
-                  label={`製品ニュースの照合保留（今回${desk.product_holds.length}件）`}
-                  rows={desk.product_holds}
-                />
-              )}
-              {desk.reviews.length > 0 && (
-                <ReviewLog
-                  label={`論文の除外・保留の記録（最新${desk.reviews.length}件 / 全${desk.review_count ?? desk.reviews.length}件）`}
-                  rows={desk.reviews}
-                />
-              )}
-            </>
-          )}
-          {section === "情報源" && (
-            <>
-              {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
-                <Discovery
-                  load={loadDiscovery}
-                  register={(data, confirmation) => send("discovery/primary", data, confirmation)}
-                  manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
-                />
-              )}
-              {!limited && <>
-              <h2>情報源の審査台帳</h2>
-              <Explanation>
-                この台帳で有効にしただけでは取得やAIへの送信は始まりません。
-              </Explanation>
-              {(desk.sources ?? []).map((s) => (
-                <SourceEditor key={s.id + ":" + s.revision} source={s} send={send} />
-              ))}
-              <SourceEditor send={send} />
-              </>}
-            </>
-          )}
-          {section === "試読" && (
-            <>
-              <h2>試読の管理</h2>
-              <Explanation>予備試読も本試読もAIE2026の受講生限定です。講義Slackでは募集だけを行い、アプリの追加や別のワークスペースへの誘導は行いません。</Explanation>
-              {desk.metrics.web_days && Object.keys(desk.metrics.web_days).length > 0 && (
-                <details>
-                  <summary>試読後の通常Web閲覧</summary>
-                  <p>通常の閲覧者が記事詳細を開いた延べ件数です。試験番号とは結び付けません。記録のない日は、観測できたかを確認してから集計してください。</p>
-                  {Object.entries(desk.metrics.web_days).map(([day,n]) => (
-                    <p key={day}>{day}　{n === null ? "記録なし" : n + "件"}</p>
-                  ))}
-                </details>
-              )}
-              <details>
-                <summary>試読設定を登録</summary>
-                <Files path="trial" send={send} />
-              </details>
-              <details>
-                <summary>参加の撤回</summary>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void send(
-                      "withdraw",
-                      { subject: new FormData(e.currentTarget).get("subject") },
-                      "この参加者の試読を停止しますか？",
-                    );
-                  }}
-                >
-                  <label>
-                    対象者の識別子（sub）
-                    <input name="subject" required autoComplete="off" />
-                  </label>
-                  <Button variant="outline">参加を撤回する</Button>
-                </form>
-              </details>
-              <Button
-                className="mt-5"
-                variant="outline"
-                onClick={() =>
-                  void perform(async () => {
-                    setResults(undefined);
-                    setReport("");
-                    setResults(await admin<{ version: string; closed: boolean }>("results"));
-                    return "";
-                  })
+                        }}
+                      >
+                        本日のAPI費用 · {costs ? "閉じる" : "内訳"}
+                      </button>
+                    ) : "本日のAPI費用"}
+                  </dt>
+                  <dd>{dollars(desk.metrics.spent_micro_usd)}</dd>
+                </div>
+              </dl>
+            </div>
+            <div
+              className={styles.tabs}
+              role="group"
+              aria-label="運営メニュー"
+              onKeyDown={(event) => {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+                const index = buttons.findIndex((button) => button === event.target);
+                if (index < 0) return;
+                // Only explicit activation changes the section and unmounts the current form.
+                const vertical = getComputedStyle(event.currentTarget).flexDirection === "column";
+                if (!vertical && (event.key === "ArrowUp" || event.key === "ArrowDown")) return;
+                let next;
+                switch (event.key) {
+                  case "ArrowDown":
+                  case "ArrowRight": next = (index + 1) % buttons.length; break;
+                  case "ArrowUp":
+                  case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+                  case "Home": next = 0; break;
+                  case "End": next = buttons.length - 1; break;
+                  default: return;
                 }
-              >
-                試読の集計を表示
-              </Button>
-              <Explanation>最終試読日の翌日から、利用期限までに集計してください。</Explanation>
-              {results && (
+                event.preventDefault();
+                buttons[next].focus();
+              }}
+            >
+              <div className={styles.railLabel}>運営メニュー</div>
+              {sections.map(t => {
+                const Icon = sectionIcons[t];
+                return (
+                  <button key={t} aria-pressed={section === t} onClick={() => {
+                    setSection(t);
+                    if (window.matchMedia("(min-width: 1160px)").matches) window.scrollTo(0, 0);
+                  }}>
+                    <Icon size={18} strokeWidth={1.8} aria-hidden />
+                    {t}
+                  </button>
+                );
+              })}
+            </div>
+            <div className={styles.mainPanel}>
+              <div id="api-costs" ref={costPanel} className={styles.costPanel}>{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
+              <p className={styles.note}>
+                {desk.preview
+                  ? "本人限定の実論文プレビューです。確認しても日次記事には掲載されません。"
+                  : control
+                    ? (limited ? "本人限定　／　" : "") +
+                      (control.enabled && control.live ? "日次処理が有効" : "停止中") +
+                      "　／　" +
+                      control.source +
+                      (control.live ? "" : "　AWSの定期起動が無効です")
+                    : limited
+                      ? "記事の準備中です。"
+                      : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
+              </p>
+              {section === "運転実績" && desk.insights && (
                 <>
-                  <pre className="my-4 bg-slate-50 p-4 whitespace-pre-wrap text-sm">
-                    {JSON.stringify(results, null, 2)}
-                  </pre>
-                  {results.closed ? (
-                    <p>教材・回答は削除済みです。</p>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        void send(
-                          "trial/close",
-                          { version: results.version },
-                          "表示中の集計だけを残し、教材と参加者全員の回答を削除しますか？ この操作は元に戻せません。",
-                        )
-                      }
-                    >
-                      集計を確定し、教材と回答を削除
-                    </Button>
+                  <Performance data={desk.insights} />
+                  {desk.early && <EarlyReport load={() => admin("early-report")} />}
+                </>
+              )}
+              {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
+              {section === "原稿" && (
+                <>
+                  <ReviewQueue desk={desk} batch={batch} send={send} daily={(!limited || !!desk.discovery_enabled) && !desk.preview} />
+                  {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
+                  {!!desk.product_holds?.length && (
+                    <ReviewLog
+                      label={`製品ニュースの照合保留（今回${desk.product_holds.length}件）`}
+                      rows={desk.product_holds}
+                    />
+                  )}
+                  {desk.reviews.length > 0 && (
+                    <ReviewLog
+                      label={`論文の除外・保留の記録（最新${desk.reviews.length}件 / 全${desk.review_count ?? desk.reviews.length}件）`}
+                      rows={desk.reviews}
+                    />
                   )}
                 </>
               )}
-            </>
-          )}
-          {section === "設定" && (
-            <>
-              <h2>日次配信</h2>
-              {control ? (
+              {section === "情報源" && (
                 <>
-                  <p>利用期限　{control.until}</p>
-                  <p>1日の上限　{dollars(control.limit_micro_usd)}</p>
-                  <Button
-                    variant="outline"
-                    disabled={!control.enabled && !control.live}
-                    onClick={() =>
-                      void send(
-                        "control",
-                        {
-                          revision: control.revision,
-                          enabled: !control.enabled,
-                        },
-                        control.enabled
-                          ? "日次配信を停止しますか？"
-                          : "日次配信を再開しますか？ 推論費用が発生する場合があります。",
-                      )
-                    }
-                  >
-                    {control.enabled ? "一時停止する" : "再開する"}
-                  </Button>
-                  {!limited && control.enabled && (
-                    <details className="mt-5">
-                      <summary>運転と費用の記録</summary>
-                      <Button
-                        variant="outline"
-                        onClick={() =>
-                          void perform(async () => {
-                            setReport("");
-                            setReport(JSON.stringify(await admin("report"), null, 2));
-                            return "";
-                          })
-                        }
-                      >
-                        日次報告を表示
-                      </Button>
-                      {report && (
-                        <pre className="my-4 bg-slate-50 p-4 whitespace-pre-wrap text-sm">{report}</pre>
-                      )}
+                  {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
+                    <Discovery
+                      load={loadDiscovery}
+                      register={(data, confirmation) => send("discovery/primary", data, confirmation)}
+                      manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
+                    />
+                  )}
+                  {!limited && <>
+                  <h2>情報源の審査台帳</h2>
+                  <Explanation>
+                    この台帳で有効にしただけでは取得やAIへの送信は始まりません。
+                  </Explanation>
+                  {(desk.sources ?? []).map((s) => (
+                    <SourceEditor key={s.id + ":" + s.revision} source={s} send={send} />
+                  ))}
+                  <SourceEditor send={send} />
+                  </>}
+                </>
+              )}
+              {section === "試読" && (
+                <>
+                  <h2>試読の管理</h2>
+                  <Explanation>予備試読も本試読もAIE2026の受講生限定です。講義Slackでは募集だけを行い、アプリの追加や別のワークスペースへの誘導は行いません。</Explanation>
+                  {desk.metrics.web_days && Object.keys(desk.metrics.web_days).length > 0 && (
+                    <details>
+                      <summary>試読後の通常Web閲覧</summary>
+                      <p>通常の閲覧者が記事詳細を開いた延べ件数です。試験番号とは結び付けません。記録のない日は、観測できたかを確認してから集計してください。</p>
+                      {Object.entries(desk.metrics.web_days).map(([day,n]) => (
+                        <p key={day}>{day}　{n === null ? "記録なし" : n + "件"}</p>
+                      ))}
                     </details>
                   )}
-                  <details className="mt-5">
-                    <summary>要照合の記録を反映</summary>
-                    <Files path="resolve" send={send} />
+                  <details>
+                    <summary>試読設定を登録</summary>
+                    <Files path="trial" send={send} />
                   </details>
+                  <details>
+                    <summary>参加の撤回</summary>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void send(
+                          "withdraw",
+                          { subject: new FormData(e.currentTarget).get("subject") },
+                          "この参加者の試読を停止しますか？",
+                        );
+                      }}
+                    >
+                      <label>
+                        対象者の識別子（sub）
+                        <input name="subject" required autoComplete="off" />
+                      </label>
+                      <Button variant="outline">参加を撤回する</Button>
+                    </form>
+                  </details>
+                  <Button
+                    className="mt-5"
+                    variant="outline"
+                    onClick={() =>
+                      void perform(async () => {
+                        setResults(undefined);
+                        setReport("");
+                        setResults(await admin<{ version: string; closed: boolean }>("results"));
+                        return "";
+                      })
+                    }
+                  >
+                    試読の集計を表示
+                  </Button>
+                  <Explanation>最終試読日の翌日から、利用期限までに集計してください。</Explanation>
+                  {results && (
+                    <>
+                      <pre className="my-4 bg-slate-50 p-4 whitespace-pre-wrap text-sm">
+                        {JSON.stringify(results, null, 2)}
+                      </pre>
+                      {results.closed ? (
+                        <p>教材・回答は削除済みです。</p>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          onClick={() =>
+                            void send(
+                              "trial/close",
+                              { version: results.version },
+                              "表示中の集計だけを残し、教材と参加者全員の回答を削除しますか？ この操作は元に戻せません。",
+                            )
+                          }
+                        >
+                          集計を確定し、教材と回答を削除
+                        </Button>
+                      )}
+                    </>
+                  )}
                 </>
-              ) : !limited && <Files path="setup" send={send} />}
-            </>
-          )}
+              )}
+              {section === "設定" && (
+                <>
+                  <h2>日次配信</h2>
+                  {control ? (
+                    <>
+                      <p>利用期限　{control.until}</p>
+                      <p>1日の上限　{dollars(control.limit_micro_usd)}</p>
+                      <Button
+                        variant="outline"
+                        disabled={!control.enabled && !control.live}
+                        onClick={() =>
+                          void send(
+                            "control",
+                            {
+                              revision: control.revision,
+                              enabled: !control.enabled,
+                            },
+                            control.enabled
+                              ? "日次配信を停止しますか？"
+                              : "日次配信を再開しますか？ 推論費用が発生する場合があります。",
+                          )
+                        }
+                      >
+                        {control.enabled ? "一時停止する" : "再開する"}
+                      </Button>
+                      {!limited && control.enabled && (
+                        <details className="mt-5">
+                          <summary>運転と費用の記録</summary>
+                          <Button
+                            variant="outline"
+                            onClick={() =>
+                              void perform(async () => {
+                                setReport("");
+                                setReport(JSON.stringify(await admin("report"), null, 2));
+                                return "";
+                              })
+                            }
+                          >
+                            日次報告を表示
+                          </Button>
+                          {report && (
+                            <pre className="my-4 bg-slate-50 p-4 whitespace-pre-wrap text-sm">{report}</pre>
+                          )}
+                        </details>
+                      )}
+                      <details className="mt-5">
+                        <summary>要照合の記録を反映</summary>
+                        <Files path="resolve" send={send} />
+                      </details>
+                    </>
+                  ) : !limited && <Files path="setup" send={send} />}
+                </>
+              )}
+            </div>
+          </div>
         </fieldset>
       )}
     </main>
