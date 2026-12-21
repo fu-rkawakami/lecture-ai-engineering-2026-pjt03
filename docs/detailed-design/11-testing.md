@@ -28,9 +28,32 @@ python -m pytest -q tests/test_early_discovery.py -k four_routes_wait_for_owner
 
 現行の[運営画面の試験](../../web/tests/verify_operations.py)で、未確認URLを全角の大文字で検索し、リンク化しないことを確認する。選択後に別の経路・キーワードで0件にしても登録欄に選択が残る。解除で全件に戻り、登録するまで送信しない。
 
+<a name="record-replay"></a>
+
+### 過去のモデル公開記録による原稿化試験
+
+[記録の照合](../../src/pjt03/discovery/record_replay.py)と[試験の実行](../../scripts/replay_records.py)は日次処理から呼び出さない。対象は [The Durability Curve](https://durabilitycurve.com/chart/) の [公開データ](https://durabilitycurve.com/chart/releases.json)。[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) の帰属と基準日を保持し、日本語に要約・編集したことを明記する。
+
+1. 試験の呼び出し側は個別の許可・期限・予算・実行済みの記録を確認する。同じ試験の再送を禁止する。既存の手動原稿を比較対象にする場合も、本文・設問は入力しない。
+2. 発表元、日付、URL、モデル名、記録ID、説明文のハッシュを事前に固定する。1発表につき1〜2モデル。候補の不足・余分な記録・同日同社で出典不明の別モデル・変更・除外は保留。資料の配布元とモデル提供元を区別し、発表URLを取得しない。
+3. 各工程の直前と終了時に対象を再検査する。公開記録からモデル名と説明、記録日と提供元を抽出し、選定、原稿生成、主張ごとの照合を順に各1回まで実施する。外部送信の直前には呼び出し側でも権限を再確認する。未精算の呼び出しがあれば中断する。
+4. 工程別の結果と費用を記録し、原稿・応答本文は保存しない。設問生成、再生成、原稿登録、掲載には進めない。実際の発表時点の取得可否、72時間内の掲載可否、日次の承認待ち到達率の評価には使わない。
+
+[架空データの回帰試験](../../tests/test_record_replay.py)では、順序の違う2モデルを1件にまとめること、対象外の行や参照先URLが本文の入力に入らないこと、照合中に除外された場合も結果を破棄することを確認する。許可確認や送信での中断は、モデルの判定と集計を分ける。照合には原稿と入力資料の版を結び付けたハッシュを使い、試験結果にも資料の版を残す。
+
+**12月21日の開発試験**　[公開モデル一覧](https://durabilitycurve.com/chart/)の12月19日基準の記録を使用した。表は本アプリの各処理で停止した位置を示す。選定はLuna、生成はHelium、主張の照合はSol。いずれもHighで実行した。
+
+|対象|選定|原稿生成|照合の結果|
+|---|---|---|---|
+|GPT-6.3 Astra|出力検査で保留（`INVALID_OUTPUT`）|未実施|未実施|
+|Mistral 5 Nano・Flash|第10回|1本作成|数値検査で保留（`NUMBER_MISMATCH`）|
+|Muse Ember 1.1|第10回|1本作成|数値検査で保留（`NUMBER_MISMATCH`）|
+
+選定通過2/3、照合通過0/2。先に検出した保留理由は機械検査の結果であり、照合AIによる誤り検知数には含めない。費用台帳の推定額は7回で計0.295096米ドル（AWS利用料を除く）。原稿を保存しない試験で、当時は数値の不一致箇所を特定できなかった。実測後、[照合結果](../../scripts/replay_cloud.py)の `number_issue` に検査項目、文番号、主張の種類、不一致の分類を追加した。架空の数値を置き換えた[試験](../../tests/test_replay_cloud.py)で記録範囲を確認した。再送による改善効果の測定は行っていない。
+
 <a name="brief-tests"></a>
 
-**追加の受入条件**　[候補整理](../../tests/test_discovery_suggestions.py)、[API・段階別集計](../../tests/test_operations_discovery.py)、[Chromeでの表示](../../web/tests/verify_operations.py)は模擬試験済み。[短報の試験](../../tests/test_discovery_briefs.py)は許可・版・出典情報と日時判定まで。[架空の短報](../../tests/test_brief_review.py)では固定応答で選定から照合・設問まで確認し、途中の撤回・変更・競合・期限超過で打ち切る。実モデル・画面表示・掲載停止は未検証。　次の試験には架空の記録を使う。未確認URLをリンクにしない既存試験は検索以外で維持し、検索では[引用の要件](09-web-admin.md#search-citations)を検査する。
+**追加の受入条件**　[候補整理](../../tests/test_discovery_suggestions.py)、[API・段階別集計](../../tests/test_operations_discovery.py)、[Chromeでの表示](../../web/tests/verify_operations.py)は模擬試験済み。[短報の試験](../../tests/test_discovery_briefs.py)は許可・版・出典情報と日時判定まで。[架空の短報](../../tests/test_brief_review.py)では固定応答で選定から照合・設問まで確認し、途中の撤回・変更・競合・期限超過で打ち切る。日次運転での短報の画面表示・掲載停止は未検証。　次の試験には架空の記録を使う。未確認URLをリンクにしない既存試験は検索以外で維持し、検索では[引用の要件](09-web-admin.md#search-citations)を検査する。
 
 | 入力または操作 | 期待結果 |
 | --- | --- |

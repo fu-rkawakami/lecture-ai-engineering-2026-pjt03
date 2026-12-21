@@ -341,3 +341,22 @@ def test_replay_holds_an_unreferenced_match_before_repair(repair):
     assert calls == ["select", "article", "check"]
     assert result["state"] == "HELD" and result["check_origin"] == "validation"
     assert result["evidence_gap"] == "MISSING_EVIDENCE_REF"
+
+
+def test_report_number_location_without_original_values():
+    event = pilot.load_batch(papers(), manifest(papers()))[0]
+
+    def invoke(e, stage, **payload):
+        result = SAMPLE["responses"][stage]
+        if stage == "article":
+            return dict(result, summary=result["summary"].replace("84%", "97%"))
+        return dict(result, reference=payload["reference"]) if stage == "check" else result
+
+    result = evaluate(event, invoke, "f" * 64, ())
+    assert result["state"] == "HELD"
+    assert result["reason"] == "NUMBER_MISMATCH"
+    assert result["check_origin"] == "validation"
+    assert result["number_issue"] == dict(
+        field="summary", sentence=2, kind="fact", category="VALUE_UNMATCHED"
+    )
+    assert "97" not in str(result) and "Kairo" not in str(result)

@@ -62,6 +62,11 @@ def evaluate(event, invoke, grant, banned):
         try:
             proof = claims.verify_claims(draft, selected, grants, result)
         except Hold as exc:
+            if isinstance(exc, claims.NumberMismatch):
+                # Validated coordinates and closed categories only. No amount or prose.
+                summary["number_issue"] = {
+                    key: exc.detail[key] for key in ("field", "sentence", "kind", "category")
+                }
             if isinstance(exc, claims.EvidenceGap):
                 summary["evidence_gap"] = exc.category
             summary["check_origin"] = "judge" if isinstance(exc, claims.JudgeHold) else "validation"
