@@ -73,6 +73,19 @@ def _family(model):
     return _identity(model[: version.end()])
 
 
+def _common_update(brief: FamilyBrief) -> FamilyBrief:
+    """The short article can attribute only one shared capability to the group."""
+    capabilities = set()
+    for member in brief.members:
+        change = _ADDED.fullmatch(member.note)
+        if not change:
+            raise Hold("EVIDENCE_REQUIRED")
+        capabilities.add(change[1])
+    if len(capabilities) != 1:
+        raise Hold("EVIDENCE_REQUIRED")
+    return brief
+
+
 def _bundle(data, hits, key, rule, binding, excluded, **times):
     """Check the complete URL group before extracting the individual members."""
     first = hits[0]
@@ -87,9 +100,11 @@ def _bundle(data, hits, key, rule, binding, excluded, **times):
         decision = match(hit, row["note"], key, rule)
         # resolve_group already checked every sibling, alias and collision.
         members.append(prepare_brief(dict(data, releases=[row]), decision, binding, **times))
-    return FamilyBrief(
-        **{f.name: getattr(members[0], f.name) for f in fields(Brief) if f.init},
-        companions=tuple(members[1:]),
+    return _common_update(
+        FamilyBrief(
+            **{f.name: getattr(members[0], f.name) for f in fields(Brief) if f.init},
+            companions=tuple(members[1:]),
+        )
     )
 
 
@@ -174,7 +189,9 @@ def _restore(data):
     decision["change_span"] = tuple(decision["change_span"])
     attrs["decision"] = RecordDecision(**decision)
     if "companions" in data:
-        return FamilyBrief(**attrs, companions=tuple(_restore(r) for r in data["companions"]))
+        return _common_update(
+            FamilyBrief(**attrs, companions=tuple(_restore(r) for r in data["companions"]))
+        )
     return Brief(**attrs)
 
 
@@ -247,11 +264,19 @@ class RecordCalls(Calls):
         if stage == "article" and (type(reply) is not dict or set(reply) != set(ARTICLE_FIELDS)):
             raise Hold("INVALID_OUTPUT")
         if stage == "article" and len(self.models) > 1:
-            summary = reply["summary"]
             names = "|".join(re.escape(name) for name in sorted(self.models, key=len, reverse=True))
             mentions = re.compile(r"(?<![a-zA-Z0-9])(?:" + names + r")(?![a-zA-Z0-9])")
-            if not isinstance(summary, str) or set(mentions.findall(summary)) != set(self.models):
-                raise Hold("EVIDENCE_REQUIRED")
+            for field in ("title", "summary"):
+                text = reply[field]
+                if not isinstance(text, str) or set(mentions.findall(text)) != set(self.models):
+                    raise Hold("EVIDENCE_REQUIRED")
+                # Only feature additions qualify. Extra version numbers or suffixes
+                # can silently introduce a third model (e.g. "Orchid 5 Pro").
+                if _VERSION.search(mentions.sub(" ", text)) or any(
+                    re.match(r"[ _.-]+[A-Za-z0-9]", text[m.end() :])
+                    for m in mentions.finditer(text)
+                ):
+                    raise Hold("EVIDENCE_REQUIRED")
         return reply
 
 

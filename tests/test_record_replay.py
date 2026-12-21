@@ -46,6 +46,23 @@ def _data(releases: list[dict]) -> dict:
     )
 
 
+@pytest.mark.parametrize(
+    ("issuer", "alias", "url"),
+    [
+        ("Google", "Google DeepMind", "https://deepmind.google/blog/fiction-sample/"),
+        ("Meta", "Meta AI", "https://research.meta.ai/blog/fiction-sample/"),
+        ("Mistral", "Mistral AI", SPEC.url),
+    ],
+)
+def test_same_day_unlinked_alias_blocks_group(issuer, alias, url):
+    spec = Group(issuer, SPEC.day, url, SPEC.models)
+    rows = [_release(f"r{i}", model, lab=issuer, source=url) for i, model in enumerate(spec.models)]
+    assert resolve_group(_data(rows), spec, prior=set(), excluded=set()) == tuple(rows)
+    rows.append(_release("other", "Example 5 Pro", lab=alias, source=None))
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        resolve_group(_data(rows), spec, prior=set(), excluded=set())
+
+
 def test_resolve_group_returns_ordered_tuple() -> None:
     data = _data(
         [

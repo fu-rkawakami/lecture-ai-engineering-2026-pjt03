@@ -11,6 +11,17 @@ from .types import Hit
 _LABS = {"Mistral AI": "Mistral", "Zhipu (Z.ai)": "Z.ai", "Alibaba (Qwen)": "Qwen"}
 
 
+def collision_names(issuer: str) -> set[str]:
+    """Aliases can block an incomplete group, never authorize a source."""
+    extra = {
+        "Google": {"Google DeepMind", "DeepMind", "Google AI", "Google Research"},
+        "Meta": {"Meta AI", "Facebook AI"},
+    }
+    return {issuer, *(lab for lab, name in _LABS.items() if name == issuer)} | extra.get(
+        issuer, set()
+    )
+
+
 def official_hit(hit: Hit) -> str:
     """Require a primary citation to the declared publisher's announcement directory."""
     if hit.route != "durability" or hit.kind != "primary" or not hit.day:

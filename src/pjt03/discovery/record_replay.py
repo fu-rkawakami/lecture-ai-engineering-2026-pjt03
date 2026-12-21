@@ -11,7 +11,7 @@ from pjt03.editorial.events import Announcement, Event, Story
 from .briefs import CURVE, LICENSE, _identity, release_window
 from .parsers import durability
 from .primary import evidence_hash
-from .publisher_links import official_hit
+from .publisher_links import collision_names, official_hit
 from .publishers import publication_key
 from .types import Invalid
 
@@ -75,7 +75,7 @@ def resolve_group(data, spec: Group, *, prior, excluded, max_models=2):
     ):
         raise Hold("EVIDENCE_REQUIRED")
     labs = {_identity(h.signal) for h in hits if h.url == spec.url}
-    labs.add(_identity(spec.issuer))
+    labs.update(_identity(name) for name in collision_names(spec.issuer))
     found = {}
     ids = set()
     for hit, row in zip(hits, data["releases"], strict=True):

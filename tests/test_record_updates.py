@@ -27,7 +27,11 @@ def arrange(
     calls, get, _ = services(isolated, monkeypatch, empty=True)
     setup = store.get("SETUP", "READY")
     rule = next(iter(_case()[2]["record_grants"].values()))
-    rule.update(issued_at=1, until=setup["until"], updates=["a document import option"])
+    rule.update(
+        issued_at=1,
+        until=setup["until"],
+        updates=["a document import option", "an image input option"],
+    )
     if grant:
         setup["record_grants"] = {grant_id(setup, rule): rule}
         store.commit(setup)
@@ -236,7 +240,20 @@ def test_prior_publications_without_rights(isolated):
     assert publication_key(URL) in _prior_publications(store, permit)
 
 
-@pytest.mark.parametrize("case", ["publish", "changed", "omitted", "exhausted", "third", "overlap"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "publish",
+        "changed",
+        "omitted",
+        "exhausted",
+        "third",
+        "overlap",
+        "title_missing",
+        "extra",
+        "suffix",
+    ],
+)
 def test_one_announcement(isolated, monkeypatch, case):
     from test_editorial import unanimous
 
@@ -268,7 +285,13 @@ def test_one_announcement(isolated, monkeypatch, case):
                 response.body["limit"] = limit
             names = "Orchid 5 Flash" if case in ("omitted", "overlap") else src["title"]
             draft.update(
-                title="公開記録にOrchid 5の文書取り込み機能を記載",
+                title="公開記録に"
+                + {
+                    "title_missing": "Orchid 5",
+                    "extra": src["title"] + "とOrchid 5 Pro",
+                    "suffix": src["title"] + " Pro",
+                }.get(case, src["title"])
+                + "の文書取り込み機能を記載",
                 summary=f"{names}は文書を取り込めると一覧に記載された。",
                 explanation="入力方法が変わる場合、同じ評価例で比べたい。",
                 focus="形式によって取り込み結果が変わるかを確認する。",
@@ -301,7 +324,7 @@ def test_one_announcement(isolated, monkeypatch, case):
     assert get.call_count == 3
     assert calls.count("select") == calls.count("article") == 1
     items = call(isolated, "admin/desk")["articles"]
-    if case in ("omitted", "exhausted", "overlap"):
+    if case in ("omitted", "exhausted", "overlap", "title_missing", "extra", "suffix"):
         assert not items and "check" not in calls
         if case == "exhausted":
             board = store.get(BOARD, DAY)
@@ -356,6 +379,7 @@ def test_one_announcement(isolated, monkeypatch, case):
         {"model": "Fiction 5 Flash"},
         {"model": "ORCHID 5 Nano"},
         {"note": "Added an unapproved feature"},
+        {"note": "Adds an image input option."},
         {"sourcing": "secondary"},
         {"source": URL.rstrip("/")},
     ],
