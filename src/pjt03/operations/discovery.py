@@ -26,6 +26,7 @@ from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
 from .release_identity import add_aliases, covered, mark_overlap
+from .source_kind import extra_fields, validate_source
 
 BOARD = "DISCOVERY_BOARD"
 EMPTY = Batch((), (), {}, {}, 0)
@@ -389,7 +390,7 @@ def _approval(data, refs):
     official = data["official"]
     feed = data["feed"]
     source = Source(
-        "official",
+        data.get("source_kind", "official"),
         feed or official,
         enabled=True,
         allow_fetch=True,
@@ -397,7 +398,11 @@ def _approval(data, refs):
         allow_model_input=True,
         allow_body_hash=not feed,
         allow_description_hash=bool(feed),
-        policy_id=digest(encoded(data["basis"])),
+        policy_id=digest(
+            encoded(
+                [data["basis"], data["source_name"]] if "source_kind" in data else data["basis"]
+            )
+        ),
         expires_at=data["expires"],
         reviewed_on=data["reviewed"],
         min_interval_s=data["interval"],
@@ -409,6 +414,7 @@ def _approval(data, refs):
         data["release"],
         data["change"],
         official,
+        publisher=data.get("source_name"),
     )
     return Approval(
         Primary(source, announcement, "rss" if feed else "page"),
@@ -422,8 +428,10 @@ def _validate(data, day, refs):
     exact(
         data,
         "day ids official feed issuer product release change date basis interval confirmed"
-        + (" draft draft_basis" if opt_in else ""),
+        + (" draft draft_basis" if opt_in else "")
+        + extra_fields(data),
     )
+    validate_source(data)
     if opt_in and data["draft"] is not True:
         raise Hold("INVALID_PERMISSION")
     ids = data["ids"]

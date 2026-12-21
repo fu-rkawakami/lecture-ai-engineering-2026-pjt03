@@ -18,9 +18,13 @@ HELD = {
 }
 
 
-def profile(*, release=False, edition=None):
+def profile(*, release=False, edition=None, source_kind=None):
+    from pjt03.common.attribution import SECONDARY
+
     route = ROUTES["check"]
-    prompt = instruction("check", daily=True, release=release, edition=edition)
+    prompt = instruction(
+        "check", daily=True, release=release, edition=edition, secondary=source_kind in SECONDARY
+    )
     return f"{route.model} / {route.effort} / {digest(prompt.encode())}"
 
 

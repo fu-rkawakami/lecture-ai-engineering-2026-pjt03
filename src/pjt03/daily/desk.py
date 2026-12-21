@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, time, timedelta
 
+from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, millis, morning_times
 from pjt03.common.config import OperationsLedger
 from pjt03.daily import early, quality
@@ -52,6 +53,17 @@ def _view(row, private=False):
     )
     if "supplement" in row and row["state"] == "PUBLISHED":
         item.update(row["supplement"]["body"])
+    if row.get("release"):
+        rights = row["release"]["rights"]
+        item["source_kind"] = rights.get("source_kind", "official")
+        if rights.get("source_date"):
+            item["source_date"] = rights["source_date"]
+    elif item.get("url", "").startswith("https://arxiv.org/abs/"):
+        item["source_kind"] = "research"
+    if "source_date" not in item and row.get("published_at"):
+        item["source_date"] = (
+            datetime.fromtimestamp(row["published_at"] / 1000, JST).date().isoformat()
+        )
     if private:
         return dict(
             item,
@@ -155,7 +167,7 @@ class Desk:
         story = event.lead
         eid = event.event_id
         if self.permit.purpose in ("daily", "early") and bool(release) != (
-            story.source.source_id == "official"
+            story.source.source_id in PRODUCT_KINDS
         ):
             raise Hold("PURPOSE_DENIED")
         if eid in self.permit.excluded or record["status"] != "DRAFT" or record["event_id"] != eid:
@@ -167,7 +179,7 @@ class Desk:
             id=eid,
             **record["article"],
             url=story.url,
-            source=story.announcement.issuer,
+            source=publisher_name(story.announcement),
             primary=s["primary"],
             related=s["related"],
             topic=s["topic"],
@@ -191,7 +203,11 @@ class Desk:
             selection=s,
             description_hash=getattr(story, "description_hash", ""),
             evidence=evidence,
-            judge_profile=quality.profile(release=bool(release), edition=day)
+            judge_profile=quality.profile(
+                release=bool(release),
+                edition=day,
+                source_kind=story.source.source_id if release else None,
+            )
             if self.permit.purpose in ("early", "daily")
             else "",
             state="READY",

@@ -160,6 +160,8 @@ export interface components {
              * @description 製品の発表日（掲載日と別に確認できた場合）
              */
             announced?: string;
+            /** @description 実際に原稿に使用した出典の名称（記載順） */
+            source_names?: string[];
             /**
              * @description 日次配信の承認済み記事の種別
              * @enum {string}
@@ -199,6 +201,16 @@ export interface components {
         };
         Source: {
             issuer: string;
+            /**
+             * @description 確認した資料の種類。未確認時は省略
+             * @enum {string}
+             */
+            kind?: "official" | "report" | "model_card" | "release_record" | "research";
+            /**
+             * Format: date
+             * @description 出典の公開日。未確認時は省略
+             */
+            published?: string;
             /** Format: uri */
             url: string;
         };

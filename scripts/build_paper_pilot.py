@@ -7,6 +7,7 @@ from build_editorial_check import PACKAGES, build
 
 MODULES = (
     "common/clock",
+    "common/attribution",
     "common/config",
     "collection/feed",
     "adapters/aws",

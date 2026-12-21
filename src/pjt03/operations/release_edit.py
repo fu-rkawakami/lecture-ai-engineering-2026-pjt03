@@ -3,6 +3,7 @@
 from dataclasses import asdict
 
 from pjt03.adapters.models import CONNECT_TIMEOUT, RESPONSE_SECONDS
+from pjt03.common.attribution import publisher_name
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early, quality
@@ -84,14 +85,20 @@ def save_hold(desk, day, event, row, sender):
         published_at=story.published_at,
         description_hash=story.description_hash,
         selection=row["selection"],
-        item=dict(url=story.url, source=story.announcement.issuer, **asdict(draft)),
+        item=dict(
+            url=story.url,
+            source=publisher_name(story.announcement),
+            **asdict(draft),
+        ),
         evidence=dict(
             original_title=story.title, facts=list(story.facts), source_version=story.version
         ),
         state="HELD",
         issue=row["reason"],
         judge_hold=row.get("check_origin") == "judge",
-        judge_profile=quality.profile(release=True, edition=day),
+        judge_profile=quality.profile(
+            release=True, edition=day, source_kind=story.source.source_id
+        ),
         findings=_safe_findings(selection, row["held_findings"], desk.permit.banned),
     )
     if "auto_repair" in row and "repair_comparison" in row:
@@ -141,6 +148,8 @@ def samples(desk):
                 **row["evidence"],
                 id=_id(entry),
                 version=entry["revision"],
+                source_kind=row["release"]["rights"].get("source_kind", "official"),
+                source_date=row["release"]["rights"].get("source_date"),
                 release_granted=True,
                 release_hold=True,
                 state=row["state"],

@@ -281,7 +281,11 @@ def check_registration(panel, posts):
     expect(choose.nth(5)).to_be_disabled()
     for i in range(2, 5):
         choose.nth(i).uncheck()
-    form = panel.get_by_role("form", name="公式発表の登録")
+    form = panel.get_by_role("form", name="出典の登録")
+    form.get_by_label("出典の種類").select_option("report")
+    expect(form.get_by_label("出典名（記事")).to_be_visible()
+    form.get_by_label("出典の種類").select_option("official")
+    expect(form.locator('input[name="source_name"]')).to_have_count(0)
     expected = dict(
         official=HOME + "announcement",
         feed=HOME + "feed",
@@ -296,7 +300,7 @@ def check_registration(panel, posts):
     for key, value in expected.items():
         form.locator(f'input[name="{key}"]').fill(str(value))
     form.locator("summary").filter(has_text="事前確認").click()
-    heading = form.get_by_label("公式資料の見出し")
+    heading = form.get_by_label("出典の見出し")
     published = form.get_by_label("公開時刻（時差付き）")
     result = form.get_by_role("status")
     heading.fill("Sky 1.0.1")
@@ -304,7 +308,7 @@ def check_registration(panel, posts):
     heading.fill("Sky 1.0 release")
     expect(result).to_contain_text("製品名と版があります")
     published.fill("2026-02-05T22:00:00Z")
-    expect(result).to_contain_text("発表日が違います")
+    expect(result).to_contain_text("公開日が違います")
     form.locator('input[name="date"]').fill("2026-02-05")
     expect(result).to_contain_text("72時間以内")
     published.fill("2026-02-05T21:59:59Z")
@@ -337,7 +341,7 @@ def check_registration(panel, posts):
         expect(licence).to_have_count(0)
     expect(form).to_contain_text("2026-02-09 の午前6時45分")
     assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    form.get_by_role("button", name="公式発表を登録する").click()
+    form.get_by_role("button", name="出典を登録する").click()
     expect(panel).to_contain_text("照合待ち")
     assert posts[-1] == (
         DISCOVERY + "/primary",
@@ -354,9 +358,9 @@ def check_discovery(page, reads, posts):
     panel.get_by_role("button", name="再読み込み").click()
     expect(panel).to_contain_text("全期間 220件　直近 1件")
     expect(panel).to_contain_text("全期間 218件　直近 0件")
-    toggle = panel.locator("summary").filter(has_text="公式RSSの継続許可")
+    toggle = panel.locator("summary").filter(has_text="出典の継続許可")
     toggle.click()
-    form = panel.get_by_role("form", name="公式RSSの継続許可を登録")
+    form = panel.get_by_role("form", name="出典の継続許可を登録")
     for name, value in dict(
         feed=HOME + "rss",
         prefix=HOME + "news/",
@@ -375,7 +379,7 @@ def check_discovery(page, reads, posts):
     page_option = form.locator('input[name="page"]')
     page_option.check()
     expect(hub).to_be_disabled()
-    expect(form.get_by_label("公式ページのURL")).to_be_visible()
+    expect(form.get_by_label("ページのURL")).to_be_visible()
     page_option.uncheck()
     unversioned = form.locator('input[name="unversioned"]')
     unversioned.check()
@@ -1285,7 +1289,12 @@ def check(browser, out, role, width, *, early=False, preview=False):
                             related=[],
                         ),
                         sources=[
-                            dict(issuer=product["source"], url=product["url"]),
+                            dict(
+                                issuer=product["source"],
+                                url=product["url"],
+                                kind="official" if width == 320 else "report",
+                                published="2026-12-16",
+                            ),
                             dict(issuer="不正なURL", url="https://user@localhost/"),
                             dict(issuer="未確認", url="http://example.test/"),
                         ],
@@ -1795,7 +1804,15 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 history.pushState({}, "", "/?entry=product");
                 dispatchEvent(new PopStateEvent("popstate"));
             }""")
-            check_attribution(page.locator(".source"), product["url"])
+            footer = page.locator("footer.source")
+            expect(footer.get_by_role("heading", name="出典", exact=True)).to_be_visible()
+            expect(footer.locator("li")).to_have_count(3)
+            expect(footer.locator("li").first).to_contain_text(
+                "公式発表" if width == 320 else "報道記事"
+            )
+            expect(footer.locator("time")).to_have_text("2026-12-16 公開")
+            expect(footer.locator("li").last).to_contain_text("種別未確認")
+            check_attribution(footer, product["url"])
             link = page.locator(f'.source a:not([href="{LICENSE}"])')
             expect(link).to_have_count(1)
             expect(link).to_contain_text(product["source"])

@@ -78,6 +78,7 @@
 .registration .confirm { font-weight:500; }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 20px; }
 .registration input { min-width:0; }
+.registration select { display:block; width:100%; min-height:44px; border:1px solid #a7b1bf; border-radius:5px; background:white; color:inherit; padding:0 10px; font:inherit; }
 @media(max-width:600px){
   .pair { grid-template-columns:minmax(0,1fr); }
   .panel .registration { padding:14px; }

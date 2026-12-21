@@ -17,6 +17,8 @@ def grant_draft(binding, req, approval, plan, day, permit):
         raise Hold("INVALID_PERMISSION")
     rights = dict(
         approval=approval.fingerprint,
+        source_kind=approval.primary.source.source_id,
+        source_date=approval.primary.announcement.day.isoformat(),
         event=approval.event_id,
         plan=digest(encoded(plan)),
         grant=permit.grant,

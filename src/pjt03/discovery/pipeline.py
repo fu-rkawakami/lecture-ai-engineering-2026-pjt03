@@ -25,7 +25,7 @@ def reference(hit):
 
 @dataclass(frozen=True)
 class Approval:
-    """One official release, authorized individually or under a versioned feed rule."""
+    """One reviewed source, authorized individually or under a versioned feed rule."""
 
     primary: Primary
     refs: tuple[tuple[str, str], ...]

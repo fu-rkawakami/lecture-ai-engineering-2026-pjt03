@@ -50,6 +50,27 @@ AIE ニュース</a><span class="eyebrow">{label}</span>
 <footer class="shell">AI Engineering 2026　 /　 PJT03</footer></body></html>"""
 
 
+def _credits(item):
+    from pjt03.common.attribution import SECONDARY
+
+    labels = {**SECONDARY, "research": "研究論文", "official": "公式発表"}
+    lines = []
+    for source in item.get("sources") or [
+        dict(
+            issuer=item["source"],
+            url=item["url"],
+            kind=item.get("source_kind"),
+            published=item.get("source_date"),
+        )
+    ]:
+        kind = labels.get(source.get("kind"), "種別未確認")
+        published = source.get("published")
+        date_text = _e(published) + " 公開" if published else "公開日未確認"
+        link = _source(dict(source=source["issuer"], url=source["url"]))
+        lines.append(f"<p>{link}（{kind}）　{date_text}</p>")
+    return '<section class="by"><h2>出典</h2>' + "".join(lines) + "</section>"
+
+
 def _source(item: dict) -> str:
     name = _e(item["source"])
     url = item["url"]
@@ -206,9 +227,9 @@ def detail(item: dict, result: Feedback | None = None) -> str:
     <a href="/">← 記事一覧</a>
     <article class="panel">{_meta(item)}
     <h1>{_e(item["title"])}</h1><p>{_e(item["summary"])}</p>{_body(item)}
-    <div class="by">{_source(item)}</div>
     {response}{"" if exercise else _commentary(item)}</article>
     {_exercise(item) if exercise else ""}
+    {_credits(item)}
     </div>""",
     )
 

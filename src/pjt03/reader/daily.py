@@ -53,9 +53,25 @@ class DailyEntry:
         return self.question_id is not None and self.visible(now)
 
 
+def _sources(row):
+    if row.get("sources"):
+        return tuple(row["sources"])
+    source = {"issuer": row["source"], "url": row["url"]}
+    if row.get("source_kind"):
+        source["kind"] = row["source_kind"]
+    if row.get("source_date"):
+        source["published"] = row["source_date"]
+    return (source,)
+
+
 def _card(row):
     return dict(
         entry_id=row["id"],
+        **(
+            {"source_names": list(dict.fromkeys(s["issuer"] for s in _sources(row)))}
+            if row.get("sources") or row.get("source")
+            else {}
+        ),
         news_kind=row["news_kind"],
         **({"announced": row["announced"]} if row.get("announced") else {}),
         entry_version=digest(encoded(["article", _version(row)])),
@@ -80,6 +96,9 @@ class DailyShelf:
             row = self.desk.detail(key)
         except Hold:
             return None
+        if not row.get("sources") and not (row.get("source") and row.get("url")):
+            return None
+        sources = _sources(row)
         version = _version(row)
         question = (
             Question(**{"topic": row["topic"], **row["question"]}) if row["question"] else None
@@ -97,10 +116,10 @@ class DailyShelf:
             digest(encoded([version, row["question"]])) if question else None,
             datetime.fromisoformat(row["date"]).replace(tzinfo=JST),
             report,
-            row["source"],
-            row["url"],
+            sources[0]["issuer"],
+            sources[0]["url"],
             row["news_kind"],
-            tuple(row.get("sources", ())),
+            sources,
             row.get("announced"),
         )
 

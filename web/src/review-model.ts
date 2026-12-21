@@ -45,6 +45,8 @@ export type Draft = Partial<StoryBody> & {
   strength: string;
   original_title: string;
   source?: string;
+  source_kind?: keyof typeof import("./source-footer").sourceKinds;
+  source_date?: string;
   url: string;
   facts: string[];
   source_version: string;

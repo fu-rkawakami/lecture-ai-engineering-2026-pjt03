@@ -144,7 +144,7 @@ main { flex: 1; }
   font-size: 12px; line-height: 1.5; font-weight: 700; letter-spacing: .04em;
   color: #fff; background: #354456; border-radius: 3px;
 }
-.meta time,.source-name { white-space: nowrap; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.meta time { white-space: nowrap; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lecture {
   gap: .55em; font-size: 14px; line-height: 1.5; font-weight: 650;
   padding: 4px .7em; color: #123d69; border-radius: 3px; background: var(--highlight); white-space: nowrap;
@@ -200,7 +200,17 @@ dialog input { display: block; padding: 10px; border: 1px solid var(--color-line
 .reading h1 span { display: inline-block; max-width: 100%; vertical-align: top; }
 .draft-note { color: var(--muted); font-size: 13px; margin-top: 14px; }
 .abstract,.notes p,.outcome p,.situation { font-size: 16px; line-height: 1.95; color: #24262a; word-break: auto-phrase; }
-.source { gap: 15px; margin: 17px 0 0; flex-wrap: wrap; }
+.article-related { display: flex; gap: 15px; flex-wrap: wrap; margin-top: 17px; color: var(--muted); font-size: 13px; }
+.card-source { margin-top: 10px; font-size: 13px; line-height: 1.65; color: var(--muted); }
+.reading .source { display: block; border-top: 1px solid var(--ink); padding-top: 16px; margin-top: 36px; }
+.reading .source h2 { margin: 0 0 8px; font: 700 16px/1.5 var(--mincho); color: var(--ink); }
+.source li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; padding: 10px 0; }
+.source li + li { border-top: 1px solid var(--color-line); }
+.source li strong { font-size: 15px; color: var(--ink); }
+.source li time, .source li div > span { display: block; font-variant-numeric: tabular-nums; }
+.source > p { margin: 8px 0; }
+.source > p a { display: inline; }
+.source li a { min-height: 40px; }
 .source a { gap: 6px; color: var(--color-accent); font-weight: 650; font-size: 14px; }
 .reading h2 { font: 700 24px/1.5 var(--mincho); gap: 11px; scroll-margin: 24px; }
 .reading h2 svg,.notes svg { color: var(--color-accent); }

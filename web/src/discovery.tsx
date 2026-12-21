@@ -96,12 +96,12 @@ const reasons = new Map([
   ["NO_SEARCH", "検索を実行した記録がありません。"],
   ["USAGE_UNKNOWN", "利用量や操作の内訳が未確定です。"],
   ["COST_OVERRUN", "利用上限を超えたため、処理を停止しました。"],
-  ["AUTO_FAILED", "公式RSSを照合できませんでした。"],
-  ["AUTO_UNMATCHED", "公式RSSから一致する発表を特定できませんでした。"],
+  ["AUTO_FAILED", "RSSを照合できませんでした。"],
+  ["AUTO_UNMATCHED", "RSSから一致する発表を特定できませんでした。"],
   ["AUTO_AMBIGUOUS", "複数の許可範囲に該当します。個別に確認してください。"],
   ["REVIEW_OVERLAP", "同日・同名の原稿があります。対象サービスと提供段階が異なる発表かを確認してください。"],
   ["AUTO_DUPLICATE", "登録済みまたは対象外の発表です。"],
-  ["AWAITING_VERIFICATION", "公式発表を登録しました。資料の照合を待っています。"],
+  ["AWAITING_VERIFICATION", "出典を登録しました。資料の照合を待っています。"],
   ["VERIFIED_DRAFT", "出典を確認しました。原稿作成が許可されています。"],
   ["DRAFT_HELD", "原稿の作成を保留しました。"],
   ["DRAFT_EXCLUDED", "記事の作成対象から外れました。"],
@@ -109,7 +109,7 @@ const reasons = new Map([
   ["DRAFT_REVIEW", "原稿を作成しました。「原稿」で内容を確認してください。"],
   ["EVIDENCE_REQUIRED", "一次資料の確認が必要です。"],
   ["EVIDENCE_CHANGED", "確認時から資料が変わりました。"],
-  ["INVALID_PRIMARY", "公式資料から根拠を読み取れませんでした。"],
+  ["INVALID_PRIMARY", "出典から根拠を読み取れませんでした。"],
   ["PERMISSION_DENIED", "取得・利用の許可がありません。"],
   ["PERMISSION_CHANGED", "利用許可の再確認が必要です。"],
   ["PURPOSE_DENIED", "通常配信の対象外です。"],
@@ -306,11 +306,11 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             {report.total > visible.length && "絞り込みの対象は表示可能な" + visible.length + "件です。"}
           </p>
           {visible.some((i) => i.priority) && (
-            <p className={styles.muted}>同じ番号は同一発表の可能性があります。内容を確認して個別に登録するか、上の「公式RSSの継続許可」で対象範囲を指定してください。</p>
+            <p className={styles.muted}>同じ番号は同一発表の可能性があります。内容を確認して個別に登録するか、上の「出典の継続許可」で対象範囲を指定してください。</p>
           )}
           {visible.some(reviewable) && (
             <p className={styles.hint} aria-live="polite">
-              同じ発表を指す候補を最大5件選ぶと、一覧の下で公式発表を登録できます。選択中 {selected.length}件
+              同じ発表を指す候補を最大5件選ぶと、一覧の下で出典を登録できます。選択中 {selected.length}件
             </p>
           )}
           {!shown.length && <p>{keyword ? "検索条件に合う候補はありません。" : "表示範囲にこの経路の候補はありません。"}</p>}

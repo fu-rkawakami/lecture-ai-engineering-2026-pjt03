@@ -19,6 +19,7 @@ class Announcement:
     release: str
     change: str
     official: str | None = None
+    publisher: str | None = None
 
 
 @dataclass(frozen=True)

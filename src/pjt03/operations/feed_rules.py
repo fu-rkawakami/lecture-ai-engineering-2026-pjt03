@@ -17,6 +17,7 @@ from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
 from .release_identity import covered
+from .source_kind import extra_fields, validate_source
 
 MAX_RULES = 18
 MAX_AUTO_FETCHES = 5
@@ -25,8 +26,10 @@ FIELDS = "feed prefix issuer product hub_org interval basis draft_basis until"
 
 
 def _fields(data):
-    # The two optional flags are absent on existing grants. Keep their fingerprints intact.
-    return FIELDS + "".join(" " + k for k in ("page", "unversioned") if k in data)
+    # Keep existing grants and their fingerprints intact.
+    return (
+        FIELDS + extra_fields(data) + "".join(" " + k for k in ("page", "unversioned") if k in data)
+    )
 
 
 def _expires(until):
@@ -50,6 +53,7 @@ def view(binding):
 
 def _validate(data, now, limit):
     exact(data, "action confirmed " + _fields(data))
+    validate_source(data)
     try:
         for key in ("feed", "prefix", "basis", "draft_basis"):
             url = data[key]
@@ -297,6 +301,7 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
                 break
             data = dict(
                 **match,
+                **{k: rule[k] for k in extra_fields(rule).split()},
                 **{k: rule[k] for k in ("issuer", "product", "interval", "basis", "draft_basis")},
                 feed="" if rule.get("page") else rule["feed"],
                 day=day.isoformat(),

@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 from pjt03.adapters.models import response_format
 from pjt03.collection.feed import normalize
+from pjt03.common.attribution import SECONDARY
 from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
 from pjt03.editorial.checks import article, check_hints, copied, question
@@ -115,7 +116,7 @@ def _events(rows):
 GROUNDED_EDITION = date(2026, 12, 21)
 
 
-def instruction(stage, *, daily=False, release=False, edition=None):
+def instruction(stage, *, daily=False, release=False, edition=None, secondary=False):
     folder = ROOT / "prompts"
     # Use a standalone template so long abstracts fit without clipping evidence.
     if daily and stage == "article" and not release:
@@ -132,7 +133,8 @@ def instruction(stage, *, daily=False, release=False, edition=None):
                 prompt += (folder / "release-grounding.txt").read_text(encoding="utf-8")
             elif stage == "check":
                 prompt += "\n" + (folder / "release-check.txt").read_text(encoding="utf-8")
-        return prompt + "\n" + (folder / "release.txt").read_text(encoding="utf-8")
+        guide = "secondary.txt" if secondary else "release.txt"
+        return prompt + "\n" + (folder / guide).read_text(encoding="utf-8")
     supplement = (folder / "paper.txt").read_text(encoding="utf-8")
     prompt += supplement.replace("過去の研究論文", "新着研究論文") if daily else supplement
     return prompt
@@ -159,7 +161,8 @@ def _other_findings(issue, claims):
 def inputs(event, stage, *, daily=False, edition=None, **fields):
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
-    prompt = instruction(stage, daily=daily, release=release, edition=edition)
+    kind = SECONDARY.get(story.source.source_id) if release else None
+    prompt = instruction(stage, daily=daily, release=release, edition=edition, secondary=bool(kind))
     if "course_matches" in fields:
         if not daily or stage != "select":
             raise Hold("PURPOSE_DENIED")
@@ -183,6 +186,10 @@ def inputs(event, stage, *, daily=False, edition=None, **fields):
         source_data={"version": story.version, "title": story.title, "facts": story.facts},
         **fields,
     )
+    if kind:
+        payload["source_data"].update(
+            kind=kind, publisher=story.announcement.publisher, vendor=story.announcement.issuer
+        )
     fmt = len(encoded(response_format(ROUTES[stage]))) if ROUTES[stage].provider == "openai" else 0
     limit = REWRITE_INPUT if rewriting or repairing else LIMITS[stage][0]
     available = limit - len(prompt.encode()) - fmt - 512

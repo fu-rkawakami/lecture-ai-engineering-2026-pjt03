@@ -745,11 +745,7 @@ export function Reader({
                       {c.news_kind === "product" || c.entry_id.startsWith("product-sample-") ? "製品ニュース" : "論文"}
                     </span>}
                     <Lecture card={c} />
-                    {daily ? (
-                      <time dateTime={c.date}>{dateLabel(c.date)} {isSample(c.entry_id) ? "想定" : "掲載"}</time>
-                    ) : (
-                      <span className="source-name">arXiv</span>
-                    )}
+                    {daily && <time dateTime={c.date}>{dateLabel(c.date)} {isSample(c.entry_id) ? "想定" : "掲載"}</time>}
                   </div>
                   <div className="card-copy">
                     <h2>
@@ -768,6 +764,11 @@ export function Reader({
                       </a>
                     </h2>
                     <p>{c.summary}</p>
+                    <div className="card-source">出典　{isSample(c.entry_id)
+                      ? "架空記事（出典なし）"
+                      : c.source_names?.length
+                      ? <><bdi>{c.source_names[0]}</bdi>{c.source_names.length > 1 && " ほか" + (c.source_names.length - 1) + "件"}</>
+                      : "詳細で確認"}</div>
                   </div>
                   <span className="read-link" aria-hidden>
                     記事を読む <ArrowRight size={24} />

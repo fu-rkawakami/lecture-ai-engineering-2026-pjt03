@@ -243,7 +243,11 @@ def _rewrite(desk, day, row):
         item.pop(k, None)
     item.update(result["article"], question=result.get("question"))
     row.update(
-        judge_profile=quality.profile(release="release" in row, edition=day),
+        judge_profile=quality.profile(
+            release="release" in row,
+            edition=day,
+            source_kind=row.get("release", {}).get("rights", {}).get("source_kind"),
+        ),
         judge_hold=result.get("check_origin") == "judge",
     )
     if result["status"] == "DRAFT":

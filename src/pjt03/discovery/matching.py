@@ -128,7 +128,11 @@ def _releases(rule, data, day, now):
         post = RESEARCH_POSTS.get(rule["feed"])
         if url in RESEARCH_POSTS and (url != rule["feed"] or not post.scoped(rule)):
             continue
-        label = title.partition(": ")[0] if post else title.removesuffix(" | " + rule["issuer"])
+        label = (
+            title.partition(": ")[0]
+            if post
+            else title.removesuffix(" | " + rule.get("source_name", rule["issuer"]))
+        )
         match = title_pattern.fullmatch(label)
         if not match:
             continue

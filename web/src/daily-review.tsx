@@ -5,6 +5,7 @@ import {
   articleFields, baseFields, questionFields, repairLabel, type Draft, type Send,
 } from "./review-model";
 import { CloudAttribution } from "./cloud-notes";
+import { sourceKinds } from "./source-footer";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -241,6 +242,8 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
         <section>
           <h3>出典と照合</h3>
           {item.source && <strong><bdi>{item.source}</bdi></strong>}
+          {item.source_kind && <span>（{sourceKinds[item.source_kind]}）</span>}
+          {item.source_date && <span>{item.source_date} 公開</span>}
           <p><bdi>{item.original_title}</bdi></p>
           {source && (
             <a

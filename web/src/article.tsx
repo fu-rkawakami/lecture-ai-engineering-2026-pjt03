@@ -2,9 +2,8 @@ import { clearPending, discardOnFailure, operationFor, rememberOperation } from 
 import { StorySections } from "./story-sections";
 import type { StoryBody } from "./api";
 import { useState, type ReactNode } from "react";
-import { ArrowLeft, BookOpen, ChevronDown, ExternalLink, PencilLine } from "lucide-react";
-import { CloudAttribution } from "./cloud-notes";
-import { sourceUrl } from "./source-url";
+import { ArrowLeft, BookOpen, ChevronDown, PencilLine } from "lucide-react";
+import { SourceFooter } from "./source-footer";
 import {
   answer, dateLabel, Failure, message,
   type Card, type Detail, type Exercise, type Index, type Result,
@@ -138,7 +137,7 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
 function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
   canJump?: boolean;
   next?: ReactNode;
-  card: Card; sources: { issuer: string; url: string }[]; saved: Saved;
+  card: Card; sources: Detail["sources"] | []; saved: Saved;
   back: () => void; daily: boolean; sample?: boolean; announcement?: string; body?: StoryBody; children: ReactNode;
 }) {
   return (
@@ -178,38 +177,20 @@ function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcem
         <p className="draft-note">
           {sample
             ? "表示確認用の架空記事です。実在の製品発表や研究成果ではありません。"
-            : announcement || c.news_kind === "product"
-            ? "AIを使って記事を作成しています。発表内容は公式の出典もご確認ください。"
-            : daily
+            : daily || announcement || c.news_kind === "product"
             ? "AIを使って要約・解説を作成しています。数値や結論は出典もご確認ください。"
             : "論文の要旨からAIが作成した確認前の原稿です。数値や結論は原文でも確認してください。"}
         </p>
-        <div className="source">
-          {sources.map((s) => {
-            const arxiv = /^https:\/\/arxiv\.org\/abs\/[0-9]{4}\.[0-9]{5}v[1-9][0-9]{0,2}$/.test(
-              s.url,
-            );
-            if (!arxiv && !daily) return null;
-            const source = sourceUrl(s.url);
-            if (!source) return <span key={s.url}>出典　{s.issuer}</span>;
-            return (
-              <a key={s.url} target="_blank" href={source.href} rel="noopener noreferrer" referrerPolicy="no-referrer">
-                <span className="wrap-anywhere">
-                  {arxiv ? "arXiv で原文を読む" : <><bdi>{s.issuer}</bdi> を開く（{source.hostname}）</>}
-                </span>
-                <ExternalLink size={15} className="shrink-0" aria-hidden />
-              </a>
-            );
-          })}
-          <CloudAttribution urls={sources.map(s => s.url)} />
+        {c.related.length > 0 && <div className="article-related">
           {c.related.map((n) => (
             <span key={n}>
               関連　第{n}回 {lectures[n]}
             </span>
           ))}
-        </div>
+        </div>}
         <StorySections body={body} />
         {children}
+        <SourceFooter sources={sources} daily={daily} sample={sample} />
         {next}
       </div>
       <button className="back" onClick={back}>

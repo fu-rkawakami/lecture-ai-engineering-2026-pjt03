@@ -21,6 +21,7 @@ from defusedxml.common import DefusedXmlException
 
 from pjt03.adapters.feed_http import RESPONSE_SECONDS, _interrupt
 from pjt03.collection.feed import MAX_RSS_BYTES, normalize
+from pjt03.common.attribution import PRODUCT_KINDS
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Source, digest, encoded
 from pjt03.daily import early
@@ -431,7 +432,7 @@ def resolve(
     if (
         purpose not in ("daily", "early")
         or purpose == "early"
-        and (source.source_id != "official" or not early_window(now))
+        and (source.source_id not in PRODUCT_KINDS or not early_window(now))
         or not source.permitted(millis(now), now.astimezone(JST).date())
         or source.expires_at is None
         or (

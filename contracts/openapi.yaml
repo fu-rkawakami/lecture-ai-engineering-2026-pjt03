@@ -257,6 +257,10 @@ components:
       required: [entry_id, entry_version, date, title, summary, primary, related]
       properties:
         announced: { type: string, format: date, description: 製品の発表日（掲載日と別に確認できた場合） }
+        source_names:
+          type: array
+          items: { type: string, minLength: 1 }
+          description: 実際に原稿に使用した出典の名称（記載順）
         news_kind: { type: string, enum: [paper, product], description: 日次配信の承認済み記事の種別 }
         entry_id: { $ref: '#/components/schemas/Id' }
         entry_version: { $ref: '#/components/schemas/Id' }
@@ -300,6 +304,8 @@ components:
       required: [issuer, url]
       properties:
         issuer: { type: string, minLength: 1 }
+        kind: { type: string, enum: [official, report, model_card, release_record, research], description: 確認した資料の種類。未確認時は省略 }
+        published: { type: string, format: date, description: 出典の公開日。未確認時は省略 }
         url: { type: string, format: uri, pattern: '^https://' }
     Commentary:
       type: object

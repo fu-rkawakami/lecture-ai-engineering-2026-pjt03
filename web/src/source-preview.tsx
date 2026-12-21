@@ -16,7 +16,7 @@ function checkTime(day: string, announced: string, timestamp: string) {
   if (!parts || !Number.isFinite(at) || new Date(parts[1]).toISOString().slice(0, 10) !== parts[1]) {
     return "公開時刻には日付と時差を含めてください。例　2026-12-16T09:00+09:00";
   }
-  if (announced && parts[1] !== announced) return "資料に記載された日付と発表日が違います。";
+  if (announced && parts[1] !== announced) return "資料に記載された日付と公開日が違います。";
   const age = Date.parse(day + "T07:00:00+09:00") - at;
   if (age < 0) return "掲載予定時刻より後の発表です。";
   if (age > 72 * 3600_000) return "掲載時点で公開から72時間を超えます。";
@@ -32,8 +32,8 @@ export function SourcePreview({ day, product, release, announced }: Preview) {
   return (
     <details className={styles.preview}>
       <summary>見出しと公開時刻を事前確認（任意）</summary>
-      <p>この欄の入力は送信・保存しません。実際の照合は登録後に公式資料で行います。</p>
-      <label>公式資料の見出し
+      <p>この欄の入力は送信・保存しません。実際の照合は登録後に原文で行います。</p>
+      <label>出典の見出し
         <input maxLength={512} value={title} onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />
       </label>
