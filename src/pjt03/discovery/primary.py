@@ -389,7 +389,7 @@ def _field(item, name):
     return fields[0].text.strip()
 
 
-def _rss(data, url):
+def _rss(data, url, *, report=False):
     root = ElementTree.fromstring(data, forbid_dtd=True)
     if root.tag != "rss" or root.get("version") != "2.0" or len(root.findall("channel")) != 1:
         raise Invalid()
@@ -399,7 +399,7 @@ def _rss(data, url):
     if len(matches) != 1 or _field(matches[0], "link") != url:
         raise Invalid()
     item = matches[0]
-    facts = description_facts(_field(item, "description"))
+    facts = description_facts(_field(item, "description"), report=report)
     return _field(item, "title"), parsedate_to_datetime(_field(item, "pubDate")), facts
 
 
@@ -461,7 +461,11 @@ def resolve(
         raise Invalid()
     data = get(source.feed_url, (source.feed_url,), kind=kind)
     try:
-        title, when, content = _page(data, url, event.issuer) if kind == "page" else _rss(data, url)
+        title, when, content = (
+            _page(data, url, event.issuer)
+            if kind == "page"
+            else _rss(data, url, report=source.source_id == "report")
+        )
         published = millis(when)
     except ValueError, ParseError, DefusedXmlException, OverflowError, LookupError:
         raise Invalid() from None

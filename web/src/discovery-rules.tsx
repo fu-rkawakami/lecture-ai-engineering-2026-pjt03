@@ -24,6 +24,7 @@ export type FeedRule = {
   source_name?: string;
   page?: boolean;
   unversioned?: boolean;
+  report_headlines?: boolean;
 };
 
 export function DiscoveryRules({ rules, until, manage }: {
@@ -39,7 +40,12 @@ export function DiscoveryRules({ rules, until, manage }: {
   const [hubOrg, setHubOrg] = useState("");
   const [feedUrl, setFeedUrl] = useState("");
   const isAtom = feedUrl.trim() === cloudNotes.feed;
-  const lockHubOrg = page || unversioned || isAtom;
+  const [productInput, setProductInput] = useState("");
+  const hasSpaces = productInput.includes(" ");
+  const reportFeed = kind === "report" && !page && !isAtom;
+  const lockHubOrg = page || unversioned || isAtom || (reportFeed && hasSpaces);
+  const reportHeadlines = reportFeed && !unversioned && (lockHubOrg || !hubOrg.trim());
+  const allowSpaces = unversioned || reportFeed;
   const sourceType = sourceKinds[kind] + "の" + (isAtom ? "Atom" : page ? "ページ" : "RSS");
   function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -77,10 +83,13 @@ export function DiscoveryRules({ rules, until, manage }: {
       draft_basis: read("draft_basis"), until: read("until"), confirmed: form.has("confirmed"),
       ...(page ? { page: true } : {}),
       ...(unversioned ? { unversioned: true } : {}),
-    }, productLabel + " の" + sourceType + "を " + read("until") + " まで自動照合し、一致した発表の原稿作成を許可しますか？");
+      ...(reportHeadlines ? { report_headlines: true } : {}),
+    }, productLabel + " の" + sourceType + (reportHeadlines ? "（説明付きの見出しを含む）" : "") + "を " + read("until") + " まで自動照合し、一致した発表の原稿作成を許可しますか？");
   }
   const url = { type: "url", required: true, pattern: "https://.+", maxLength: 1024 };
-  const ruleGuide = page && unversioned
+  const ruleGuide = reportHeadlines
+    ? "報道RSSでは「Rain Cloud」のような製品名を登録できます。「Lab、Rain Cloud 3を発表」など、提供元・製品名・数値の版がそろった日英の見出しも、候補と記事のURLが一致すれば照合します。比較や予告などは個別に確認してください。"
+    : page && unversioned
     ? "1つのページにつき1製品です。見出しが「Rain」「Introducing Rain」「Announcing Rain」などバージョンなしの製品名で、候補のリンクが指定したページのURLと一致する場合に照合します。Hugging Face指定は無効になります。"
     : page
       ? "1つのページにつき1製品です。見出しが「Rain 1.0」「Introducing Rain 1.0」「Announcing Rain 1.0」の形式で、候補のリンクが指定したページのURLと一致する場合に照合します。Hugging Face指定は無効になります。"
@@ -94,7 +103,7 @@ export function DiscoveryRules({ rules, until, manage }: {
       {rules.map(rule => (
         <div key={rule.id} className={styles.permission}>
           <strong>{rule.issuer} · {rule.product}</strong>{rule.unversioned ? "（バージョンなし）" : ""}　{rule.until} まで
-          <p>出典　<bdi>{rule.source_name ?? rule.issuer}</bdi>（{sourceKinds[rule.source_kind ?? "official"]}）</p>
+          <p>出典　<bdi>{rule.source_name ?? rule.issuer}</bdi>（{sourceKinds[rule.source_kind ?? "official"]}）{rule.report_headlines && " · 説明付き見出しも照合"}</p>
           <p>{rule.feed === cloudNotes.feed ? "公式Atom" : rule.page ? "ページ" : "RSS"}　{rule.feed}（最短 {rule.interval} 秒間隔）</p>
           <p>対象範囲　{rule.prefix}</p>
           {rule.hub_org && <p>Hugging Face 組織名　{rule.hub_org}</p>}
@@ -132,8 +141,8 @@ export function DiscoveryRules({ rules, until, manage }: {
         <div className={styles.pair}>
           <label>製品の提供元<input name="issuer" required maxLength={120} /></label>
           <label>
-            {unversioned ? "製品名（半角英数字・スペース・ハイフン）" : "製品名（半角英数字とハイフン）"}
-            <input name="product" required maxLength={60} pattern={unversioned ? "[A-Za-z0-9][A-Za-z0-9\\-]*(?: [A-Za-z0-9][A-Za-z0-9\\-]*)*" : "[A-Za-z0-9][A-Za-z0-9\\-]*"} />
+            {allowSpaces ? "製品名（半角英数字・スペース・ハイフン）" : "製品名（半角英数字とハイフン）"}
+            <input name="product" required maxLength={60} value={productInput} onChange={e => setProductInput(e.target.value)} pattern={allowSpaces ? "[A-Za-z0-9][A-Za-z0-9\\-]*(?: [A-Za-z0-9][A-Za-z0-9\\-]*)*" : "[A-Za-z0-9][A-Za-z0-9\\-]*"} />
           </label>
           <label>Hugging Faceの公式組織名（任意）<input name="hub_org" maxLength={64} disabled={lockHubOrg} value={lockHubOrg ? "" : hubOrg} onChange={e => setHubOrg(e.target.value)} /></label>
           <label>最短取得間隔（秒）<input name="interval" type="number" min={1} max={86400} required /></label>

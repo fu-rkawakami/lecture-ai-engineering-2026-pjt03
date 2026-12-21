@@ -211,6 +211,12 @@ class Journal:
             get=fetch,
         )
         self._allow(approval)
+        if (
+            approval.rule_id
+            and source.source_id == "report"
+            and story.title != story.announcement.change
+        ):
+            raise Hold("EVIDENCE_CHANGED")
         at = millis(self.runs.clock.now())
         if at >= story.source.expires_at:
             raise Hold("PERMISSION_CHANGED")

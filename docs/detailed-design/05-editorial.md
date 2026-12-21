@@ -33,6 +33,8 @@
 
 <a name="evidence-kind"></a>
 
+報道記事・モデルカード・公開記録の選定時には[新規性と話題性の確認](../../prompts/secondary-select.txt)を追加する。何が新しく、誰の判断に影響するかを既存の `reason` に講義の接点とともに書く。人気の推定、別のAPI呼び出し、ランキングへの加点は行わない。
+
 **出典種別と照合**　製品資料の `Source.source_id` は従来の `official` または `report / model_card / release_record`。後者では [secondary.txt](../../prompts/secondary.txt) を公式発表用の共通指示に代えて読み込み、`source_data.kind` に日本語の種別、`publisher` に資料の公開元、`vendor` に製品の提供元を渡す。照合では帰属、公開日と提供開始日の混同、過度な断定も確認し、実際に使った照合指示のハッシュを記録する。種類・公開元を変えると資料の版と許可の指紋が変わる。別の出典の許可や照合済みの結果は再利用できない。
 
 **根拠資料の受け渡し**　[Journal.resolve_evidence](../../src/pjt03/discovery/pipeline.py)（`approval, *, expected_version=None`）は、確認済みの資料と発見経路を含む `Event` を返す。出典の版・許可・ハッシュは別に保存する。研究はarXivの該当版の要旨、製品は[許可したRSSの該当項目または出典ページ](04-collection.md#primary-document)を使う。製品では出典URLと版（版番号なしの場合は規定の見出し）を発表元に照合し、一致した候補があるときだけ資料を取得する。発見用の常時監視先は増やさない。既取得分の再利用を優先し、確認のための再取得時は[同一版の検査](../requirements.md#n01)を必須とする。根拠を再現できなければ承認できない。

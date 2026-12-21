@@ -82,7 +82,7 @@
 
 - `GET /api/admin/discovery` の `rules` と `rules_until` で登録内容と期限の上限を確認する。自動照合した候補には `automatic` を付ける。
 - `POST /api/admin/discovery/rules` の `action=add` はRSSの固定URL `feed`、同一サイト内の対象ディレクトリ `prefix`、発表元 `issuer`、製品名 `product`、任意の公式組織名 `hub_org`（空ならHub対象外）、取得間隔秒 `interval`、取得・入力の根拠 `basis`、保管・生成・掲載の根拠 `draft_basis`、最終日 `until`（日本時間）、明示確認 `confirmed=true` を要求する。取得先ごとに1製品、合計18件まで。取得枠は[日ごとに最大5か所](04-collection.md#recurring-checks)。登録時の取得・AI送信はない。
-- `page=true` で `feed` に対象ディレクトリ内の単一の公式ページURLを指定する。`unversioned=true` で[版番号のない発表](04-collection.md#feed-match)に限定する。両方とも省略時は無効。いずれかを選んだ場合や製品名に空白がある場合は `hub_org` を空文字にする。製品名は半角英数字とハイフンで、単語間の半角空白を含め60文字まで。
+- `page=true` で `feed` に対象ディレクトリ内の単一の公式ページURLを指定する。`unversioned=true` で[版番号のない発表](04-collection.md#feed-match)に限定する。両方とも省略時は無効。いずれかを選んだ場合や製品名に空白がある場合は `hub_org` を空文字にする。製品名は半角英数字とハイフンで60文字まで。単語間の半角空白は版番号なしの場合と報道RSSで使える。報道RSSでは複数語を入力するとHubの組織名欄が無効になる。報道RSSで版番号あり・Hub指定なしの場合は、登録確認に「説明付きの見出しを含む」と示し、`report_headlines=true` を送る。ほかの登録では省略する。登録一覧にも適用範囲を明示し、既存の許可の範囲は広げない。
 - `action=remove` は `id` を指定し、関連する原稿と掲載済み記事の利用を止める。個別に許可した別の発表には波及しない。
 
 ### 候補の個別登録

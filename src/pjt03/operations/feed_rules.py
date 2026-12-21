@@ -28,7 +28,9 @@ FIELDS = "feed prefix issuer product hub_org interval basis draft_basis until"
 def _fields(data):
     # Keep existing grants and their fingerprints intact.
     return (
-        FIELDS + extra_fields(data) + "".join(" " + k for k in ("page", "unversioned") if k in data)
+        FIELDS
+        + extra_fields(data)
+        + "".join(" " + k for k in ("page", "unversioned", "report_headlines") if k in data)
     )
 
 
@@ -66,9 +68,17 @@ def _validate(data, now, limit):
                 raise ValueError
         prefix = urlsplit(data["prefix"])
         issuer = data["issuer"]
+        report_rss = (
+            data.get("report_headlines") is True
+            and data.get("source_kind") == "report"
+            and not data.get("page")
+            and not data.get("unversioned")
+            and not data["hub_org"]
+        )
         post = RESEARCH_POSTS.get(data["feed"])
         if (
             data["confirmed"] is not True
+            or ("report_headlines" in data and not report_rss)
             or type(data["interval"]) is not int
             or not 1 <= data["interval"] <= 86400
             or prefix.netloc != urlsplit(data["feed"]).netloc
@@ -77,7 +87,12 @@ def _validate(data, now, limit):
             or any(type(data.get(k, False)) is not bool for k in ("page", "unversioned"))
             or (data.get("page") and not inside(data, data["feed"]))
             or (post and not post.scoped(data))
-            or (not post and not data.get("unversioned") and " " in data["product"])
+            or (
+                not post
+                and not report_rss
+                and not data.get("unversioned")
+                and " " in data["product"]
+            )
             or len(data["product"]) > 60
             or not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9-]*(?: [A-Za-z0-9][A-Za-z0-9-]*)*", data["product"]

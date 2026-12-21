@@ -133,6 +133,8 @@ def instruction(stage, *, daily=False, release=False, edition=None, secondary=Fa
                 prompt += (folder / "release-grounding.txt").read_text(encoding="utf-8")
             elif stage == "check":
                 prompt += "\n" + (folder / "release-check.txt").read_text(encoding="utf-8")
+        if secondary and stage == "select":
+            prompt += "\n" + (folder / "secondary-select.txt").read_text(encoding="utf-8")
         guide = "secondary.txt" if secondary else "release.txt"
         return prompt + "\n" + (folder / guide).read_text(encoding="utf-8")
     supplement = (folder / "paper.txt").read_text(encoding="utf-8")

@@ -14,9 +14,8 @@ from pjt03.daily.desk import MAX_AGE, minute
 
 from .primary import _field, _page
 from .publishers import RESEARCH_POSTS, publication_key
+from .report_title import VERSION, report_version
 from .types import Invalid
-
-VERSION = r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
 
 
 def inside(rule, url):
@@ -114,6 +113,18 @@ def _releases(rule, data, day, now):
     )
     releases = []
     versions = Counter()
+    reports = (
+        rule.get("report_headlines") is True
+        and rule.get("source_kind") == "report"
+        and not unversioned
+        and not rule.get("page")
+        and not rule.get("hub_org")
+    )
+    # A rejection may still be a conflicting report on the same version.
+    mention = re.compile(
+        rf"(?<![a-z0-9]){re.escape(rule['product'])}[ -]v?({VERSION})(?![0-9])",
+        re.I | re.ASCII,
+    )
 
     def ambiguity_key(release):
         # Treat every permitted spelling of a versionless launch as one announcement.
@@ -134,10 +145,15 @@ def _releases(rule, data, day, now):
             else title.removesuffix(" | " + rule.get("source_name", rule["issuer"]))
         )
         match = title_pattern.fullmatch(label)
-        if not match:
+        if match:
+            release = title if unversioned else match[1]
+        elif reports:
+            release = report_version(label, rule["issuer"], rule["product"])
+            if not release or len(title) > 120:
+                versions.update(ambiguity_key(v) for v in mention.findall(label))
+                continue
+        else:
             continue
-        # Preserve an exact source label for re-verification; never invent a version.
-        release = title if unversioned else match[1]
         versions[ambiguity_key(release)] += 1
         if not unique or at is None:
             continue

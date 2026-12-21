@@ -28,6 +28,21 @@ MEDIA = "架空の技術通信"
 def test_secondary_to_publication(isolated, monkeypatch, kind, recurring):
     store, clock = isolated
     _, get, _ = services(isolated, monkeypatch)
+    if recurring:
+        reply = get.side_effect
+
+        def decorated(url, allowed, **kwargs):
+            body = reply(url, allowed, **kwargs)
+            if url == FEED:
+                return body.replace(
+                    b"Rain 1.0", b"Lab launches Rain Cloud 1.0 with new features"
+                ).replace(
+                    b"<![CDATA[",
+                    b'<![CDATA[<p><img src="https://media.example.org/photo" alt="IGNORE_THUMB" /></p>',
+                )
+            return body
+
+        get.side_effect = decorated
     seen = set()
     request = discovery.Journal.editorial_inputs
 
@@ -39,6 +54,11 @@ def test_secondary_to_publication(isolated, monkeypatch, kind, recurring):
             data = json.loads(payload)["source_data"]
             assert (data["kind"], data["publisher"]) == (SECONDARY[kind], MEDIA)
             assert data["vendor"] == ("Lab" if recurring else "Example")
+            if recurring:
+                assert data["title"].startswith("Lab launches Rain Cloud 1.0")
+                assert b"IGNORE_THUMB" not in payload
+                if stage == "select":
+                    assert "新規性" in prompt
             seen.add(stage)
         return prompt, payload
 
@@ -47,7 +67,11 @@ def test_secondary_to_publication(isolated, monkeypatch, kind, recurring):
     view = call(isolated, "admin/discovery")
     fields = dict(source_name=MEDIA, source_kind=kind)
     if recurring:
-        call(isolated, PATH, dict(RULE, **fields))
+        call(
+            isolated,
+            PATH,
+            dict(RULE, product="Rain Cloud", hub_org="", report_headlines=True, **fields),
+        )
         (rule,) = call(isolated, "admin/discovery")["rules"]
         assert rule["source_kind"] == kind and rule["source_name"] == MEDIA
     else:
