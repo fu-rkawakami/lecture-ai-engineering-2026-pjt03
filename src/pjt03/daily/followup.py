@@ -103,7 +103,11 @@ def _source(desk, day, row):
     rights = row["release"]["rights"]
     eid = row["sk"]
     ev = row["evidence"]
-    if rights["routes"] == ["cloud_notes"]:
+    if "record_grant" in rights:
+        from pjt03.operations.record_updates import resume
+
+        event, sender = resume(desk, day, binding, rights)
+    elif rights["routes"] == ["cloud_notes"]:
         scope = cloud_updates.scope(binding, day)
         if not scope:
             raise Hold("PERMISSION_CHANGED")
@@ -206,7 +210,8 @@ def _generate(desk, day, row, *, rewrite):
     if "held_article" in draft:
         from pjt03.operations.release_edit import save_hold
 
-        save_hold(desk, day, sel.event, draft, sender)
+        if not getattr(sender, "short_record", False):
+            save_hold(desk, day, sel.event, draft, sender)
         draft.pop("held_article")
         draft.pop("held_findings")
     return draft, sel.event

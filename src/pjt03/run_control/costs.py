@@ -169,6 +169,7 @@ def can_repair(store, day, event, sender):
         store.settings != OperationsLedger("early")
         or getattr(sender, "recovery_day", None) is not None
         or getattr(sender, "comparison", False)
+        or getattr(sender, "short_record", False)
     ):
         return False
     key = digest(encoded([event.event_id, "article", None]))

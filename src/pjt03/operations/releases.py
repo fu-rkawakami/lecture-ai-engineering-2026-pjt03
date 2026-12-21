@@ -45,6 +45,14 @@ def grant_draft(binding, req, approval, plan, day, permit):
     binding.setdefault("release_grants", {})[approval.fingerprint] = digest(encoded(rights))
 
 
+def _registered(binding, rights):
+    if "record_grant" in rights:
+        from .record_updates import active as record_active
+
+        return record_active(binding, rights)
+    return rights.get("approval") in binding.get("primary_approvals", [])
+
+
 def allowed(binding, rights, now):
     if not binding:
         return False
@@ -59,7 +67,7 @@ def allowed(binding, rights, now):
         and rights.get("grant") == binding.get("grant")
         and rights.get("plan") == digest(encoded(plan))
         and ("rule_id" not in rights or active(binding, rights["rule_id"], now))
-        and rights.get("approval") in binding.get("primary_approvals", [])
+        and _registered(binding, rights)
         and binding.get("release_grants", {}).get(rights.get("approval")) == digest(encoded(rights))
         and millis(now) < min(rights["until"], binding["until"], plan["until"])
     )

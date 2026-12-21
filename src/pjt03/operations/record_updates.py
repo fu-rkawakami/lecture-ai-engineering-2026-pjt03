@@ -1,0 +1,292 @@
+"""Licensed model updates from the current discovery run. No additional fetch."""
+
+import re
+from dataclasses import asdict, replace
+from datetime import UTC, date, datetime
+
+from pjt03.common.clock import millis
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily.calls import Calls
+from pjt03.daily.desk import minute
+from pjt03.discovery.board import token
+from pjt03.discovery.brief_review import _event
+from pjt03.discovery.briefs import (
+    Brief,
+    RecordDecision,
+    _authorize,
+    check_publication,
+    grant_id,
+    prepare_brief,
+)
+from pjt03.discovery.matching import eligible
+from pjt03.discovery.pipeline import reference
+from pjt03.discovery.publisher_links import official_hit
+from pjt03.discovery.publishers import publication_key
+from pjt03.editorial.checks import ARTICLE_FIELDS
+
+from .release_identity import covered
+from .releases import allowed
+
+# Only approved capability phrases, never arbitrary continuations or forecasts.
+_ADDED = re.compile(r"(?:Added|Adds|Now supports) ([a-zA-Z -]{3,80})\.?")
+_VERSION = re.compile(r"(?<![\d.])\d+(?:\.\d+)*(?![\d.])")
+
+
+def match(hit, note, key, rule):
+    # official_hit checks the URL issuer against the lab, including its known aliases.
+    issuer = official_hit(hit)
+    features = rule.get("updates", [])
+    versions = _VERSION.findall(hit.title)
+    change = _ADDED.fullmatch(note)
+    if not (
+        issuer
+        and len(versions) == 1
+        and change
+        and type(features) is list
+        and change[1] in features
+    ):
+        raise Hold("EVIDENCE_REQUIRED")
+    return RecordDecision(
+        hit.external_id,
+        hit.signal,
+        hit.title,
+        versions[0],
+        "update",
+        change.span(),
+        True,
+        key,
+        "UNREGISTERED",
+        True,
+        True,
+        False,
+    )
+
+
+def snapshot(desk, day, binding, board, batch, data):
+    """Only the first successful, authorized observation may create a snapshot."""
+    if not data or not isinstance(binding.get("record_grants"), dict):
+        return None
+    run = next((r for r in batch.results if r.route == "durability" and r.status == "DONE"), None)
+    if not run:
+        return None
+    now = desk.now()
+    due = minute(day, 7)
+    visible = {
+        i["id"]
+        for i in board["view"]["items"]
+        if i["reason"] == "EVIDENCE_REQUIRED" and not i["verified"]
+    }
+    rows = {}
+    notes = {r["id"]: r["note"] for r in data["releases"]}
+    for hit in run.items:
+        ref = token(reference(hit))
+        if ref not in visible or hit.external_id not in notes:
+            continue
+        for key, rule in binding["record_grants"].items():
+            try:
+                decision = match(hit, notes[hit.external_id], key, rule)
+                brief = prepare_brief(
+                    data,
+                    decision,
+                    binding,
+                    observed_at=datetime.fromtimestamp(run.observed_at / 1000, UTC),
+                    now=now,
+                    scheduled_at=due,
+                )
+                if min(
+                    binding["until"], binding["discovery_plan"]["until"], rule["until"]
+                ) <= millis(minute(day, 7, 15)):
+                    continue
+            except Hold, TypeError, KeyError, ValueError, AttributeError:
+                continue
+            if len(encoded(asdict(brief))) > 16000 or len(brief.credit) > 600:
+                continue
+            if brief.event_id not in desk.permit.excluded:
+                rows[ref] = asdict(brief)
+            break
+        if len(rows) >= 10:
+            break
+    if not rows:
+        return None
+    board["record_versions"] = {ref: digest(encoded(row)) for ref, row in rows.items()}
+    return dict(
+        pk="CACHE", sk=f"BRIEFS#{day}", rows=rows, expires_at=millis(minute(day, 7, 15)) // 1000
+    )
+
+
+def _read(store, day, ref, version, now):
+    cached = store.get("CACHE", f"BRIEFS#{day}")
+    data = cached.get("rows", {}).get(ref)
+    if not data or cached["expires_at"] * 1000 <= millis(now) or digest(encoded(data)) != version:
+        raise Hold("EVIDENCE_CHANGED")
+    fields = dict(data["decision"])
+    fields["change_span"] = tuple(fields["change_span"])
+    return Brief(
+        decision=RecordDecision(**fields),
+        **{
+            name: data[name]
+            for name, value in Brief.__dataclass_fields__.items()
+            if value.init and name != "decision"
+        },
+    )
+
+
+def valid_row(store, row, binding, now, *, publishing=False):
+    rights = row["release"]["rights"]
+    if row.get("state") == "PUBLISHED" and not publishing:
+        return True  # Released copy has a signed version; the review cache expires.
+    try:
+        brief = _read(store, date.fromisoformat(row["due"]), rights["ref"], rights["version"], now)
+        if brief.event_id != row["sk"] or brief.version != rights["version"]:
+            return False
+        if publishing:
+            check_publication(
+                brief, brief.decision, binding, approved_version=rights["version"], now=now
+            )
+        else:
+            _authorize(binding, brief.decision, brief.observed_at, millis(now), brief.scheduled_at)
+        source = _event(brief, binding).lead
+        if (
+            row["evidence"]["facts"] != list(source.facts)
+            or row["evidence"]["original_title"] != source.title
+        ):
+            return False
+    except Hold, ValueError, KeyError, TypeError:
+        return False
+    return True
+
+
+def active(binding, rights):
+    key = rights["record_grant"]
+    rule = binding.get("record_grants", {}).get(key)
+    return bool(rule and "revoked" not in rule and grant_id(binding, rule) == key)
+
+
+class RecordCalls(Calls):
+    publisher_check = True
+    short_record = True
+
+    def __init__(self, desk, day, event, rights):
+        super().__init__(desk, day)
+        self.expected = event
+        self.rights = rights
+
+    def validate(self, event, now):
+        binding = self.desk.store.get("SETUP", "READY")
+        rights = self.rights
+        if (
+            event != self.expected
+            or event.event_id in self.desk.permit.excluded
+            or not allowed(binding, rights, now)
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        brief = _read(self.desk.store, self.day, rights["ref"], rights["version"], now)
+        _authorize(binding, brief.decision, brief.observed_at, millis(now), brief.scheduled_at)
+        if brief.version != event.lead.version or brief.event_id != event.event_id:
+            raise Hold("EVIDENCE_CHANGED")
+
+    def request(self, event, stage, fields):
+        return super().request(event, stage, dict(fields, record_brief=stage == "article"))
+
+    def __call__(self, event, stage, **fields):
+        reply = super().__call__(event, stage, **fields)
+        if stage == "article" and (type(reply) is not dict or set(reply) != set(ARTICLE_FIELDS)):
+            raise Hold("INVALID_OUTPUT")
+        return reply
+
+
+def resume(desk, day, binding, rights):
+    brief = _read(desk.store, day, rights["ref"], rights["version"], desk.now())
+    if not active(binding, rights):
+        raise Hold("PERMISSION_CHANGED")
+    event = replace(_event(brief, binding), routes=tuple(rights["routes"]))
+    sender = RecordCalls(desk, day, event, rights)
+    sender.validate(event, desk.now())
+    return event, sender
+
+
+def collect(desk, day, board, prior):
+    """After official matches, freeze one editorial decision per evidence version."""
+    from .cloud_updates import scope
+    from .discovery import _finish
+
+    binding = desk.store.get("SETUP", "READY")
+    products = []
+    calls = {}
+    for ref, version in board.get("record_versions", {}).items():
+        now = desk.now()
+        try:
+            brief = _read(desk.store, day, ref, version, now)
+        except Hold:
+            continue
+        key = brief.decision.grant_id
+        rule = binding.get("record_grants", {}).get(key)
+        if not rule or not active(binding, dict(record_grant=key)) or brief.version != version:
+            continue
+        event = _event(brief, binding)
+        eid = event.event_id
+        if (
+            eid in desk.permit.excluded
+            or desk.store.get("NEWS", eid)
+            or desk.store.get("REVIEW", eid)
+            or covered(dict(official=brief.source), prior, board["requests"])
+            or any(ref in req["ids"] for req in board["requests"])
+            or (brief.decision.issuer == "Google" and scope(binding, day))
+        ):
+            continue
+        existing = board.get("record_drafts", {}).get(ref)
+        if existing:
+            rights = existing["rights"]
+        else:
+            matches = [
+                i
+                for i in board["view"]["items"]
+                if i["url"] and publication_key(i["url"]) == publication_key(brief.source)
+            ]
+            if not any(i["id"] == ref for i in matches) or any(
+                i["verified"] or i["reason"] != "EVIDENCE_REQUIRED" for i in matches
+            ):
+                continue
+            if any(
+                eligible(rule, item)
+                for rule in binding.get("feed_rules", {}).values()
+                for item in matches
+            ):
+                continue
+            routes = sorted({r for i in matches for r in i["routes"]})
+            approval = digest(encoded(["brief", version, day.isoformat(), routes]))
+            plan = binding["discovery_plan"]
+            rights = dict(
+                approval=approval,
+                ref=ref,
+                version=version,
+                record_grant=key,
+                grant=desk.permit.grant,
+                plan=digest(encoded(plan)),
+                event=eid,
+                source_kind="release_record",
+                source_date=brief.day,
+                day=day.isoformat(),
+                routes=routes,
+                review_until=millis(minute(day, 7, 15)) // 1000,
+                until=min(binding["until"], rule["until"], plan["until"]),
+                credit=brief.credit,
+                original=brief.source,
+                provider_url=rule["provider_url"],
+            )
+            if len(encoded(binding)) > 315000 or len(encoded(board)) > 315000:
+                break
+            event = replace(event, routes=tuple(routes))
+            request = dict(ids=[i["id"] for i in matches], rights=rights, rule_id=key)
+            _finish(board["view"], request, event, "", event, "VERIFIED_DRAFT")
+            board["view"]["items"][0]["url"] = brief.source
+            board.setdefault("record_drafts", {})[ref] = request
+            binding.setdefault("release_grants", {})[approval] = digest(encoded(rights))
+            desk.store.commit(binding, board)
+        try:
+            event, sender = resume(desk, day, binding, rights)
+        except Hold:
+            continue
+        products.append(event)
+        calls[eid] = sender
+    return products, calls

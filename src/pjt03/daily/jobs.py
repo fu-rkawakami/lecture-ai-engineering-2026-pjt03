@@ -224,7 +224,8 @@ def _night(desk, day):
                 if "held_article" in result and eid in calls:
                     if millis(desk.now()) >= run["until"]:
                         raise Pause("TIME_SLICE")
-                    save_hold(desk, day, eligible[eid], result, calls[eid])
+                    if not getattr(calls[eid], "short_record", False):
+                        save_hold(desk, day, eligible[eid], result, calls[eid])
                     result.pop("held_article")
                     result.pop("held_findings")
             compared = [

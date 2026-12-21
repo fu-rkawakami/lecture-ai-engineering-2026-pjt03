@@ -179,6 +179,7 @@ def discover(desk, day, papers):
             return Harvest([], 0, source_failure=existing["paper_failure"])
         return papers()
     journal = _journal(store, desk.clock, day, desk.permit, plan)
+    journal.runs.capture_records = bool(binding.get("record_grants")) and not existing
     error = None
     try:
         events = papers()
@@ -244,6 +245,11 @@ def discover(desk, day, papers):
             ],
             checksum=digest(encoded(hidden)),
         )
+    from .record_updates import snapshot
+
+    pinned = snapshot(desk, day, binding, row, batch, journal.runs.records)
+    if existing.get("record_versions"):
+        row["record_versions"] = existing["record_versions"]
     if error and error.reason == "EMPTY_UNCONFIRMED":
         row["pending_empty"] = True
     if existing.get("requests"):
@@ -274,7 +280,12 @@ def discover(desk, day, papers):
         row.update(refresh_papers=False, paper_failure=error.reason)
     desk.permit.check(desk.now())
     try:
-        store.commit(row, active_grant=desk.permit.grant)
+        if pinned:
+            store.commit(
+                row, pinned, active_grant=desk.permit.grant, setup_revision=binding["revision"]
+            )
+        else:
+            store.commit(row, active_grant=desk.permit.grant)
     except Conflict:
         desk.permit.check(desk.now())
         # Reload the winning board on the next wake, never overwrite its requests.
@@ -488,8 +499,11 @@ def _prior_publications(store, permit):
     for row in store.query("NEWS", ""):
         if row.get("grant") == permit.grant and "release" in row:
             urls.add(row["item"]["url"])
-            if key := row["release"].get("rights", {}).get("announcement_key"):
+            rights = row["release"].get("rights", {})
+            if key := rights.get("announcement_key"):
                 identities.add(key)
+            if original := rights.get("original"):
+                urls.add(original)
     prior = {publication_key(url) for url in urls}
     add_aliases(prior)
     return prior | identities
@@ -642,6 +656,7 @@ def collect_releases(desk, day, papers):
         any(i["reviewable"] for i in board["view"]["items"])
         or board["requests"]
         or board.get("overflow")
+        or board.get("record_versions")
     ):
         raise Pause("AWAITING_PRIMARY", millis(cutoff))
 
@@ -700,6 +715,12 @@ def collect_releases(desk, day, papers):
             products.append(event)
             calls[event.event_id] = invoke
         store.commit(board, active_grant=desk.permit.grant)
+    if board.get("record_versions"):
+        from .record_updates import collect
+
+        briefs, senders = collect(desk, day, board, prior)
+        products.extend(briefs)
+        calls.update(senders)
     return products, calls
 
 
@@ -742,7 +763,7 @@ def finish_batch(desk, day, rows, received, fresh):
         return 0
     unresolved = 0
     results = {r["event_id"]: r for r in rows}
-    for req in board["requests"]:
+    for req in [*board["requests"], *board.get("record_drafts", {}).values()]:
         if req.get("draft") and req["status"] in ("STARTED", "HELD"):
             # A previous worker may have died after claiming the external call.
             # Keep OUTCOME_UNKNOWN visible. Never issue another request for it.

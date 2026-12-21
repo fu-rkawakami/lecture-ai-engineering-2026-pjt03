@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 
 from pjt03.adapters.dynamo import Conflict, Store
@@ -65,6 +65,8 @@ class Runs:
     grant: str
     get: Callable = safe_get
     search: Search | None = None
+    capture_records: bool = False
+    records: dict | None = field(default=None, init=False, repr=False)
 
     def check(self):
         return check_access(self.store, self.day, self.clock.now().astimezone(JST), self.grant)
@@ -116,7 +118,10 @@ class Runs:
         endpoint = REQUESTS[p.route][slot]
         data = json.loads(self.get(endpoint, (endpoint,)))
         if p.route == "durability":
-            return durability(data)
+            result = durability(data)
+            if self.capture_records:
+                self.records = data
+            return result
         return "", hub(data, slot)
 
     def discover(self, p: Policy, slot: str) -> Result:

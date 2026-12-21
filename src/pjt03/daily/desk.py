@@ -117,12 +117,20 @@ class Desk:
 
         release = row["release"]
         rights = release["rights"]
+        if "record_grant" in rights:
+            from pjt03.operations.record_updates import valid_row
+
+            if binding is None:
+                binding = self.store.get("SETUP", "READY")
+            if not valid_row(self.store, row, binding, at or self.now()):
+                return False
         return (
             self.permit.purpose in ("daily", "early")
             and rights["event"] == row["sk"]
             and rights["day"] == row["due"]
             and rights["review_until"] == row["review_until"]
             and release["version"] == row["evidence"]["source_version"]
+            and ("record_grant" not in rights or rights["version"] == release["version"])
             and rights["grant"] == self.permit.grant
             and allowed(
                 binding if binding is not None else self.store.get("SETUP", "READY"),
@@ -146,6 +154,28 @@ class Desk:
             now = self.now()
             if not all(self._usable(r, binding, at=now) for r in protected):
                 raise Hold("PERMISSION_CHANGED")
+            for row in protected:
+                if row["state"] != "PUBLISHED" or "record_grant" not in row["release"]["rights"]:
+                    continue
+                from pjt03.operations.record_updates import valid_row
+
+                # An already published article can receive its approved question later.
+                # Only the stored state at the revision guarded by this transaction counts.
+                previous = self.store.get(NEWS, row["sk"])
+                if previous.get("state") == "PUBLISHED" and previous.get("listed") == row.get(
+                    "listed"
+                ):
+                    continue
+                issue = rows[0]
+                if (
+                    previous.get("state") != "APPROVED"
+                    or not is_approved(row)
+                    or issue["pk"] != ISSUE
+                    or row.get("listed") != issue["sk"]
+                    or row["sk"] not in issue["ids"]
+                    or not valid_row(self.store, row, binding, now, publishing=True)
+                ):
+                    raise Hold("PERMISSION_CHANGED")
             conditions["setup_revision"] = binding["revision"]
         if rows[0]["pk"] == ISSUE:
             issue = rows[0]
@@ -188,6 +218,8 @@ class Desk:
             why=s["reason"],
             question=record.get("question"),
         )
+        if release and "record_grant" in release["rights"]:
+            item.update(source=release["rights"]["credit"], url=release["rights"]["provider_url"])
         evidence = dict(
             facts=list(story.facts),
             original_title=story.title,
@@ -251,6 +283,7 @@ class Desk:
             self.permit.purpose in ("daily", "early")
             and row["state"] in ("READY", "HELD", "REJECTED")
             and not row.get("rewrite_used")
+            and "record_grant" not in row.get("release", {}).get("rights", {})
             and bool(row.get("selection") and row["evidence"].get("facts"))
             and self.now() < minute(date.fromisoformat(row["due"]), 6, 30)
             and millis(self.now()) < row["review_until"] * 1000
