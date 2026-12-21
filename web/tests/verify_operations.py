@@ -770,6 +770,13 @@ def check_filters(page, early=False):
 
 def check_menu(page):
     expect(page.get_by_role("heading", level=1)).to_be_focused()
+    expect(page.get_by_text("日次処理が有効", exact=False)).to_have_count(0)
+    expect(page.get_by_text("日次処理　有効", exact=True)).to_have_count(0)
+    queue = page.get_by_role("region", name="原稿の確認")
+    expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
+    expect(queue).not_to_contain_text("日次原稿は6時45分まで")
+    expect(queue).not_to_contain_text("出典と照合して承認してください。")
+    expect(queue.locator(":scope > h2 + p")).to_have_count(0)
     menu = page.get_by_role("group", name="運営メニュー")
     draft = menu.get_by_role("button", name="原稿", exact=True)
     perf = menu.get_by_role("button", name="運転実績", exact=True)
@@ -786,6 +793,7 @@ def check_menu(page):
     expect(draft).to_have_attribute("aria-pressed", "true")
     page.keyboard.press("Enter")
     expect(perf).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_text("日次処理　有効", exact=True)).to_be_visible()
 
 
 def state_button(inbox, key):
@@ -1264,6 +1272,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
             if req.method == "POST":
                 posts.append((path, req.post_data_json))
+                if path == "/api/admin/control":
+                    current = early_desk if early else daily_desk
+                    current["control"] = dict(current["control"], enabled=False, live=width != 320)
                 if (
                     path == "/api/admin/decision"
                     and req.post_data_json.get("action") == "approve_question"
@@ -1692,7 +1703,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 id=DRAFT["id"], version=3, action="approve", confirmed=True, reason=""
             )
             if early:
-                expect(page.get_by_text("arXiv cs.IR", exact=False)).to_be_visible()
+                expect(page.get_by_text("arXiv cs.IR", exact=True)).to_have_count(0)
                 expect(page.get_by_role("button", name="試読", exact=True)).to_have_count(0)
                 tab = page.get_by_role("button", name="情報源", exact=True)
                 if discovery_enabled:
@@ -1783,9 +1794,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
             page.get_by_role("button", name="設定", exact=True).click()
             if early:
                 expect(page.get_by_text("運転と費用の記録")).to_have_count(0)
+            expect(page.get_by_text("公開範囲　本人限定", exact=True)).to_have_count(int(early))
             page.get_by_text("一時停止する").click()
             expect(page.get_by_text("更新しました。")).to_be_visible()
             assert posts[-1] == ("/api/admin/control", {"enabled": False, "revision": 4})
+            warning = page.get_by_role("alert").filter(has_text="日次処理は停止中です。")
+            expect(warning).to_be_visible()
+            if width == 320:
+                expect(warning).to_contain_text("AWSの定期起動が無効です。")
+            page.get_by_role("button", name="原稿", exact=True).click()
+            expect(warning).to_be_visible()
             if early and preview:
                 page.get_by_role("button", name="← 記事一覧へ").click()
                 footer.get_by_role("button", name="過去の原稿へ").click()

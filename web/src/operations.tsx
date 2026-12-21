@@ -190,13 +190,6 @@ function ReviewQueue({ desk, batch, send, daily }: {
   return (
     <section aria-label="原稿の確認" className={styles.queue}>
       <h2>原稿管理{partial && <small className={styles.count}>一部のみ</small>}</h2>
-      <Explanation>
-        {desk?.preview
-          ? "出典・設問を確認できます。ここでの確認や取り下げは本人のプレビューだけに反映されます。"
-          : batch
-            ? "日次原稿は6時45分までの承認で朝7時の掲載候補に。製品特集は承認後すぐに本人用に掲載します。"
-            : "出典と照合して承認してください。6時45分までの承認分が朝7時の掲載候補です。"}
-      </Explanation>
       {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
       {batch === null && <p role="alert">製品特集を取得できませんでした。「更新」で再確認してください。</p>}
       <ReviewList rows={rows} send={send} partial={partial}>
@@ -488,21 +481,18 @@ export function Operations({ privateFeatures, pilot, actions }: {
             </div>
             <div className={styles.mainPanel}>
               <div id="api-costs" ref={costPanel} className={styles.costPanel}>{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
-              <p className={styles.note}>
-                {desk.preview
-                  ? "本人限定の実論文プレビューです。確認しても日次記事には掲載されません。"
-                  : control
-                    ? (limited ? "本人限定　／　" : "") +
-                      (control.enabled && control.live ? "日次処理が有効" : "停止中") +
-                      "　／　" +
-                      control.source +
-                      (control.live ? "" : "　AWSの定期起動が無効です")
-                    : limited
-                      ? "記事の準備中です。"
-                      : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}
-              </p>
+              {desk.preview ? (
+                <p className={styles.note}>過去の原稿のプレビューです。日次配信には反映されません。</p>
+              ) : !control ? (
+                <p className={styles.note}>{limited ? "記事の準備中です。" : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}</p>
+              ) : (!control.enabled || !control.live) && (
+                <p role="alert" className={styles.runAlert}>
+                  日次処理は停止中です。{!control.live && "AWSの定期起動が無効です。"}
+                </p>
+              )}
               {section === "運転実績" && desk.insights && (
                 <>
+                  {control?.enabled && control.live && <p>日次処理　有効</p>}
                   <Performance data={desk.insights} />
                   {desk.early && <EarlyReport load={() => admin("early-report")} />}
                 </>
@@ -626,6 +616,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
               {section === "設定" && (
                 <>
                   <h2>日次配信</h2>
+                  {limited && <p>公開範囲　本人限定</p>}
                   {control ? (
                     <>
                       <p>利用期限　{control.until}</p>
