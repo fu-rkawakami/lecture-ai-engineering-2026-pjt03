@@ -12,6 +12,7 @@ from defusedxml.common import DefusedXmlException
 from pjt03.common.clock import millis
 from pjt03.daily.desk import MAX_AGE, minute
 
+from .hub_card import card_for, extract, validate_scope
 from .primary import _field, _page
 from .publishers import RESEARCH_POSTS, publication_key
 from .report_title import VERSION, report_version
@@ -47,6 +48,9 @@ def _translated_citation(rule, item):
 def eligible(rule, item):
     if not item["reviewable"] or item["verified"] or not item["url"]:
         return False
+    if rule.get("hub_card"):
+        card = card_for(rule["feed"], rule["issuer"], rule["product"])
+        return item["routes"] == ["hf_hub"] and card.identifies(item)
     if post := RESEARCH_POSTS.get(rule["feed"]):
         return post.scoped(rule) and item["routes"] == ["hf_hub"] and post.identifies(item)
     if item["routes"] == ["hf_hub"]:
@@ -174,6 +178,21 @@ def _releases(rule, data, day, now):
 
 
 def matches(rule, items, data, day, now):
+    if rule.get("hub_card"):
+        card = validate_scope(rule)
+        title, at, _ = extract(card, data, now)
+        ids = [item["id"] for item in items if eligible(rule, item)]
+        if len(ids) != 1 or at > now or not 0 <= millis(minute(day, 7)) - millis(at) <= MAX_AGE:
+            return []
+        return [
+            dict(
+                ids=ids,
+                official=card.model,
+                date=at.date().isoformat(),
+                release=card.release,
+                change=title,
+            )
+        ]
     post = RESEARCH_POSTS.get(rule["feed"])
     linked = []
     for row in _releases(rule, data, day, now):

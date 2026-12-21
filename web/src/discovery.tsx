@@ -38,7 +38,21 @@ type Candidate = {
   attribution: string;
 };
 
+export type StageCounts = Record<
+  "fetched" | "merged" | "in_window" | "duplicates" | "evidence" | "fresh" | "generated" |
+  "checked" | "drafted" | "judge_hold" | "validation_hold", number | null
+>;
+type Snapshot = { day: string; counts: StageCounts };
+const runLabels = {
+  PENDING: "開始前", RUNNING: "処理中", WAITING: "待機中", DONE: "完了",
+  PARTIAL: "一部未完了", FAILED: "停止",
+};
 export type DiscoveryReport = {
+  active_stops?: Record<string, string>;
+  processing?: Snapshot & {
+    state: keyof typeof runLabels; reason: string; reason_label: string; retry_at: number | null;
+  };
+  funnel?: Snapshot;
   day: string;
   enabled: boolean;
   window_open: boolean;
@@ -95,7 +109,7 @@ const reasons = new Map([
   ["ACTION_MISMATCH", "検索に未対応の操作が含まれています。"],
   ["NO_SEARCH", "検索を実行した記録がありません。"],
   ["USAGE_UNKNOWN", "利用量や操作の内訳が未確定です。"],
-  ["COST_OVERRUN", "操作数（定時検索は10回分）・トークン数・予約額のいずれかが上限を超え、該当サービスを停止しました。日額超過とは限りません。未精算額と停止状況を確認し、停止中なら手動で再開してください。"],
+  ["COST_OVERRUN", "1回の検索で操作数・トークン数・予約額のいずれかが上限を超えました。日額には余裕がある場合もあります。未精算額と停止対象を確認してください。"],
   ["AUTO_FAILED", "RSSを照合できませんでした。"],
   ["AUTO_UNMATCHED", "RSSから一致する発表を特定できませんでした。"],
   ["AUTO_AMBIGUOUS", "複数の許可範囲に該当します。個別に確認してください。"],
@@ -178,20 +192,69 @@ function SourceLink({ item }: { item: Candidate }) {
   return <span className={styles.raw}>未確認のURL　<bdi>{item.url}</bdi></span>;
 }
 
-function Progress({ data }: { data: NonNullable<DiscoveryReport["progress"]> }) {
-  const stops = Object.entries(data.reasons);
+export const steps = [
+  ["取得", "fetched"], ["重複除外後", "merged"], ["根拠確認", "evidence"],
+  ["鮮度通過", "fresh"], ["生成済み", "generated"], ["照合済み", "checked"],
+  ["承認待ち到達", "drafted"],
+] as const;
+
+function Stages({ counts }: { counts: Partial<StageCounts> }) {
+  const value = (n?: number | null) => n == null ? "未計測" : n + "件";
+  return <>
+    <dl>{steps.map(([label, key]) => (
+      <div key={key}><dt>{label}</dt><dd data-empty={counts[key] == null}>{value(counts[key])}</dd></div>
+    ))}</dl>
+    <p className={styles.breakdown}>
+      <span>期間内 {value(counts.in_window)}　重複除外 {value(counts.duplicates)}</span>
+      <span>照合で保留　AI判定 {value(counts.judge_hold)} ／ 機械検査 {value(counts.validation_hold)}</span>
+    </p>
+  </>;
+}
+
+const scopes = new Map([
+  ["openai", "OpenAI全体"], ["google", "Gemini全体"], ["web_search", "定期Web検索"],
+  ["dev_openai", "OpenAIの開発検証"], ["dev_google", "Geminiの開発検証"], ["dev_web_search", "検証用Web検索"],
+]);
+const blockReasons = new Map([
+  ["COST_OVERRUN", "1要求の予約上限を超過"], ["AUTH_BLOCKED", "認証エラー"],
+  ["BILLING_BLOCKED", "請求設定・支出上限を確認"],
+]);
+
+function Progress({ report }: { report: DiscoveryReport }) {
+  const { processing: run, progress: previous, funnel } = report;
+  const blocked = Object.entries(report.active_stops ?? {});
+  if (!run && !previous && !blocked.length) return null;
+  const stops = Object.entries(previous?.reasons ?? {});
+  const snapshot = previous && funnel?.day === previous.day ? funnel.counts : null;
   return (
     <section className={styles.progress} aria-label="原稿作成の内訳">
-      <h3>{data.day} 配信分　原稿作成の内訳</h3>
-      <dl>
-        {([["統合後", data.merged], ["鮮度確認", data.fresh], ["根拠確保", data.evidence],
-          ["承認待ち到達", data.drafted]] as const).map(([label, count]) => (
-          <div key={label}><dt>{label}</dt><dd>{count == null ? "未計測" : count + "件"}</dd></div>
-        ))}
-      </dl>
-      {stops.length > 0 && <ul>{stops.map(([why, count]) =>
-        <li key={why}>{why} {count}件</li>)}</ul>}
-      <p className={styles.muted}>初回の選定終了時点の集計です。承認・却下した原稿も到達件数に含みます。</p>
+      {blocked.map(([scope, code]) => <p key={scope} className={styles.notice}>
+        <strong>現在停止中　{scopes.get(scope) ?? "API"}</strong>　{blockReasons.get(code) ?? "運転記録を確認"}
+      </p>)}
+      {run && <>
+        <h3>{run.day} 配信分<span data-state={run.state}>{runLabels[run.state]}</span></h3>
+        {(run.reason_label || run.retry_at != null) && <p className={styles.notice}>
+          {run.reason_label}
+          {run.retry_at != null && <span>　再開可能 {stamp.format(run.retry_at)} JST 以降</span>}
+        </p>}
+        <Stages counts={run.counts} />
+      </>}
+      {report.active_stops && !blocked.length && <p className={styles.muted}>現在、手動解除が必要なAPI停止はありません。</p>}
+      {previous && previous.day !== run?.day && <>
+        <h3>{previous.day} 配信分　初回集計</h3>
+        <Stages counts={snapshot ?? { merged: previous.merged, drafted: previous.drafted }} />
+        {!snapshot && <p>旧集計　日時条件を確認 {previous.fresh ?? "未計測"} ／ 選定対象 {previous.evidence ?? "未計測"}</p>}
+      </>}
+      {previous && stops.length > 0 && <>
+        <h4>{previous.day} の候補の内訳（初回集計）</h4>
+        <ul>{stops.map(([why, count]) => <li key={why}>{why} {count}件</li>)}</ul>
+      </>}
+      <details className={styles.muted}>
+        <summary>件数の読み方</summary>
+        <p>取得は各経路の合計です。The Durability Curveの全期間の記録から対象期間を絞り、同じ発表を統合します。Hubで新着を検出しても、資料が未確認なら根拠確認には進みません。</p>
+        <p>根拠確認は資料を確保した件数です。原稿化の許可は別に確認します。鮮度は配信日朝7時で公開から72時間以内かを判定します。</p>
+        <p>生成済みは照合に進んだ原稿、照合済みは不通過も含む判定件数です。承認待ち到達には承認・却下済みも含みます。未計測は件数が記録されていない項目です。</p>
+      </details>
     </section>
   );
 }
@@ -230,6 +293,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
       {report.enabled && <p className={styles.muted}>
         {report.next_at ? "次回の定時取得　" + stamp.format(new Date(report.next_at)) + "（日本時間）" : "次回の定時取得予定はありません。"}
       </p>}
+      <Progress report={report} />
       <dl className={styles.routes}>
         {report.routes.map((route) => {
           const enabled = route.status !== "DISABLED";
@@ -262,7 +326,6 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
         <p className={styles.muted}>The Durability Curveの「直近」は配信日とその前3日間の公開記録です。掲載時には別途、公開から72時間以内かを確認します。</p>
       )}
       <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
-      {report.progress && <Progress data={report.progress} />}
       {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}
       {report.draft_until && (
         <p className={styles.muted}>

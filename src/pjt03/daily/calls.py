@@ -256,6 +256,7 @@ class Calls:
                 rewrite_version=rewrite_version,
                 repair_phase=repair_phase,
                 comparison=getattr(self, "comparison", False),
+                development=getattr(self, "development", False),
             )
         except Hold as exc:
             if exc.reason == "BUDGET_BLOCKED":

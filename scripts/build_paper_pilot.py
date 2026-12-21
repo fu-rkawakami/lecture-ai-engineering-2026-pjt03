@@ -22,6 +22,7 @@ MODULES = (
     "editorial/paper_pilot",
     "entrypoints/editorial_check",
     "entrypoints/paper_pilot",
+    "run_control/allocations",
     "run_control/costs",
     "run_control/model_policy",
     "run_control/policy",

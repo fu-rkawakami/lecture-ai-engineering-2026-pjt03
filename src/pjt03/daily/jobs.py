@@ -8,7 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
-from pjt03.daily import early, pipeline, quality, route_outcomes
+from pjt03.daily import early, funnel, pipeline, quality, route_outcomes
 from pjt03.daily.calls import Calls, Pause, daily_limits
 from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -66,6 +66,7 @@ def _night(desk, day):
         return dict(state="WAITING", reason=run.get("reason", ""), retry_at=run.get("retry_at", 0))
     run.update(state="RUNNING", owner=uuid4().hex, until=millis(now) + LEASE_MS)
     store.commit(run)
+    tally = None
     try:
         permit.check(desk.now())
 
@@ -160,6 +161,8 @@ def _night(desk, day):
                     + reservations["question"] * questions
                 ),
             )
+        if type(store.settings) is OperationsLedger and binding.get("discovery_plan"):
+            tally = funnel.Tally(received, within_age, resumed, events)
         if (
             count
             and not run.get("started")
@@ -178,6 +181,8 @@ def _night(desk, day):
                 desk.enqueue(day, event, row, release=release_info, night=True)
             else:
                 desk.enqueue(day, event, row, night=True)
+            if tally:
+                tally.drafted.add(row["event_id"])
 
         paper_calls = Calls(desk, day)
 
@@ -186,7 +191,12 @@ def _night(desk, day):
         def invoke(event, stage, **fields):
             if stage == "check":
                 checked.add(event.event_id)
-            return calls.get(event.event_id, paper_calls)(event, stage, **fields)
+                if tally:
+                    tally.generated.add(event.event_id)
+            result = calls.get(event.event_id, paper_calls)(event, stage, **fields)
+            if tally and stage == "check":
+                tally.checked.add(event.event_id)
+            return result
 
         def capture(event, draft, selection, reason):
             if type(store.settings) is OperationsLedger and event.event_id not in calls:
@@ -302,7 +312,7 @@ def _night(desk, day):
         )
     except Pause as exc:
         run.update(state="WAITING", reason=exc.reason, retry_at=exc.retry_at)
-    route_outcomes.capture(store, run)
+    route_outcomes.capture(store, run, tally)
     run.update(until=0, finished=millis(desk.now()))
     store.commit(run)
     return run

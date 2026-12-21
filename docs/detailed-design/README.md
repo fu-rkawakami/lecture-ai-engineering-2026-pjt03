@@ -1,8 +1,10 @@
 # PJT03 詳細設計書
 
-**v2.34.0**　2026年12月21日 更新　｜　[版管理](../../README.md#versioning)
+**v2.35.0**　2026年12月21日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
+
+[モデルカードの照合](04-collection.md#hub-card)・[定期運転と検証の予算](03-run-control.md#allocation)・[配信ごとの進捗](09-web-admin.md#funnel)
 
 [教材検索](05-editorial.md#course-index)は既定で無効。[受講生限定の試読](08-trial-evaluation.md#trial-ui)・[講義判定の比較](08-trial-evaluation.md#lecture-match)は架空データで検証し、実教材・実参加者での検証とは区別する。
 

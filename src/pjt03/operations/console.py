@@ -18,6 +18,7 @@ from pjt03.operations import inspection, trial
 from pjt03.operations.insights import attach_visibility, insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
+from pjt03.run_control.allocations import breakdown
 from pjt03.run_control.costs import PROVIDER_LIMITS
 
 
@@ -148,6 +149,7 @@ def api_costs(store, clock):
     def line(ceiling):
         return dict(today=0, reserved=0, month=0, month_reserved=0, ceiling=ceiling)
 
+    current = {}
     total = line(limit)
     providers = {name: line(min(limit, cap)) for name, cap in PROVIDER_LIMITS.items()}
     for n in range(1, today.day + 1):
@@ -155,6 +157,8 @@ def api_costs(store, clock):
         row = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
         if not row:
             continue
+        if day == today:
+            current = row
         for name, amounts in [("total", total), *providers.items()]:
             if name == "total":
                 spent, held = row["spent_micro_usd"], row["reserved_micro_usd"]
@@ -170,7 +174,13 @@ def api_costs(store, clock):
         total[k] != sum(p[k] for p in providers.values())
         for k in ("today", "reserved", "month", "month_reserved")
     )
-    return dict(day=today.isoformat(), providers=providers, total=total, incomplete=incomplete)
+    return dict(
+        day=today.isoformat(),
+        providers=providers,
+        total=total,
+        incomplete=incomplete,
+        allocation=None if incomplete else breakdown(current, limit),
+    )
 
 
 def route(store, clock, path, method, data):

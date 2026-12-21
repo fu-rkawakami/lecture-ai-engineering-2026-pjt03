@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { scores, type Matrix } from "./scores";
 import { duration } from "./review";
-import { names, states as routeStates, reason } from "./discovery";
+import { names, states as routeStates, reason, steps, type StageCounts } from "./discovery";
 import { Trend } from "./trend";
 import ui from "./insights.module.css";
 
@@ -17,6 +17,7 @@ type Day = {
   pipeline?: Pipeline;
   validation_summary?: string;
   search_counts?: Partial<Record<"ja" | "en",{reported:number;completed?:number;requested?:number;cap?:number}>>;
+  funnel?: StageCounts;
   discovery_stops?: Record<string, number>;
   discovery?: Record<"merged" | "fresh" | "evidence" | "drafted", number | null>;
   durability_dated_count?: number;
@@ -148,7 +149,8 @@ export function Performance({data}:{data:Insights}) {
       夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : statusLabel(d.state)}　　 朝の監視　{statusLabel(d.monitor)}
     </p>
     {d.discovery && <p className={ui.snapshot}>
-      初回集計　候補の統合後 {count(d.discovery.merged)}　／　鮮度確認 {count(d.discovery.fresh)}　／　根拠確保 {count(d.discovery.evidence)}　／　確認原稿 {count(d.discovery.drafted)}
+      {d.funnel ? steps.map(([label, key]) => label + " " + count(d.funnel![key])).join(" ／ ") :
+        <>初回集計　候補の統合後 {count(d.discovery.merged)}　／　日時条件を確認 {count(d.discovery.fresh)}　／　選定対象 {count(d.discovery.evidence)}　／　確認原稿 {count(d.discovery.drafted)}</>}
       {d.discovery_stops && <span className={ui.stops}>原稿に進まなかった理由　{Object.entries(d.discovery_stops)
         .sort((a,b) => b[1]-a[1]).map(([label,n]) => label+" "+count(n)).join("　／　")}</span>}
     </p>}

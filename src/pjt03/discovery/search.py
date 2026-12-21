@@ -11,6 +11,7 @@ from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START
+from pjt03.run_control.allocations import extend_share, reserve_share, settle_share
 from pjt03.run_control.costs import PROVIDER_LIMITS, ROUTES, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
 
@@ -23,8 +24,10 @@ TOOL_MICROS = 10_000
 OUTPUT_LIMIT = 8192
 # The grant covers the maximum reserved exposure. Request fewer actions so
 # a small excess in reported calls stays inside that unchanged authorization.
-MAX_SEARCH_ACTIONS = 10
-REQUESTED_ACTIONS = 8
+MAX_SEARCH_ACTIONS = 25
+REQUESTED_ACTIONS = 20
+LEGACY_CAP = 10
+LEGACY_REQUEST = 8
 QUERIES = {
     "ja": "過去24時間の生成AIモデルの更新、開発ツール、企業導入の発表を探し、発表元への引用リンクを添えてください。",
     "en": "Find AI model updates, developer tools and enterprise deployments announced in the last 24 hours. Cite the original announcements.",
@@ -41,6 +44,21 @@ class SearchPolicy:
 
     @property
     def fingerprint(self):
+        return self._fingerprint(MAX_SEARCH_ACTIONS)
+
+    @property
+    def legacy_fingerprint(self):
+        return self._fingerprint(LEGACY_CAP)
+
+    def authorized_limits(self, fingerprint):
+        # Never silently widen a grant issued for the previous upper bound.
+        if fingerprint == self.fingerprint:
+            return REQUESTED_ACTIONS, MAX_SEARCH_ACTIONS
+        if fingerprint == self.legacy_fingerprint:
+            return LEGACY_REQUEST, LEGACY_CAP
+        return None
+
+    def _fingerprint(self, cap):
         return digest(
             encoded(
                 [
@@ -49,18 +67,18 @@ class SearchPolicy:
                     QUERIES,
                     TOOL_MICROS,
                     OUTPUT_LIMIT,
-                    MAX_SEARCH_ACTIONS,
+                    cap,
                 ]
             )
         )
 
 
-def search_body(query):
+def search_body(query, *, requested=REQUESTED_ACTIONS):
     return dict(
         model=ROUTE.model,
         input=query,
         tools=[{"type": "web_search"}],
-        max_tool_calls=min(REQUESTED_ACTIONS, MAX_SEARCH_ACTIONS),
+        max_tool_calls=requested,
         parallel_tool_calls=False,
         tool_choice="required",
         reasoning={"effort": ROUTE.effort},
@@ -154,7 +172,7 @@ def _incomplete_reason(body):
     return None
 
 
-def _validate_actions(output):
+def _validate_actions(output, cap):
     calls = searches = 0
     unfinished = False
     for item in output:
@@ -180,12 +198,12 @@ def _validate_actions(output):
     if unfinished:
         # Check the total including unfinished calls before extracting any citations.
         return "CALL_INCOMPLETE", searches
-    if calls > MAX_SEARCH_ACTIONS:
+    if calls > cap:
         return "COST_OVERRUN", searches
     return (None, searches) if searches else ("NO_SEARCH", 0)
 
 
-def _outcome(reply, at):
+def _outcome(reply, at, cap):
     if reply.status != 200:
         if reply.status == 429 and reply.code == "credit_balance_exhausted":
             return Decision("STOPPED", "BILLING_BLOCKED", stop=True), None, 0
@@ -212,7 +230,7 @@ def _outcome(reply, at):
         return _unknown("USAGE_INVALID")
     if usage.cache_read or usage.cache_write:
         return _unknown("CACHE_USAGE")
-    issue, count = _validate_actions(output)
+    issue, count = _validate_actions(output, cap)
     if issue == "CALL_INCOMPLETE":
         return Decision("UNKNOWN", issue), usage, count
     if issue == "COST_OVERRUN":
@@ -293,7 +311,7 @@ class Search:
     policy: SearchPolicy | None = None
     send: Callable[[dict, str], models.WireReply] = field(default=send_search, repr=False)
 
-    def _check(self):
+    def _check(self, *, reservation=None):
         policy = self.policy
         if type(policy) is not SearchPolicy or policy.bounds_verified is not True:
             raise Hold("PERMISSION_DENIED")
@@ -308,11 +326,16 @@ class Search:
             or policy.max_inputs <= 0
         ):
             raise Hold("BUDGET_BLOCKED")
+        limits = policy.authorized_limits(binding.get("web_search"))
         if (
             binding.get("limit") != self.limit_micro_usd
             or type(policy.until) is not int
             or millis(now) >= policy.until
-            or binding.get("web_search") != policy.fingerprint
+            or not limits
+            or (
+                reservation
+                and limits != (reservation["requested_actions"], reservation["action_cap"])
+            )
         ):
             raise Hold("PERMISSION_CHANGED")
         if is_early:
@@ -323,17 +346,26 @@ class Search:
                 or policy.until != plan["until"]
             ):
                 raise Hold("PERMISSION_CHANGED")
-        return now
+        return now, limits, binding
 
-    def _reserve(self, sk, body):
-        now = self._check()
+    def _stops(self, now, development):
+        rows = []
+        for key in ("openai", "dev_web_search" if development else "web_search"):
+            stop = self.store.get("PROBE_STOP", key) or dict(pk="PROBE_STOP", sk=key)
+            if stop.get("stopped") or stop.get("retry_at", 0) > millis(now):
+                raise Hold("ROUTE_BLOCKED")
+            rows.append(stop)
+        return rows
+
+    def _reserve(self, sk, query):
+        now, (requested, cap), binding = self._check()
+        body = search_body(query, requested=requested)
         pk = "PROBE#" + self.day.isoformat()
         old = self.store.get(pk, sk)
         if old:
             raise Hold("ALREADY_SETTLED" if old["status"] == "SETTLED" else "OUTCOME_UNKNOWN")
-        stop = self.store.get("PROBE_STOP", "openai") or dict(pk="PROBE_STOP", sk="openai")
-        if stop.get("stopped") or stop.get("retry_at", 0) > millis(now):
-            raise Hold("ROUTE_BLOCKED")
+        development = sk.startswith("TRY#WEB#DIAGNOSTIC#")
+        stops = self._stops(now, development)
         cost_day = now.date().isoformat()
         total_pk = "PROBE_DAY#" + cost_day
         total = self.store.get(total_pk, "TOTAL") or dict(
@@ -343,9 +375,7 @@ class Search:
             reserved_micro_usd=0,
             limit_micro_usd=self.limit_micro_usd,
         )
-        amount = MAX_SEARCH_ACTIONS * TOOL_MICROS + ROUTE.micros(
-            self.policy.max_inputs, OUTPUT_LIMIT
-        )
+        amount = cap * TOOL_MICROS + ROUTE.micros(self.policy.max_inputs, OUTPUT_LIMIT)
         if (
             total["limit_micro_usd"] != self.limit_micro_usd
             or total["spent_micro_usd"] + total["reserved_micro_usd"] + amount
@@ -356,6 +386,7 @@ class Search:
         account = total.setdefault("providers", {}).setdefault("openai", dict(reserved=0, spent=0))
         if account["spent"] + account["reserved"] + amount > PROVIDER_LIMITS["openai"]:
             raise Hold("BUDGET_BLOCKED")
+        reserve_share(total, "openai", amount, development=development)
         account["reserved"] += amount
         total["reserved_micro_usd"] += amount
         row = dict(
@@ -363,36 +394,43 @@ class Search:
             sk=sk,
             stage="web_search",
             requested_actions=body["max_tool_calls"],
-            action_cap=MAX_SEARCH_ACTIONS,
+            action_cap=cap,
+            development=development,
             event_id=digest(encoded([pk, sk])),
             route=asdict(ROUTE),
             cost_day=cost_day,
             reserved_at=millis(now),
             request_hash=digest(
                 encoded(
-                    [self.store.settings.purpose, pk, sk, self.grant, self.policy.fingerprint, body]
+                    [self.store.settings.purpose, pk, sk, self.grant, binding["web_search"], body]
                 )
             ),
             reserved_micro_usd=amount,
             status="RESERVED",
             simulated=False,
         )
-        self.store.commit(row, total, stop, active_grant=self.grant)
-        return row
+        self.store.commit(
+            row, total, *stops, active_grant=self.grant, setup_revision=binding["revision"]
+        )
+        return row, body
 
     def _hold_overrun(self, row, usage):
         """Do not pretend a failed call was billed. Cover the potential cost and stop."""
         calls = row["diagnostics"]["tool_calls"]
-        ceiling = max(calls, MAX_SEARCH_ACTIONS) * TOOL_MICROS + ROUTE.micros(
+        ceiling = max(calls, row["action_cap"]) * TOOL_MICROS + ROUTE.micros(
             max(self.policy.max_inputs, usage.inputs if usage else 0),
             max(OUTPUT_LIMIT, usage.outputs if usage else 0),
         )
         total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
         extra = ceiling - row["reserved_micro_usd"]
+        if "development" in row:
+            extend_share(total, "openai", extra, development=row["development"])
         total["reserved_micro_usd"] += extra
         total["providers"]["openai"]["reserved"] += extra
         row.update(reason="COST_OVERRUN", reserved_micro_usd=ceiling)
-        stop = self.store.get("PROBE_STOP", "openai")
+        stop = self.store.get(
+            "PROBE_STOP", "dev_web_search" if row.get("development") else "web_search"
+        )
         stop.update(stopped=True, reason=row["reason"], stopped_at=row["finished_at"])
         self.store.commit(row, total, stop)
 
@@ -400,7 +438,7 @@ class Search:
         row.update(reason=result.reason, finished_at=millis(self.clock.now()))
         if result.outcome == "UNKNOWN":
             row.update(status="UNKNOWN")
-            if row.get("diagnostics", {}).get("tool_calls", 0) > MAX_SEARCH_ACTIONS or (
+            if row.get("diagnostics", {}).get("tool_calls", 0) > row["action_cap"] or (
                 usage and (usage.inputs > self.policy.max_inputs or usage.outputs > OUTPUT_LIMIT)
             ):
                 self._hold_overrun(row, usage)
@@ -412,6 +450,7 @@ class Search:
         if usage:
             actual = ROUTE.micros(usage.inputs, usage.outputs) + count * TOOL_MICROS
             row.update(usage=asdict(usage), search_actions=count)
+        settle_share(total, row, "openai", actual)
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
         account = total["providers"]["openai"]
@@ -420,13 +459,19 @@ class Search:
         row.update(status="SETTLED", outcome=result.outcome, actual_micro_usd=actual)
         changes = [row, total]
         if (
-            count > MAX_SEARCH_ACTIONS
+            count > row["action_cap"]
             or actual > row["reserved_micro_usd"]
             or (usage and (usage.inputs > self.policy.max_inputs or usage.outputs > OUTPUT_LIMIT))
         ):
             row.update(reason="COST_OVERRUN", outcome="CHARGED_FAILURE")
         if result.stop or result.retry_at or row["reason"] == "COST_OVERRUN":
-            stop = self.store.get("PROBE_STOP", "openai")
+            # Keep genuine authorization and billing failures account-wide.
+            scope = (
+                "openai"
+                if result.reason in ("AUTH_BLOCKED", "BILLING_BLOCKED")
+                else ("dev_web_search" if row.get("development") else "web_search")
+            )
+            stop = self.store.get("PROBE_STOP", scope)
             if result.stop or row["reason"] == "COST_OVERRUN":
                 stop.update(stopped=True, reason=row["reason"], stopped_at=row["finished_at"])
             else:
@@ -441,11 +486,10 @@ class Search:
 
     def _request(self, sk, query, *, guard=None):
         """Shared reservation and single send for fixed, locally defined requests."""
-        body = search_body(query)
         if guard:
             guard()
         try:
-            row = self._reserve(sk, body)
+            row, body = self._reserve(sk, query)
         except Conflict:
             raise Hold("RESERVATION_CONFLICT") from None
         try:
@@ -458,11 +502,10 @@ class Search:
         try:
             if guard:
                 guard()
-            if self._check().date().isoformat() != row["cost_day"]:
+            now, _, _ = self._check(reservation=row)
+            if now.date().isoformat() != row["cost_day"]:
                 raise Hold("RESERVATION_DAY_CHANGED")
-            stop = self.store.get("PROBE_STOP", "openai")
-            if stop.get("stopped") or stop.get("retry_at", 0) > millis(self.clock.now()):
-                raise Hold("ROUTE_BLOCKED")
+            self._stops(now, row["development"])
         except Hold as exc:
             self._settle(row, Decision("CANCELLED", exc.reason))
             raise
@@ -471,13 +514,13 @@ class Search:
             reply = self.send(body, key)
             if info := _diagnostics(reply):
                 row["diagnostics"] = info
-            outcome = _outcome(reply, self.clock.now())
+            outcome = _outcome(reply, self.clock.now(), row["action_cap"])
             decision, usage, searches = outcome
             if decision.reason == "CALL_INCOMPLETE":
                 row["diagnostics"]["reported_tokens"] = asdict(usage)
                 if (
                     searches
-                    and info["tool_calls"] <= MAX_SEARCH_ACTIONS
+                    and info["tool_calls"] <= row["action_cap"]
                     and usage.inputs <= self.policy.max_inputs
                     and usage.outputs <= OUTPUT_LIMIT
                 ):
@@ -495,8 +538,8 @@ class Search:
             raise Hold("RESERVATION_CONFLICT") from None
         if row["reason"]:
             if recovered and row["reason"] == recovered.reason:
-                self._check()
+                self._check(reservation=row)
                 return recovered
             raise Hold(row["reason"])
-        self._check()
+        self._check(reservation=row)
         return reply.body

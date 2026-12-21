@@ -9,7 +9,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, Source, digest, encoded
-from pjt03.daily import early
+from pjt03.daily import early, funnel
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
 from pjt03.daily.early import issue_date, opening
@@ -314,13 +314,23 @@ def _next_start(day, purpose, until):
 def _last_outcomes(store, binding, plan, previous):
     # Never reopen an expired candidate board. Only use its retained counters.
     # Skip days without a run, but never cross a grant or plan change.
-    for _ in range(7):
-        run = store.get("NIGHT", previous.isoformat())
-        if run:
+    fingerprint = digest(encoded(plan))
+    run, snapshot = {}, {}
+    for offset in range(7):
+        key = (previous - timedelta(days=offset)).isoformat()
+        candidate = store.get("NIGHT", key)
+        if not candidate:
+            continue
+        if candidate.get("grant") != binding["grant"] or candidate.get("route_plan") != fingerprint:
             break
-        previous -= timedelta(days=1)
-    if run.get("grant") != binding["grant"] or run.get("route_plan") != digest(encoded(plan)):
-        return {}, None
+        if not run:
+            run = candidate
+        progress = candidate.get("discovery_progress")
+        if isinstance(progress, dict) and progress.get("day") == key:
+            snapshot = candidate
+            break
+    if not run:
+        return {}, {}
     result = {}
     for route in plan["routes"]:
         value = run.get("route_outcomes", {}).get(route, {})
@@ -329,7 +339,7 @@ def _last_outcomes(store, binding, plan, previous):
             count = None
         elif status not in ("DONE", "EMPTY", "PARTIAL") or type(count) is not int or count < 0:
             continue
-        result[route] = dict(day=previous.isoformat(), status=status, count=count)
+        result[route] = dict(day=run["sk"], status=status, count=count)
         dated = run.get("durability_dated_count")
         if (
             route == "durability"
@@ -338,7 +348,7 @@ def _last_outcomes(store, binding, plan, previous):
             and 0 <= dated <= count
         ):
             result[route]["dated_count"] = dated
-    return result, run.get("discovery_progress")
+    return result, snapshot
 
 
 def dashboard(store, clock):
@@ -358,7 +368,8 @@ def dashboard(store, clock):
     permit = runtime.active(store, now)
     opened = _window(day, now, purpose) and (purpose != "early" or now >= early.FIRST_RUN)
     previous = day if not opened else day - timedelta(days=1)
-    last, progress = _last_outcomes(store, binding, plan, previous)
+    last, snapshot = _last_outcomes(store, binding, plan, previous)
+    progress = snapshot.get("discovery_progress")
     report = dict(
         project(EMPTY, day, plan["routes"]),
         **view(binding),
@@ -388,8 +399,44 @@ def dashboard(store, clock):
                         item.update(reason="AUTO_DUPLICATE", reviewable=False)
             present(report, row, binding, day)
             progress = row.get("progress") or progress
+    report["active_stops"] = {}
+    for stop in store.query("PROBE_STOP", ""):
+        key = stop.get("sk")
+        if stop.get("stopped") is True and key in (
+            "openai",
+            "google",
+            "web_search",
+            "dev_openai",
+            "dev_google",
+            "dev_web_search",
+        ):
+            code = stop.get("reason")
+            report["active_stops"][key] = (
+                code
+                if code in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
+                else "ROUTE_BLOCKED"
+            )
+    current = store.get("NIGHT", day.isoformat())
+    fingerprint = digest(encoded(plan))
+    if current.get("grant") == binding["grant"] and (
+        current.get("route_plan") == fingerprint
+        or (
+            "route_plan" not in current and current.get("state") in ("RUNNING", "WAITING", "FAILED")
+        )
+    ):
+        report["processing"] = funnel.processing(current, day.isoformat())
+    elif not current:
+        report["processing"] = funnel.processing({}, day.isoformat())
     if progress:
         report["progress"] = progress
+        if progress.get("day") == day.isoformat():
+            snapshot = current
+        if (
+            snapshot.get("grant") == binding["grant"]
+            and snapshot.get("route_plan") == fingerprint
+            and snapshot.get("discovery_progress") == progress
+        ):
+            report["funnel"] = dict(day=progress["day"], counts=funnel.counts(snapshot))
     report["routes"] = [
         dict(route, last_outcome=last[route["id"]]) if route["id"] in last else route
         for route in report["routes"]
@@ -400,6 +447,7 @@ def dashboard(store, clock):
 def _approval(data, refs):
     official = data["official"]
     feed = data["feed"]
+    kind = "hub_card" if data.get("hub_card") else "rss" if feed else "page"
     source = Source(
         data.get("source_kind", "official"),
         feed or official,
@@ -407,8 +455,8 @@ def _approval(data, refs):
         allow_fetch=True,
         allow_metadata=True,
         allow_model_input=True,
-        allow_body_hash=not feed,
-        allow_description_hash=bool(feed),
+        allow_body_hash=kind != "rss",
+        allow_description_hash=kind == "rss",
         policy_id=digest(
             encoded(
                 [data["basis"], data["source_name"]] if "source_kind" in data else data["basis"]
@@ -428,7 +476,7 @@ def _approval(data, refs):
         publisher=data.get("source_name"),
     )
     return Approval(
-        Primary(source, announcement, "rss" if feed else "page"),
+        Primary(source, announcement, kind),
         tuple(tuple(refs[i]) for i in data["ids"]),
         rule_id=data.get("rule_id"),
     )

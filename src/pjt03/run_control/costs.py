@@ -14,11 +14,12 @@ from pjt03.common.config import (
     encoded,
 )
 from pjt03.editorial.selection import Hold
+from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
+from pjt03.run_control.allocations import reserve_share, settle_share
 from pjt03.run_control.model_policy import request_issue
 
 REPAIR_POLICY = "owner-repair-v1"
 MAX_DRAFT_EVENTS = 6  # Distinct events per issue, including failed drafts.
-PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 
 
 def check_provider_totals(total):
@@ -226,6 +227,7 @@ class Budget:
         simulated: bool = True,
         review_version: int | None = None,
         comparison: bool = False,
+        development: bool = False,
         rewrite_version: int | None = None,
         repair_phase: str | None = None,
     ) -> Attempt:
@@ -237,7 +239,7 @@ class Budget:
             or stage not in ROUTES
         ):
             raise Hold("BUDGET_BLOCKED")
-        if type(simulated) is not bool:
+        if type(simulated) is not bool or type(development) is not bool:
             raise Hold("ROUTE_DENIED")
         selected = _approved_route(stage, route)
         amount = selected.micros(self.max_inputs, self.max_outputs)
@@ -328,8 +330,24 @@ class Budget:
             # completed failure forever or send the same correction again.
             prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
             raise Hold(prior.get("reason") or "ROUTE_BLOCKED")
+        if type(self.store.settings) is OperationsLedger:
+            # Historical owner probes use an isolated run partition but share TOTAL.
+            development = bool(
+                development
+                or comparison
+                or self.store.settings.purpose == "rehearsal"
+                or self.store.partition(pk).removeprefix("DAILY#") != pk
+            )
+        dev_stop = None
         stop_row = None
         if not simulated:
+            if development and type(self.store.settings) is OperationsLedger:
+                scope = "dev_" + selected.provider
+                dev_stop = self.store.get("PROBE_STOP", scope) or dict(pk="PROBE_STOP", sk=scope)
+                if dev_stop.get("stopped"):
+                    raise Hold("ROUTE_BLOCKED")
+                if dev_stop.get("retry_at", 0) > now_ms:
+                    raise Hold("RETRY_BLOCKED")
             stop_row = self.store.get("PROBE_STOP", selected.provider) or dict(
                 pk="PROBE_STOP", sk=selected.provider, stopped=False
             )
@@ -385,6 +403,7 @@ class Budget:
             )
             if provider["reserved"] + provider["spent"] + amount > ceiling:
                 raise Hold("BUDGET_BLOCKED")
+            reserve_share(total, selected.provider, amount, development=development)
             provider["reserved"] += amount
         total["reserved_micro_usd"] += amount
         run.update(
@@ -411,6 +430,8 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
+        if type(self.store.settings) is OperationsLedger:
+            attempt["development"] = development
         if repair_phase is not None:
             attempt.update(repair_phase=repair_phase, repair_policy=REPAIR_POLICY)
         if rewrite_version is not None:
@@ -420,8 +441,11 @@ class Budget:
         changes = [run, attempt, total, pending]
         if stop_row is not None:
             changes.append(stop_row)
+        if dev_stop is not None:
+            changes.append(dev_stop)
         if stage == "article":
-            slots = self.store.get(pk, "DRAFTS") or dict(pk=pk, sk="DRAFTS", events=[])
+            slot_key = "DEV_DRAFTS" if dev_stop is not None else "DRAFTS"
+            slots = self.store.get(pk, slot_key) or dict(pk=pk, sk=slot_key, events=[])
             if event_id not in slots["events"]:
                 if len(slots["events"]) >= MAX_DRAFT_EVENTS:
                     raise Hold("DRAFT_LIMIT")
@@ -511,6 +535,7 @@ class Budget:
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
         if type(self.store.settings) is OperationsLedger and "providers" in total:
+            settle_share(total, row, route.provider, actual)
             provider = total["providers"][route.provider]
             provider["reserved"] -= row["reserved_micro_usd"]
             provider["spent"] += actual
@@ -548,16 +573,17 @@ class Budget:
             ):
                 raise Hold("INVALID_OUTCOME")
             changes.append(resolution)
+        scope = route.provider
+        if row.get("development") and reason not in ("AUTH_BLOCKED", "BILLING_BLOCKED"):
+            scope = "dev_" + scope
         if not simulated and outcome == "TEMPORARY_FAILURE":
-            pause = self.store.get("PROBE_STOP", route.provider) or dict(
-                pk="PROBE_STOP", sk=route.provider, stopped=False
+            pause = self.store.get("PROBE_STOP", scope) or dict(
+                pk="PROBE_STOP", sk=scope, stopped=False
             )
             pause["retry_at"] = max(pause.get("retry_at", 0), retry_at)
             changes.append(pause)
         if stop_route and not simulated:
-            stop_row = self.store.get("PROBE_STOP", route.provider) or dict(
-                pk="PROBE_STOP", sk=route.provider
-            )
+            stop_row = self.store.get("PROBE_STOP", scope) or dict(pk="PROBE_STOP", sk=scope)
             stop_row.update(
                 stopped=True,
                 reason=reason or stop_row.get("reason") or "ROUTE_BLOCKED",

@@ -107,6 +107,13 @@ class Journal:
         if self.permit.excluded.intersection((approval.event_id, *approval.related_ids)):
             raise Hold("PURPOSE_DENIED")
         post = RESEARCH_POSTS.get(approval.primary.announcement.official)
+        if approval.primary.kind == "hub_card":
+            from .hub_card import validate_scope
+
+            scope = setup.get("feed_rules", {}).get(rule, {})
+            if not scope.get("hub_card") or scope["feed"] != approval.primary.source.feed_url:
+                raise Hold("PERMISSION_CHANGED")
+            post = validate_scope(scope)
         if post and (not post.accepts(approval.primary) or len(approval.refs) != 1):
             raise Hold("PERMISSION_CHANGED")
         for route, key in approval.refs:

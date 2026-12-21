@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, millis, utc
-from pjt03.daily import early, pipeline
+from pjt03.daily import early, funnel, pipeline
 from pjt03.daily.approval import approved_attachment
 from pjt03.daily.quality import first_draft_id
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
@@ -42,6 +42,7 @@ _DISCOVERY_STOPS = (
     "選定対象外",
     "作成枠の上限",
     "原稿作成保留",
+    "原稿生成の出力上限",
     "選定に進まず",
     "一覧上限で内訳未確定",
 )
@@ -304,6 +305,8 @@ def aggregate(store, dates, grant, *, detail=None):
                     if label:
                         daily["validation_summary"] = label
             discovery = night.get("discovery_progress")
+            if night.get("funnel") or discovery:
+                daily["funnel"] = funnel.counts(night)
             if isinstance(discovery, dict) and discovery.get("day") == day:
                 # Only the original merged counts, never a board or free-text reason.
                 daily["discovery"] = {

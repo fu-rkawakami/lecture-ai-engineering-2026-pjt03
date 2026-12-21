@@ -128,6 +128,14 @@ The Durability Curveで確認したGoogle公式リンクのGemini製品名・日
 
 [提供元一覧](../../src/pjt03/discovery/publishers.py)に登録した18社を同じ条件で扱う。掲載にはいずれも原稿ごとの承認が必要。Web検索の引用元とHubの投稿組織を使うため、18社を個別に巡回する処理はない。
 
+<a name="hub-card"></a>
+
+### Hubのモデルカードを単独で使う条件
+
+[検査処理](../../src/pjt03/discovery/hub_card.py)は新規許可で model_card、page=true、unversioned=false、hub_org 空欄を指定した場合に限る。対象範囲は https://huggingface.co/組織名/ とし、その直下の「モデルID/raw/小文字16進40桁のコミットID/README.md」に固定する。既存の許可を拡張しない。
+
+登録企業と組織、製品と数値の版、候補の配布名・URL、判明しているコミットを照合する。単独の主見出しと明示的な公開日・仕様欄を使用し、リンク先は巡回しない。時差付き公開日時を推奨する。日付だけの場合は時差を考慮した日付範囲全体が公開済みで、最も早い時刻から翌朝掲載まで72時間以内の場合に限る。記事末尾はモデルカードと明示してHubの配布ページにリンクする。
+
 | 提供元 | Hugging Faceの組織ID |
 | --- | --- |
 | Google | `google` |

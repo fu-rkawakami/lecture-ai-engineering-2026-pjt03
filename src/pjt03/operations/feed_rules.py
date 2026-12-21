@@ -9,6 +9,7 @@ from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
+from pjt03.discovery.hub_card import validate_scope
 from pjt03.discovery.matching import inside
 from pjt03.discovery.primary import protected_domain
 from pjt03.discovery.publishers import RESEARCH_POSTS, publication_key
@@ -76,6 +77,9 @@ def _validate(data, now, limit):
             and not data["hub_org"]
         )
         post = RESEARCH_POSTS.get(data["feed"])
+        hub_card = prefix.netloc == "huggingface.co" and data.get("source_kind") == "model_card"
+        if hub_card:
+            validate_scope(data)
         if (
             data["confirmed"] is not True
             or ("report_headlines" in data and not report_rss)
@@ -85,7 +89,7 @@ def _validate(data, now, limit):
             or prefix.query
             or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", prefix.path)
             or any(type(data.get(k, False)) is not bool for k in ("page", "unversioned"))
-            or (data.get("page") and not inside(data, data["feed"]))
+            or (data.get("page") and not hub_card and not inside(data, data["feed"]))
             or (post and not post.scoped(data))
             or (
                 not post
@@ -110,6 +114,7 @@ def _validate(data, now, limit):
             or not millis(now) < _expires(data["until"]) <= limit
         ):
             raise ValueError
+        return hub_card
     except TypeError, ValueError, OverflowError:
         raise Hold("INVALID_PERMISSION") from None
 
@@ -131,7 +136,7 @@ def manage(store, clock, data):
     if not isinstance(data, dict):
         raise Hold("INVALID_PERMISSION")
     if data.get("action") == "add":
-        _validate(data, now, _limit(binding))
+        hub_card = _validate(data, now, _limit(binding))
         if len(rules) >= MAX_RULES or any(r["feed"] == data["feed"] for r in rules.values()):
             raise Hold("INVALID_PERMISSION")
         rule = dict(
@@ -142,6 +147,8 @@ def manage(store, clock, data):
             plan=digest(encoded(plan)),
             revision=binding["revision"],
         )
+        if hub_card:
+            rule["hub_card"] = True  # New opt-in only. Never widen an existing grant.
         rules[_key(rule)] = rule
     elif data.get("action") == "remove":
         exact(data, "action id")
@@ -210,7 +217,8 @@ def _read(journal, binding, key, rule):
     if not journal.reserve_endpoint(feed, rule["interval"], setup_revision=binding["revision"]):
         raise Hold("INTERVAL")
     check()
-    return journal.fetch_endpoint(feed, (feed,), kind="page" if rule.get("page") else "rss")
+    kind = "hub_card" if rule.get("hub_card") else "page" if rule.get("page") else "rss"
+    return journal.fetch_endpoint(feed, (feed,), kind=kind)
 
 
 def _include(board, req, by_id, refs):
@@ -318,7 +326,7 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
                 **match,
                 **{k: rule[k] for k in extra_fields(rule).split()},
                 **{k: rule[k] for k in ("issuer", "product", "interval", "basis", "draft_basis")},
-                feed="" if rule.get("page") else rule["feed"],
+                feed="" if rule.get("page") and not rule.get("hub_card") else rule["feed"],
                 day=day.isoformat(),
                 confirmed=True,
                 draft=True,
@@ -334,6 +342,8 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
                 rule_id=key,
                 status="PENDING",
             )
+            if rule.get("hub_card"):
+                req["hub_card"] = True
             approval = _approval(req, refs)
             if (
                 approval.event_id in desk.permit.excluded

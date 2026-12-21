@@ -101,7 +101,7 @@ class Runs:
                 or s.grant != self.grant
                 or s.day != self.day
                 or not s.policy
-                or setup.get("web_search") != s.policy.fingerprint
+                or not s.policy.authorized_limits(setup.get("web_search"))
             ):
                 raise Hold("PERMISSION_DENIED")
 

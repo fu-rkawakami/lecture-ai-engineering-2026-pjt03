@@ -166,6 +166,17 @@ DESK = dict(
 COSTS = {
     "day": "2026-12-17",
     "incomplete": False,
+    "allocation": {
+        name: dict(
+            daily=dict(spent=spent, reserved=0),
+            development=dict(spent=0, reserved=held),
+            unallocated=dict(spent=0, reserved=0),
+            development_limit=cap // 5,
+            daily_available=cap - spent - held,
+            development_available=cap // 5 - held,
+        )
+        for name, spent, held, cap in [("openai", 300, 0, 3000000), ("google", 200, 500, 1000000)]
+    },
     "providers": {
         "openai": dict(today=300, reserved=0, ceiling=3000000, month=2010300, month_reserved=0),
         "google": dict(today=200, reserved=500, ceiling=1000000, month=200, month_reserved=500),
@@ -218,6 +229,28 @@ CANDIDATES = dict(
         ]
     ],
     total=9,
+    active_stops=dict(dev_web_search="COST_OVERRUN"),
+    processing=dict(
+        day="2026-02-09",
+        state="WAITING",
+        reason="BUDGET_BLOCKED",
+        reason_label="利用枠の残りが次の処理の予約額に不足",
+        retry_at=1770562800000,
+        counts=dict(fetched=66, in_window=48, duplicates=5, merged=43),
+    ),
+    funnel=dict(
+        day="2026-02-08",
+        counts=dict(
+            merged=43,
+            evidence=1,
+            fresh=1,
+            generated=1,
+            checked=1,
+            drafted=0,
+            judge_hold=0,
+            validation_hold=1,
+        ),
+    ),
     progress=dict(
         day="2026-02-08", merged=None, fresh=0, evidence=0, drafted=0, reasons={"鮮度切れ": 2}
     ),
@@ -443,8 +476,19 @@ def check_discovery(page, reads, posts):
     expect(panel).to_contain_text("記事化の根拠は未確認")
     expect(panel).not_to_contain_text("非表示タイトル")
     progress = panel.get_by_role("region", name="原稿作成の内訳")
-    for label in ("未計測", "0件", "鮮度切れ 2件"):
+    for label in (
+        "未計測",
+        "0件",
+        "鮮度切れ 2件",
+        "2026-02-09",
+        "待機中",
+        "予約額に不足",
+        "再開可能",
+        "重複除外 5件",
+        "AI判定 0件 ／ 機械検査 1件",
+    ):
         expect(progress).to_contain_text(label)
+    expect(progress).to_contain_text("現在停止中　検証用Web検索")
     expect(panel).to_contain_text(CANDIDATES["items"][1]["url"])
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     selector = panel.get_by_label("発見経路で絞り込む")
@@ -1416,6 +1460,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(costs.get_by_role("row", name="本日 ", exact=False).first).to_contain_text(
                     "$0.0003"
                 )
+                expect(costs.get_by_role("row", name="Gemini 検証")).to_contain_text("$0.1995")
                 expect(costs).to_be_in_viewport()
                 if width <= 700:
                     compact.click()

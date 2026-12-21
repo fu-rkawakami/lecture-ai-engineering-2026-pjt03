@@ -29,12 +29,14 @@ from pjt03.editorial.events import Announcement, Story
 from pjt03.run_control.policy import http_failure, retry_after_ms
 
 from .description import description_facts
+from .hub_card import card_for, extract
 from .types import Invalid, clean_url
 
 _MEDIA = {
     "json": ("application/json",),
     "rss": ("application/rss+xml", "application/xml", "text/xml", "application/atom+xml"),
     "page": ("text/html",),
+    "hub_card": ("text/plain", "text/markdown"),
 }
 
 
@@ -443,8 +445,8 @@ def resolve(
             )
         )
         or not source.allow_model_input
-        or kind not in ("rss", "page")
-        or not (source.allow_body_hash if kind == "page" else source.allow_description_hash)
+        or kind not in ("rss", "page", "hub_card")
+        or not (source.allow_body_hash if kind != "rss" else source.allow_description_hash)
         or not all(
             isinstance(x, str) and x.strip() for x in (event.issuer, event.product, event.release)
         )
@@ -457,15 +459,20 @@ def resolve(
     for endpoint in (source.feed_url, url):
         if protected_domain(endpoint):
             raise Invalid()
+    if kind == "hub_card":
+        card = card_for(source.feed_url, event.issuer, event.product)
+        if not card.accepts(primary):
+            raise Invalid()
     if authorize(primary) is not True:
         raise Invalid()
     data = get(source.feed_url, (source.feed_url,), kind=kind)
     try:
-        title, when, content = (
-            _page(data, url, event.issuer)
-            if kind == "page"
-            else _rss(data, url, report=source.source_id == "report")
-        )
+        if kind == "hub_card":
+            title, when, content = extract(card, data, now)
+        elif kind == "page":
+            title, when, content = _page(data, url, event.issuer)
+        else:
+            title, when, content = _rss(data, url, report=source.source_id == "report")
         published = millis(when)
     except ValueError, ParseError, DefusedXmlException, OverflowError, LookupError:
         raise Invalid() from None
@@ -480,10 +487,13 @@ def resolve(
         or event.day != when.date()
     ):
         raise Invalid()
-    for label in (event.product, event.release):
-        pattern = r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9]|\.\d)"
-        if not re.search(pattern, title, re.IGNORECASE):
-            raise Invalid()
+    # The pinned card has already matched the exact product and version via
+    # card.accepts. A repository may join them without a word boundary.
+    if kind != "hub_card":
+        for label in (event.product, event.release):
+            pattern = r"(?<![a-z0-9])" + re.escape(label) + r"(?![a-z0-9]|\.\d)"
+            if not re.search(pattern, title, re.IGNORECASE):
+                raise Invalid()
     checksum = evidence_hash(facts)
     version = evidence_version(primary, title, published, checksum)
     if expected_version is not None and version != expected_version:

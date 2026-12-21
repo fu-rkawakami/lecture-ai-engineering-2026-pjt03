@@ -2,6 +2,8 @@
 
 from pjt03.common.config import OperationsLedger, digest, encoded
 
+from . import funnel
+
 COMPLETE = {"DONE", "EMPTY"}
 _INTERNAL = {"BUDGET_BLOCKED", "MISSING_KEY", "INTERVAL", "RESERVATION_CONFLICT"}
 _REASONS = _INTERNAL | {
@@ -62,7 +64,7 @@ def recorded_outcome(row):
     return _summary(row)
 
 
-def capture(store, run):
+def capture(store, run, tally=None):
     """Never treat a disabled route as required or an unobserved one as empty."""
     if not isinstance(store.settings, OperationsLedger):
         return
@@ -94,6 +96,7 @@ def capture(store, run):
         if type(dated) is int and type(count) is int and 0 <= dated <= count:
             run["durability_dated_count"] = dated
         run["route_plan"] = fingerprint
+        funnel.capture(run, board, tally)
         if board.get("progress"):
             run["discovery_progress"] = board["progress"]
     elif (
@@ -105,6 +108,7 @@ def capture(store, run):
         run.pop("durability_dated_count", None)
         run.pop("route_plan", None)
         run.pop("discovery_progress", None)
+        run.pop("funnel", None)
         run["route_outcomes"] = {r: _summary({}) for r in plan["routes"]}
     if run["state"] == "DONE" and failure_causes(run):
         run.update(state="PARTIAL", reason="DISCOVERY_PARTIAL")

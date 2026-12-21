@@ -155,7 +155,7 @@ def journal():
                 purpose="daily",
                 grant="g",
                 until=UNTIL,
-                limit=250000,
+                limit=550000,
                 discovery={p.route: p.fingerprint for p in POLICIES},
                 web_search=sp.fingerprint,
                 primary_approvals=[APPROVAL.fingerprint],
@@ -172,7 +172,7 @@ def journal():
             clock,
             DAY,
             "g",
-            250000,
+            550000,
             Mock(return_value="key"),
             policy=sp,
             send=Mock(return_value=WireReply(200, reply())),
@@ -567,4 +567,4 @@ def test_recovered_citations_survive_reload_without_charging_or_promoting(journa
         assert "Do not store" not in repr(report)
     assert runs.search.send.call_count == 2
     total = runs.store.get("PROBE_DAY#2027-02-07", "TOTAL")
-    assert total["reserved_micro_usd"] == 210192 and total["spent_micro_usd"] == 0
+    assert total["reserved_micro_usd"] == 510192 and total["spent_micro_usd"] == 0

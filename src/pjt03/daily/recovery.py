@@ -65,9 +65,11 @@ def resolve(store, now, receipt, *, course_grant=None):
         )
     elif action == "resume":
         target = receipt.get("target")
+        extra = ("web_search", "dev_openai", "dev_google", "dev_web_search")
         if (
             set(receipt) != common | {"target"}
-            or target not in ("source", "google", "openai")
+            or target not in ("source", "google", "openai", *extra)
+            or (target in extra and type(store.settings) is not OperationsLedger)
             or binding.get("revoked")
             or at >= binding["until"]
         ):
