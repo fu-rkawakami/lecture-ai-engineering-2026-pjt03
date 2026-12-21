@@ -54,6 +54,9 @@ def test_secondary_to_publication(isolated, monkeypatch, kind, recurring):
             data = json.loads(payload)["source_data"]
             assert (data["kind"], data["publisher"]) == (SECONDARY[kind], MEDIA)
             assert data["vendor"] == ("Lab" if recurring else "Example")
+            if stage == "article":
+                assert "短報" not in prompt and "450〜600" in prompt
+                assert ("課金単位を補わない" in prompt) == (kind == "release_record")
             if recurring:
                 assert data["title"].startswith("Lab launches Rain Cloud 1.0")
                 assert b"IGNORE_THUMB" not in payload

@@ -6,6 +6,7 @@ transport. No scheduling, recovery, draft persistence or publishing.
 
 from pjt03.common.config import Hold
 from pjt03.discovery.record_replay import prepare_replay
+from pjt03.editorial.checks import ARTICLE_FIELDS
 from pjt03.editorial.paper_pilot import LIMITS
 from pjt03.run_control.costs import Usage
 
@@ -58,10 +59,19 @@ def evaluate_record(read, invoke, *, grant, banned=()):
             if len(stages) >= 3 or stage != ("select", "article", "check")[len(stages)]:
                 raise Hold("PURPOSE_DENIED")
             stages.append(stage)
-            return invoke(event, stage, **fields)
+            if stage == "article":
+                fields["record_brief"] = True
+            output = invoke(event, stage, **fields)
         except Hold as exc:
             interrupted = exc
             raise
+
+        # A format failure is a held draft, not a permission failure or a retry.
+        if stage == "article" and (
+            type(output) is not dict or output.keys() != set(ARTICLE_FIELDS)
+        ):
+            raise Hold("INVALID_OUTPUT")
+        return output
 
     report = evaluate(original.event, once, grant, banned)
     if interrupted is not None:
