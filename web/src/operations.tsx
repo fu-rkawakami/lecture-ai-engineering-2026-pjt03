@@ -29,6 +29,11 @@ type Control = {
 };
 type Source = { id: string; name: string; url: string; enabled: boolean; revision: number };
 
+function paperHistoryLabel(count: number, total = count) {
+  const size = total > count ? `最新${count}件 / 全${total}件` : `${count}件`;
+  return `論文の除外・保留（${size}）`;
+}
+
 function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
   return (
     <details>
@@ -497,23 +502,35 @@ export function Operations({ privateFeatures, pilot, actions }: {
                   {desk.early && <EarlyReport load={() => admin("early-report")} />}
                 </>
               )}
-              {section === "AI評価" && desk.insights && <Quality data={desk.insights} />}
+              {section === "AI評価" && desk.insights && (
+                <>
+                  {desk.inspection?.entries && !desk.preview && <ExclusionCheck data={desk.inspection} send={send} busy={busy} />}
+                  {(desk.reviews.length > 0 || !!desk.product_holds?.length) && (
+                    <section aria-label="選定・照合の履歴">
+                      <h2>選定・照合の履歴</h2>
+                      {desk.reviews.length > 0 && (
+                        <ReviewLog
+                          label={paperHistoryLabel(desk.reviews.length, desk.review_count)}
+                          rows={desk.reviews}
+                        />
+                      )}
+                      {!!desk.product_holds?.length && (
+                        <ReviewLog label={`製品ニュースの照合保留（今回${desk.product_holds.length}件）`} rows={desk.product_holds} />
+                      )}
+                    </section>
+                  )}
+                  <Quality data={desk.insights} />
+                </>
+              )}
               {section === "原稿" && (
                 <>
+                  {desk.inspection?.selection_alert && (
+                    <p role="alert" className={styles.runAlert}>
+                      {desk.inspection.day} 配信分の選定が{desk.inspection.selection_alert === "failed" ? "失敗しました。" : "承認締切の6時45分までに完了しませんでした。"}
+                      「運転実績」を確認してください。
+                    </p>
+                  )}
                   <ReviewQueue desk={desk} batch={batch} send={send} daily={(!limited || !!desk.discovery_enabled) && !desk.preview} />
-                  {desk.inspection && !desk.preview && <ExclusionCheck early={Boolean(limited)} data={desk.inspection} send={send} busy={busy} />}
-                  {!!desk.product_holds?.length && (
-                    <ReviewLog
-                      label={`製品ニュースの照合保留（今回${desk.product_holds.length}件）`}
-                      rows={desk.product_holds}
-                    />
-                  )}
-                  {desk.reviews.length > 0 && (
-                    <ReviewLog
-                      label={`論文の除外・保留の記録（最新${desk.reviews.length}件 / 全${desk.review_count ?? desk.reviews.length}件）`}
-                      rows={desk.reviews}
-                    />
-                  )}
                 </>
               )}
               {section === "情報源" && (

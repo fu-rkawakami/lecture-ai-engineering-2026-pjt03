@@ -1115,6 +1115,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
         result=None,
         totals=dict(targets=1, checked=0, mistaken=0, seconds=0),
     )
+    inspection["entries"] = [dict(day=inspection["day"], item=inspection["item"], result=None)]
+    inspection.update(day="2026-12-22", status="waiting", item=None, selection_alert=None)
     early_desk["inspection"] = inspection
     archive = dict(
         DESK,
@@ -1292,9 +1294,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
                 if path == "/api/admin/inspection":
                     seconds = req.post_data_json["seconds"]
+                    inspection["entries"][0]["result"] = dict(mistaken=True, seconds=seconds)
                     inspection.update(
-                        status="done",
-                        result=dict(mistaken=True, seconds=seconds),
                         totals=dict(targets=1, checked=1, mistaken=1, seconds=seconds),
                     )
                 if path == "/api/v1/trial/responses":
@@ -1443,20 +1444,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
                 expect(state_button(inbox, "ready")).to_contain_text("2")
-                product_log = page.locator("details").filter(
-                    has_text="製品ニュースの照合保留（今回1件）"
-                )
-                product_log.locator("summary").click()
-                expect(product_log.get_by_text("製品例")).to_contain_text("照合AIの判定")
-                log = page.locator("details").filter(
-                    has=page.locator("summary").filter(has_text="除外・保留の記録")
-                )
-                expect(log.get_by_text("製品例")).to_have_count(0)
-                log.locator("summary").click()
-                expect(log.get_by_text("照合例")).to_contain_text("照合AIの判定")
-                expect(log.get_by_text("検査例")).to_contain_text("プログラムの検査")
-                expect(log.get_by_text("過去の記録")).not_to_contain_text("照合AIの判定")
-                log.locator("summary").click()
+                expect(page.get_by_text("選定結果はまだ")).to_have_count(0)
+                expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_have_count(0)
+                expect(page.get_by_role("region", name="選定・照合の履歴")).to_have_count(0)
                 if width <= 700:
                     compact = page.get_by_role("button", name="集計・費用")
                     expect(compact).to_have_attribute("aria-expanded", "false")
@@ -1625,6 +1615,21 @@ def check(browser, out, role, width, *, early=False, preview=False):
             else:
                 expect(create).to_have_count(0)
             page.get_by_role("button", name="AI評価", exact=True).click()
+            if early:
+                product_log = page.locator("details").filter(
+                    has_text="製品ニュースの照合保留（今回1件）"
+                )
+                product_log.locator("summary").click()
+                expect(product_log.get_by_text("製品例")).to_contain_text("照合AIの判定")
+                log = page.locator("details").filter(
+                    has=page.locator("summary").filter(has_text="論文の除外・保留")
+                )
+                expect(log.get_by_text("製品例")).to_have_count(0)
+                log.locator("summary").click()
+                expect(log.get_by_text("照合例")).to_contain_text("照合AIの判定")
+                expect(log.get_by_text("検査例")).to_contain_text("プログラムの検査")
+                expect(log.get_by_text("過去の記録")).not_to_contain_text("照合AIの判定")
+                log.locator("summary").click()
             expect(page.get_by_role("region", name="自動照合の集計")).to_contain_text(
                 "50.0%（1/2）"
             )
@@ -1760,24 +1765,34 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 assess.click()
                 expect(page.get_by_text("更新しました。")).to_be_visible()
                 assert posts[-1][1]["action"] == "assess"
-                panel = page.get_by_role("region", name="除外点検")
-                expect(panel).to_contain_text("16:00")
+                page.get_by_role("button", name="AI評価", exact=True).click()
+                panel = page.get_by_role("region", name="AIが見送った論文の確認")
+                expect(panel).not_to_contain_text("選定結果はまだ")
+                panel.get_by_role("button", name="未点検 1件").click()
+                expect(panel.locator("summary")).to_contain_text("2026-12-17")
                 panel.locator("summary").click()
-                expect(panel.get_by_role("link")).to_have_attribute(
-                    "href", inspection["item"]["url"]
-                )
-                expect(panel).to_contain_text(inspection["item"]["reason"])
+                entry = inspection["entries"][0]
+                expect(panel.get_by_role("link")).to_have_attribute("href", entry["item"]["url"])
+                expect(panel).to_contain_text(entry["item"]["reason"])
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                panel.get_by_role("button", name="誤除外").click()
-                expect(panel).to_contain_text("誤除外 1件")
-                expect(panel.get_by_role("button")).to_have_count(0)
+                panel.get_by_role("button", name="紹介する価値があった").click()
+                expect(panel.get_by_role("button", name="未点検 0件")).to_be_visible()
+                panel.get_by_role("button", name="点検済み 1件").click()
+                panel.locator("summary").click()
+                expect(panel).to_contain_text("紹介する価値があった論文 1件")
+                expect(panel.get_by_role("button", name="見送りでよい")).to_have_count(0)
+                expect(panel.get_by_role("link")).to_have_attribute("href", entry["item"]["url"])
                 path, payload = posts[-1]
                 assert path == "/api/admin/inspection"
                 assert 0 <= payload.pop("seconds") <= 7200
                 assert payload == dict(day="2026-12-17", id="f" * 64, version=2, mistaken=True)
-                inspection.update(status="closed", item=None)
+                page.get_by_role("button", name="原稿", exact=True).click()
+                inspection["selection_alert"] = "overdue"
                 page.get_by_role("button", name="更新", exact=True).click()
-                expect(panel).to_contain_text("12月の除外点検は終了しました")
+                expect(page.get_by_role("alert").filter(has_text="6時45分")).to_be_visible()
+                inspection["selection_alert"] = "failed"
+                page.get_by_role("button", name="更新", exact=True).click()
+                expect(page.get_by_role("alert").filter(has_text="選定が失敗")).to_be_visible()
             else:
                 check_discovery(page, reads, posts)
                 page.get_by_text("情報源を追加").click()

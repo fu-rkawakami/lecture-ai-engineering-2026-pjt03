@@ -113,16 +113,22 @@ def test_exclusion_from_feed(isolated, monkeypatch):
     assert calls == ["rss", "select"]
 
 
-def test_closed_window(isolated, monkeypatch):
+def test_backlog_survives_day_change(isolated, monkeypatch):
     _, clock = isolated
     exclude(isolated, monkeypatch)
     clock.at = (clock.at + timedelta(days=1)).replace(hour=15, minute=59, second=59)
     view = inspect(isolated)
     assert view["status"] == "pending"
     clock.advance(1)
+    later = inspect(isolated)
+    assert later["status"] == "waiting" and later["item"] is None
+    assert later["entries"] == [dict(day=view["day"], item=view["item"], result=None)]
+    submit(isolated, later["entries"][0])
+    done = inspect(isolated)
+    assert done["entries"][0]["result"] == dict(mistaken=True, seconds=43)
+    assert done["totals"] == dict(targets=1, checked=1, mistaken=1, seconds=43)
     with pytest.raises(Hold):
         submit(isolated, view)
-    assert inspect(isolated)["totals"] == dict(targets=1, checked=0, mistaken=0, seconds=0)
 
 
 def test_last_evening_stops_at_the_last_issue(isolated, monkeypatch):
@@ -130,8 +136,15 @@ def test_last_evening_stops_at_the_last_issue(isolated, monkeypatch):
     exclude(isolated, monkeypatch)
     clock.at = early.LAST.replace(hour=16, minute=0)
     view = inspect(isolated)
-    assert view["day"] == "2026-12-27" and view["status"] == "closed"
+    assert view["day"] == "2026-12-27" and view["status"] == "waiting"
     assert view["item"] is None and view["totals"]["targets"] == 1
+    submit(isolated, view["entries"][0])
+    assert inspect(isolated)["totals"]["checked"] == 1
+    clock.at = early.STOP
+    with pytest.raises(ApiError):
+        inspect(isolated)
+    with pytest.raises(ApiError):
+        submit(isolated, view["entries"][0])
 
 
 def test_no_exclusions(env, monkeypatch):
@@ -206,3 +219,77 @@ def test_race_with_revision_change(isolated, monkeypatch):
     submit(isolated, inspect(isolated))
     expire(store, clock.now(), revoke=True)
     assert not store.get("INSPECTION", view["day"])
+
+
+def test_backlog_by_day_matches_report_and_expiry(isolated, monkeypatch):
+    store, clock = isolated
+    exclude(isolated, monkeypatch)
+    first = inspect(isolated)["entries"][0]
+    initial = store.get("REVIEW", first["item"]["id"])
+    deadline = int(clock.at.timestamp()) + 2 * 86400
+    day2 = "2026-12-18"
+    next_row = {k: v for k, v in initial.items() if k != "revision"}
+    store.commit(dict(next_row, day=day2, sk="second", expires_at=deadline))
+    store.commit(dict(pk="NIGHT", sk=day2, grant=initial["grant"], state="PARTIAL"))
+    assert inspect(isolated)["entries"] == [first]
+    clock.advance(86400)
+    second, old = inspect(isolated)["entries"]
+    assert old == first and second["day"] == day2
+    with pytest.raises(Hold):
+        submit(isolated, first, day=day2)
+    submit(isolated, second, mistaken=False)
+    assert store.get("INSPECTION", day2)["expires_at"] == deadline
+    assert store.get("REVIEW", "second")["expires_at"] == deadline
+    submit(isolated, first)
+    assert inspect(isolated)["totals"] == dict(targets=2, checked=2, mistaken=1, seconds=86)
+    clock.advance(86400)
+    view = inspect(isolated)
+    assert len(view["entries"]) == view["totals"]["targets"] == view["totals"]["checked"] == 1
+    assert view["entries"][0]["day"] == first["day"]
+    assert call(isolated, "admin/desk")["review_count"] == 1
+    report = call(isolated, "admin/early-report")
+    assert list(csv.DictReader(io.StringIO(report["csv"])))[1]["除外点検対象"] == "0"
+
+
+def test_hidden_or_expired_target_cannot_be_scored(isolated, monkeypatch):
+    store, clock = isolated
+    exclude(isolated, monkeypatch)
+    view = inspect(isolated)
+    row = store.get("REVIEW", view["item"]["id"])
+    store.commit(dict(row, expires_at=int(clock.at.timestamp()) + 1))
+    view = inspect(isolated)
+    clock.advance(1)
+    assert not inspect(isolated)["entries"]
+    with pytest.raises(Hold):
+        submit(isolated, view)
+
+
+def test_selection_warning_only_on_failure_or_overdue(isolated):
+    store, clock = isolated
+    start_view = inspect(isolated)
+    assert start_view["selection_alert"] is None
+    clock.at = early.START.replace(day=17, hour=6, minute=45)
+    assert inspect(isolated)["selection_alert"] == "overdue"
+    grant = store.get("SETUP", "READY")["grant"]
+    store.commit(dict(pk="NIGHT", sk=start_view["day"], grant=grant, state="FAILED"))
+    assert inspect(isolated)["selection_alert"] == "failed"
+
+
+def test_checked_event_stays_pinned_or_disappears_with_its_record(isolated, monkeypatch):
+    store, _ = isolated
+    exclude(isolated, monkeypatch)
+    view = inspect(isolated)
+    submit(isolated, view)
+    selected = store.get("REVIEW", view["item"]["id"])
+    extra = {k: v for k, v in selected.items() if k not in ("revision", "inspected_at")}
+    store.commit(dict(extra, sk="another"))
+    assert inspect(isolated)["entries"][0]["item"]["id"] == selected["sk"]
+    store.commit(dict(selected, state="DRAFT"))
+    updated = inspect(isolated)
+    assert not updated["entries"]
+    assert updated["totals"] == dict(targets=0, checked=0, mistaken=0, seconds=0)
+    report = call(isolated, "admin/early-report")
+    row = next(csv.DictReader(io.StringIO(report["csv"])))
+    assert row["除外点検済み"] == row["除外点検対象"] == "0"
+    with pytest.raises(Hold):
+        submit(isolated, view, id="another", version=1)

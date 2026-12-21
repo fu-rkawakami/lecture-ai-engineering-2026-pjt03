@@ -105,7 +105,7 @@ def report(store, clock, permit):
     runs = {r["day"]: r for r in store.query(pk, "RUN#") if r["grant"] == permit.grant}
     checks = {r["sk"]: r for r in store.query("WEB_CHECK", "")}
 
-    inspection = report_metrics(store, permit.grant)
+    inspection = report_metrics(store, permit.grant, now)
 
     def detail(row, night, issue, monitor, attempts):
         day = date.fromisoformat(row["day"])
