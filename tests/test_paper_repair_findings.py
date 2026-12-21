@@ -352,3 +352,76 @@ def test_judge_cannot_change_calendar_meaning_by_splitting(prefix, tail):
         claim["premise_ids"] = [i + 1 for i in claim["premise_ids"]]
     with pytest.raises(Hold, match="UNCHECKED_TEXT"):
         claims.verify_claims(draft, selected, ("test",), reply)
+
+
+@pytest.mark.parametrize("gap", ["MISSING_EVIDENCE_REF", "HEADING_ONLY"])
+def test_evidence_gap_does_not_trigger_rewrite(gap):
+    from pjt03.daily.pipeline import validation_counts
+
+    event = paper(("cloud_notes",))
+    title = "Gemini Marble (Preview)"
+    lead = replace(event.lead, title=title, facts=(*event.lead.facts, title))
+    event = replace(event, stories=(lead,))
+    selection = pilot.checked_selection(event, SAMPLE["responses"]["select"])
+    row = dict(event_id=event.event_id, selection=pilot.selection_data(selection))
+    calls = []
+
+    def invoke(event, stage, *, repair_phase, **fields):
+        calls.append((stage, repair_phase))
+        reply = deepcopy(SAMPLE["responses"][stage])
+        if stage == "check":
+            reply["reference"] = fields["reference"]
+            reply["claims"][0]["evidence"] = (
+                [] if gap == "MISSING_EVIDENCE_REF" else [len(lead.facts) - 1]
+            )
+        return reply
+
+    pilot.generate_selected(
+        selection, row, "test", invoke, (), auto_repair=True, product_review=True
+    )
+    assert calls == [("article", "initial"), ("check", "initial")]
+    assert (row["status"], row["reason"], row["check_origin"]) == (
+        "HELD",
+        "EVIDENCE_REQUIRED",
+        "validation",
+    )
+    assert row["evidence_gap"] == gap
+    assert validation_counts([row], {event.event_id}) == {gap: 1}
+
+
+def test_evidence_subtypes_do_not_reclassify_legacy_or_judge_verdicts():
+    from pjt03.daily.pipeline import validation_counts, validation_text
+
+    held = dict(
+        status="HELD",
+        selection={"included": True},
+        reason="EVIDENCE_REQUIRED",
+        check_origin="validation",
+    )
+    counts = validation_counts(
+        [
+            held,
+            dict(held, evidence_gap="unknown"),
+            dict(held, check_origin="judge"),
+            dict(held, evidence_gap="HEADING_ONLY"),
+            dict(held, evidence_gap="MISSING_EVIDENCE_REF"),
+        ],
+        set(),
+    )
+    assert counts == {"EVIDENCE_REQUIRED": 2, "HEADING_ONLY": 1, "MISSING_EVIDENCE_REF": 1}
+    assert validation_text(counts, 4) == "出典 2件、根拠番号なし 1件、見出しだけでは根拠不足 1件"
+
+
+@pytest.mark.parametrize(
+    ("stage", "marker"),
+    [("article", "仮定するのは読者の状況"), ("check", "無関係な番号で補わない")],
+)
+def test_release_example_edition(stage, marker):
+    from datetime import date
+
+    def prompt(day, release=True):
+        return pilot.instruction(stage, daily=True, release=release, edition=date(2026, 12, day))
+
+    assert marker in prompt(22)
+    assert marker not in prompt(21)
+    assert marker not in prompt(22, False)

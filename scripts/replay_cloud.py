@@ -62,6 +62,8 @@ def evaluate(event, invoke, grant, banned):
         try:
             proof = claims.verify_claims(draft, selected, grants, result)
         except Hold as exc:
+            if isinstance(exc, claims.EvidenceGap):
+                summary["evidence_gap"] = exc.category
             summary["check_origin"] = "judge" if isinstance(exc, claims.JudgeHold) else "validation"
             raise
         return dict(summary, state="VERIFIED", claims=len(proof.claims))
@@ -124,6 +126,8 @@ def evaluate_repair(event, invoke, grant, banned, *, save):
         summary["repair_comparison"] = row["repair_comparison"]
     if row["status"] == "DRAFT":
         return dict(summary, state="VERIFIED", claims=len(row["proof"]["claims"]))
+    if "evidence_gap" in row:
+        summary["evidence_gap"] = row["evidence_gap"]
     if "check_origin" in row:
         summary["check_origin"] = row["check_origin"]
     if (

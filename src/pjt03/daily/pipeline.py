@@ -71,6 +71,8 @@ _VALIDATION_LABELS = {
     "BAD_REFERENCE": "参照番号",
     "REVISION_MISMATCH": "版の不一致",
     "EVIDENCE_REQUIRED": "出典",
+    "MISSING_EVIDENCE_REF": "根拠番号なし",
+    "HEADING_ONLY": "見出しだけでは根拠不足",
     "PREMISE_REQUIRED": "考察の前提",
     "INVALID_OUTPUT": "応答形式",
     "OTHER": "その他",
@@ -84,6 +86,9 @@ def validation_counts(rows, checked):
         if _outcome(row, checked) != "validation_hold":
             continue
         reason = row.get("reason")
+        gap = row.get("evidence_gap")
+        if reason == "EVIDENCE_REQUIRED" and gap in ("MISSING_EVIDENCE_REF", "HEADING_ONLY"):
+            reason = gap
         detail = row.get("number_check")
         if (
             reason == "NUMBER_MISMATCH"

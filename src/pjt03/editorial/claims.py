@@ -107,6 +107,14 @@ def _links(value, length: int) -> tuple[int, ...]:
     return values
 
 
+class EvidenceGap(Hold):
+    """A machine-rejected match, distinct from an explicit judge verdict."""
+
+    def __init__(self, category):
+        super().__init__("EVIDENCE_REQUIRED")
+        self.category = category
+
+
 class JudgeHold(Hold):
     """An explicit negative verdict, distinct from an incomplete response."""
 
@@ -221,7 +229,7 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
             if premises or verdict not in ("一致", "不足", "矛盾"):
                 raise Hold()
             if verdict == "一致" and not refs:
-                raise Hold("EVIDENCE_REQUIRED")
+                raise EvidenceGap("MISSING_EVIDENCE_REF")
             if (
                 verdict == "一致"
                 and selection.event.routes == ("cloud_notes",)
@@ -229,7 +237,7 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
                 and lead.facts[-1] == lead.title
                 and not heading_supports(lead.title, text)
             ):
-                raise Hold("EVIDENCE_REQUIRED")
+                raise EvidenceGap("HEADING_ONLY")
         elif c["kind"] == "inference":
             if (
                 refs

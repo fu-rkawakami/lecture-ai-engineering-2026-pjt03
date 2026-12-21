@@ -11,6 +11,7 @@ from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
 from pjt03.editorial.checks import article, check_hints, copied, question
 from pjt03.editorial.claims import (
+    EvidenceGap,
     JudgeHold,
     NumberMismatch,
     compare_findings,
@@ -114,6 +115,7 @@ def _events(rows):
 
 
 GROUNDED_EDITION = date(2026, 12, 21)
+EXAMPLE_EDITION = date(2026, 12, 22)
 
 
 def instruction(stage, *, daily=False, release=False, edition=None, secondary=False):
@@ -133,6 +135,11 @@ def instruction(stage, *, daily=False, release=False, edition=None, secondary=Fa
                 prompt += (folder / "release-grounding.txt").read_text(encoding="utf-8")
             elif stage == "check":
                 prompt += "\n" + (folder / "release-check.txt").read_text(encoding="utf-8")
+        if edition is None or edition >= EXAMPLE_EDITION:
+            if stage == "article":
+                prompt += (folder / "release-example.txt").read_text(encoding="utf-8")
+            elif stage == "check":
+                prompt += (folder / "release-evidence.txt").read_text(encoding="utf-8")
         if secondary and stage == "select":
             prompt += "\n" + (folder / "secondary-select.txt").read_text(encoding="utf-8")
         guide = "secondary.txt" if secondary else "release.txt"
@@ -345,6 +352,8 @@ def generate_selected(
                 row["repair_comparison"] = compare_findings(initial_findings, [])
             return proof
         except Hold as exc:
+            if isinstance(exc, EvidenceGap):
+                row["evidence_gap"] = exc.category
             # Only an explicit verdict, never a malformed reference, is a judge hold.
             row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
             if compare_product and isinstance(exc, (JudgeHold, NumberMismatch)):

@@ -318,3 +318,26 @@ def test_replay_distinguishes_replaced_findings_from_a_pass():
     assert held["repair_comparison"] == dict(resolved=1, persisting=0, added=1)
     for kw in (dict(unchanged=True), dict(malformed=True), dict(first=None)):
         assert "repair_comparison" not in repair_trial(**kw)[0]
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_replay_holds_an_unreferenced_match_before_repair(repair):
+    event = pilot.load_batch(papers(), manifest(papers()))[0]
+    calls = []
+
+    def invoke(event, stage, **fields):
+        calls.append(stage)
+        result = SAMPLE["responses"][stage]
+        if stage != "check":
+            return result
+        head, *rest = result["claims"]
+        return dict(reference=fields["reference"], claims=[dict(head, evidence=[]), *rest])
+
+    args = event, invoke, "f" * 64, ()
+    if repair:
+        result = module["evaluate_repair"](*args, save=lambda *_: pytest.fail("malformed"))
+    else:
+        result = module["evaluate"](*args)
+    assert calls == ["select", "article", "check"]
+    assert result["state"] == "HELD" and result["check_origin"] == "validation"
+    assert result["evidence_gap"] == "MISSING_EVIDENCE_REF"
