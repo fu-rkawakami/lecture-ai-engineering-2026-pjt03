@@ -185,7 +185,12 @@ def test_isolated_editor_input(models):
     event = item.event
     assert not event.lead.source.allow_model_input
     assert event.event_id != digest(encoded(("source", SPEC.url)))
-    _, payload = inputs(event, "select", daily=True)
+    select, payload = inputs(event, "select", daily=True)
+    article, _ = inputs(event, "article", daily=True)
+    check, _ = inputs(event, "check", daily=True)
+    assert "課金単位を補わない" in article and "記録日から年を推測せず" in article
+    assert "空白や版番号" in article and "数値を仮定せず" in article
+    assert "課金単位を補わない" not in select + check
     assert all(name.encode() in payload for name in models)
     assert "公開記録".encode() in payload and b"SECRET" not in payload
     assert SPEC.url.encode() not in payload
@@ -296,3 +301,129 @@ def test_invalid_group(change):
     rows = [_release(str(i), name) for i, name in enumerate(SPEC.models)]
     with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
         resolve_group(_data(rows), replace(SPEC, **change), prior=set(), excluded=set())
+
+
+@pytest.mark.parametrize("label", ["Nov 2026", "Dec 2025", "2026-11", "November 2026"])
+def test_other_month_different_unlinked_model_cannot_block_group(label):
+    rows = [_release(str(i), name) for i, name in enumerate(SPEC.models)]
+    rows.append(dict(_release("older", "Another model", source=None, day=None), date=label))
+    assert resolve_group(_data(rows), SPEC, prior=set(), excluded=set()) == tuple(rows[:2])
+
+
+@pytest.mark.parametrize("label", ["Dec 2026", "2026-12", "Unknown", "2025-00", "Nov 2025?"])
+def test_unknown_day_might_be_same_release(label):
+    rows = [_release(str(i), name) for i, name in enumerate(SPEC.models)]
+    rows.append(dict(_release("other", "Another model", source=None, day=None), date=label))
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        resolve_group(_data(rows), SPEC, prior=set(), excluded=set())
+
+
+@pytest.mark.parametrize("url, name", [(SPEC.url, "Other"), (None, SPEC.models[0])])
+def test_another_month_does_not_override_exact_identity(url, name):
+    rows = [_release(str(i), model) for i, model in enumerate(SPEC.models)]
+    rows.append(dict(_release("other", name, source=url, day=None), date="Jan 2024"))
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        resolve_group(_data(rows), SPEC, prior=set(), excluded=set())
+
+
+def test_record_limits_include_reasoning_without_changing_daily_calls(monkeypatch):
+    from pjt03.editorial.paper_pilot import DAILY_LIMITS
+    from pjt03.editorial.selection import ROOT
+    from pjt03.run_control.costs import ROUTES
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from replay_records import record_limits
+
+    assert DAILY_LIMITS["select"] == (10240, 1536)
+    assert record_limits("select") == (10240, 4096)
+    assert ROUTES["select"].micros(*record_limits("select")) == 3072
+    assert record_limits("article") == (8192, 16384)
+    assert record_limits("check") == (12288, 8192)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        record_limits("question")
+
+
+def test_selection_failure_requires_both_missing_text_and_original_full_budget(monkeypatch):
+    from pjt03.editorial.selection import ROOT
+    from pjt03.run_control.costs import Usage
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from replay_records import selection_failure
+
+    invalid = "INVALID_OUTPUT"
+    for usage in (Usage(100, 0, 1536, 0, 0), Usage(100, 112, 1424, 0, 0)):
+        assert selection_failure(invalid, usage, 1536, False) == "SELECT_OUTPUT_LIMIT"
+        assert selection_failure(invalid, usage, 4096, False) == invalid
+        assert selection_failure(invalid, usage, 1536, True) == invalid
+        assert selection_failure("OUTCOME_UNKNOWN", usage, 1536, False) == "OUTCOME_UNKNOWN"
+    assert selection_failure(invalid, None, 1536, False) == invalid
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("入力0.5ドル、出力2ドル", "VERIFIED"),
+        ("入力2ドル、出力0.5ドル", "PRICE_ROLE_MISMATCH"),
+        ("入力0.50円、出力2ドル", "UNIT_DIFFERENCE"),
+        ("入力0.55ドル、出力2ドル", "VALUE_UNMATCHED"),
+        ("4月23日まで無料", "INCOMPLETE_OR_INVALID_DATE"),
+    ],
+)
+def test_replay_judge_agreement_does_not_bypass_checks(monkeypatch, statement, expected):
+    from test_paper_pilot import SAMPLE
+
+    from pjt03.discovery.briefs import LICENSE
+    from pjt03.editorial.selection import ROOT
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from replay_records import evaluate_record
+
+    rows = [
+        _release("first", SPEC.models[0], note="Free through 23 April, then $0.50 in and $2 out"),
+        _release("second", SPEC.models[1], note="The price depends on the version."),
+    ]
+    data = _data(rows)
+    data.update(url="https://durabilitycurve.com/chart/", license=f"CC BY 4.0 · {LICENSE}")
+    opts = dict(
+        pins=tuple((r["id"], digest(encoded(r["note"]))) for r in rows),
+        prior=set(),
+        excluded=set(),
+        run_id="test-prices",
+    )
+
+    def frozen(event, stage, **fields):
+        response = SAMPLE["responses"][stage]
+        if stage == "article":
+            return dict(
+                response,
+                title="新料金の記録。モデル別に価格が変わる",
+                summary=f"公開記録には{statement}とある。価格はモデルによって異なる。",
+            )
+        if stage == "check":
+            return dict(response, reference=fields["reference"])
+        return response
+
+    result = evaluate_record(lambda: (data, SPEC, opts), frozen, grant="test")
+    assert result["stages"] == ["select", "article", "check"]
+    if expected == "VERIFIED":
+        assert result["state"] == expected
+    else:
+        assert result["state"] == "HELD" and result["check_origin"] == "validation"
+        assert result["number_issue"] == dict(
+            field="summary", sentence=2, kind="fact", category=expected
+        )
+    assert statement not in repr(result)
+
+
+@pytest.mark.parametrize(
+    ("day", "label"),
+    [("2026-12-01", "Nov 2026"), ("2026-11-30", "Dec 2026"), ("2026-01-01", "2025-12")],
+)
+def test_month_boundary_cannot_exclude_an_unlinked_variant(day, label):
+    from dataclasses import replace
+
+    spec = replace(SPEC, day=day)
+    rows = [_release(str(i), name, day=day) for i, name in enumerate(spec.models)]
+    rows.append(dict(_release("other", "Missing link", source=None, day=None), date=label))
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        resolve_group(_data(rows), spec, prior=set(), excluded=set())

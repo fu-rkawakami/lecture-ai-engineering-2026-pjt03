@@ -1,7 +1,8 @@
 """Isolated model-release replay. No fetching, permissions, storage or publication."""
 
+import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, Source, digest, encoded
@@ -23,6 +24,37 @@ class Group:
     day: str
     url: str
     models: tuple[str, ...]
+
+
+_MONTHS = {
+    label: index
+    for index, name in enumerate(
+        "January February March April May June July August September October November December".split(),
+        start=1,
+    )
+    for label in (name, name[:3], f"{index:02d}")
+}
+
+
+def _other_month(label: str, target: str) -> bool:
+    """Only rule out a collision. Never supply a missing publication day."""
+    if match := re.fullmatch(r"([A-Z][a-z]{2,8}) ([0-9]{4})", label):
+        month, year = match.groups()
+    elif match := re.fullmatch(r"([0-9]{4})-([0-9]{2})", label):
+        year, month = match.groups()
+    else:
+        return False
+    if month not in _MONTHS or year == "0000":
+        return False
+    try:
+        day = date.fromisoformat(target)
+        # An announcement near midnight can have different local dates.
+        possible = {
+            (d.year, d.month) for d in (day - timedelta(days=1), day, day + timedelta(days=1))
+        }
+    except ValueError, OverflowError:
+        return False
+    return (int(year), _MONTHS[month]) not in possible
 
 
 def resolve_group(data, spec: Group, *, prior, excluded):
@@ -51,12 +83,16 @@ def resolve_group(data, spec: Group, *, prior, excluded):
             raise Hold("EVIDENCE_REQUIRED")
         ids.add(hit.external_id)
         if not hit.url or publication_key(hit.url) != url:
-            if (
-                hit.day in (None, spec.day)
-                and (
-                    _identity(hit.title) in names or (not hit.url and _identity(hit.signal) in labs)
-                )
-            ) or (hit.url and publication_key(hit.url).rstrip("/") == url.rstrip("/")):
+            # A different unlinked model from a known other month is not
+            # a possible variant of this announcement. Keep unknown dates closed.
+            same_model = _identity(hit.title) in names
+            unlinked = not hit.url and _identity(hit.signal) in labs
+            if hit.url and publication_key(hit.url).rstrip("/") == url.rstrip("/"):
+                raise Hold("EVIDENCE_REQUIRED")
+            if hit.day in (None, spec.day) and (
+                same_model
+                or (unlinked and (hit.day is not None or not _other_month(row["date"], spec.day)))
+            ):
                 raise Hold("EVIDENCE_REQUIRED")
             continue
         if (

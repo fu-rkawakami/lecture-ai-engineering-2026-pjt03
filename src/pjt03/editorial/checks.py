@@ -14,9 +14,15 @@ POINT_UNIT = re.compile(
     r"(?:%|パーセント)[ \t]*ポイント|(?:percent(?:age)?[ \t]+points?|%[ \t]*(?:pts?|points?))(?![a-z])"
 )
 NUMBER = re.compile(
-    r"(?<![a-z\d])([+-]?\d+(?:\.\d+)?)\s*("
+    # Keep a currency prefix in the same span as its amount, also for judge splits.
+    # Treat short region codes next to $ as part of the symbol. Do not
+    # consume linking words in "at $X in and $Y out".
+    r"(?:(?<![a-z])(?P<prefix>[+-]?(?:[a-z]{1,3}\$|"
+    r"(?!(?:and|at|in|is|to|for|or|of|was|are|on|by|as) )[a-z]{1,3} +\$|\$|usd +)) *"
+    r"|(?<![a-z\d]))"
+    r"(?P<amount>[+-]?\d+(?:\.\d+)?)\s*(?P<unit>"
     + POINT_UNIT.pattern
-    + r"|パーセント|%|percent(?![a-z])|days?(?![a-z])|hours?(?![a-z])|hrs?(?![a-z])|時間|日|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|ドル|円|ポイント|kg|km|tokens?|トークン|weeks?|週間|months?|か月|tb|kb|kwh|khz|mhz|ghz|hz|fps|flops|watts?|ワット)?"
+    + r"|パーセント|%|percent(?![a-z])|days?(?![a-z])|hours?(?![a-z])|hrs?(?![a-z])|時間|日|ms|milliseconds?|ミリ秒|seconds?|秒|minutes?|分|gb|mb|cases?|件|問|人|倍|(?:[十百千]?[万億兆]|十|百|千)?(?:米|us)?ドル|ユーロ|usd(?![a-z])|円|ポイント|kg|km|tokens?|トークン|weeks?|週間|months?|か月|tb|kb|kwh|khz|mhz|ghz|hz|fps|flops|watts?|ワット)?"
 )
 UNITS = {
     "week": "週間",
@@ -65,19 +71,119 @@ def copied(source: str, output: str) -> bool:
     return any(g in needles for g in grams(tuple(WORD.findall(original)), 20))
 
 
-def quantities(text: str, *, measured_only: bool = False) -> set:
-    remainder, dates = separate_dates(fold(text))
+def _ungroup(text: str) -> str:
     # Remove only well-formed thousands separators, never arbitrary commas.
-    normalized = re.sub(
+    return re.sub(
         r"(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d|,\d)",
         lambda m: m[0].replace(",", ""),
-        remainder,
+        text,
     )
-    return dates | {
-        (n, "ポイント" if POINT_UNIT.fullmatch(u) else UNITS.get(u, u))
-        for n, u in NUMBER.findall(normalized)
-        if u or not measured_only
-    }
+
+
+def quantities(text: str, *, measured_only: bool = False) -> set:
+    remainder, values = separate_dates(fold(text))
+    normalized = _ungroup(remainder)
+    # A complete numeric TeX expression in a paper is not a price.
+    normalized = re.sub(r"(?<![a-z0-9$])\$([+-]?\d+(?:\.\d+)?)\$(?![$\d])", r" \1 ", normalized)
+    for match in NUMBER.finditer(normalized):
+        prefix, n, u = match.groups()
+        unit = u or ""
+        if prefix:
+            unit = _currency(match)
+        elif unit in ("usd", "usドル"):
+            unit = "米ドル"
+        if unit in ("ドル", "米ドル", "円", "ユーロ"):
+            n = _price(n)
+        if unit or not measured_only:
+            values.add((n, "ポイント" if POINT_UNIT.fullmatch(unit) else UNITS.get(unit, unit)))
+    return values
+
+
+_DOLLARS = {"$": "ドル", "us$": "米ドル", "usd": "米ドル", "usd$": "米ドル"}
+_PRICE_END = re.compile(
+    r"$|[.,](?!\d)|[;:!?)}、。）」]|[ぁ-ん]|[ \t]+$"
+    r"|[ \t]+(?:in|out|input|output|per|for|and|or)\b"
+)
+# A trailing multiplier may cover the whole list, e.g. "$3 and $5 billion".
+_SHARED_SCALE = re.compile(
+    r"(?:, +(?:us)?\$[0-9]+(?:\.[0-9]+)?)*,?\s+(?:and|or) +(?:us)?\$[0-9.,]+"
+    r"[\s-]*(?:thousand|million|billion|trillion|bn\b|mln\b|[kmbt]\b)"
+)
+
+
+def _currency(match: re.Match) -> str:
+    # Unsupported currency/scale combinations cannot ground a plain dollar amount.
+    symbol = match["prefix"].strip()
+    if re.search(
+        r"\b(?:canadian|australian|singapore|hong kong|new zealand) +$",
+        match.string[: match.start()],
+    ):
+        return "無効金額"
+    end = match.end("unit") if match["unit"] else match.end("amount")
+    if not _PRICE_END.match(match.string, end) or _SHARED_SCALE.match(match.string, end):
+        return "無効金額"
+    if symbol == "$" and match["unit"] == "usd":
+        return "米ドル"
+    if match["unit"]:
+        return "無効金額"
+    return _DOLLARS.get(symbol, "無効金額")
+
+
+def _price(value: str) -> str:
+    # Keep all significant digits. Never round or change model versions.
+    return value.rstrip("0").rstrip(".") if "." in value else value
+
+
+_RATE_VALUE = r"(?:us\$|\$|usd +) *(\d+(?:\.\d+)?)"
+_RATE = re.compile(
+    r"(?<![a-z0-9.+-])"
+    + _RATE_VALUE
+    + r" +(?:per +(?:1m|(?:1 +)?million) +|for +)?(input|output|out|in(?= *(?:$|[,.;:/)]|and +(?:us)?\$)))\b"
+)
+_LABEL = re.compile(
+    r"\b((?:cached +)?(?:input|output))(?: (?:price|cost|rate))? *(?:[:=]|is|at)? *" + _RATE_VALUE
+)
+_RATE_JP = re.compile(
+    r"((?:キャッシュ済み)?(?:入力|出力))(?:トークン|側)?(?:料金|価格|単価)? *(?:は|が|を|で|に|[:=])? *"
+    r"(?:" + _RATE_VALUE + r"|(\d+(?:\.\d+)?) *(?:米|us)?ドル)"
+)
+
+
+def _role(label: str) -> str:
+    if label.startswith(("cached", "キャッシュ")):
+        return "cached_in" if label.endswith(("input", "入力")) else "cached_out"
+    return "in" if label.startswith(("in", "入力")) else "out"
+
+
+def _rates(text: str) -> set:
+    text = _ungroup(fold(text))
+    # "X and Y per million input and output" cannot bind Y to input.
+    if re.search(r"\b(?:input|output)\s*(?:/|and|&|,)\s*(?:input|output)\b", text):
+        return set()
+    rates = {(_price(n), _role(role)) for n, role in _RATE.findall(text)}
+    rates.update((_price(n), _role(role)) for role, n in _LABEL.findall(text))
+    for label, prefix, suffix in _RATE_JP.findall(text):
+        rates.add((_price(prefix or suffix), _role(label)))
+    return rates
+
+
+def conflicting_prices(claim: str, basis: str) -> set:
+    """Require a cited rate in the claimed direction, even for an equal amount."""
+    text = _ungroup(fold(claim))
+    if not any(marker in text for marker in ("$", "ドル", "usd")):
+        return set()
+    roles = _rates(text)
+    missing = {(n, "ドル") for n, _ in roles - _rates(basis)}
+    if any(word in text for word in ("入力", "出力", "インプット", "アウトプット")):
+        # An ambiguous list such as "input and output are X and Y" must not
+        # pass merely because both dollar amounts appeared in the evidence.
+        covered = {m.start(2) if m[2] else m.start(3) for m in _RATE_JP.finditer(text)}
+        for row in NUMBER.finditer(text):
+            if row.start("amount") in covered:
+                continue
+            if row["prefix"] or row["unit"] in ("usd", "米ドル", "ドル", "usドル"):
+                missing.add((_price(row["amount"]), "ドル"))
+    return missing
 
 
 # Only add 件 for an explicit count noun in the cited source. Never infer it
@@ -90,7 +196,8 @@ _COUNTED_ITEMS = re.compile(
 
 
 def evidence_quantities(text: str) -> set:
-    values = {amount for amount in quantities(text) if amount[1] != "無効日付"}
+    values = {amount for amount in quantities(text) if amount[1] not in ("無効日付", "無効金額")}
+    values |= {(n, "ドル") for n, u in values if u == "米ドル"}
     for count in _COUNTED_ITEMS.findall(fold(text)):
         if (count, "") in values:
             values.add((count, "件"))
@@ -303,7 +410,11 @@ def unmatched_facts(text: str, basis: str) -> set:
     missing = quantities(jp) - evidence_quantities(basis)
     source = fold(basis)
     claim = fold(text)
-    swapped = _swapped_counts(claim, source) | conflicting_dates(claim, source)
+    swapped = (
+        _swapped_counts(claim, source)
+        | conflicting_dates(claim, source)
+        | conflicting_prices(claim, source)
+    )
     if not missing:
         return swapped
     if any(u == "件" for _, u in missing):

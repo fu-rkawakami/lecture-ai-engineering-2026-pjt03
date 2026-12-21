@@ -6,7 +6,14 @@ from dataclasses import asdict, dataclass
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial.calendar_dates import DATE
-from pjt03.editorial.checks import NUMBER, Article, evidence_quantities, quantities, unmatched_facts
+from pjt03.editorial.checks import (
+    NUMBER,
+    Article,
+    conflicting_prices,
+    evidence_quantities,
+    quantities,
+    unmatched_facts,
+)
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
 
 
@@ -138,6 +145,10 @@ class NumberMismatch(Hold):
         values = {value for value, _ in basis}
         if any(unit == "日付" for _, unit in missing & basis):
             category = "DATE_ROLE_MISMATCH"
+        elif any(unit == "ドル" for _, unit in missing & basis):
+            category = "PRICE_ROLE_MISMATCH"
+        elif any(unit == "無効日付" for _, unit in missing):
+            category = "INCOMPLETE_OR_INVALID_DATE"
         elif missing <= source:
             category = "OUTSIDE_PREMISES" if kind == "inference" else "OUTSIDE_EVIDENCE"
         elif all(value in values for value, _ in missing):
@@ -328,10 +339,12 @@ def _issues(lead, claims):
             missing = unmatched_facts(claim.text, basis)
         else:
             missing = quantities(claim.text, measured_only=True) - basis_values
-        roles = {pair for pair in missing & basis_values if pair[1] == "日付"}
-        if roles:
-            yield claim, NumberMismatch(part, claim.kind, roles, basis_values, lead.facts)
-            missing -= roles
+            missing |= conflicting_prices(claim.text, basis)
+        for unit in ("日付", "ドル"):
+            roles = {pair for pair in missing & basis_values if pair[1] == unit}
+            if roles:
+                yield claim, NumberMismatch(part, claim.kind, roles, basis_values, lead.facts)
+                missing -= roles
         if missing:
             yield claim, NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
 

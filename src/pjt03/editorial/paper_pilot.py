@@ -172,6 +172,8 @@ def inputs(event, stage, *, daily=False, edition=None, **fields):
     release = daily and bool(event.routes) and "arxiv" not in event.routes
     kind = SECONDARY.get(story.source.source_id) if release else None
     prompt = instruction(stage, daily=daily, release=release, edition=edition, secondary=bool(kind))
+    if kind and story.source.source_id == "release_record" and stage == "article":
+        prompt += "\n" + (ROOT / "prompts/record-article.txt").read_text(encoding="utf-8")
     if "course_matches" in fields:
         if not daily or stage != "select":
             raise Hold("PURPOSE_DENIED")

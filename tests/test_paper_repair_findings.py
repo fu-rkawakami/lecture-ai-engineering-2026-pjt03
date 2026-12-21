@@ -428,9 +428,17 @@ def test_separate_stage_clause_preserves_following_finding_for_repair():
 
 @pytest.mark.parametrize(
     ("prefix", "tail"),
-    [("2026年4月23日", "間"), ("2026年4月23日", "目"), ("4月", "23日"), ("2026年の4月", "23日")],
+    [
+        ("$", "0.50"),
+        ("US", "$0.50"),
+        ("0.50", "米ドル"),
+        ("2026年4月23日", "間"),
+        ("2026年4月23日", "目"),
+        ("4月", "23日"),
+        ("2026年の4月", "23日"),
+    ],
 )
-def test_judge_cannot_change_calendar_meaning_by_splitting(prefix, tail):
+def test_judge_cannot_split_dates_or_prices(prefix, tail):
     from pjt03.editorial import claims
 
     event = paper()

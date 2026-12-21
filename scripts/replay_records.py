@@ -6,11 +6,34 @@ transport. No scheduling, recovery, draft persistence or publishing.
 
 from pjt03.common.config import Hold
 from pjt03.discovery.record_replay import prepare_replay
+from pjt03.editorial.paper_pilot import LIMITS
+from pjt03.run_control.costs import Usage
 
 if __package__:
     from .replay_cloud import evaluate
 else:
     from replay_cloud import evaluate
+
+
+def record_limits(stage: str) -> tuple[int, int]:
+    """One historical run. Use the same bounds for reservation, fingerprint and send."""
+    outputs = {"select": 4096, "article": 16384, "check": 8192}
+    if stage not in outputs:
+        raise Hold("PURPOSE_DENIED")
+    return LIMITS[stage][0], outputs[stage]
+
+
+def selection_failure(reason: str, usage: Usage | None, limit: int, has_text: bool) -> str:
+    """Classify a settled call using its original cap. Never infer a reason for a retry."""
+    if (
+        reason == "INVALID_OUTPUT"
+        and usage is not None
+        and not has_text
+        and usage.outputs == limit
+        and limit > 0
+    ):
+        return "SELECT_OUTPUT_LIMIT"
+    return reason
 
 
 def evaluate_record(read, invoke, *, grant, banned=()):
