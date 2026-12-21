@@ -1,4 +1,4 @@
-"""Isolated release-record editorial trial. No feed access, database or publication."""
+"""Build a release event or run an isolated trial. No feed access or storage."""
 
 import re
 from collections.abc import Callable
@@ -22,20 +22,26 @@ def _event(brief: Brief, binding: dict) -> Event:
     start, end = item.change_span
     change = brief.note[start:end].strip()
     facts = tuple(re.split(r"(?<=[.!?。！？]) +", change))
+    title = item.model
+    if len(brief.members) > 1:
+        title = " / ".join(member.decision.model for member in brief.members)
+        facts = tuple(
+            f"{member.decision.model} — {member.note[slice(*member.decision.change_span)]}"
+            for member in brief.members
+        )
+        change = " ".join(facts)
     action = "公開" if item.action == "release" else "更新"
     facts += (
-        f"{brief.provider}の記録による{action}日 {brief.day}、提供元 {item.issuer}、対象 {item.model}。",
+        f"{brief.provider}の記録による{action}日 {brief.day}、提供元 {item.issuer}、対象 {title}。",
     )
     if len("\n".join(facts).encode()) > 3200:
         raise Hold("INPUT_TOO_LARGE")
-    event = Announcement(
-        item.issuer, item.model, day, item.release, change, publisher=brief.provider
-    )
+    event = Announcement(item.issuer, title, day, item.release, change, publisher=brief.provider)
     # This object is a provenance label, not a reusable permission to fetch or send.
     source = Source(brief.evidence_kind, brief.dataset)
     story = Story(
         brief.dataset,
-        item.model,
+        title,
         millis(earliest),
         brief.version,
         facts,

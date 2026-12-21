@@ -1,7 +1,8 @@
 """Licensed model updates from the current discovery run. No additional fetch."""
 
 import re
-from dataclasses import asdict, replace
+from collections import defaultdict
+from dataclasses import asdict, fields, replace
 from datetime import UTC, date, datetime
 
 from pjt03.common.clock import millis
@@ -12,8 +13,10 @@ from pjt03.discovery.board import token
 from pjt03.discovery.brief_review import _event
 from pjt03.discovery.briefs import (
     Brief,
+    FamilyBrief,
     RecordDecision,
     _authorize,
+    _identity,
     check_publication,
     grant_id,
     prepare_brief,
@@ -22,6 +25,7 @@ from pjt03.discovery.matching import eligible
 from pjt03.discovery.pipeline import reference
 from pjt03.discovery.publisher_links import official_hit
 from pjt03.discovery.publishers import publication_key
+from pjt03.discovery.record_replay import Group, resolve_group
 from pjt03.editorial.checks import ARTICLE_FIELDS
 
 from .release_identity import covered
@@ -47,19 +51,50 @@ def match(hit, note, key, rule):
     ):
         raise Hold("EVIDENCE_REQUIRED")
     return RecordDecision(
-        hit.external_id,
-        hit.signal,
-        hit.title,
-        versions[0],
-        "update",
-        change.span(),
-        True,
-        key,
-        "UNREGISTERED",
-        True,
-        True,
-        False,
+        record_id=hit.external_id,
+        issuer=hit.signal,
+        model=hit.title,
+        release=versions[0],
+        action="update",
+        change_span=change.span(),
+        specific_change_verified=True,
+        grant_id=key,
+        primary_status="UNREGISTERED",
+        unambiguous=True,
+        permitted_material=True,
+        excluded=False,
     )
+
+
+def _family(model):
+    version = _VERSION.search(model)
+    if not version or not re.search(r"[a-zA-Z]", model[: version.start()]):
+        raise Hold("EVIDENCE_REQUIRED")
+    return _identity(model[: version.end()])
+
+
+def _bundle(data, hits, key, rule, binding, excluded, **times):
+    """Check the complete URL group before extracting the individual members."""
+    first = hits[0]
+    spec = Group(official_hit(first), first.day, first.url, tuple(h.title for h in hits))
+    if len({_family(h.title) for h in hits}) != 1 or len({h.signal for h in hits}) != 1:
+        raise Hold("EVIDENCE_REQUIRED")
+    rows = resolve_group(data, spec, prior=set(), excluded=excluded, max_models=10)
+    members = []
+    for hit, row in zip(hits, rows, strict=True):
+        if hit.external_id != row["id"]:
+            raise Hold("EVIDENCE_CHANGED")
+        decision = match(hit, row["note"], key, rule)
+        # resolve_group already checked every sibling, alias and collision.
+        members.append(prepare_brief(dict(data, releases=[row]), decision, binding, **times))
+    return FamilyBrief(
+        **{f.name: getattr(members[0], f.name) for f in fields(Brief) if f.init},
+        companions=tuple(members[1:]),
+    )
+
+
+def _url_key(url):
+    return publication_key(url).rstrip("/")
 
 
 def snapshot(desk, day, binding, board, batch, data):
@@ -78,21 +113,29 @@ def snapshot(desk, day, binding, board, batch, data):
     }
     rows = {}
     notes = {r["id"]: r["note"] for r in data["releases"]}
+    grouped = defaultdict(list)
     for hit in run.items:
-        ref = token(reference(hit))
-        if ref not in visible or hit.external_id not in notes:
+        if hit.url:
+            grouped[_url_key(hit.url)].append(hit)
+    for group in grouped.values():
+        group.sort(key=lambda h: (_identity(h.title), h.external_id))
+        if not all(token(reference(h)) in visible and h.external_id in notes for h in group):
             continue
+        hit = group[0]
+        ref = token(reference(hit))
+        times = dict(
+            observed_at=datetime.fromtimestamp(run.observed_at / 1000, UTC),
+            now=now,
+            scheduled_at=due,
+        )
         for key, rule in binding["record_grants"].items():
             try:
-                decision = match(hit, notes[hit.external_id], key, rule)
-                brief = prepare_brief(
-                    data,
-                    decision,
-                    binding,
-                    observed_at=datetime.fromtimestamp(run.observed_at / 1000, UTC),
-                    now=now,
-                    scheduled_at=due,
-                )
+                if len(group) > 1:
+                    brief = _bundle(data, group, key, rule, binding, desk.permit.excluded, **times)
+                    _event(brief, binding)  # check the total size before retaining any row
+                else:
+                    decision = match(hit, notes[hit.external_id], key, rule)
+                    brief = prepare_brief(data, decision, binding, **times)
                 if min(
                     binding["until"], binding["discovery_plan"]["until"], rule["until"]
                 ) <= millis(minute(day, 7, 15)):
@@ -119,16 +162,25 @@ def _read(store, day, ref, version, now):
     data = cached.get("rows", {}).get(ref)
     if not data or cached["expires_at"] * 1000 <= millis(now) or digest(encoded(data)) != version:
         raise Hold("EVIDENCE_CHANGED")
-    fields = dict(data["decision"])
-    fields["change_span"] = tuple(fields["change_span"])
-    return Brief(
-        decision=RecordDecision(**fields),
-        **{
-            name: data[name]
-            for name, value in Brief.__dataclass_fields__.items()
-            if value.init and name != "decision"
-        },
-    )
+    try:
+        return _restore(data)
+    except KeyError, TypeError, ValueError:
+        raise Hold("EVIDENCE_CHANGED") from None
+
+
+def _restore(data):
+    attrs = {f.name: data[f.name] for f in fields(Brief) if f.init}
+    decision = dict(attrs["decision"])
+    decision["change_span"] = tuple(decision["change_span"])
+    attrs["decision"] = RecordDecision(**decision)
+    if "companions" in data:
+        return FamilyBrief(**attrs, companions=tuple(_restore(r) for r in data["companions"]))
+    return Brief(**attrs)
+
+
+def _authorize_all(binding, brief, now):
+    for member in brief.members:
+        _authorize(binding, member.decision, member.observed_at, millis(now), member.scheduled_at)
 
 
 def valid_row(store, row, binding, now, *, publishing=False):
@@ -144,7 +196,7 @@ def valid_row(store, row, binding, now, *, publishing=False):
                 brief, brief.decision, binding, approved_version=rights["version"], now=now
             )
         else:
-            _authorize(binding, brief.decision, brief.observed_at, millis(now), brief.scheduled_at)
+            _authorize_all(binding, brief, now)
         source = _event(brief, binding).lead
         if (
             row["evidence"]["facts"] != list(source.facts)
@@ -170,6 +222,7 @@ class RecordCalls(Calls):
         super().__init__(desk, day)
         self.expected = event
         self.rights = rights
+        self.models = ()
 
     def validate(self, event, now):
         binding = self.desk.store.get("SETUP", "READY")
@@ -181,7 +234,8 @@ class RecordCalls(Calls):
         ):
             raise Hold("PERMISSION_CHANGED")
         brief = _read(self.desk.store, self.day, rights["ref"], rights["version"], now)
-        _authorize(binding, brief.decision, brief.observed_at, millis(now), brief.scheduled_at)
+        _authorize_all(binding, brief, now)
+        self.models = tuple(m.decision.model for m in brief.members)
         if brief.version != event.lead.version or brief.event_id != event.event_id:
             raise Hold("EVIDENCE_CHANGED")
 
@@ -192,6 +246,12 @@ class RecordCalls(Calls):
         reply = super().__call__(event, stage, **fields)
         if stage == "article" and (type(reply) is not dict or set(reply) != set(ARTICLE_FIELDS)):
             raise Hold("INVALID_OUTPUT")
+        if stage == "article" and len(self.models) > 1:
+            summary = reply["summary"]
+            names = "|".join(re.escape(name) for name in sorted(self.models, key=len, reverse=True))
+            mentions = re.compile(r"(?<![a-zA-Z0-9])(?:" + names + r")(?![a-zA-Z0-9])")
+            if not isinstance(summary, str) or set(mentions.findall(summary)) != set(self.models):
+                raise Hold("EVIDENCE_REQUIRED")
         return reply
 
 
@@ -230,6 +290,8 @@ def collect(desk, day, board, prior):
             or desk.store.get("NEWS", eid)
             or desk.store.get("REVIEW", eid)
             or covered(dict(official=brief.source), prior, board["requests"])
+            or _url_key(brief.source) in {url.rstrip("/") for url in prior}
+            or any(_url_key(r["official"]) == _url_key(brief.source) for r in board["requests"])
             or any(ref in req["ids"] for req in board["requests"])
             or (brief.decision.issuer == "Google" and scope(binding, day))
         ):
@@ -241,7 +303,7 @@ def collect(desk, day, board, prior):
             matches = [
                 i
                 for i in board["view"]["items"]
-                if i["url"] and publication_key(i["url"]) == publication_key(brief.source)
+                if i["url"] and _url_key(i["url"]) == _url_key(brief.source)
             ]
             if not any(i["id"] == ref for i in matches) or any(
                 i["verified"] or i["reason"] != "EVIDENCE_REQUIRED" for i in matches

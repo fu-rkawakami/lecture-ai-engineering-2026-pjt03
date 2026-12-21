@@ -332,6 +332,14 @@ class Calls:
             raise Hold("COST_OVERRUN")
         desk.check(at)
         self.validate(event, at)
+        if (
+            stage == "article"
+            and (getattr(self, "short_record", False) or fields.get("record_brief") is True)
+            and not text
+            and usage.visible == 0
+            and usage.thinking == limits[1]
+        ):
+            raise Hold("ARTICLE_OUTPUT_LIMIT")
         if stage == "question" and not text and usage.visible == 0 and usage.thinking >= limits[1]:
             raise Hold("QUESTION_OUTPUT_LIMIT")
         result = parse_response(text, stage)

@@ -297,7 +297,7 @@ def _refill(desk, day, rows):
 
             board = store.get(discovery.BOARD, key)
             if board.get("grant") == desk.permit.grant:
-                for req in board.get("requests", ()):
+                for req in [*board.get("requests", ()), *board.get("record_drafts", {}).values()]:
                     if (
                         req["status"] == "DRAFT_LIMIT"
                         and req.get("rights") == row["release"]["rights"]

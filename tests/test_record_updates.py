@@ -20,7 +20,9 @@ URL = "https://mistral.ai/news/fiction-orchid/"
 CHANGE = "Added a document import option"
 
 
-def arrange(isolated, monkeypatch, *, note=CHANGE, grant=True, lab="Mistral", second=False):
+def arrange(
+    isolated, monkeypatch, *, note=CHANGE, grant=True, lab="Mistral", second=False, family=None
+):
     store, clock = isolated
     calls, get, _ = services(isolated, monkeypatch, empty=True)
     setup = store.get("SETUP", "READY")
@@ -55,6 +57,10 @@ def arrange(isolated, monkeypatch, *, note=CHANGE, grant=True, lab="Mistral", se
                 source="https://research.meta.ai/blog/fiction-violet/",
             )
         )
+    if family:
+        row.update(model="Orchid 5 Nano", id="fixture-nano")
+        data["releases"].append(dict(row, id="fixture-flash", model="Orchid 5 Flash"))
+        family(data["releases"])
     old = get.side_effect
     get.side_effect = lambda url, *a, **kw: encoded(data) if url == CURVE else old(url, *a, **kw)
     return calls, get
@@ -228,3 +234,188 @@ def test_prior_publications_without_rights(isolated):
     permit = SimpleNamespace(grant="old", purpose="early")
     store.commit(dict(pk="NEWS", sk="legacy", item=dict(url=URL), release={}, grant=permit.grant))
     assert publication_key(URL) in _prior_publications(store, permit)
+
+
+@pytest.mark.parametrize("case", ["publish", "changed", "omitted", "exhausted", "third", "overlap"])
+def test_one_announcement(isolated, monkeypatch, case):
+    from test_editorial import unanimous
+
+    from pjt03.operations.discovery import BOARD
+    from pjt03.run_control.costs import Usage
+
+    store, clock = isolated
+
+    def family(rows):
+        if case == "third":
+            rows.append(dict(rows[0], id="fixture-pro", model="Orchid 5 Pro"))
+        if case == "overlap":
+            rows[0]["model"] = "Orchid 5"
+
+    calls, get = arrange(isolated, monkeypatch, family=family)
+    original = models.send_once
+    decode = models.decode_reply
+    draft = {}
+
+    def reply(route, prompt, data, limit, **kwargs):
+        body = json.loads(data)
+        response = original(route, prompt, data, limit, **kwargs)
+        if calls[-1] == "article":
+            src = body["source_data"]
+            assert len(src["facts"]) == (4 if case == "third" else 3)
+            for name in src["title"].split(" / "):
+                assert f"{name} — {CHANGE}" in src["facts"]
+            if case == "exhausted":
+                response.body["limit"] = limit
+            names = "Orchid 5 Flash" if case in ("omitted", "overlap") else src["title"]
+            draft.update(
+                title="公開記録にOrchid 5の文書取り込み機能を記載",
+                summary=f"{names}は文書を取り込めると一覧に記載された。",
+                explanation="入力方法が変わる場合、同じ評価例で比べたい。",
+                focus="形式によって取り込み結果が変わるかを確認する。",
+                discussion="どのような文書を比較に使いますか？",
+            )
+            response.body["text"] = json.dumps(draft)
+        if calls[-1] == "check":
+            response.body["text"] = json.dumps(
+                dict(
+                    unanimous(draft, list(range(4 if case == "third" else 3))),
+                    reference=body["reference"],
+                )
+            )
+        return response
+
+    def read(route, response):
+        if cap := response.body.get("limit"):
+            return "", Usage(976, 0, cap, 0, 0)
+        return decode(route, response)
+
+    monkeypatch.setattr(models, "send_once", reply)
+    monkeypatch.setattr(models, "decode_reply", read)
+    assert wake(isolated) == "WAITING"
+    cache = store.get("CACHE", "BRIEFS#" + DAY)
+    assert len(cache["rows"]) == 1
+    clock.advance(900)
+    wake(isolated)
+    clock.at = early.START.replace(hour=18, minute=3)
+    assert wake(isolated) == "DONE"
+    assert get.call_count == 3
+    assert calls.count("select") == calls.count("article") == 1
+    items = call(isolated, "admin/desk")["articles"]
+    if case in ("omitted", "exhausted", "overlap"):
+        assert not items and "check" not in calls
+        if case == "exhausted":
+            board = store.get(BOARD, DAY)
+            (request,) = board["record_drafts"].values()
+            assert request["generation_reason"] == "ARTICLE_OUTPUT_LIMIT"
+            assert "原稿生成の出力上限" in str(call(isolated, "admin/discovery"))
+            assert "check_origin" not in str(board["view"]["items"])
+        return
+    assert calls.count("check") == 1
+    (item,) = items
+    assert not call(isolated, "v1/news")["items"]
+    call(
+        isolated,
+        "admin/decision",
+        dict(
+            id=item["id"],
+            version=item["version"],
+            action="approve_both",
+            confirmed=True,
+            reason="一括確認済み",
+        ),
+    )
+    if case == "changed":
+        next(iter(cache["rows"].values()))["companions"][0]["note"] += " new claim"
+        store.commit(cache)
+    clock.at = early.START.replace(day=17, hour=7)
+    wake(isolated)
+    articles = call(isolated, "v1/news")["items"]
+    if case == "changed":
+        assert not articles
+        return
+    (article,) = articles
+    assert "fixture-flash" in str(article) and "fixture-nano" in str(article)
+    if case == "third":
+        assert "fixture-pro" in str(article)
+    clock.advance(900)
+    wake(isolated)
+    assert not store.get("CACHE", "BRIEFS#" + DAY)
+    assert articles == call(isolated, "v1/news")["items"]
+    binding = store.get("SETUP", "READY")
+    binding["record_grants"].clear()
+    store.commit(binding)
+    assert not call(isolated, "v1/news")["items"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"lab": "Meta"},
+        {"day": "2026-12-16"},
+        {"model": "Orchid 6 Flash"},
+        {"model": "Fiction 5 Flash"},
+        {"model": "ORCHID 5 Nano"},
+        {"note": "Added an unapproved feature"},
+        {"sourcing": "secondary"},
+        {"source": URL.rstrip("/")},
+    ],
+)
+def test_no_partial_family(isolated, monkeypatch, bad):
+    store, clock = isolated
+    calls, get = arrange(isolated, monkeypatch, family=lambda rows: rows[1].update(bad))
+    wake(isolated)
+    assert not store.get("CACHE", "BRIEFS#" + DAY)
+    clock.advance(900)
+    wake(isolated)
+    clock.at = early.START.replace(hour=18, minute=3)
+    wake(isolated)
+    assert not set(calls).intersection({"select", "article", "check", "question"})
+    assert get.call_count == 3
+
+
+def test_family_version_covers_every_model_and_is_order_independent(isolated, monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from pjt03.common.clock import millis
+    from pjt03.discovery.board import token
+    from pjt03.discovery.parsers import durability
+    from pjt03.discovery.pipeline import reference
+    from pjt03.operations.record_updates import snapshot
+
+    store, clock = isolated
+    _, get = arrange(isolated, monkeypatch, family=lambda rows: None)
+    setup = store.get("SETUP", "READY")
+    data = json.loads(get(CURVE))
+    desk = SimpleNamespace(now=clock.now, permit=SimpleNamespace(excluded=set()))
+
+    def build():
+        hits = durability(data)[1]
+        batch = SimpleNamespace(
+            results=[
+                SimpleNamespace(
+                    route="durability", status="DONE", observed_at=millis(clock.now()), items=hits
+                )
+            ]
+        )
+        board = {
+            "view": {
+                "items": [
+                    dict(id=token(reference(h)), reason="EVIDENCE_REQUIRED", verified=False)
+                    for h in hits
+                ]
+            }
+        }
+        snapshot(desk, date.fromisoformat(DAY), setup, board, batch, data)
+        return board.get("record_versions", {})
+
+    original = build()
+    assert len(original) == 1
+    data["releases"].reverse()
+    assert build() == original
+    data["releases"][1]["note"] = "Adds a document import option"
+    assert build() and build() != original
+    data["releases"] += [
+        dict(data["releases"][0], id=f"fixture-{c}", model=f"Orchid 5 {c}") for c in "ABCDEFGHI"
+    ]
+    assert not build()

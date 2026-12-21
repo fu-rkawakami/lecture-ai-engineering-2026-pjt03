@@ -1,4 +1,4 @@
-"""Isolated model-release replay. No fetching, permissions, storage or publication."""
+"""Shared release identity checks and isolated replay. No fetching or storage."""
 
 import re
 from dataclasses import dataclass
@@ -18,7 +18,7 @@ from .types import Invalid
 
 @dataclass(frozen=True)
 class Group:
-    """One operator-reviewed announcement, with an exhaustive list of variants."""
+    """An announcement to check against the complete set of records."""
 
     issuer: str
     day: str
@@ -57,7 +57,7 @@ def _other_month(label: str, target: str) -> bool:
     return (int(year), _MONTHS[month]) not in possible
 
 
-def resolve_group(data, spec: Group, *, prior, excluded):
+def resolve_group(data, spec: Group, *, prior, excluded, max_models=2):
     """Return matching records in declared order. Never infer membership from URL alone."""
     try:
         through, hits = durability(data)
@@ -67,7 +67,7 @@ def resolve_group(data, spec: Group, *, prior, excluded):
     aliases = {spec.url, url, url.rstrip("/"), url.rstrip("/") + "/"}
     names = {_identity(name) for name in spec.models}
     if (
-        not 1 <= len(spec.models) <= 2
+        not 1 <= len(spec.models) <= max_models
         or len(names) != len(spec.models)
         or spec.day > through
         or url.rstrip("/") in {publication_key(p).rstrip("/") for p in prior}

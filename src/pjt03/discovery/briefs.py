@@ -76,6 +76,10 @@ class Brief:
     sourcing: str = field(init=False, default="primary")
 
     @property
+    def members(self):
+        return (self,)
+
+    @property
     def event_id(self):
         # Same ID as a later primary approval referring to the same release URL.
         return digest(encoded(("source", self.source)))
@@ -88,9 +92,20 @@ class Brief:
     def credit(self):
         return (
             f"{self.provider}（{self.cite_as}、基準日 {self.data_through}、"
-            f"ID {self.decision.record_id}、{self.dataset}）。"
+            f"ID {', '.join(m.decision.record_id for m in self.members)}、{self.dataset}）。"
             f"{self.license}（{LICENSE}）に基づき日本語で要約・編集。"
         )
+
+
+@dataclass(frozen=True)
+class FamilyBrief(Brief):
+    """The first member plus its siblings, signed as one evidence version."""
+
+    companions: tuple[Brief, ...]
+
+    @property
+    def members(self):
+        return (self, *self.companions)
 
 
 def grant_id(binding, rule):
@@ -257,6 +272,8 @@ def check_publication(brief: Brief, decision: RecordDecision, binding, *, approv
     if brief.version != approved_version or decision != brief.decision:
         raise Hold("EVIDENCE_CHANGED")
     rule = _authorize(binding, decision, brief.observed_at, at, brief.scheduled_at)
+    for other in brief.members[1:]:
+        _authorize(binding, other.decision, other.observed_at, at, other.scheduled_at)
     if at < brief.scheduled_at:
         raise Hold("OUTSIDE_WINDOW")
     for instant in (brief.scheduled_at, at):

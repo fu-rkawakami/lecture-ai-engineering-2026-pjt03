@@ -220,6 +220,8 @@ def progress(board, rows, arrived, received, fresh):
             reasons["選定対象外"] += 1
         elif row.get("reason") == "DRAFT_LIMIT":
             reasons["作成枠の上限"] += 1
+        elif row.get("reason") == "ARTICLE_OUTPUT_LIMIT":
+            reasons["原稿生成の出力上限"] += 1
         elif row:
             reasons["原稿作成保留"] += 1
         else:

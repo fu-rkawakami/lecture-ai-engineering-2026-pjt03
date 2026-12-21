@@ -726,6 +726,8 @@ def collect_releases(desk, day, papers):
 
 def _outcome(board, req, status, result=None):
     req["status"] = status
+    if status == "DRAFT_HELD" and result and result.get("reason") == "ARTICLE_OUTPUT_LIMIT":
+        req["generation_reason"] = "ARTICLE_OUTPUT_LIMIT"
     if result and "repair_comparison" in result:
         req["repair_comparison"] = result["repair_comparison"]
     for item in board["view"]["items"]:
