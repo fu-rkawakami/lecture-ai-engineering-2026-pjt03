@@ -15,6 +15,8 @@ type Pipeline = Record<
 
 type Day = {
   pipeline?: Pipeline;
+  validation_summary?: string;
+  search_counts?: Partial<Record<"ja" | "en",{reported:number;completed?:number;requested?:number;cap?:number}>>;
   discovery_stops?: Record<string, number>;
   discovery?: Record<"merged" | "fresh" | "evidence" | "drafted", number | null>;
   durability_dated_count?: number;
@@ -100,6 +102,9 @@ function StageReport({d}:{d:Day}) {
           <p className={ui.note}>{total ? "全件が照合を通過しました。" : "新たに選定した素材はありません。"}</p>}
       </div>
     </div>
+    {p.validation_hold > 0 && <p className={ui.note}>
+      機械検査の内訳　{d.validation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+    </p>}
     <p className={ui.note}>自動修正を試みた原稿 {p.repaired} 件（うち通過 {p.repaired_passed} 件）。
       処理開始時の既存原稿 {p.previous} 件は上の内訳に含みません。</p>
   </section>;
@@ -178,6 +183,14 @@ export function Performance({data}:{data:Insights}) {
             (d.durability_dated_count === undefined ? "" : "　直近 " + count(d.durability_dated_count)) : count(row.count),
           row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
       ])}/>
+      {d.search_counts && <Pairs rows={([["ja","日本語"],["en","英語"]] as const).flatMap(([lang,label]): [string,string][] => {
+        const stats = d.search_counts?.[lang];
+        if (!stats) return [];
+        const limits = stats.requested === undefined ? "" :
+          `（API指定 ${stats.requested} 回、予約 ${stats.cap} 回分）`;
+        const done = stats.completed === undefined ? "" : `、完了 ${stats.completed} 件`;
+        return [[`Web検索の操作数・${label}`, `報告 ${stats.reported} 件${done}${limits}`]];
+      })}/>}
       <p className={ui.note}>各情報源の取得件数には、ほかの情報源と重複する候補も含みます。</p>
     </section>}
     <h2>直近の7配信日</h2>

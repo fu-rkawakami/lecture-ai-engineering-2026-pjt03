@@ -79,6 +79,10 @@ DESK = dict(
                 )
                 if i == 5
                 else None,
+                search_counts={"ja": dict(reported=9, completed=8, requested=8, cap=10)}
+                if i == 6
+                else None,
+                validation_summary="日付の用途 1件" if i == 5 else None,
                 discovery_stops={"利用許可・資料の確認待ち": 38, "鮮度切れ": 1} if i == 5 else None,
                 discovery=dict(merged=41, fresh=3, evidence=2, drafted=2) if i == 5 else None,
                 route_outcomes=dict(
@@ -1523,6 +1527,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_text("一部取得　2 件　一時的に取得できませんでした。")
             ).to_be_visible()
             expect(page.get_by_text("該当なし　0 件")).to_be_visible()
+            expect(page.get_by_text("報告 9 件、完了 8 件", exact=False)).to_contain_text(
+                "API指定 8 回、予約 10 回分"
+            )
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
@@ -1531,6 +1538,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 "利用許可・資料の確認待ち 38 件"
             )
             stages = page.get_by_role("region", name="選定と照合の内訳")
+            expect(stages).to_contain_text("日付の用途 1件")
             expect(stages).to_contain_text("照合AIが指摘")
             expect(stages).to_contain_text("プログラムの検査で保留")
             expect(stages).to_contain_text("原稿を生成して照合へ4 件")

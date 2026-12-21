@@ -5,6 +5,7 @@ No network, storage, automatic approval or reprocessing of discovery metadata.
 """
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -168,6 +169,10 @@ def _fresh(day, zone, at):
         raise Hold("OUTSIDE_WINDOW")
 
 
+def _identity(label):
+    return " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+
+
 def prepare_brief(
     data, decision: RecordDecision, binding, *, observed_at, now, scheduled_at
 ) -> Brief:
@@ -186,6 +191,19 @@ def prepare_brief(
         if len(matches) != 1:
             raise Hold("EVIDENCE_REQUIRED")
         hit, row = matches[0]
+        if any(
+            other.external_id != hit.external_id
+            and (
+                other.url == hit.url
+                or (
+                    _identity(other.signal) == _identity(hit.signal)
+                    and _identity(other.title) == _identity(hit.title)
+                    and other.day == hit.day
+                )
+            )
+            for other in hits
+        ):
+            raise Hold("EVIDENCE_REQUIRED")
         if data["license"] != rule["license"] or clean_url(data["url"]) != rule["provider_url"]:
             raise Hold("PERMISSION_CHANGED")
         if not hit.day or hit.day > through:

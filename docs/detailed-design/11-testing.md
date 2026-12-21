@@ -30,7 +30,7 @@ python -m pytest -q tests/test_early_discovery.py -k four_routes_wait_for_owner
 
 <a name="brief-tests"></a>
 
-**追加の受入条件**　[候補整理](../../tests/test_discovery_suggestions.py)、[API・段階別集計](../../tests/test_operations_discovery.py)、[Chromeでの表示](../../web/tests/verify_operations.py)は模擬試験済み。[短報の試験](../../tests/test_discovery_briefs.py)は許可・版・出典情報と日時判定まで。短報の実際の原稿作成・画面表示・掲載停止は未検証。　次の試験には架空の記録を使う。未確認URLをリンクにしない既存試験は検索以外で維持し、検索では[引用の要件](09-web-admin.md#search-citations)を検査する。
+**追加の受入条件**　[候補整理](../../tests/test_discovery_suggestions.py)、[API・段階別集計](../../tests/test_operations_discovery.py)、[Chromeでの表示](../../web/tests/verify_operations.py)は模擬試験済み。[短報の試験](../../tests/test_discovery_briefs.py)は許可・版・出典情報と日時判定まで。[架空の短報](../../tests/test_brief_review.py)では固定応答で選定から照合・設問まで確認し、途中の撤回・変更・競合・期限超過で打ち切る。実モデル・画面表示・掲載停止は未検証。　次の試験には架空の記録を使う。未確認URLをリンクにしない既存試験は検索以外で維持し、検索では[引用の要件](09-web-admin.md#search-citations)を検査する。
 
 | 入力または操作 | 期待結果 |
 | --- | --- |
@@ -104,6 +104,10 @@ URLの重複を除くと10件。既存候補40件と同じ条件で一覧を再�
 [公式モデルと前倒しの試験](../../tests/test_publisher_match.py)では、他の投稿者による派生版を残しつつ公式モデルを優先する。発表日・正規URL・発表元・版・リンク・説明の不一致を保留する。個別許可の照合値を変えた呼び出し、同じ依頼の再実行、定時処理との連続実行で二重生成や未承認掲載がないことを確認する。判定文がなく推論で上限を使い切る応答を模擬し、修正稿の照合値が異なる場合と一致する場合を試す。選定・初稿の送信は1回、照合は合計2回、再照合後に承認待ちが1件だけ増えることを確かめる。[検索の試験](../../tests/test_discovery_search.py)では診断の分類と機密情報の除外を検査する。
 
 <a name="secondary-tests"></a>
+
+**T01・T07 報道媒体の追加調査（2026年12月21日）**　[It’s FOSSのニュースRSS](https://itsfoss.com/news/rss/)は[取得条件](https://itsfoss.com/robots.txt)を確認し、既存の抽出処理で15件中15件を読み取れた。12月22日7時の鮮度条件を満たすのは1件。見出しに GPT、Gemini、Qwen、Llama、DeepSeek、Claude、Grok、Mistral、Helium のいずれかを含む記事は0件。対象外の製品やAIの話題まで0件とは判断できない。[媒体の再利用条件](https://itsfoss.com/copyright/)には原文へのリンクと [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) がある。個別の権利、同一条件での提供、利用範囲を確認するまで原稿用に登録しない。[netzpolitik.orgのAI分野](https://netzpolitik.org/tag/kuenstliche-intelligenz/)では取得前の[robots.txt](https://netzpolitik.org/robots.txt)判定が不許可のためフィードを取得しなかった。いずれもAI送信・掲載なし。
+
+**T05 定時検索と保留の内訳**　[検索の試験](../../tests/test_discovery_search.py)で8操作指定、10操作分の予約、9〜10操作完了時の精算、11操作での停止と再送防止を確認。完了8件と無視1件では報告9件・完了8件とする。応答全体が完了していれば検証済みの引用だけを候補にできる。応答全体が中断された場合は候補にせず、どちらも予約を残して同じ配信日・言語を再送しない。[管理画面](../../web/tests/verify_operations.py)では日英の操作数と機械検査理由を検査する。12月21日配信分は機械検査保留1件、照合AIの保留0件。理由別記録の導入前なので個別の理由は不明。
 
 <a id="report-replay"></a>
 **T01・T02 報道RSSの再生試験（2026年12月21日）**　同じ応答を旧版 `8791639` と修正版に渡す。THE DECODERは取得10件のうち検証対象9件で、説明文を抽出できた件数が0件から9件に増えた。TechCrunchの12月8日の製品報道1件は、当時の配信日時を再現し、同じURLの候補を与えると自動照合が0件から1件になった。別URL・期限切れはともに0件。候補と説明付き見出しへの許可は模擬で、実資料のAI送信や掲載はしていない。採用率の推定には使わない。[架空の対照例](../../tests/test_report_title.py)でも従来の許可範囲、比較、否定、別製品、同じ版の延期報道、重複、画像の混入を検査する。

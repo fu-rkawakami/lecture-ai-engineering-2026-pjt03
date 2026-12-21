@@ -92,7 +92,7 @@ def test_one_search_per_language_even_after_midnight(search):
         assert body["input"] == QUERIES[language]
         assert body["reasoning"] == {"effort": "high"}
         assert body["tools"] == [{"type": "web_search"}]
-        assert body["max_tool_calls"] == 10 and body["store"] is False
+        assert body["max_tool_calls"] == 8 and body["store"] is False
         row = search.store.get("PROBE#2027-02-08", "TRY#WEB#" + language)
         assert row["reserved_micro_usd"] == 105096
         assert row["actual_micro_usd"] == 10020
@@ -594,3 +594,65 @@ def test_completed_mixed_actions_count_against_operation_cap_but_only_search_is_
     row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
     assert row["diagnostics"]["tool_calls"] == 10 and row["search_actions"] == 6
     assert total(search)["spent_micro_usd"] == ROUTE.micros(100, 20) + 60000
+
+
+@pytest.mark.parametrize("count", [9, 10])
+def test_eight_requested_counts_valid_calls_within_ten_reserve(search, count):
+    reply = response()
+    reply.body["output"][:0] = [reply.body["output"][0]] * (count - 1)
+    search.send.return_value = reply
+    assert search("ja") == reply.body
+    body, _ = search.send.call_args.args
+    assert body["max_tool_calls"] == 8 and body["store"] is False
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    expected = ROUTE.micros(100, 20) + 10000 * count
+    assert row["reserved_micro_usd"] == 105096
+    assert row["actual_micro_usd"] == expected
+    assert row["diagnostics"]["tool_calls"] == count
+    from pjt03.operations.insights import search_counts
+
+    day = search.day.isoformat()
+    assert search_counts([row, dict(row, pk="PROBE#2027-02-09", requested_actions=1)], day) == {
+        "ja": dict(reported=count, completed=count, requested=8, cap=10)
+    }
+    assert search_counts([dict(row, action_cap=None)], day) == {
+        "ja": dict(reported=count, completed=count)
+    }
+    assert not search_counts(
+        [dict(row, sk="TRY#WEB#diagnostic"), dict(row, diagnostics={"tool_calls": False})], day
+    )
+    assert row["search_actions"] == count
+    assert total(search)["spent_micro_usd"] == expected
+    assert total(search)["reserved_micro_usd"] == 0
+    assert not search.store.get("PROBE_STOP", "openai").get("stopped")
+    with pytest.raises(Hold, match="ALREADY_SETTLED"):
+        search("ja")
+    assert search.send.call_count == 1
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_search_at_requested_limit_preserves_unknown_cost_and_never_retries(search, interrupted):
+    from pjt03.discovery.search import Recovered
+    from pjt03.operations.insights import search_counts
+
+    wire = partial_reply()
+    output = wire.body["output"]
+    output[1]["status"] = "ignored"
+    output[:0] = [output[0]] * 7
+    search.send.return_value = wire
+    if interrupted:
+        wire.body.update(status="incomplete", incomplete_details={"reason": "max_tool_calls"})
+        with pytest.raises(Hold, match="INCOMPLETE_MAX_TOOL_CALLS"):
+            search("ja")
+    else:
+        assert isinstance(search("ja"), Recovered)
+    row = search.store.get("PROBE#2027-02-08", "TRY#WEB#ja")
+    assert row["status"] == "UNKNOWN"
+    assert search_counts([row], search.day.isoformat())["ja"] == dict(
+        reported=9, completed=8, requested=8, cap=10
+    )
+    assert total(search)["reserved_micro_usd"] == 105096
+    assert not search.store.get("PROBE_STOP", "openai").get("stopped")
+    with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
+        search("ja")
+    assert search.send.call_count == 1

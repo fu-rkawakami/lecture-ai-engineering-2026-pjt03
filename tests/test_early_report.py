@@ -175,6 +175,8 @@ def test_report_separates_publication_probe_and_incomplete_search(isolated, monk
     assert first["Hugging Face Hub件数"] == "0" and not second["Hugging Face Hub件数"]
     assert first["機械検査保留"] == "1" and first["照合AI保留"] == "0"
     assert first["機械検査の主な理由"] == "照合範囲 1件"
+    days = call(isolated, "admin/desk")["insights"]["days"]
+    assert next(d for d in days if d["day"] == day)["validation_summary"] == "照合範囲 1件"
     assert "照合範囲 1件" in result["markdown"]
     assert not second["機械検査の主な理由"]
     assert not second["機械検査保留"] and not second["arXiv件数"]
@@ -191,6 +193,8 @@ def test_report_separates_publication_probe_and_incomplete_search(isolated, monk
         report = call(isolated, PATH)
         assert "=secret" not in str(report)
         assert not rows(report)[0]["機械検査の主な理由"]
+        days = call(isolated, "admin/desk")["insights"]["days"]
+        assert "validation_summary" not in next(d for d in days if d["day"] == day)
         assert rows(report)[0]["機械検査保留"] == "1"
     night = store.get("NIGHT", day)
     night.update(

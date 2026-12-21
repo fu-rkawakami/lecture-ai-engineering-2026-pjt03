@@ -207,6 +207,32 @@ def insights(store: Store, now: datetime, grant: str) -> dict:
     return aggregate(store, dates, grant)
 
 
+def search_counts(attempts, day):
+    """Read only counters from scheduled searches. No inference for missing history."""
+    result = {}
+    for attempt in attempts:
+        if attempt.get("pk") != "PROBE#" + day:
+            continue
+        key = attempt.get("sk")
+        if key not in ("TRY#WEB#ja", "TRY#WEB#en") or attempt.get("stage") != "web_search":
+            continue
+        details = attempt.get("diagnostics")
+        calls = details.get("tool_calls") if isinstance(details, dict) else None
+        if type(calls) is not int or calls < 0:
+            continue
+        row = dict(reported=calls)
+        actions = details.get("actions")
+        if isinstance(actions, dict) and all(isinstance(v, dict) for v in actions.values()):
+            values = [n for bucket in actions.values() for n in bucket.values()]
+            if all(type(n) is int and n > 0 for n in values) and sum(values) == calls:
+                row["completed"] = sum(bucket.get("completed", 0) for bucket in actions.values())
+        requested, cap = attempt.get("requested_actions"), attempt.get("action_cap")
+        if type(requested) is int and type(cap) is int and 0 < requested <= cap:
+            row.update(requested=requested, cap=cap)
+        result[key[-2:]] = row
+    return result
+
+
 def aggregate(store, dates, grant, *, detail=None):
     """Use the same labels and issue counts in both views. No client-selected dates."""
 
@@ -271,6 +297,12 @@ def aggregate(store, dates, grant, *, detail=None):
         if not detail:
             if stages := pipeline.measured(night):
                 daily["pipeline"] = stages
+                if stages["validation_hold"]:
+                    label = pipeline.validation_text(
+                        night.get("validation_counts"), stages["validation_hold"]
+                    )
+                    if label:
+                        daily["validation_summary"] = label
             discovery = night.get("discovery_progress")
             if isinstance(discovery, dict) and discovery.get("day") == day:
                 # Only the original merged counts, never a board or free-text reason.
@@ -293,6 +325,9 @@ def aggregate(store, dates, grant, *, detail=None):
             daily["zero_reason"] = reason
         if night.get("route_outcomes"):
             daily["route_outcomes"] = night["route_outcomes"]
+            if not detail and "web_search" in night["route_outcomes"]:
+                if counts := search_counts(attempts, day):
+                    daily["search_counts"] = counts
         if night.get("state") == "WAITING" and night.get("reason") == "AWAITING_PRIMARY":
             daily["awaiting_primary"] = True
         if detail:

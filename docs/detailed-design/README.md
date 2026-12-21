@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v2.25.0**　2026年12月21日 更新　｜　[版管理](../../README.md#versioning)
+**v2.26.0**　2026年12月21日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -18,7 +18,7 @@
 
 **公式RSSによる製品の発見（次期案）**　[対象と制限](04-collection.md#product-intake-next)・[架空例の比較と残る試験](11-testing.md#product-intake-test)。通常の公式RSSを単独で取得する設定はまだ使えない。
 
-**製品候補の確認**　[優先表示・検索の引用・段階別の件数](09-web-admin.md#search-citations)を[模擬試験](11-testing.md#brief-tests)で確認した。[モデル公開の短報](04-collection.md#release-record)は利用許可・版・鮮度の判定のみ。実データの同定・保管、モデル入力、承認・掲載経路とは接続していない。
+**製品候補の確認**　[優先表示・検索の引用・段階別の件数](09-web-admin.md#search-citations)を[模擬試験](11-testing.md#brief-tests)で確認した。[モデル公開の短報](04-collection.md#release-record)は許可・版・鮮度の検査に加え、[固定応答で原稿作成と照合](../../tests/test_brief_review.py)を試験。実データの同定・保管、実モデル、承認・掲載経路とは未接続。
 
 **本人限定の特集**　[公開一覧の実測と原稿の確認](11-testing.md#product-check) → [承認・閲覧と採点](09-web-admin.md#products)。論文と製品特集を同じ原稿一覧で審査し、承認後は本人の記事一覧で一緒に表示する。特集の掲載処理と集計は日次から分離する。
 

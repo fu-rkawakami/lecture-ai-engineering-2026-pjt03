@@ -21,7 +21,10 @@ from .types import Hit, Invalid
 ROUTE = ROUTES["select"]
 TOOL_MICROS = 10_000
 OUTPUT_LIMIT = 8192
+# The grant covers the maximum reserved exposure. Request fewer actions so
+# a small excess in reported calls stays inside that unchanged authorization.
 MAX_SEARCH_ACTIONS = 10
+REQUESTED_ACTIONS = 8
 QUERIES = {
     "ja": "過去24時間の生成AIモデルの更新、開発ツール、企業導入の発表を探し、発表元への引用リンクを添えてください。",
     "en": "Find AI model updates, developer tools and enterprise deployments announced in the last 24 hours. Cite the original announcements.",
@@ -57,7 +60,7 @@ def search_body(query):
         model=ROUTE.model,
         input=query,
         tools=[{"type": "web_search"}],
-        max_tool_calls=MAX_SEARCH_ACTIONS,
+        max_tool_calls=min(REQUESTED_ACTIONS, MAX_SEARCH_ACTIONS),
         parallel_tool_calls=False,
         tool_choice="required",
         reasoning={"effort": ROUTE.effort},
@@ -359,6 +362,8 @@ class Search:
             pk=pk,
             sk=sk,
             stage="web_search",
+            requested_actions=body["max_tool_calls"],
+            action_cap=MAX_SEARCH_ACTIONS,
             event_id=digest(encoded([pk, sk])),
             route=asdict(ROUTE),
             cost_day=cost_day,

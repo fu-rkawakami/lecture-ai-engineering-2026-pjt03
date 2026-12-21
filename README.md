@@ -104,7 +104,7 @@ Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/
 
 公式発表が見つからないときは、[利用条件を確認した報道記事・モデルカード・公開記録](docs/requirements.md#source-policy)も原稿の根拠にできます。たとえば報道だけを出典にする場合、誰が何を報じたのかを明記します。検索結果の説明やリンクだけで記事を作ることはありません。
 
-説明付きの見出しも対象に含めて登録した報道RSSでは、提供元・製品名・版が分かる日英の見出しも照合します。[実際のRSSでは読み取りと候補の照合](docs/detailed-design/11-testing.md#report-replay)を、[架空資料では承認後の掲載まで](tests/test_secondary_sources.py)を確認しました。Hubの一覧や検索結果をそのまま生成AIに送る仕組みはありません。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は、利用条件と鮮度の判定までを試験中です。
+説明付きの見出しも対象に含めて登録した報道RSSでは、提供元・製品名・版が分かる日英の見出しも照合します。[実際のRSSでは読み取りと候補の照合](docs/detailed-design/11-testing.md#report-replay)を、[架空資料では承認後の掲載まで](tests/test_secondary_sources.py)を確認しました。Hubの一覧や検索結果をそのまま生成AIに送る仕組みはありません。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は、架空の記録と固定のAI応答で原稿作成・照合まで確認しました。実際の配信にはまだ使っていません。
 
 | 情報源 | 用途と確認状況 | 利用条件 |
 | --- | --- | --- |
