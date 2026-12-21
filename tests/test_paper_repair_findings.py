@@ -233,6 +233,99 @@ def test_heading_cannot_stand_in_for_billing_or_eligibility(text, ok):
     assert heading_supports("Gemini Marble in CodeMender (Preview)", text) is ok
 
 
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "のプレビュー提供を開始した。",
+        "がプレビュー提供された。",
+        "がプレビュー版として提供された。",
+        "をプレビューとして提供する。",
+        "のプレビュー提供が始まった。",
+        "がプレビュー版で利用可能になった。",
+        "がプレビュー段階にある。",
+        "をプレビュー版として提供している。",
+    ],
+)
+def test_equivalent_preview_descriptions(tail):
+    from pjt03.editorial.claims import heading_supports
+
+    assert heading_supports("Gemini Marble in Demo (Preview)", "DemoでGemini Marble" + tail)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DemoでGemini Marbleが一般提供された。",
+        "DemoでGemini Marbleが無料でプレビュー提供された。",
+        "DemoでGemini Marbleが公開プレビューとして提供された。",
+        "DemoでGemini Marbleのプレビュー提供を日本で開始した。",
+        "DemoでGemini Marbleがプレビュー提供されていない。",
+        "DemoでGemini Marbleのプレビュー提供を来月開始する。",
+        "DemoでGemini Marbleのプレビューが既定となった。",
+        "DemoでGemini Marbleは一部企業だけにプレビュー提供された。",
+        "DemoでGemini Marbleのプレビュー提供が始まったわけではない。",
+        "本日よりDemoでGemini Marbleのプレビュー提供が始まった。",
+        "SandboxでGemini Marbleのプレビュー提供が始まった。",
+        "DemoでGemini Pebbleのプレビュー提供が始まった。",
+        "DemoでGemini Marbleの提供が始まった。",
+        "DemoでGemini Marbleが利用可能になった。",
+        "DemoでGemini Marbleがプレビュー段階にあるなら。",
+        "DemoでGemini Marbleをプレビュー版として提供しているのは別ツールだ。",
+        "DemoでGemini Marbleのプレビュー提供が始まった。無料だ。",
+        "DemoでGemini Marbleのプレビュー提供が始まった場合、検証を短縮できる。",
+        "DemoでGemini Marbleの一般提供が始まった。",
+        "DemoでGemini Marbleがプレビュー版で日本でも利用可能になった。",
+        "DemoでGemini Marbleがプレビュー段階にある。料金は従量制。",
+    ],
+)
+def test_stage_paraphrase_cannot_add_conditions(text):
+    from pjt03.editorial.claims import heading_supports
+
+    assert not heading_supports("Gemini Marble in Demo (Preview)", text)
+
+
+@pytest.mark.parametrize(
+    ("stage", "text", "expected"),
+    [
+        ("Preview", "プレビュー提供が始まった。", True),
+        ("Preview", "公開プレビュー提供が始まった。", False),
+        ("Public Preview", "公開プレビュー提供が始まった。", True),
+        ("GA", "Gemini Marbleの一般提供が始まった。", True),
+        ("General Availability", "Gemini Marbleの一般提供が始まりました。", True),
+        ("GA", "Gemini Marbleがプレビュー段階にある。", False),
+        ("GA", "Gemini Marbleの無料提供が始まった。", False),
+    ],
+)
+def test_stage_paraphrase_matches_its_heading(stage, text, expected):
+    from pjt03.editorial.claims import heading_supports
+
+    assert heading_supports(f"Gemini Marble ({stage})", text) is expected
+
+
+def test_stage_statement_checks_sentence_when_judge_splits_negation():
+    from pjt03.editorial import claims
+
+    event = paper(("cloud_notes",))
+    heading = "Gemini Marble in CodeMender (Preview)"
+    lead = replace(event.lead, title=heading, facts=(*event.lead.facts, heading))
+    sel = pilot.checked_selection(replace(event, stories=(lead,)), SAMPLE["responses"]["select"])
+    draft = pilot.article(SAMPLE["responses"]["article"], sel, ())
+    prefix = "CodeMenderでGemini Marbleのプレビュー提供が始まった"
+    reply = deepcopy(SAMPLE["responses"]["check"])
+    first = reply["claims"][0]
+    first.update(evidence=[len(lead.facts) - 1], end=len(prefix))
+    for suffix in ("。", "わけではない。"):
+        changed = replace(draft, title=prefix + suffix)
+        reply["reference"] = claims.reference(sel, changed, ("test",))
+        checked = claims.validated_claims(changed, sel, ("test",), reply)
+        if suffix == "。":
+            assert next(checked).text == prefix
+        else:
+            with pytest.raises(claims.EvidenceGap) as err:
+                next(checked)
+            assert err.value.category == "HEADING_ONLY"
+
+
 def test_heading_only_is_restricted_even_when_judge_says_match():
     from pjt03.editorial import claims
 
@@ -243,7 +336,11 @@ def test_heading_only_is_restricted_even_when_judge_says_match():
     draft = pilot.article(SAMPLE["responses"]["article"], sel, ())
     reply = deepcopy(SAMPLE["responses"]["check"])
     reply["claims"][0]["evidence"] = [len(lead.facts) - 1]
-    for label in ("CodeMenderがGemini Marbleにプレビュー対応", "プレビューは無料"):
+    for label in (
+        "CodeMenderがGemini Marbleにプレビュー対応",
+        "CodeMenderでGemini Marbleのプレビュー提供が始まった",
+        "プレビューは無料",
+    ):
         changed = replace(draft, title=label + "。" + draft.title.split("。")[1])
         reply["reference"] = claims.reference(sel, changed, ("test",))
         if "無料" in label:

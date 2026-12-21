@@ -149,7 +149,34 @@ class NumberMismatch(Hold):
         )
 
 
-def heading_supports(title: str, text: str) -> bool:
+def _stage_statement(name: str, availability: tuple[str, ...], text: str) -> bool:
+    """Match a complete predicate, preserving the product's service and release stage."""
+    product, _, service = name.partition(" in ")
+    if not product:
+        return False
+    subject = re.escape(product)
+    if service:
+        subject = rf"{re.escape(service)}(?:で|上で|にて){subject}"
+
+    # Do not strip verbs or qualifiers from the claim. A bare predicate is also
+    # possible when the judge splits the subject into a separate claim.
+    if "一般提供" in availability:
+        launch = "一般提供"
+    else:
+        preview = "プレビュー"
+        if "公開プレビュー" in availability:
+            preview = r"(?:公開|パブリック)?プレビュー"
+        launch = rf"{preview}提供"
+        if re.fullmatch(
+            rf"(?:(?:{subject}[がは])?{preview}(?:段階にあ(?:る|ります)|版?で利用可能にな(?:った|りました))"
+            rf"|(?:{subject}を)?{preview}版?として提供してい(?:る|ます))。?",
+            text,
+        ):
+            return True
+    return bool(re.fullmatch(rf"(?:{subject}の)?{launch}が始ま(?:った|りました)。?", text))
+
+
+def heading_supports(title: str, text: str, *, sentence: str | None = None) -> bool:
     """A section label alone supports its product and stage, never terms of use."""
     name, _, stage = fold(title).rpartition(" (")
     if stage not in ("ga)", "general availability)", "preview)", "public preview)"):
@@ -164,6 +191,8 @@ def heading_supports(title: str, text: str) -> bool:
     )
     if stage == "public preview)":
         availability += ("公開プレビュー", "パブリックプレビュー", "public preview")
+    if not name.strip():
+        return False
     # Do not allow arbitrary Japanese suffixes (prices, defaults, dates, audiences).
     labels = sorted((*name.split(" in "), *availability), key=len, reverse=True)
     value = fold(text).strip()
@@ -174,6 +203,13 @@ def heading_supports(title: str, text: str) -> bool:
     )
     if stage_fact:
         return stage_fact[1] in availability
+    if _stage_statement(name, availability, value):
+        # A split must not turn "始まったわけではない" into a positive claim.
+        return (
+            sentence is None
+            or sentence == text
+            or _stage_statement(name, availability, fold(sentence).strip())
+        )
     if not any(label in value for label in labels):
         return False
     for label in labels:
@@ -235,7 +271,7 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
                 and selection.event.routes == ("cloud_notes",)
                 and refs == (len(lead.facts) - 1,)
                 and lead.facts[-1] == lead.title
-                and not heading_supports(lead.title, text)
+                and not heading_supports(lead.title, text, sentence=whole)
             ):
                 raise EvidenceGap("HEADING_ONLY")
         elif c["kind"] == "inference":
