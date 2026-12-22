@@ -3,7 +3,7 @@
 import csv
 from io import StringIO
 
-from pjt03.daily.pipeline import generation_text, validation_text
+from pjt03.daily.pipeline import check_error_text, generation_text, validation_text
 from pjt03.daily.route_outcomes import recorded_outcome
 
 COLUMNS = dict(
@@ -127,6 +127,10 @@ def _breakdown(day):
         day.get("validation_counts"), fields["機械検査保留"]
     )
     cells.append(show(fields["機械検査の主な理由"]))
+    fields["照合未完了の主な理由"] = check_error_text(
+        day.get("check_error_counts"), fields["照合未完了"]
+    )
+    cells.append(show(fields["照合未完了の主な理由"]))
     return fields, "| " + " | ".join(cells) + " |"
 
 
@@ -229,8 +233,8 @@ def export_files(days, quality, as_of):
             "",
             "| 配信日 | arXiv | "
             + " | ".join([*ROUTES.values(), *STAGES.values()])
-            + " | 生成保留の主な理由 | 機械検査の主な理由 |",
-            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+            + " | 生成保留の主な理由 | 機械検査の主な理由 | 照合未完了の主な理由 |",
+            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",
             *(line for _, line in breakdown),
             "",
             "## 集計時点までの全記録（判定前の日を含む）",

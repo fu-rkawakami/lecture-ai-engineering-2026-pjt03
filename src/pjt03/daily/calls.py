@@ -3,7 +3,7 @@
 import os
 import re
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import date, timedelta
 
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
@@ -23,7 +23,7 @@ from pjt03.editorial.paper_pilot import (
 )
 from pjt03.editorial.response import parse_paper_response, parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
-from pjt03.run_control.costs import REPAIR_POLICY, ROUTES, Budget
+from pjt03.run_control.costs import REPAIR_POLICY, ROUTES, Budget, Usage
 from pjt03.run_control.model_policy import classify_failure
 
 
@@ -89,8 +89,37 @@ def daily_limits(settings, day):
     return DAILY_LIMITS
 
 
+PAPER_CHECK_EDITION = date(2026, 12, 23)
+
+
+def paper_check_cap(settings, day):
+    if settings == OperationsLedger("early") and day >= PAPER_CHECK_EDITION:
+        return 8192
+    return DAILY_LIMITS["check"][1]
+
+
+def _limit_reason(stage, text, usage, cap):
+    # Best-effort metadata for atomic settlement. Never skip the post-settlement parser.
+    try:
+        if not isinstance(usage, Usage) or usage.outputs != cap:
+            return ""
+        if stage == "article":
+            parse_paper_response(text, at_limit=True)
+        elif stage == "check":
+            parse_response(text, stage)
+    except Hold as exc:
+        if stage == "article" and exc.reason == "ARTICLE_OUTPUT_LIMIT":
+            return exc.reason
+        if stage == "check" and exc.reason == "INVALID_OUTPUT":
+            return "CHECK_OUTPUT_LIMIT"
+    except Exception:
+        # The normal validation path below still rejects an unparseable response.
+        return ""
+    return ""
+
+
 class Calls:
-    def __init__(self, desk, day):
+    def __init__(self, desk, day, *, night_papers=False):
         if type(desk.store.settings) not in (
             DailyLedger,
             OperationsLedger,
@@ -102,6 +131,7 @@ class Calls:
             raise Hold("PURPOSE_DENIED")
         self.desk = desk
         self.day = day
+        self.night_papers = night_papers
         self.start = desk.clock.monotonic()
 
     def limits(self, stage):
@@ -193,10 +223,18 @@ class Calls:
             or getattr(self, "comparison", False)
         ):
             raise Hold("PURPOSE_DENIED")
+        daily_paper = (
+            self.night_papers
+            and stage in ("article", "check")
+            and store.settings == OperationsLedger("early")
+            and self.day >= PAPER_CHECK_EDITION
+        )
         if repair_phase == "editor_check":
             limits = (limits[0], 12288)
         elif stage == "check" and getattr(self, "publisher_check", False):
             limits = (limits[0], 8192)
+        elif stage == "check" and daily_paper:
+            limits = (limits[0], paper_check_cap(store.settings, self.day))
         if ("repair_request" in fields) != (repair_phase == "repair" and stage == "article"):
             raise Hold("PURPOSE_DENIED")
         if "course_matches" in fields:
@@ -336,8 +374,11 @@ class Calls:
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)
         out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
+        limit_reason = _limit_reason(stage, text, usage, limits[1]) if daily_paper else ""
         try:
-            cost = budget.settle(ticket, at, "DONE", usage=usage, output_hash=out)
+            cost = budget.settle(
+                ticket, at, "DONE", usage=usage, output_hash=out, reason=limit_reason
+            )
         except Hold as exc:
             if exc.reason == "USAGE_UNKNOWN":
                 budget.settle(ticket, at, "UNKNOWN", reason=exc.reason)
@@ -346,6 +387,8 @@ class Calls:
             raise Hold("COST_OVERRUN")
         desk.check(at)
         self.validate(event, at)
+        if limit_reason:
+            raise Hold(limit_reason)
         if (
             stage == "article"
             and (getattr(self, "short_record", False) or fields.get("record_brief") is True)

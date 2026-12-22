@@ -2,6 +2,8 @@
 
 対象 [受入試験](../requirements.md#sec09)のうち架空入力の試験と明記した実環境での確認　｜　基本設計 [10 実装と受入試験](../basic-design.md#verification)　｜　実装 `tests/`　｜　試験 T01〜T11の一部
 
+**日次論文の照合上限**　[運転試験](../../tests/test_early_report.py)では配信日を12月22日と23日に設定し、予約額と実費、推論のみでの上限到達、JSONの中断、上限ちょうどの正常応答を確かめる。診断処理の例外でも精算し、未検証の原稿は掲載しない。精算後に中断して15分後に再開しても同じ要求を再送せず、保留理由が変わらないことを確かめる。[運営画面](../../web/tests/verify_operations.py)とCSV・Markdownでは、照合の出力上限と機械検査の指摘を分けて確認する。
+
 **主講義と別の視点**　[架空の論文・製品](../../tests/test_editorial.py)で、主講義だけに属する設問、関連候補の重複・上限、補足の省略・形式違反・前提不足・未照合・解答の漏れを検査する。[承認後の詳細](../../tests/test_daily_reader.py)では一覧に補足本文が出ず、補足の変更で承認が無効になることを確かめる。[複数正解の採点](../../tests/test_lecture_sets.py)と[選定後の検索](../../tests/test_explanation_index.py)は独立に検査する。[実例の検索結果](../evaluation/requirements-audit.md#explanation-hints)は解説の品質評価と区別する。
 
 **教材検索と試読の条件**　[架空教材の試験](../../tests/test_course_index.py)で利用条件・版・期限・コースと講義の範囲・非表示資料・モデル入力・講義判定の比較を確認する。[Terraformの模擬試験](../../infra/operations/guard.tftest.hcl)では教材レイヤーの参照先を確認する。実ファイルの適合性・検索精度・非公開設定は別途確認する。

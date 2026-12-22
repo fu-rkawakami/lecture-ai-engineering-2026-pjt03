@@ -324,6 +324,12 @@ class Budget:
         if run["status"] in ("RESERVED", "UNKNOWN"):
             raise Hold("OUTCOME_UNKNOWN")
         if run["status"] == "SETTLED":
+            # Replaying the same pass must not hide a known terminal output failure.
+            if run.get("request_hash") == request_hash and run.get("output_limit") in (
+                "ARTICLE_OUTPUT_LIMIT",
+                "CHECK_OUTPUT_LIMIT",
+            ):
+                raise Hold(run["output_limit"])
             raise Hold("ALREADY_SETTLED")
         if repair_phase in ("repair", "editor_check") and run["status"] == "STOPPED":
             # A later interruption of another story must not pause on this
@@ -552,6 +558,8 @@ class Budget:
         )
         if reason:
             row["reason"] = reason
+        if outcome == "DONE" and reason in ("ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT"):
+            run["output_limit"] = reason
         if failed_check:
             row["failed_check"] = failed_check
         if (

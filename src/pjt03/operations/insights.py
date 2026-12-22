@@ -304,6 +304,12 @@ def aggregate(store, dates, grant, *, detail=None):
                     )
                     if label:
                         daily["generation_summary"] = label
+                if stages["check_error"]:
+                    label = pipeline.check_error_text(
+                        night.get("check_error_counts"), stages["check_error"]
+                    )
+                    if label:
+                        daily["check_error_summary"] = label
                 if stages["validation_hold"]:
                     label = pipeline.validation_text(
                         night.get("validation_counts"), stages["validation_hold"]

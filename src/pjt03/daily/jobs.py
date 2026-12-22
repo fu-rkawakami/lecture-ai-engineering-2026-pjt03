@@ -9,7 +9,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.daily import early, funnel, pipeline, quality, route_outcomes
-from pjt03.daily.calls import Calls, Pause, daily_limits
+from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
 from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
@@ -127,9 +127,13 @@ def _night(desk, day):
         reservations = {
             stage: ROUTES[stage].micros(*limits) for stage, limits in limits_by_stage.items()
         }
-        # A product can use a larger check than a paper. Include its recheck too.
+        # Include the largest eligible initial check and its possible recheck.
+        check_cap = limits_by_stage["check"][1]
+        if eligible.keys() - calls.keys():
+            check_cap = paper_check_cap(store.settings, day)
         if any(getattr(calls.get(eid), "publisher_check", False) for eid in eligible):
-            reservations["check"] = ROUTES["check"].micros(limits_by_stage["check"][0], 8192)
+            check_cap = max(check_cap, 8192)
+        reservations["check"] = ROUTES["check"].micros(limits_by_stage["check"][0], check_cap)
         repair_cost = 0
         if store.settings == OperationsLedger("early"):
             repair_cost = (
@@ -184,7 +188,7 @@ def _night(desk, day):
             if tally:
                 tally.drafted.add(row["event_id"])
 
-        paper_calls = Calls(desk, day)
+        paper_calls = Calls(desk, day, night_papers=True)
 
         checked = set()
 
@@ -309,6 +313,7 @@ def _night(desk, day):
             reason=events.source_failure,
         )
         if permit.purpose == "early":
+            run["check_error_counts"] = pipeline.check_error_counts(rows, checked)
             run["generation_counts"] = pipeline.generation_counts(rows, checked)
             run["validation_counts"] = pipeline.validation_counts(rows, checked)
     except HarvestError as exc:

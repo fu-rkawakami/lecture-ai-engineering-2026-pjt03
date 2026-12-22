@@ -178,13 +178,32 @@ _GENERATION_LABELS = {
 }
 
 
+_CHECK_ERROR_LABELS = {
+    **_GENERATION_LABELS,
+    "CHECK_OUTPUT_LIMIT": "照合の出力上限",
+    "ALREADY_SETTLED": "精算済みで再送なし",
+}
+
+
 def generation_counts(rows, checked):
+    return _hold_counts(rows, checked, "generation_hold", _GENERATION_LABELS)
+
+
+def check_error_counts(rows, checked):
+    return _hold_counts(rows, checked, "check_error", _CHECK_ERROR_LABELS)
+
+
+def check_error_text(counts, total):
+    return _reason_text(counts, total, _CHECK_ERROR_LABELS)
+
+
+def _hold_counts(rows, checked, outcome, labels):
     counts = {}
     for row in rows:
-        if _outcome(row, checked) != "generation_hold":
+        if _outcome(row, checked) != outcome:
             continue
         reason = row.get("reason")
-        if not isinstance(reason, str) or reason not in _GENERATION_LABELS:
+        if not isinstance(reason, str) or reason not in labels:
             reason = "OTHER"
         counts[reason] = counts.get(reason, 0) + 1
     return counts

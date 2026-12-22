@@ -1,6 +1,7 @@
 """Exercise the owner-only downloadable reports with the same API and worker as the pilot."""
 
 import csv
+from datetime import timedelta
 from io import StringIO
 
 import pytest
@@ -297,3 +298,145 @@ def test_premise_in_review_report_and_dashboard(isolated, monkeypatch, index, re
     assert label in report["csv"] and label in report["markdown"]
     assert "記録禁止の照合理由" not in str([record, desk, report])
     assert calls.count("check") == 1 and not list(store.query("NEWS", ""))
+
+
+@pytest.mark.parametrize("run_day,visible", [(21, 0), (22, 0), (22, 1563)])
+def test_paper_check_budget_and_diagnostic(isolated, monkeypatch, run_day, visible):
+    from pjt03.adapters import models
+    from pjt03.run_control.costs import ROUTES, Usage
+
+    store, clock = isolated
+    clock.at = clock.at.replace(day=run_day)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    cap = 4096 if run_day == 21 else 8192
+    original = models.decode_reply
+
+    def decode(route, reply):
+        if calls[-1] == "check":
+            assert route.effort == "high"
+            return ('{"claims":"unfinished' if visible else None), Usage(
+                100, visible, cap - visible, 0, 0
+            )
+        return original(route, reply)
+
+    monkeypatch.setattr(models, "decode_reply", decode)
+    assert wake(isolated) == "DONE"
+    day = f"2026-12-{run_day + 1}"
+    night = store.get("NIGHT", day)
+    code = "CHECK_OUTPUT_LIMIT" if cap == 8192 else "INVALID_OUTPUT"
+    label = "照合の出力上限 1件" if cap == 8192 else "応答形式 1件"
+    assert night["check_error_counts"] == {code: 1}
+    assert night["pipeline"]["check_error"] == 1
+    assert night["pipeline"]["judge_hold"] == night["pipeline"]["validation_hold"] == 0
+    (ticket,) = [r for r in store.query("PROBE#" + day, "TRY#") if r["stage"] == "check"]
+    assert ticket["max_output"] == cap and ticket["status"] == "SETTLED"
+    assert ticket["reserved_micro_usd"] == ROUTES["check"].micros(12288, cap)
+    assert ticket["actual_micro_usd"] == ROUTES["check"].micros(100, cap)
+    days = call(isolated, "admin/desk")["insights"]["days"]
+    assert next(d for d in days if d["day"] == day)["check_error_summary"] == label
+    report = call(isolated, PATH)
+    entry = next(r for r in rows(report) if r["配信日"] == day)
+    assert entry["照合未完了の主な理由"] == label and label in report["markdown"]
+    assert "unfinished" not in str(report)
+    wake(isolated)
+    assert calls.count("check") == 1 and not list(store.query("NEWS", ""))
+
+
+def test_paper_check_complete_at_exact_limit(isolated, monkeypatch):
+    from pjt03.adapters import models
+    from pjt03.run_control.costs import Usage
+
+    store, clock = isolated
+    clock.at = clock.at.replace(day=22)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    original = models.decode_reply
+
+    def decode(route, reply):
+        text, usage = original(route, reply)
+        return (text, Usage(100, 1500, 6692, 0, 0)) if calls[-1] == "check" else (text, usage)
+
+    monkeypatch.setattr(models, "decode_reply", decode)
+    assert wake(isolated) == "DONE"
+    night = store.get("NIGHT", "2026-12-23")
+    assert night["check_error_counts"] == {} and night["pipeline"]["passed"] == 1
+
+
+@pytest.mark.parametrize("stage", ["article", "check"])
+def test_resume_preserves_limit_without_resending(isolated, monkeypatch, stage):
+    from pjt03.adapters import models
+    from pjt03.daily import jobs
+    from pjt03.run_control.costs import Usage
+
+    store, clock = isolated
+    clock.at = clock.at.replace(day=22)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    original = models.decode_reply
+    edit = jobs.edit_events
+
+    def decode(route, reply):
+        if calls[-1] == stage:
+            return None, Usage(100, 0, 8192 if stage == "check" else 16384, 0, 0)
+        return original(route, reply)
+
+    def pause(*args, **kwargs):
+        edit(*args, **kwargs)
+        raise jobs.Pause("TIME_SLICE")
+
+    monkeypatch.setattr(models, "decode_reply", decode)
+    monkeypatch.setattr(jobs, "edit_events", pause)
+    assert wake(isolated) == "WAITING"
+    monkeypatch.setattr(jobs, "edit_events", edit)
+    clock.at += timedelta(minutes=15)
+    assert wake(isolated) == "DONE"
+    assert calls.count(stage) == 1
+    (r,) = store.query("REVIEW", "")
+    assert r["reason"] == stage.upper() + "_OUTPUT_LIMIT"
+    night = store.get("NIGHT", "2026-12-23")
+    assert night["check_error_counts"] == ({"CHECK_OUTPUT_LIMIT": 1} if stage == "check" else {})
+    assert night["generation_counts"] == ({"ARTICLE_OUTPUT_LIMIT": 1} if stage == "article" else {})
+    assert night["pipeline"]["check_error"] == int(stage == "check")
+    assert night["pipeline"]["generation_hold"] == int(stage == "article")
+
+
+def test_incomplete_reasons_do_not_expose_raw_labels():
+    from pjt03.daily.pipeline import check_error_counts, check_error_text
+
+    row = dict(event_id="x", status="HELD", selection={"test": True}, reason="sensitive")
+    assert check_error_counts([row], {"x"}) == {"OTHER": 1}
+    assert check_error_text({"sensitive": 1}, 1) is None
+    assert check_error_text({"CHECK_OUTPUT_LIMIT": 1}, 2) is None
+    assert check_error_text(None, 0) is None
+
+
+def test_diagnostic_exception_cannot_prevent_settlement(isolated, monkeypatch):
+    from pjt03.adapters import models
+    from pjt03.daily import calls as gateway
+    from pjt03.run_control.costs import Usage
+
+    store, clock = isolated
+    clock.at = clock.at.replace(day=22)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    original = models.decode_reply
+    parse = gateway.parse_response
+    seen = []
+
+    def decode(route, reply):
+        if calls[-1] == "check":
+            return None, Usage(100, 0, 8192, 0, 0)
+        return original(route, reply)
+
+    def flaky(text, stage):
+        if stage == "check":
+            seen.append(stage)
+            if len(seen) == 1:
+                raise RuntimeError("diagnostic failure")
+        return parse(text, stage)
+
+    monkeypatch.setattr(models, "decode_reply", decode)
+    monkeypatch.setattr(gateway, "parse_response", flaky)
+    assert wake(isolated) == "DONE"
+    assert len(seen) == 2
+    (ticket,) = [r for r in store.query("PROBE#2026-12-23", "TRY#") if r["stage"] == "check"]
+    assert ticket["status"] == "SETTLED" and ticket["actual_micro_usd"] > 0
+    assert not list(store.query("NEWS", ""))
+    assert store.get("NIGHT", "2026-12-23")["check_error_counts"] == {"INVALID_OUTPUT": 1}

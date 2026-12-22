@@ -126,6 +126,7 @@ def report(store, clock, permit):
             rss_count=run.get("count") if run.get("status") == "DONE" else None,
             pipeline=pipeline.measured(night) or {},
             generation_counts=night.get("generation_counts"),
+            check_error_counts=night.get("check_error_counts"),
             validation_counts=night.get("validation_counts"),
             attempts=check.get("attempts"),
             published_at=stamp(issue.get("at")) if issue else None,

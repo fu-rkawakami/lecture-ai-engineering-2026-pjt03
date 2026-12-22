@@ -71,8 +71,8 @@ DESK = dict(
                     generation_hold=0,
                     judge_hold=1,
                     validation_hold=1,
-                    check_error=0,
-                    passed=2,
+                    check_error=1,
+                    passed=1,
                     repaired=2,
                     repaired_passed=1,
                     previous=0,
@@ -82,6 +82,7 @@ DESK = dict(
                 search_counts={"ja": dict(reported=9, completed=8, requested=8, cap=10)}
                 if i == 6
                 else None,
+                check_error_summary="照合の出力上限 1件" if i == 5 else None,
                 validation_summary="日付の用途 1件" if i == 5 else None,
                 discovery_stops={"利用許可・資料の確認待ち": 38, "鮮度切れ": 1} if i == 5 else None,
                 discovery=dict(merged=41, fresh=3, evidence=2, drafted=2) if i == 5 else None,
@@ -1587,6 +1588,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
             )
             stages = page.get_by_role("region", name="選定と照合の内訳")
             expect(stages).to_contain_text("日付の用途 1件")
+            expect(stages).to_contain_text("照合の出力上限 1件")
             expect(stages).to_contain_text("照合AIが指摘")
             expect(stages).to_contain_text("プログラムの検査で保留")
             expect(stages).to_contain_text("原稿を生成して照合へ4 件")
