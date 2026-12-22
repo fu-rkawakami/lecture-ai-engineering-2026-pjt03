@@ -8,8 +8,10 @@ from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import Desk, minute
 from pjt03.discovery.board import token
 from pjt03.discovery.primary import evidence_hash, evidence_version
+from pjt03.editorial.checks import read_article
+from pjt03.editorial.claims import sentences
 from pjt03.editorial.events import Event, Story
-from pjt03.editorial.paper_pilot import checked_selection, edit_events
+from pjt03.editorial.paper_pilot import REWRITE_INPUT, checked_selection, edit_events
 from pjt03.editorial.selection import LECTURES, TOPICS, exact, plain, priority
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair, exhausted_article
 
@@ -148,9 +150,21 @@ class ReplayCalls(Calls):
 
     def limits(self, stage):
         inputs, outputs = super().limits(stage)
-        if stage == "article" and self.retry_truncated:
+        if stage == "article" and self.retry_truncated and not getattr(self, "targeted", False):
             return inputs, 24576
         return inputs, outputs
+
+    def request(self, event, stage, fields):
+        prompt, data = super().request(event, stage, fields)
+        if stage == "article" and getattr(self, "targeted", False):
+            prompt += (
+                "\n部分修正です。指摘のある項目だけを書き換え、その他は一字も変えずに全文を返してください。"
+                "発表にない具体的な比較基準や条件を仮定しないでください。"
+                "問いは要約で明示した事実から直接導ける対象・範囲に絞ってください。"
+            )
+            if len(prompt.encode()) + len(data) + 512 > REWRITE_INPUT:
+                raise Hold("INPUT_TOO_LARGE")
+        return prompt, data
 
     def validate(self, event, now):
         binding = self.desk.store.get("SETUP", "READY")
@@ -175,6 +189,70 @@ class ReplayCalls(Calls):
             raise Hold("PERMISSION_CHANGED")
 
 
+TARGET_REASONS = {"PREMISE_REQUIRED", "EVIDENCE_REQUIRED", "CONTRADICTION", "INVALID_INFERENCE"}
+
+
+def target_fields(row):
+    issues = row.get("held_findings", [])
+    if (
+        row.get("status") != "HELD"
+        or row.get("reason") not in TARGET_REASONS
+        or row.get("check_origin") != "judge"
+        or not row.get("repair_comparison")
+        or not issues
+        or not row.get("held_article")
+    ):
+        raise Hold("RECOVERY_UNAVAILABLE")
+    fields = {i["field"] for i in issues}
+    if not fields <= row["held_article"].keys() or len(fields) > 2:
+        raise Hold("RECOVERY_UNAVAILABLE")
+    return fields
+
+
+def targeted_edit(event, grant, banned, invoke, held):
+    """One bounded replacement of flagged fields, then normal whole-draft validation."""
+    fields = target_fields(held)
+    prior = held["held_article"]
+    issues = [
+        {k: i[k] for k in ("field", "position", "kind", "category")} for i in held["held_findings"]
+    ]
+    parts = [x for x in sentences(read_article(prior)) if x["field"] == issues[0]["field"]]
+    part = parts[issues[0]["position"] - 1]
+    feedback = dict(issues[0], reason=held["reason"], **part)
+
+    def restricted(item, stage, **kwargs):
+        if stage == "select":
+            return invoke(item, stage, **kwargs)
+        kwargs["repair_phase"] = "targeted"
+        if stage == "article":
+            kwargs["repair_request"] = dict(
+                previous=prior, feedback=feedback, other_findings=issues[1:]
+            )
+            output = invoke(item, stage, **kwargs)
+            if not fields <= output.keys() or any(output[k] == prior[k] for k in fields):
+                raise Hold("UNCHANGED")
+            return {k: output[k] if k in fields else v for k, v in prior.items()}
+        return invoke(item, stage, **kwargs)
+
+    (result,) = edit_events(
+        [event], grant, minute(DAY, 7), restricted, refill=True, product_review=True, banned=banned
+    )
+    if result["status"] == "DRAFT":
+        if result["article"].keys() != prior.keys() or any(
+            result["article"][k] != v for k, v in prior.items() if k not in fields
+        ):
+            raise Hold("REVISION_MISMATCH")
+        result.update(
+            previous=prior,
+            auto_repair=dict(
+                sentence=part["sentence"],
+                reason=held["reason"],
+                **{k: feedback[k] for k in ("field", "kind", "category")},
+            ),
+        )
+    return result
+
+
 def run(store, clock, permit, eid, *, select_only):
     desk = Desk(store, clock, permit)
     binding = store.get("SETUP", "READY")
@@ -195,12 +273,23 @@ def run(store, clock, permit, eid, *, select_only):
         and not job.get("retry_truncated")
         and exhausted_article(store, DAY, eid)
     )
-    if not (resume or extended) and job.get("state") != ("PENDING" if select_only else "SELECTED"):
+    targeted = (
+        not select_only
+        and job.get("state") == "HELD"
+        and job.get("reason") in TARGET_REASONS
+        and not job.get("targeted")
+        and job.get("spec", {}).get("development") is False
+    )
+    if not (resume or extended or targeted) and job.get("state") != (
+        "PENDING" if select_only else "SELECTED"
+    ):
         return dict(state="ALREADY_CLAIMED")
     _, _, event = _material(job["spec"]["source"], board, _available(desk, board))
     sender = ReplayCalls(desk, job)
     sender.validate(event, desk.now())
-    if resume or extended:
+    if targeted:
+        job["targeted"] = True
+    if resume or extended or targeted:
         job.setdefault("stops", []).append(job.pop("reason"))
         if extended:
             job["retry_truncated"] = sender.retry_truncated = True
@@ -228,6 +317,7 @@ def run(store, clock, permit, eid, *, select_only):
         return sender(item, stage, **fields)
 
     try:
+        sender.cache_only = job.get("targeted", False)
         (row,) = edit_events(
             [event],
             permit.grant,
@@ -239,6 +329,12 @@ def run(store, clock, permit, eid, *, select_only):
             banned=permit.banned,
             can_repair=lambda item: can_repair(store, DAY, item, sender),
         )
+        if job.get("targeted"):
+            if row.get("reason") not in job["stops"]:
+                raise Hold("REVISION_MISMATCH")
+            sender.cache_only = False
+            sender.targeted = True
+            row = targeted_edit(event, permit.grant, permit.banned, invoke, row)
         if row["status"] == "DRAFT":
             sender.validate(event, desk.now())
             release = dict(rights=job["spec"]["rights"], version=event.lead.version)

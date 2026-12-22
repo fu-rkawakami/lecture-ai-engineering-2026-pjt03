@@ -223,7 +223,8 @@ class Calls:
         route, limits = ROUTES[stage], self.limits(stage)
         if repair_phase is not None and (
             store.settings != OperationsLedger("early")
-            or repair_phase not in ("initial", "repair", "editor_check")
+            or repair_phase not in ("initial", "repair", "editor_check", "targeted")
+            or (repair_phase == "targeted" and not getattr(self, "targeted", False))
             or (
                 repair_phase == "editor_check"
                 and (stage != "check" or not getattr(self, "editor_check", False))
@@ -247,7 +248,9 @@ class Calls:
             limits = (limits[0], 8192)
         elif stage == "check" and daily_paper:
             limits = (limits[0], paper_check_cap(store.settings, self.day))
-        if ("repair_request" in fields) != (repair_phase == "repair" and stage == "article"):
+        if ("repair_request" in fields) != (
+            repair_phase in ("repair", "targeted") and stage == "article"
+        ):
             raise Hold("PURPOSE_DENIED")
         if "course_matches" in fields:
             raise Hold("PURPOSE_DENIED")
@@ -295,6 +298,8 @@ class Calls:
             if paper:
                 return parse_paper_response(cached["text"])
             return parse_response(cached["text"], stage)
+        if getattr(self, "cache_only", False):
+            raise Hold("RECOVERY_UNAVAILABLE")
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.runtime import credential
 
@@ -386,7 +391,7 @@ class Calls:
             if (
                 decision.outcome == "TEMPORARY_FAILURE"
                 and ticket.number < 3
-                and repair_phase not in ("repair", "editor_check")
+                and repair_phase not in ("repair", "editor_check", "targeted")
             ):
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)

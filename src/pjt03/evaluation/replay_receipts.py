@@ -60,6 +60,13 @@ def _confirmed(desk, board, job, event_id, attempts):
         banned=desk.permit.banned,
         can_repair=lambda _: True,
     )
+    if job.get("targeted"):
+        try:
+            result = fact_replay.targeted_edit(
+                event, desk.permit.grant, desk.permit.banned, recalled, result
+            )
+        except Hold:
+            return False
     return (
         result["status"] == "DRAFT"
         and job["repaired"] == ("auto_repair" in result)

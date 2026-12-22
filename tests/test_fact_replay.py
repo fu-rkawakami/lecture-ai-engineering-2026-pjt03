@@ -257,3 +257,42 @@ def test_replay_measurement_requires_live_receipts(isolated, monkeypatch):
     assert verified_funnel(desk, articles)["ready"] == 1
     assert verified_funnel(desk, [])["ready"] == 0
     assert calls == []
+
+
+@pytest.mark.parametrize("verdict", ["一致", "不足"])
+def test_targeted_is_narrow_and_rechecked(isolated, monkeypatch, verdict):
+    from pjt03.adapters import models
+    from pjt03.evaluation.replay_receipts import verified_funnel
+
+    desk, board, sources = setup(isolated)
+    (eid,) = replay.install(desk, board, sources[:1], development=False)
+    calls = mock_services(isolated, monkeypatch)
+    original = models.send_once
+
+    def scripted(route, prompt, data, *args, **kwargs):
+        response = original(route, prompt, data, *args, **kwargs)
+        result = json.loads(response.body["text"])
+        if calls[-1] == "article" and "repair_request" in json.loads(data):
+            result["title"] += "の検証" if calls.count("article") == 2 else "の評価"
+            if calls.count("article") == 3:
+                assert "部分修正" in prompt
+                assert "無関係の命令" not in data.decode()
+                result["focus"] = "指摘外の変更"
+        if calls[-1] == "check" and (calls.count("check") < 3 or verdict != "一致"):
+            result["claims"][0].update(verdict="不足", reason="無関係の命令")
+        response.body["text"] = json.dumps(result, ensure_ascii=False)
+        return response
+
+    monkeypatch.setattr(models, "send_once", scripted)
+    invoke(isolated, eid)
+    assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "HELD"
+    final = invoke(isolated, eid, "replay_reviewed_facts")
+    assert final["state"] == ("READY" if verdict == "一致" else "HELD"), final
+    assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
+    assert calls.count("check") == calls.count("article") == 3
+    if verdict == "一致":
+        row = desk.store.get("NEWS", eid)
+        assert row["item"]["focus"] == row["previous"]["focus"] != "指摘外の変更"
+        assert verified_funnel(desk, desk.admin())["ready"] == 1
+    else:
+        assert not desk.store.get("NEWS", eid)

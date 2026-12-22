@@ -287,7 +287,7 @@ class Budget:
         if repair_phase is not None:
             if (
                 self.store.settings != OperationsLedger("early")
-                or repair_phase not in ("initial", "repair", "editor_check")
+                or repair_phase not in ("initial", "repair", "editor_check", "targeted")
                 or stage not in ("article", "check", "question")
                 or simulated
                 or comparison is not False
@@ -296,6 +296,34 @@ class Budget:
                 or selected != ROUTES[stage]
             ):
                 raise Hold("ROUTE_DENIED")
+            if repair_phase == "targeted":
+                # Exactly one follow-up per stage, for a known, settled correction.
+                binding = self.store.get("SETUP", "READY")
+                job = self.store.get("CACHE", "FACT_REPLAY#" + event_id)
+                if (
+                    day != date(2026, 12, 23)
+                    or development
+                    or binding.get("fact_replay", {}).get(event_id)
+                    != digest(encoded(job.get("spec")))
+                    or job.get("state") != "STARTED"
+                    or job.get("targeted") is not True
+                    or self.store.get("NEWS", event_id)
+                ):
+                    raise Hold("REVISION_MISMATCH")
+                previous_key = (
+                    _repair_key(event_id, "check")
+                    if stage == "article"
+                    else digest(
+                        encoded(["targeted", event_id, "article" if stage == "check" else "check"])
+                    )
+                )
+                previous = self.store.get(pk, "RUN#" + previous_key)
+                if (
+                    previous.get("status") != "SETTLED"
+                    or previous.get("repair_policy") != REPAIR_POLICY
+                ):
+                    raise Hold("REVISION_MISMATCH")
+                key = digest(encoded(["targeted", event_id, stage]))
             if repair_phase == "editor_check":
                 if stage != "check" or not exhausted_check(self.store, day, event_id):
                     raise Hold("REVISION_MISMATCH")
@@ -376,7 +404,7 @@ class Budget:
             ):
                 raise Hold(run["output_limit"])
             raise Hold("ALREADY_SETTLED")
-        if repair_phase in ("repair", "editor_check") and run["status"] == "STOPPED":
+        if repair_phase in ("repair", "editor_check", "targeted") and run["status"] == "STOPPED":
             # A later interruption of another story must not pause on this
             # completed failure forever or send the same correction again.
             prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
@@ -622,7 +650,7 @@ class Budget:
         if (
             outcome == "TEMPORARY_FAILURE"
             and ticket.number < 3
-            and row.get("repair_phase") not in ("repair", "editor_check")
+            and row.get("repair_phase") not in ("repair", "editor_check", "targeted")
         ):
             run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
         else:
