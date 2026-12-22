@@ -296,3 +296,40 @@ def test_targeted_is_narrow_and_rechecked(isolated, monkeypatch, verdict):
         assert verified_funnel(desk, desk.admin())["ready"] == 1
     else:
         assert not desk.store.get("NEWS", eid)
+
+
+@pytest.mark.parametrize("thinking", [6049, 6048])
+def test_truncated_replay_check_requires_full_cap(isolated, monkeypatch, thinking):
+    from pjt03.adapters import models
+    from pjt03.evaluation.replay_receipts import verified_funnel
+    from pjt03.run_control.costs import Usage
+
+    desk, board, sources = setup(isolated)
+    (eid,) = replay.install(desk, board, sources[:1], development=False)
+    calls = mock_services(isolated, monkeypatch)
+    original = models.decode_reply
+
+    def limit(*args):
+        if calls[-1] == "check":
+            return (None, Usage(2244, 2143, thinking, 0, 0))
+        return original(*args)
+
+    monkeypatch.setattr(models, "decode_reply", limit)
+    invoke(isolated, eid)
+    assert invoke(isolated, eid, "replay_reviewed_facts") == {
+        "state": "HELD",
+        "reason": "INVALID_OUTPUT",
+    }
+    monkeypatch.setattr(models, "decode_reply", original)
+    result = invoke(isolated, eid, "replay_reviewed_facts")
+    if thinking == 6048:
+        assert result["state"] == "ALREADY_CLAIMED" and calls.count("check") == 1
+        return
+    assert result["state"] == "READY"
+    assert calls == ["select", "article", "check", "check", "question"]
+    assert sorted(
+        a["max_output"]
+        for a in desk.store.query("PROBE#2026-12-23", "TRY#")
+        if a["stage"] == "check"
+    ) == [8192, 12288]
+    assert verified_funnel(desk, desk.admin())["ready"] == 1

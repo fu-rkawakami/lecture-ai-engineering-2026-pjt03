@@ -244,6 +244,8 @@ class Calls:
         )
         if repair_phase == "editor_check":
             limits = (limits[0], 12288)
+        elif stage == "check" and getattr(self, "extended_replay_check", False):
+            limits = (limits[0], 12288)
         elif stage == "check" and getattr(self, "publisher_check", False):
             limits = (limits[0], 8192)
         elif stage == "check" and daily_paper:
@@ -326,9 +328,11 @@ class Calls:
                 comparison=getattr(self, "comparison", False),
                 development=getattr(self, "development", False),
                 retry_truncated=(
-                    stage == "article"
-                    and repair_phase == "initial"
-                    and getattr(self, "retry_truncated", False)
+                    repair_phase == "initial"
+                    and (
+                        (stage == "article" and getattr(self, "retry_truncated", False))
+                        or (stage == "check" and getattr(self, "extended_replay_check", False))
+                    )
                 ),
             )
         except Hold as exc:

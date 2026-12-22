@@ -13,7 +13,12 @@ from pjt03.editorial.claims import sentences
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import REWRITE_INPUT, checked_selection, edit_events
 from pjt03.editorial.selection import LECTURES, TOPICS, exact, plain, priority
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair, exhausted_article
+from pjt03.run_control.costs import (
+    MAX_DRAFT_EVENTS,
+    can_repair,
+    exhausted_article,
+    exhausted_replay,
+)
 
 from . import discovery, feature_intake
 from .releases import allowed, grant_draft
@@ -146,6 +151,7 @@ class ReplayCalls(Calls):
         super().__init__(desk, DAY)
         self.job = job
         self.development = job["spec"]["development"]
+        self.extended_replay_check = job.get("extended_replay_check", False)
         self.retry_truncated = job.get("retry_truncated", False)
 
     def limits(self, stage):
@@ -273,6 +279,14 @@ def run(store, clock, permit, eid, *, select_only):
         and not job.get("retry_truncated")
         and exhausted_article(store, DAY, eid)
     )
+    longer_check = (
+        not select_only
+        and job.get("state") == "HELD"
+        and job.get("reason") == "INVALID_OUTPUT"
+        and not job.get("extended_replay_check")
+        and not job.get("targeted")
+        and exhausted_replay(store, DAY, eid, "check")
+    )
     targeted = (
         not select_only
         and job.get("state") == "HELD"
@@ -280,7 +294,7 @@ def run(store, clock, permit, eid, *, select_only):
         and not job.get("targeted")
         and job.get("spec", {}).get("development") is False
     )
-    if not (resume or extended or targeted) and job.get("state") != (
+    if not (resume or extended or targeted or longer_check) and job.get("state") != (
         "PENDING" if select_only else "SELECTED"
     ):
         return dict(state="ALREADY_CLAIMED")
@@ -289,8 +303,10 @@ def run(store, clock, permit, eid, *, select_only):
     sender.validate(event, desk.now())
     if targeted:
         job["targeted"] = True
-    if resume or extended or targeted:
+    if resume or extended or targeted or longer_check:
         job.setdefault("stops", []).append(job.pop("reason"))
+        if longer_check:
+            job["extended_replay_check"] = sender.extended_replay_check = True
         if extended:
             job["retry_truncated"] = sender.retry_truncated = True
     job["state"] = "SELECTING" if select_only else "STARTED"

@@ -166,14 +166,21 @@ def exhausted_check(store, day, event_id):
 
 
 def exhausted_article(store, day, event_id):
+    return exhausted_replay(store, day, event_id, "article")
+
+
+def exhausted_replay(store, day, event_id, stage):
     """Require the actual billed response and no usable text, not a client-reported error."""
     if store.settings != OperationsLedger("early") or day != date(2026, 12, 23):
         return False
+    if stage not in ("article", "check"):
+        return False
+    cap = 16384 if stage == "article" else 8192
     binding = store.get("SETUP", "READY")
     if event_id not in binding.get("fact_replay", {}) or store.get("NEWS", event_id):
         return False
     pk = "PROBE#" + str(day)
-    key = digest(encoded([event_id, "article", None]))
+    key = digest(encoded([event_id, stage, None]))
     run = store.get(pk, "RUN#" + key)
     if run.get("status") != "SETTLED" or run.get("repair_policy") != REPAIR_POLICY:
         return False
@@ -182,15 +189,15 @@ def exhausted_article(store, day, event_id):
     return (
         a.get("outcome") == "DONE"
         and a.get("status") == "SETTLED"
-        and a.get("stage") == "article"
+        and a.get("stage") == stage
         and a.get("event_id") == event_id
-        and a.get("route") == asdict(HELIUM)
+        and a.get("route") == asdict(ROUTES[stage])
         and a.get("simulated") is False
         and a.get("request_hash") == run.get("request_hash")
         and a.get("output_hash") == ""
         and a.get("repair_phase") == "initial"
-        and a.get("max_output") == 16384
-        and usage.get("visible", 0) + usage.get("thinking", 0) == 16384
+        and a.get("max_output") == cap
+        and usage.get("visible", 0) + usage.get("thinking", 0) == cap
         and not a.get("overrun")
         and not store.get("CACHE", a["request_hash"])
     )
@@ -346,14 +353,14 @@ class Budget:
             if (
                 retry_truncated is not True
                 or simulated
-                or stage != "article"
+                or stage not in ("article", "check")
                 or repair_phase != "initial"
-                or self.max_outputs != 24576
+                or self.max_outputs != (24576 if stage == "article" else 12288)
                 or day != date(2026, 12, 23)
-                or not exhausted_article(self.store, day, event_id)
+                or not exhausted_replay(self.store, day, event_id, stage)
             ):
                 raise Hold("RETRY_BLOCKED")
-            key = digest(encoded(["replay-extended-article", event_id, stage]))
+            key = digest(encoded([f"replay-extended-{stage}", event_id, stage]))
         if rewrite_version is not None:
             current = self.store.get("NEWS", event_id)
             if (
