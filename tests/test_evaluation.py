@@ -149,6 +149,32 @@ def test_operations_unsettled_failure_and_missing():
     assert operations(d)["delivered"]["rate"] is None and operations(d)["success_target"] is None
 
 
+@pytest.mark.parametrize("delta, met", [(-1, True), (0, True), (1, False)])
+def test_daily_api_cost_goal_uses_exact_period_total(delta, met):
+    data = records()["operations"]
+    # A single expensive day may be offset by a cheaper day. Exclude infrastructure.
+    data["infrastructure_micro_usd"] = 1_000_000
+    for charge in data["charges"]:
+        charge.update(actual_micro_usd=2_000_000, reserved_micro_usd=3_000_000)
+    data["charges"][0]["actual_micro_usd"] += 500_000 + delta
+    data["charges"][1]["actual_micro_usd"] -= 500_000
+    costs = operations(data)["costs"]
+    assert costs["actual_micro_usd"] == 28_000_000 + delta
+    assert costs["total_micro_usd"] == 29_000_000 + delta
+    assert costs["per_day"] == (28_000_000 + delta) / 14
+    assert costs["target"] is met
+
+
+def test_daily_api_cost_goal_requires_complete_days_and_ledger():
+    data = records()["operations"]
+    data["ledger_complete"] = False
+    assert operations(data)["costs"]["target"] is None
+    data["ledger_complete"] = True
+    del data["days"][OPERATION[-1]]
+    data["charges"] = [c for c in data["charges"] if c["delivery_day"] in data["days"]]
+    assert operations(data)["costs"]["target"] is None
+
+
 def test_work_and_post_timing():
     data = records()["work"]
     assert work(data)["target"] is False

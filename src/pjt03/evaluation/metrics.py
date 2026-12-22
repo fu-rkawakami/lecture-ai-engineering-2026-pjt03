@@ -8,6 +8,9 @@ from pjt03.common.clock import JST
 from pjt03.evaluation import OPERATION, WEB_DAYS, flag, integer, ratio, require, text, unseal
 from pjt03.evaluation.sampling import QUOTAS
 
+# Evaluation only. Request admission uses the independent reservation ledger.
+DAILY_API_TARGET_MICRO_USD = 2_000_000
+
 ALLOCATION = {
     "01": "AX BY CZ",
     "02": "AY CX BZ",
@@ -291,7 +294,7 @@ def operations(data):
             unknown += 1
         else:
             actual += integer(charge["actual_micro_usd"])
-    complete = len(days) == 14
+    complete = len(days) == len(OPERATION)
     known = flag(data["ledger_complete"]) and complete and not unknown
     infrastructure = data.get("infrastructure_micro_usd")
     if infrastructure is not None:
@@ -317,10 +320,10 @@ def operations(data):
             actual_micro_usd=actual,
             pending_micro_usd=pending,
             pending_calls=unknown,
-            per_day=actual / 14 if known else None,
+            per_day=actual / len(OPERATION) if known else None,
             per_delivery=actual / charged_days if known and charged_days else None,
             per_article=actual / published if known and published else None,
-            target=actual <= 1400000 if known else None,
+            target=actual <= DAILY_API_TARGET_MICRO_USD * len(OPERATION) if known else None,
         ),
     )
 
