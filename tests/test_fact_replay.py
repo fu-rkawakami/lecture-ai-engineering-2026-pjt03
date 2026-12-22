@@ -1,0 +1,158 @@
+import json
+from datetime import timedelta
+
+import pytest
+from test_early_operations import isolated as isolated
+from test_feature_intake import issue
+from test_operations import call, mock_services
+from test_operations import env as env
+
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily.desk import Desk
+from pjt03.editorial.selection import ROOT
+from pjt03.operations import fact_replay as replay
+from pjt03.operations import runtime, worker
+
+
+def setup(isolated):
+    store, clock = isolated
+    cards, board = issue(isolated)
+    binding = store.get("SETUP", "READY")
+    binding["discovery_plan"]["until"] = binding["until"]
+    binding["discovery_plan"]["routes"] = ["web_search"]
+    board["view"].update(routes=[], total=50)
+    board.update(refresh_papers=False, requests=[])
+    for item in board["view"]["items"][5:]:
+        item.update(verified=False, reason="OUTSIDE_WINDOW")
+    binding["primary_approvals"] = []
+    board.update(plan=digest(encoded(binding["discovery_plan"])), ranked=True, refs={})
+    for i, item in enumerate(board["view"]["items"][:5]):
+        ref = ["web_search", digest(encoded(i))]
+        item["id"] = digest(encoded(ref))
+        board["refs"][item["id"]] = ref
+    store.commit(binding, board)
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    sources = [
+        dict(
+            product=a["name"],
+            date=a["date"],
+            url=a["sources"]["Shopify"],
+            facts=sample["facts"],
+            change=sample["title"],
+            basis="fixture",
+        )
+        for a in cards
+    ]
+    desk = Desk(store, clock, runtime.active(store, clock.now()))
+    return desk, digest(encoded(board["view"]["items"])), sources
+
+
+def invoke(isolated, eid, action="select_reviewed_facts"):
+    return worker.execute(*isolated, dict(action=action, event_id=eid), lane="job")
+
+
+def test_replay(isolated, monkeypatch):
+    desk, board, sources = setup(isolated)
+    store, clock = isolated
+    initial = store.get("DISCOVERY_BOARD", str(replay.DAY))
+    ids = replay.install(desk, board, sources)
+    calls = mock_services(isolated, monkeypatch)
+    for eid in ids:
+        assert invoke(isolated, eid)["state"] == "SELECTED"
+        assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "READY"
+        assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
+        assert invoke(isolated, eid)["state"] == "ALREADY_CLAIMED"
+        row = store.get("NEWS", eid)
+        assert row["state"] == "READY" and row["evidence"]["claims"] and "carry_until" not in row
+    assert calls == ["select", "article", "check", "question"] * 5
+    articles = call(isolated, "admin/desk")["articles"]
+    assert len(articles) == 5
+    assert replay.audit(desk, articles) == dict(total=50, ready=5, target_met=True)
+    assert replay.audit(desk, articles[1:] + articles[1:]) == dict(
+        total=50, ready=4, target_met=False
+    )
+    row["item"]["title"] = "別の見出し"
+    store.commit(row)
+    for a in articles:
+        if a["id"] == eid:
+            a["version"] = row["revision"]
+    assert replay.audit(desk, articles) == dict(total=50, ready=4, target_met=False)
+    assert store.get("DISCOVERY_BOARD", str(replay.DAY)) == initial
+    assert not store.get("ISSUE", str(replay.DAY))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["wrong_board", "url", "old", "duplicate", "extra", "expiry", "facts", "revoke", "unknown"],
+)
+def test_replay_closed(isolated, monkeypatch, failure):
+    desk, board, sources = setup(isolated)
+    store, clock = isolated
+    calls = mock_services(isolated, monkeypatch)
+    with pytest.raises(Hold):
+        if failure == "wrong_board":
+            board = "0" * 64
+        if failure == "url":
+            sources[0]["url"] += "x"
+        if failure == "old":
+            sources[0]["date"] = "2026-12-20"
+        if failure == "duplicate":
+            sources[1] = sources[0]
+        if failure == "extra":
+            sources[0]["article"] = "禁止"
+        eid = replay.install(desk, board, sources)[0]
+        if failure == "expiry":
+            clock.at += timedelta(minutes=6)
+        if failure == "facts":
+            job = store.get(replay.PK, replay.PREFIX + eid)
+            job["spec"]["source"]["facts"][0] = "別の根拠"
+            store.commit(job)
+        if failure == "revoke":
+            binding = store.get("SETUP", "READY")
+            binding["primary_approvals"] = []
+            store.commit(binding)
+        if failure == "unknown":
+            eid = "1" * 64
+        invoke(isolated, eid)
+    assert not calls and not desk.rows()
+
+
+def test_no_replay_of_uncertain_or_unauthorized_call(isolated, monkeypatch):
+    from pjt03.adapters import models
+
+    desk, board, sources = setup(isolated)
+    store, clock = isolated
+    first, second = replay.install(desk, board, sources[:2])
+    calls = mock_services(isolated, monkeypatch)
+    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
+    assert invoke(isolated, first)["state"] == "SELECTED"
+    assert not desk.rows()
+
+    def lost(*args, **kwargs):
+        calls.append("sent")
+        raise TimeoutError
+
+    monkeypatch.setattr(models, "send_once", lost)
+    assert invoke(isolated, first, "replay_reviewed_facts") == dict(
+        state="HELD", reason="OUTCOME_UNKNOWN"
+    )
+    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
+    assert calls == ["select", "sent"]
+    assert not desk.rows()
+    with pytest.raises(Hold):
+        replay.install(desk, board, sources)
+    changed = store.get("DISCOVERY_BOARD", str(replay.DAY))
+    changed["view"]["items"].pop()
+    store.commit(changed)
+    with pytest.raises(Hold):
+        invoke(isolated, second)
+    assert calls == ["select", "sent"]
+
+
+def test_revoke_removes_replay_material(isolated):
+    from pjt03.daily.retention import expire
+
+    desk, board, sources = setup(isolated)
+    (eid,) = replay.install(desk, board, sources[:1])
+    expire(desk.store, desk.now(), revoke=True)
+    assert not desk.store.get(replay.PK, replay.PREFIX + eid)

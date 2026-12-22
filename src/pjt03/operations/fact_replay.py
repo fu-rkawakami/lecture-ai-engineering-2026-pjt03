@@ -1,0 +1,267 @@
+"""Private, one-edition replay of reviewed facts. No HTML fetch or client-supplied draft."""
+
+from datetime import date, datetime, time, timedelta, timezone
+
+from pjt03.common.clock import millis
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily.calls import Calls, Pause
+from pjt03.daily.desk import Desk, minute
+from pjt03.discovery.board import token
+from pjt03.discovery.primary import evidence_hash, evidence_version
+from pjt03.editorial.events import Event, Story
+from pjt03.editorial.paper_pilot import checked_selection, edit_events
+from pjt03.editorial.selection import LECTURES, TOPICS, exact, plain, priority
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair
+
+from . import discovery, feature_intake
+from .releases import allowed, grant_draft
+
+DAY = date(2026, 12, 23)
+PK = "CACHE"
+PREFIX = "FACT_REPLAY#"
+ISSUERS = {"Shopify", "GitHub", "Amazon", "Cognizant", "OpenAI", "Anthropic"}
+
+
+def _board(desk, binding):
+    now = desk.now()
+    desk.check(now)
+    plan = discovery._plan(binding, now)
+    board = desk.store.get(discovery.BOARD, str(DAY))
+    if not (
+        desk.permit.purpose == "early"
+        and plan
+        and minute(DAY - timedelta(days=1), 18, 3) <= now < minute(DAY, 6, 45)
+        and discovery._current(board, binding, plan, now)
+        and board.get("ranked") is True
+        and len(board["view"]["items"]) == 50
+        and len({x["id"] for x in board["view"]["items"]}) == 50
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    return board
+
+
+def _material(data, board, available):
+    exact(data, "url date product change facts basis")
+    url = data["url"]
+    if url not in available:
+        raise Hold("INVALID_SOURCE")
+    ident, issuer = available[url]
+    ref = board["refs"].get(ident)
+    if issuer not in ISSUERS or not ref or ref[0] != "web_search" or token(ref) != ident:
+        raise Hold("INVALID_SOURCE")
+    when = datetime.combine(
+        date.fromisoformat(data["date"]), time.min, timezone(timedelta(hours=14))
+    )
+    # Unknown timezone: use the earliest possible instant for the 72-hour check.
+    if not timedelta() <= minute(DAY, 7) - when < timedelta(hours=72) or when.date() >= DAY:
+        raise Hold("WINDOW_CLOSED")
+    if type(data["facts"]) is not list or not 2 <= len(data["facts"]) <= 8:
+        raise Hold("INVALID_SOURCE")
+    facts = tuple(plain(v, jp=False) for v in data["facts"])
+    if len(set(facts)) != len(facts) or sum(map(len, facts)) > 850:
+        raise Hold("INVALID_SOURCE")
+    req = dict(
+        official=url,
+        feed="",
+        issuer=issuer,
+        product=plain(data["product"], jp=False),
+        release="発表",
+        date=data["date"],
+        change=plain(data["change"], jp=False),
+        ids=[ident],
+        basis=plain(data["basis"], jp=False),
+        draft_basis=digest(encoded(data)),
+        reviewed=str(DAY - timedelta(days=1)),
+        interval=86400,
+        expires=board["expires_at"] * 1000,
+    )
+    auth = discovery._approval(req, board["refs"])
+    published = millis(when)
+    checksum = evidence_hash(facts)
+    version = evidence_version(auth.primary, req["change"], published, checksum)
+    story = Story(
+        url,
+        req["change"],
+        published,
+        version,
+        facts,
+        auth.primary.announcement,
+        auth.primary.source,
+        checksum,
+    )
+    return req, auth, Event(auth.event_id, (story,), routes=("web_search",))
+
+
+def _available(desk, board):
+    return feature_intake.candidates(board, discovery._prior_publications(desk.store, desk.permit))
+
+
+def install(desk, expected_board, sources, *, development=True):
+    """Offline owner operation. Atomically pin the exact sources, cost pool and versions."""
+    binding = desk.store.get("SETUP", "READY")
+    board = _board(desk, binding)
+    if (
+        "fact_replay" in binding
+        or type(development) is not bool
+        or digest(encoded(board["view"]["items"])) != expected_board
+        or not 1 <= len(sources) <= 9
+    ):
+        raise Hold("INVALID_PERMISSION")
+    available = _available(desk, board)
+    jobs = []
+    anchors = {}
+    for data in sources:
+        req, auth, event = _material(data, board, available)
+        eid = event.event_id
+        if (
+            eid in desk.permit.excluded
+            or eid in anchors
+            or desk.store.get("NEWS", eid)
+            or auth.fingerprint in binding["primary_approvals"]
+        ):
+            raise Hold("DUPLICATE")
+        grant_draft(binding, req, auth, binding["discovery_plan"], DAY, desk.permit)
+        rights = req["rights"]
+        rights.pop("carry_until", None)
+        rights.update(version=event.lead.version, replay_id=req["ids"][0])
+        binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
+        binding["primary_approvals"].append(auth.fingerprint)
+        spec = dict(source=data, rights=rights, development=development, board=expected_board)
+        anchors[eid] = digest(encoded(spec))
+        jobs.append(
+            dict(pk=PK, sk=PREFIX + eid, spec=spec, state="PENDING", expires_at=board["expires_at"])
+        )
+    binding["fact_replay"] = anchors
+    desk.check(desk.now())
+    desk.store.commit(binding, *jobs)
+    return list(anchors)
+
+
+class ReplayCalls(Calls):
+    publisher_check = True
+
+    def __init__(self, desk, job):
+        super().__init__(desk, DAY)
+        self.job = job
+        self.development = job["spec"]["development"]
+
+    def validate(self, event, now):
+        binding = self.desk.store.get("SETUP", "READY")
+        board = _board(self.desk, binding)
+        job = self.job
+        spec = job["spec"]
+        rights = spec["rights"]
+        if not (
+            binding.get("fact_replay", {}).get(event.event_id) == digest(encoded(spec))
+            and digest(encoded(board["view"]["items"])) == spec["board"]
+            and job["sk"] == PREFIX + event.event_id
+            and rights["event"] == event.event_id
+            and event.event_id not in self.desk.permit.excluded
+            and rights["grant"] == self.desk.permit.grant
+            and rights["version"] == event.lead.version
+            and allowed(binding, rights, now)
+            and event.lead.source.permitted(millis(now), now.date())
+            and self.desk.store.get(PK, PREFIX + event.event_id) == job
+            and not self.desk.store.get("NEWS", event.event_id)
+            and _material(spec["source"], board, _available(self.desk, board))[2] == event
+        ):
+            raise Hold("PERMISSION_CHANGED")
+
+
+def run(store, clock, permit, eid, *, select_only):
+    desk = Desk(store, clock, permit)
+    binding = store.get("SETUP", "READY")
+    board = _board(desk, binding)
+    if not isinstance(eid, str) or eid not in binding.get("fact_replay", {}):
+        raise Hold("INVALID_PERMISSION")
+    job = store.get(PK, PREFIX + eid)
+    if job.get("state") != ("PENDING" if select_only else "SELECTED"):
+        return dict(state="ALREADY_CLAIMED")
+    _, _, event = _material(job["spec"]["source"], board, _available(desk, board))
+    sender = ReplayCalls(desk, job)
+    sender.validate(event, desk.now())
+    job["state"] = "SELECTING" if select_only else "STARTED"
+    store.commit(job, active_grant=permit.grant, setup_revision=binding["revision"])
+
+    if select_only:
+        try:
+            output = sender(event, "select", lectures=LECTURES, topics=TOPICS)
+            selection = checked_selection(event, output)
+            if selection.included:
+                priority(selection, minute(DAY, 7))
+                job.update(state="SELECTED", selection=output)
+            else:
+                job.update(state="EXCLUDED", reason="NOT_RELEVANT")
+        except (Pause, Hold) as exc:
+            job.update(state="STOPPED", reason=exc.reason)
+        store.commit(job, active_grant=permit.grant, setup_revision=binding["revision"])
+        return dict(state=job["state"], reason=job.get("reason", ""))
+
+    def invoke(item, stage, **fields):
+        if stage == "select":
+            sender.guard(item)
+            return job["selection"]
+        return sender(item, stage, **fields)
+
+    try:
+        (row,) = edit_events(
+            [event],
+            permit.grant,
+            minute(DAY, 7),
+            invoke,
+            refill=True,
+            draft_limit=MAX_DRAFT_EVENTS,
+            product_review=True,
+            banned=permit.banned,
+            can_repair=lambda item: can_repair(store, DAY, item, sender),
+        )
+        if row["status"] == "DRAFT":
+            sender.validate(event, desk.now())
+            release = dict(rights=job["spec"]["rights"], version=event.lead.version)
+            job.update(state="READY", repaired="auto_repair" in row)
+            if not desk.enqueue(DAY, event, row, release=release, related=(job,)):
+                raise Hold("REVISION_MISMATCH")
+            return dict(state="READY", repaired=job["repaired"])
+        job.update(state=row["status"], reason=row["reason"])
+    except (Pause, Hold) as exc:
+        job.update(state="STOPPED", reason=exc.reason)
+    store.commit(job, active_grant=permit.grant)
+    return dict(state=job["state"], reason=job["reason"])
+
+
+def audit(desk, articles):
+    """Intersect actual admin responses with the frozen board and checked original versions."""
+    from pjt03.daily.approval import proof_binding
+
+    binding = desk.store.get("SETUP", "READY")
+    board = _board(desk, binding)
+    items = board["view"]["items"]
+    board_id = digest(encoded(items))
+    submitted = {a["id"]: a for a in articles if a.get("state") == "READY" and not a.get("expired")}
+    counted = set()
+    for eid, anchor in binding.get("fact_replay", {}).items():
+        if eid not in submitted:
+            continue
+        job = desk.store.get(PK, PREFIX + eid)
+        row = desk.store.get("NEWS", eid)
+        if job.get("state") != "READY" or row.get("state") != "READY":
+            continue
+        rights = job["spec"]["rights"]
+        ident = rights["replay_id"]
+        if (
+            job["spec"]["board"] == board_id
+            and digest(encoded(job["spec"])) == anchor
+            and row["revision"] == submitted[eid]["version"]
+            and row["due"] == str(DAY)
+            and row["grant"] == desk.permit.grant
+            and "operator_log" not in row
+            and "approved_at" not in row
+            and row["evidence"]["claims"]
+            and row["proof_binding"] == proof_binding(row)
+            and row["release"]["rights"] == rights
+            and row["release"]["version"] == rights["version"]
+            and desk._usable(row, binding)
+            and any(i["id"] == ident and i["url"] == row["item"]["url"] for i in items)
+        ):
+            counted.add(ident)
+    return dict(total=len(items), ready=len(counted), target_met=len(counted) * 10 >= len(items))
