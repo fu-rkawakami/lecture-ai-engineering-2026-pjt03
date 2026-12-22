@@ -664,3 +664,66 @@ def test_garden_owner_job_reads_only_pinned_feed_and_runs_once(job, isolated, mo
     journal.runs.get.assert_called_once_with(cloud.FEED, (cloud.FEED,), kind="rss")
     assert not desk.store.get("ISSUE", str(due))
     assert all(row["state"] == "READY" for row in desk.rows())
+
+
+def test_only_an_explicit_speed_control_supplies_a_k11_comparison(job, monkeypatch):
+    from dataclasses import replace
+
+    from pjt03.daily.calls import Calls
+    from pjt03.editorial.paper_pilot import checked_selection
+    from pjt03.editorial.selection import Hold as SelectionHold
+
+    desk, due, journal = garden_job(job)
+    (event,), handlers = updates.collect(desk, due, journal)
+    handler = handlers[event.event_id]
+    excluded = dict(
+        primary=None,
+        related=[],
+        topic=None,
+        relation=None,
+        strength="該当なし",
+        reason="実際の性能差は分からない。",
+        evidence=None,
+        condition=None,
+        deadline=None,
+        deadline_evidence=None,
+        nearest_topic="K11",
+        proximity="低",
+    )
+    monkeypatch.setattr(Calls, "__call__", lambda *a, **kw: excluded)
+    decision = handler(event, "select")
+    assert checked_selection(event, decision).included
+    assert (decision["topic"], decision["primary"], decision["strength"]) == ("K11", 10, "中")
+    assert handler.mode_review and excluded["strength"] == "該当なし"
+    plain = replace(event.lead, facts=("Available in Model Garden.",))
+    assert updates.mode_selection(replace(event, stories=(plain,))) is None
+    assert updates.mode_selection(replace(event, routes=("web_search",))) is None
+    monkeypatch.setattr(Calls, "__call__", lambda *a, **kw: {})
+    with pytest.raises(SelectionHold):
+        handler(event, "select")
+
+
+def test_review_modes_reuses_evidence_and_never_repeats_selection(job, isolated, monkeypatch):
+    from test_operations import mock_services
+
+    from pjt03.operations.worker import execute
+
+    desk, due, journal = garden_job(job, extra=True)
+    store = desk.store
+    (event,), _ = updates.collect(desk, due, journal, supplement=True)
+    original = dict(
+        state="DONE",
+        outcomes=[dict(event_id=event.event_id, status="EXCLUDED", reason="NOT_RELEVANT")],
+    )
+    receipt = store.get("CLOUD_RECOVERY", str(due))
+    receipt["supplement"] = original
+    store.commit(receipt)
+    calls = mock_services(isolated, monkeypatch)
+    request = {"action": "review_garden_modes"}
+    result = execute(store, desk.clock, request, lane="job")
+    assert result["state"] == "DONE"
+    assert "article" in calls and "check" in calls and "select" not in calls
+    assert execute(store, desk.clock, request, lane="job") == dict(state="DUPLICATE")
+    assert store.get("CLOUD_RECOVERY", str(due))["supplement"] == original
+    assert journal.runs.get.call_count == 1
+    assert not store.get("ISSUE", str(due))

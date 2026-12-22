@@ -55,11 +55,13 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
     if (
         lane == "job"
         and store.settings.purpose == "early"
-        and event == {"action": "supplement_garden"}
+        and event in ({"action": "supplement_garden"}, {"action": "review_garden_modes"})
     ):
         from .cloud_updates import supplement_garden
 
-        return supplement_garden(store, clock, active(store, now))
+        return supplement_garden(
+            store, clock, active(store, now), review_modes=event["action"] == "review_garden_modes"
+        )
     if lane == "job" and store.settings.purpose == "early" and event == {"action": "recover_empty"}:
         from pjt03.operations.recovery import recover
 

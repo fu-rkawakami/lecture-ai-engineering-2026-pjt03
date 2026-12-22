@@ -74,6 +74,35 @@ class _NoteApproval(Approval):
         return note_id(a.product, a.release, a.day.isoformat())
 
 
+def mode_selection(event):
+    """A selectable inference setting supplies a comparison, never a performance claim."""
+    story = event.lead
+    if (
+        event.routes != ("cloud_notes",)
+        or story.url != cloud.PAGE
+        or not story.announcement.product.startswith("Claude ")
+        or not story.facts
+        or not story.facts[0].endswith(
+            'Model Garden, including support for fast mode ("speed": "fast").'
+        )
+    ):
+        return None
+    return dict(
+        primary=10,
+        related=[],
+        topic="K11",
+        relation="実践",
+        strength="中",
+        reason="高速モードを選べるため、同じ入力で応答品質と待ち時間を比べて有効にするか判断できる。",
+        evidence=0,
+        condition=None,
+        deadline=None,
+        deadline_evidence=None,
+        nearest_topic=None,
+        proximity=None,
+    )
+
+
 class NoteCalls(Calls):
     def __init__(self, desk, day, rights, event):
         super().__init__(desk, day)
@@ -81,6 +110,22 @@ class NoteCalls(Calls):
         self.expected = event
         # Preserve fingerprints of the previous editions, including recovery runs.
         self.publisher_check = day >= date(2026, 12, 21) and rights.get("check_cap") == 8192
+
+    def __call__(self, event, stage, **fields):
+        output = super().__call__(event, stage, **fields)
+        if (
+            stage == "select"
+            and "garden_grant" in self.rights
+            and not getattr(self, "comparison", False)
+        ):
+            from pjt03.editorial.paper_pilot import checked_selection
+
+            if (decision := mode_selection(event)) and not checked_selection(
+                event, output
+            ).included:
+                self.mode_review = True
+                return decision
+        return output
 
     def validate(self, event, now):
         binding = self.desk.store.get("SETUP", "READY")
@@ -298,7 +343,33 @@ def _empty_issue(desk, day, key, binding):
     )
 
 
-def supplement_garden(store, clock, permit):
+def _review_modes(desk, day, binding, receipt):
+    """Only definitive exclusions, using the original verified snapshot; no second selection."""
+    original = receipt.get("supplement", {})
+    choice = scope(binding, day)
+    if (
+        not choice
+        or original.get("state") != "DONE"
+        or not _empty_issue(desk, day, choice[0], binding)
+        or not garden_enabled(binding, choice[0], day)
+        or set(binding["garden_supplement"]["ids"]) != set(receipt["ids"])
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    excluded = {
+        row["event_id"]
+        for row in original["outcomes"]
+        if row["status"] == "EXCLUDED" and row["reason"] == "NOT_RELEVANT"
+    }
+    events, handlers = _resume(desk, day, *choice, receipt)
+    eligible = [e for e in events if e.event_id in excluded and mode_selection(e)]
+    if not eligible:
+        raise Hold("NO_MATCH")
+    receipt["mode_review"] = dict(state="RUNNING")
+    desk.store.commit(receipt, active_grant=desk.permit.grant, setup_revision=binding["revision"])
+    return eligible, handlers
+
+
+def supplement_garden(store, clock, permit, *, review_modes=False):
     """One owner-triggered pass after an empty selection, with no client-supplied inputs."""
     from pjt03.daily.calls import Pause
     from pjt03.daily.desk import Desk, occupied
@@ -313,15 +384,22 @@ def supplement_garden(store, clock, permit):
     due = day.isoformat()
     if permit.purpose != "early" or desk.now() < minute(day - timedelta(days=1), 18):
         raise Hold("PURPOSE_DENIED")
-    if store.get("CLOUD_RECOVERY", due):
+    receipt = store.get("CLOUD_RECOVERY", due)
+    if receipt and (not review_modes or "mode_review" in receipt):
         return dict(state="DUPLICATE")
     binding = store.get("SETUP", "READY")
-    journal = _journal(store, clock, day, permit, binding["discovery_plan"])
-    events, handlers = collect(desk, day, journal, supplement=True)
+    if review_modes:
+        events, handlers = _review_modes(desk, day, binding, receipt)
+    else:
+        journal = _journal(store, clock, day, permit, binding["discovery_plan"])
+        events, handlers = collect(desk, day, journal, supplement=True)
+        receipt = store.get("CLOUD_RECOVERY", due)
     by_id = {event.event_id: event for event in events}
-    receipt = store.get("CLOUD_RECOVERY", due)
 
     def invoke(event, stage, **fields):
+        if review_modes and stage == "select":
+            handlers[event.event_id].guard(event)
+            return mode_selection(event)
         return handlers[event.event_id](event, stage, **fields)
 
     def enqueue(row):
@@ -329,6 +407,8 @@ def supplement_garden(store, clock, permit):
         handler = handlers[event.event_id]
         handler.validate(event, desk.now())
         release = dict(rights=handler.rights, version=event.lead.version)
+        if review_modes or getattr(handler, "mode_review", False):
+            release["selection_rule"] = "fast-mode-k11"
         desk.enqueue(day, event, row, release=release, night=True)
 
     try:
@@ -357,6 +437,6 @@ def supplement_garden(store, clock, permit):
         )
     except (Pause, Hold) as exc:
         result = dict(state="PARTIAL", reason=exc.reason)
-    receipt["supplement"] = result
+    receipt["mode_review" if review_modes else "supplement"] = result
     store.commit(receipt, active_grant=permit.grant)
     return result

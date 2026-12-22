@@ -182,6 +182,8 @@ def _night(desk, day):
             if handler := calls.get(event.event_id):
                 handler.validate(event, desk.now())
                 release_info = dict(rights=handler.rights, version=event.lead.version)
+                if getattr(handler, "mode_review", False):
+                    release_info["selection_rule"] = "fast-mode-k11"
                 desk.enqueue(day, event, row, release=release_info, night=True)
             else:
                 desk.enqueue(day, event, row, night=True)
