@@ -25,11 +25,12 @@ def test_submission_index_and_removed_history(tmp_path):
     check(0)
     base = readme.read_text()
     for heading, expected in [
-        ("### 特に評価してほしい点", 1),
-        ("工夫した点", 1),
+        ("### 特に評価してほしいポイント", 0),
+        ("工夫したポイント", 1),
+        ("### その他", 1),
         ("", 1),
     ]:
-        readme.write_text(base.replace("### 特に評価してほしいポイント", heading))
+        readme.write_text(base.replace("### 工夫したポイント", heading))
         git("add", ".")
         check(expected)
     readme.write_text(base.replace("## 最終課題での取り組み", "### 最終課題での取り組み"))
