@@ -341,6 +341,7 @@ def edit_events(
     on_hold=None,
     can_repair=None,
     product_review=False,
+    draft_limit=DRAFTS,
     already=0,
     started_elsewhere=0,
     banned=(),
@@ -365,11 +366,11 @@ def edit_events(
             row["reason"] = exc.reason
     # Completed drafts and attempted events are separate counts. An existing
     # manual draft need not have consumed a model reservation.
-    limit = MAX_DRAFT_EVENTS - started_elsewhere if refill else DRAFTS - already
+    limit = MAX_DRAFT_EVENTS - started_elsewhere if refill else draft_limit - already
     drafted = already
     for rank, (_, sel, row) in enumerate(sorted(ranked, key=lambda item: item[0]), 1):
         row["rank"] = rank
-        if rank > limit or drafted >= DRAFTS:
+        if rank > limit or drafted >= draft_limit:
             continue
         generate_selected(
             sel,

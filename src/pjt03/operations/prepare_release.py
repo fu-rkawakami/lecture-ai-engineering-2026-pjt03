@@ -12,7 +12,6 @@ from pjt03.editorial import claims
 from pjt03.editorial.checks import generated_article
 from pjt03.editorial.claims import selection_data
 from pjt03.editorial.paper_pilot import (
-    DRAFTS,
     GROUNDED_EDITION,
     article_selection,
     edit_events,
@@ -159,7 +158,8 @@ def prepare(store, clock, permit, fingerprint, *, proposal_hash=None):
     if night.get("until", 0) > millis(now):
         raise Hold("WINDOW_CLOSED")
     saved = occupied(desk.rows(), key)
-    if saved >= DRAFTS or store.get("NEWS", a.event_id):
+    limit = desk.issue_limit(day)
+    if saved >= limit or store.get("NEWS", a.event_id):
         raise Hold("DRAFT_LIMIT")
 
     # One per issue. The conditional revision covers a concurrent operator,
@@ -190,7 +190,7 @@ def prepare(store, clock, permit, fingerprint, *, proposal_hash=None):
 
     def enqueue(row):
         sender.validate(event, desk.now())
-        if millis(desk.now()) >= night["until"] or occupied(desk.rows(), key) >= DRAFTS:
+        if millis(desk.now()) >= night["until"] or occupied(desk.rows(), key) >= limit:
             raise Hold("DRAFT_LIMIT")
         release = dict(rights=sender.rights, version=event.lead.version)
         if proposal:
@@ -210,6 +210,7 @@ def prepare(store, clock, permit, fingerprint, *, proposal_hash=None):
             sender,
             refill=True,
             product_review=day >= GROUNDED_EDITION,
+            draft_limit=limit,
             already=saved,
             on_draft=enqueue,
             can_repair=lambda item: can_repair(store, day, item, sender),

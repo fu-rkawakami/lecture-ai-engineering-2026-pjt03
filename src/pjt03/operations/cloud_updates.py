@@ -420,6 +420,7 @@ def supplement_garden(store, clock, permit, *, review_modes=False):
             refill=True,
             on_draft=enqueue,
             product_review=True,
+            draft_limit=desk.issue_limit(day),
             already=occupied(desk.rows(), due),
             can_repair=lambda e: can_repair(store, day, e, handlers[e.event_id]),
             banned=permit.banned,

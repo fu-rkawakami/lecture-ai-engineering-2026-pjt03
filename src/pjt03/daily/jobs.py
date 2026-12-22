@@ -16,7 +16,7 @@ from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
-from pjt03.editorial.paper_pilot import DRAFTS, GROUNDED_EDITION, REWRITE_INPUT, edit_events
+from pjt03.editorial.paper_pilot import GROUNDED_EDITION, REWRITE_INPUT, edit_events
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, can_repair
 from pjt03.run_control.policy import LEASE_MS
@@ -147,8 +147,9 @@ def _night(desk, day):
         # its original slot. Budget.reserve enforces the limit atomically.
         started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
         elsewhere = len(set(started).difference(eligible))
-        attempts = min(count, max(0, MAX_DRAFT_EVENTS - elsewhere)) if saved < DRAFTS else 0
-        questions = min(attempts, max(0, DRAFTS - saved))
+        limit = desk.issue_limit(day)
+        attempts = min(count, max(0, MAX_DRAFT_EVENTS - elsewhere)) if saved < limit else 0
+        questions = min(attempts, max(0, limit - saved))
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
         # Same token volumes as the Neon pilot, repriced for Helium (half both rates).
@@ -228,6 +229,7 @@ def _night(desk, day):
             can_repair=lambda event: can_repair(
                 store, day, event, calls.get(event.event_id, paper_calls)
             ),
+            draft_limit=limit,
             already=saved,
             started_elsewhere=elsewhere,
             banned=permit.banned,

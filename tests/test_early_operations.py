@@ -14,7 +14,9 @@ from pjt03.adapters.feed_http import HttpsFeed
 from pjt03.common.config import OperationsLedger
 from pjt03.daily import early
 from pjt03.daily.calls import Calls, Pause
+from pjt03.daily.desk import Desk
 from pjt03.daily.export import early_development
+from pjt03.daily.policy import Permit
 from pjt03.daily.scope import exclusions
 from pjt03.editorial.selection import Hold
 from pjt03.operations import runtime
@@ -248,6 +250,93 @@ def test_early_costs_exclude_normal_ledger_and_preserve_legacy_totals(isolated):
     assert result["providers"]["google"]["today"] == result["providers"]["openai"]["today"] == 0
 
 
+def test_five_slots_only_for_final_five_owner_editions(isolated):
+    store, clock = isolated
+    owner = Desk(store, clock, runtime.active(store, clock.at))
+    normal = Store(store.client, OperationsLedger("daily"))
+    formal = Desk(normal, clock, Permit("daily", "fixture", owner.permit.until, frozenset()))
+    for day in range(22, 29):
+        edition = early.START.date().replace(day=day)
+        assert owner.issue_limit(edition) == (5 if 23 <= day <= 27 else 3)
+        assert formal.issue_limit(edition) == 3
+
+
+def _eight_papers(isolated, monkeypatch):
+    _, clock = isolated
+    calls = mock_services(isolated, monkeypatch)
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+
+    def feed(self, source, headers):
+        # Saturday's feed still carries Friday's issue.
+        at = clock.at - timedelta(days=max(0, clock.at.weekday() - 4))
+        return issue(
+            *(
+                ir(
+                    paper=f"2612.9000{i}",
+                    at=at,
+                    title=sample["title"] + f" Study {i}",
+                    abstract=" ".join(sample["facts"]),
+                )
+                for i in range(1, 9)
+            ),
+            at=at,
+        )
+
+    monkeypatch.setattr(HttpsFeed, "get", feed)
+    return calls
+
+
+@pytest.mark.parametrize("day,approved", [(23, 6), (27, 4)])
+def test_owner_five_slots_with_individual_approvals(isolated, monkeypatch, day, approved):
+    store, clock = isolated
+    if day == 23:
+        # A carried draft competes with the new shortlist for the same five slots.
+        clock.at = early.START.replace(day=21, hour=16)
+        mock_services(isolated, monkeypatch, lambda at, **kw: ir("2612.99999", at=at, **kw))
+        assert wake(isolated) == "DONE"
+        clock.at = clock.at.replace(day=22, hour=7)
+        wake(isolated)
+        clock.advance(900)
+        wake(isolated)
+    clock.at = early.START.replace(day=day - 1, hour=16)
+    calls = _eight_papers(isolated, monkeypatch)
+    assert wake(isolated) == "DONE"
+    rows = call(isolated, "admin/desk")["articles"]
+    new = [r for r in rows if not r["carried"]]
+    assert len(new) == calls.count("article") == calls.count("question") == 5
+    assert all(r["state"] == "READY" for r in rows)
+
+    def approve(row):
+        call(
+            isolated,
+            "admin/decision",
+            dict(
+                id=row["id"],
+                version=row["version"],
+                action="approve",
+                confirmed=True,
+                reason="確認",
+            ),
+        )
+
+    clock.at = clock.at.replace(day=day, hour=6, minute=45)
+    for row in rows[:approved]:
+        approve(row)
+    if day == 27:
+        clock.advance(1)
+        with pytest.raises(Hold, match="WINDOW_CLOSED"):
+            approve(rows[-1])
+    assert not call(isolated, "v1/news")["items"]
+    clock.at = clock.at.replace(hour=7, minute=0, second=0)
+    assert wake(isolated) == "PUBLISHED"
+    issue = store.get("ISSUE", clock.at.date().isoformat())
+    assert issue["carry"] == max(0, approved - 5)
+    assert set(issue["ids"]) == {r["id"] for r in new[:approved]}
+    assert len(call(isolated, "v1/news")["items"]) == min(approved, 5)
+    clock.advance(900)
+    assert wake(isolated) == "OK"
+
+
 @pytest.mark.parametrize(
     "used,first_n,attempts,ready",
     [(0, 0, 3, 3), (0, 3, 6, 3), (0, 4, 6, 2), (3, 1, 3, 2), (6, 0, 0, 0)],
@@ -258,24 +347,7 @@ def test_issue_refills_only_until_three_ready_or_six_started(
     store, clock = isolated
     due = (clock.at.date() + timedelta(days=1)).isoformat()
     key = "PROBE#" + due
-    calls = mock_services(isolated, monkeypatch)
-    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
-
-    def feed(self, source, headers):
-        return issue(
-            *(
-                ir(
-                    paper=f"2612.9000{i}",
-                    at=clock.at,
-                    title=sample["title"] + f" Study {i}",
-                    abstract=" ".join(sample["facts"]),
-                )
-                for i in range(1, 9)
-            ),
-            at=clock.at,
-        )
-
-    monkeypatch.setattr(HttpsFeed, "get", feed)
+    calls = _eight_papers(isolated, monkeypatch)
 
     if first_n:
         dec = models.decode_reply
@@ -337,38 +409,26 @@ def test_issue_refills_only_until_three_ready_or_six_started(
     assert not call(isolated, "v1/news")["items"]
 
 
-def test_reject_after_done_fills_from_deferred_until_six_attempts(isolated, monkeypatch):
+@pytest.mark.parametrize("day,limit", [(21, 3), (22, 5)])
+def test_reject_after_done_fills_from_deferred_until_six_attempts(
+    isolated, monkeypatch, day, limit
+):
     _, clock = isolated
-    clock.at = clock.at.replace(hour=16, minute=0, second=0, microsecond=0)
-    calls = mock_services(isolated, monkeypatch)
-    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
-
-    def feed(self, source, headers):
-        return issue(
-            *(
-                ir(
-                    paper=f"2612.9000{i}",
-                    at=clock.at,
-                    title=sample["title"] + f" Study {i}",
-                    abstract=" ".join(sample["facts"]),
-                )
-                for i in range(1, 9)
-            ),
-            at=clock.at,
-        )
-
-    monkeypatch.setattr(HttpsFeed, "get", feed)
+    clock.at = early.START.replace(day=day, hour=16)
+    calls = _eight_papers(isolated, monkeypatch)
 
     assert wake(isolated) == "DONE"
     rows = call(isolated, "admin/desk")["articles"]
     ready = [r for r in rows if r["state"] == "READY"]
     seen = {r["id"] for r in ready}
     assert calls.count("select") == 8
-    assert calls.count("article") == calls.count("check") == calls.count("question") == 3
-    assert len(ready) == 3
-    assert len(seen) == 3
+    assert calls.count("article") == calls.count("check") == calls.count("question") == limit
+    assert len(ready) == len(seen) == limit
 
-    for attempts, new_count, ready_count in ((4, 1, 3), (5, 1, 3), (6, 1, 3), (6, 0, 2)):
+    for used in range(limit, 7):
+        attempts = min(used + 1, 6)
+        new_count = attempts - used
+        ready_count = limit - 1 + new_count
         row = ready[0]
         call(
             isolated,
@@ -390,11 +450,26 @@ def test_reject_after_done_fills_from_deferred_until_six_attempts(isolated, monk
         assert calls.count("select") == 8
         assert calls.count("article") == calls.count("check") == calls.count("question") == attempts
         assert row["id"] not in ready_ids
+        rejected = next(r for r in rows if r["id"] == row["id"])
+        assert rejected["returnable"] == (ready_count < limit)
         assert len(ready) == ready_count
         assert len(ready_ids - seen) == new_count
         seen |= ready_ids
 
     assert len(seen) == 6
+    # A rejected item can re-enter only after the last replacement is exhausted.
+    call(
+        isolated,
+        "admin/decision",
+        dict(
+            id=rejected["id"],
+            version=rejected["version"],
+            action="rewrite",
+            confirmed=True,
+            reason="出典を再確認",
+        ),
+    )
+    assert sum(r["state"] == "REWRITE" for r in call(isolated, "admin/desk")["articles"]) == 1
 
 
 @pytest.mark.parametrize(

@@ -31,7 +31,7 @@ def _expires_at(row) -> int:
 
 
 def prepare_issue(
-    rows: Iterable[dict], night: dict, now: datetime, grant: str
+    rows: Iterable[dict], night: dict, now: datetime, grant: str, *, limit: int = ISSUE_LIMIT
 ) -> tuple[dict, list]:
     """Consume eligible row snapshots. Persist the returned changes together or not at all."""
     day = now.date()
@@ -39,7 +39,7 @@ def prepare_issue(
     release, close = morning_times(day)
     cutoff = millis(close)
     at = millis(now)
-    # Rebuild if any candidate can change state, even outside the three slots.
+    # Rebuild if any candidate can change state, even outside the selected slots.
     recheck_at = millis(release + timedelta(days=1))
     attachment_end = millis(release + timedelta(minutes=15))
     ready = []
@@ -92,7 +92,7 @@ def prepare_issue(
         else:
             ready.append(row)
     scheduled_at = millis(release)
-    selected = [r.copy() for r in sorted(ready, key=lambda r: _rank(r, scheduled_at))[:ISSUE_LIMIT]]
+    selected = [r.copy() for r in sorted(ready, key=lambda r: _rank(r, scheduled_at))[:limit]]
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
     partial = night.get("state") != "DONE" or night.get("grant") != grant

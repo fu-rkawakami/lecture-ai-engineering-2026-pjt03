@@ -1,6 +1,7 @@
 """One operator-requested rewrite or one ranked replacement per scheduled wake."""
 
 from dataclasses import asdict
+from datetime import date
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold
@@ -10,7 +11,7 @@ from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import NEWS, minute, occupied
 from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
-from pjt03.editorial.paper_pilot import DRAFTS, GROUNDED_EDITION, generate_selected
+from pjt03.editorial.paper_pilot import GROUNDED_EDITION, generate_selected
 from pjt03.editorial.selection import Selection, check_exclusions
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair
 
@@ -29,7 +30,7 @@ def request_rewrite(desk, row, note, confirmed):
     related = ()
     if row["state"] == "REJECTED":
         related = (_capacity(desk, row["due"], row["review_until"]),)
-        if occupied(desk.rows(), row["due"]) >= DRAFTS:
+        if occupied(desk.rows(), row["due"]) >= desk.issue_limit(date.fromisoformat(row["due"])):
             raise Hold("DRAFT_LIMIT")
     check_exclusions(note, desk.permit.banned)
     row.update(
@@ -270,7 +271,8 @@ def _rewrite(desk, day, row):
 
 def _refill(desk, day, rows):
     key = day.isoformat()
-    if not any(r["state"] == "REJECTED" for r in rows) or occupied(rows, key) >= DRAFTS:
+    limit = desk.issue_limit(day)
+    if not any(r["state"] == "REJECTED" for r in rows) or occupied(rows, key) >= limit:
         return None
     store = desk.store
     batch = store.get("CACHE", f"SPARES#{day}")
@@ -325,7 +327,7 @@ def _refill(desk, day, rows):
             related.append(review)
         if result["status"] == "DRAFT":
             related.append(_capacity(desk, key, batch["expires_at"]))
-            if occupied(desk.rows(), key) >= DRAFTS:
+            if occupied(desk.rows(), key) >= limit:
                 return None
             desk.enqueue(day, event, result, release=row.get("release"), related=related)
         else:

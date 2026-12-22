@@ -15,7 +15,7 @@ from pjt03.daily.approval import (
 )
 from pjt03.daily.publication import ISSUE, prepare_issue
 from pjt03.editorial.flags import review_flags
-from pjt03.editorial.selection import Hold, fold, lecture, plain
+from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, plain
 from pjt03.learning.scoring import feedback
 
 NEWS = "NEWS"
@@ -98,6 +98,12 @@ class Desk:
 
     def now(self):
         return self.clock.now().astimezone(JST)
+
+    def issue_limit(self, day: date) -> int:
+        """Use the edition date for both the evening shortlist and morning publication."""
+        if self.permit.purpose == "early" and date(2026, 12, 23) <= day <= early.LAST.date():
+            return 5
+        return ISSUE_LIMIT
 
     def check(self, now, expected=None):
         self.permit.check(now, expected)
@@ -339,7 +345,11 @@ class Desk:
                 view.update(
                     judge=quality.judge(row),
                     returnable=self.can_return(row)
-                    and (row["state"] != "REJECTED" or occupied(rows, row["due"]) < 3),
+                    and (
+                        row["state"] != "REJECTED"
+                        or occupied(rows, row["due"])
+                        < self.issue_limit(date.fromisoformat(row["due"]))
+                    ),
                     edition=quality.edition(row),
                     history=[
                         {
@@ -529,7 +539,9 @@ class Desk:
             now = self.now()
             if now.date() != day:
                 raise Hold("PERMISSION_CHANGED")
-            issue, changes = prepare_issue(eligible, night, now, self.permit.grant)
+            issue, changes = prepare_issue(
+                eligible, night, now, self.permit.grant, limit=self.issue_limit(day)
+            )
             if self._commit(issue, *changes):
                 return issue
         raise Hold("STORE_CONFLICT")

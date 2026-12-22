@@ -13,7 +13,6 @@ from pjt03.daily.followup import _capacity, _source
 from pjt03.daily.revision import fields_for
 from pjt03.editorial import claims
 from pjt03.editorial.checks import article, check_texts
-from pjt03.editorial.paper_pilot import DRAFTS
 from pjt03.editorial.selection import Selection, plain
 from pjt03.run_control.policy import LEASE_MS
 
@@ -116,7 +115,7 @@ def _open(desk, day):
     return (
         night.get("state") in ("DONE", "PARTIAL")
         and night.get("grant") == desk.permit.grant
-        and occupied(desk.rows(), day.isoformat()) < DRAFTS
+        and occupied(desk.rows(), day.isoformat()) < desk.issue_limit(day)
     )
 
 

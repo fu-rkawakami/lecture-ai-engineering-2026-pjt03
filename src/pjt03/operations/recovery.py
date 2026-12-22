@@ -175,7 +175,7 @@ def recover(store, clock, permit):
 
         # Reserve the first available slot for an approved product announcement.
         # The same issue ledger enforces the combined cap even if a draft fails.
-        saved = 0
+        saved = occupied(desk.rows(), due.isoformat())
         for label, group in (("products", products), ("papers", papers.values())):
             rows = edit_events(
                 group,
@@ -185,6 +185,7 @@ def recover(store, clock, permit):
                 refill=not products or saved > 0,
                 on_draft=enqueue,
                 on_hold=capture,
+                draft_limit=desk.issue_limit(due),
                 already=saved,
                 banned=permit.banned,
             )
@@ -256,7 +257,8 @@ def review_nomination(store, clock, permit, proposal_hash):
     ):
         raise Hold("PERMISSION_DENIED")
     saved = occupied(desk.rows(), due.isoformat())
-    if saved >= 3:
+    limit = desk.issue_limit(due)
+    if saved >= limit:
         raise Hold("DRAFT_LIMIT")
     choice = cloud_updates.scope(binding, due)
     if not choice:
@@ -302,6 +304,7 @@ def review_nomination(store, clock, permit, proposal_hash):
             minute(due, 7),
             invoke,
             refill=False,
+            draft_limit=limit,
             already=saved,
             on_draft=enqueue,
             banned=permit.banned,
