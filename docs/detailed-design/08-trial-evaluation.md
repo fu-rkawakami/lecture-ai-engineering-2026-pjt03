@@ -84,6 +84,25 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 
 各段階の入力例は [demo.py](../../src/pjt03/evaluation/demo.py) の `observation()`、`selection()`、`labeled(order)`、`records()` を参照。出力の `sha256` は自分自身を除くキー順固定のUTF-8 JSONのハッシュ。後続処理は種別とハッシュを検証する。これは取り違えの検出用で、原記録の真正性や権限を証明しない。実行時のGitコミット、取得元・許可の版、母集団の抜け、欠測の理由も別途保存する。
 
+<a name="regression"></a>
+
+### 開発用の固定候補と照合の比較
+
+[対象と測定手順](../evaluation/development-regression.md)に従い、非公開ディレクトリで実行する。いずれも取得・推論・掲載を行わない。入力の架空例は[試験コード](../../tests/test_development_regression.py)にある。
+
+```sh
+export PYTHONPATH=src
+python -m pjt03.evaluation regression "$private/shortlist.private.json" "$private/manifest.private.json"
+python -m pjt03.evaluation separate "$private/guard.private.json" "$private/checked.private.json"
+python -m pjt03.evaluation caps "$private/caps.private.json" "$private/summary.private.json"
+```
+
+- `regression` は `cases` と `excluded` に同じ形式の行を受け取る。各行は出来事ID `event`、仮区分 `group`（paper / product / weak）、`source`、日付 `day`、出典内の版を指す `ref`、`input_sha256`。論文は `primary` と `includes_cl=false` も必要。件数の上限は順に20・20・10。不足を `shortfall` に残す。
+- 照合値は `digest(encoded(value))`。arXivは空白を正規化した `title, abstract, published` のオブジェクト、curveは発表行の `briefs.FIELDS`、cloudは見出しと事実の配列。gcprssは日別のHTMLをh3開始タグで区切り、次のh2より前の可視テキストを空白1個で連結・正規化する。位置だけで一致とみなさない。
+- `separate` は `manifest` と他用途の `records`（各行は `event, source, ref, input_sha256`）を受け、出来事、出典と参照先の組、照合値のいずれかが重なると停止する。論文の版違いは同じ参照先。照合値の取得が許されない場合は比較を保留する。既存の抽出処理に先立つ独立検査で、抽出処理には自動連結しない。
+- `caps` は `manifest, mode, availability, before, after` を受ける。`availability` は論文の出来事IDをキーに、利用可能 ready、許可不足 policy、版の不一致 version、重複 overlap、原稿なし no_draft、未確認 unverified のいずれかを全件記録する。ready以外の試行を拒否し、利用可能数・欠測理由と候補不足を分ける。両条件に `cap`、上限以外の共通設定の `settings_sha256`、`attempts` を指定する。同じ `event` の `input_sha256, draft_sha256` は一致させる。試行ごとに `visible, thinking, micro_usd` と `result` を記録する。通過・AI保留・機械保留は `pass, judge_hold, validation_hold`。トークン数から終了理由を推定せず、応答で上限による打ち切りが確認できた時だけ `output_limit`、形式不正は `invalid`、結果不明は `unknown`（数値3項目はnull）。
+- `overall` は各条件の全試行。`paired` は両条件で確定した組。`unresolved_pairs` は結果不明を含む組、`unmatched` は片側のみ。`full_coverage` は論文20件がすべて確定した場合のみ真。合成例は `mode=synthetic` とする。
+
 ## 比較群と評価セット
 
 **共通の入力**　記事の識別にはF01で正規化済みの `canonical_url`、人が付けた出来事ID `event`、任意の公式URL `official` を使う。URLまたは出来事IDの一致を推移的に統合する。開発済みの識別子を `development` 配列に記録する。記事行にはさらに `source, language, version_id, primary, published_at, fetched_at` が必要。primaryは一次情報の真偽値、時刻はUnixミリ秒。本文と要旨は渡さない。

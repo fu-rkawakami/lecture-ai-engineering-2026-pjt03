@@ -19,6 +19,7 @@ from pjt03.evaluation.metrics import (
     work,
 )
 from pjt03.evaluation.products import product_manifest
+from pjt03.evaluation.regression import cap_report, inventory, separation_check
 from pjt03.evaluation.sampling import comparison, sample_order, split
 
 METRICS = dict(
@@ -64,9 +65,21 @@ def main(args):
 
         print(json.dumps(report(records()), ensure_ascii=False, indent=2))
         return 0
-    if len(args) != 3 or args[0] not in ("compare", "order", "split", "products", "report"):
+    commands = dict(
+        compare=comparison,
+        order=sample_order,
+        split=split,
+        products=product_manifest,
+        report=report,
+        regression=inventory,
+        caps=cap_report,
+        separate=separation_check,
+    )
+    if len(args) != 3 or args[0] not in commands:
         print(
-            "usage: python -m pjt03.evaluation demo | {compare,order,split,products,report} INPUT.json OUTPUT.json",
+            "usage: python -m pjt03.evaluation demo | {"
+            + ",".join(commands)
+            + "} INPUT.json OUTPUT.json",
             file=sys.stderr,
         )
         return 2
@@ -78,12 +91,7 @@ def main(args):
         require(source.is_file() and not source.is_relative_to(root))
         require(not output.resolve().is_relative_to(root) and not output.is_symlink())
         data = json.loads(source.read_bytes(), object_pairs_hook=unique, parse_constant=reject)
-        if action == "products":
-            result = product_manifest(data)
-        else:
-            result = dict(compare=comparison, order=sample_order, split=split, report=report)[
-                action
-            ](data)
+        result = commands[action](data)
         payload = encoded(result) + b"\n"
         with open(output, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
             f.write(payload)
