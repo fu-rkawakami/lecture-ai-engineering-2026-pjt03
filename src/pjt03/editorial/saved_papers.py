@@ -35,6 +35,17 @@ def checked_rows(papers, report):
     return pairs
 
 
+def proof_claims(proof):
+    """Restore the judge wire format, including offsets inside split sentences."""
+    claims = []
+    for claim in proof["claims"]:
+        end = len(claim["text"])
+        if claims and claims[-1]["sentence"] == claim["sentence"]:
+            end += claims[-1]["end"]
+        claims.append(dict({k: v for k, v in claim.items() if k not in ("field", "text")}, end=end))
+    return claims
+
+
 def check_draft(event, row, policy) -> Paper:
     if row["status"] != "DRAFT":
         raise Hold("NOT_READY")
@@ -47,12 +58,7 @@ def check_draft(event, row, policy) -> Paper:
     archived = reference_for_catalog(selected, draft, grants, policy["topic_hash"])
     if archived != proof["reference"]:
         raise Hold("REVISION_MISMATCH")
-    claims = []
-    for claim in proof["claims"]:
-        end = len(claim["text"])
-        if claims and claims[-1]["sentence"] == claim["sentence"]:
-            end += claims[-1]["end"]
-        claims.append(dict({k: v for k, v in claim.items() if k not in ("field", "text")}, end=end))
+    claims = proof_claims(proof)
     checked = verify_claims(
         draft, selected, grants, dict(reference=reference(selected, draft, grants), claims=claims)
     )

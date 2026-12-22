@@ -232,7 +232,10 @@ def test_detailed_product_reaches_owner_only_after_full_check(isolated, monkeypa
     assert not call(isolated, "v1/news")["items"]
 
 
-@pytest.mark.parametrize(("verdict", "origin"), [("不足", "judge"), ("一致", "validation")])
+@pytest.mark.parametrize(
+    ("verdict", "origin"),
+    [("不足", "judge"), ("一致", "validation"), ("前提不足", "judge"), ("妥当", "validation")],
+)
 def test_product_check_origin_without_approval(isolated, monkeypatch, verdict, origin):
     store, clock = isolated
     calls, _, search = services(isolated, monkeypatch, empty=True)
@@ -243,11 +246,17 @@ def test_product_check_origin_without_approval(isolated, monkeypatch, verdict, o
     clock.at = early.START.replace(hour=18, minute=3)
     send = models.send_once
 
+    premise = verdict in ("前提不足", "妥当")
+
     def missing_evidence(*args, **kwargs):
         reply = send(*args, **kwargs)
         if calls[-1] == "check":
             body = json.loads(reply.body["text"])
-            body["claims"][0].update(verdict=verdict, evidence=[])
+            if premise:
+                claim = next(c for c in body["claims"] if c["kind"] == "inference")
+                claim.update(verdict=verdict, premise_ids=[])
+            else:
+                body["claims"][0].update(verdict=verdict, evidence=[])
             reply.body["text"] = json.dumps(body)
         return reply
 
@@ -256,7 +265,12 @@ def test_product_check_origin_without_approval(isolated, monkeypatch, verdict, o
     desk = call(isolated, "admin/desk")
     assert not desk["reviews"] and desk["review_count"] == 0
     (review,) = desk["product_holds"]
-    assert review["reason"] == "EVIDENCE_REQUIRED"
+    if premise:
+        assert review["reason"] == "PREMISE_REQUIRED"
+        text = "考察を裏付ける事実が不足" if origin == "judge" else "根拠とする事実の指定なし"
+        assert text in review["premise_summary"]
+    else:
+        assert review["reason"] == "EVIDENCE_REQUIRED" and "premise_summary" not in review
     assert review["check_origin"] == origin
     assert not list(store.query("REVIEW", ""))
     assert search.call_count == 2 and calls.count("check") == 1
@@ -420,3 +434,29 @@ def test_feed_refusal_survives_board_race_without_product_grant(isolated, monkey
     assert run["reason"] == "FETCH_REFUSED" and run["technical"] == 1
     assert not calls and rss.call_count == 1 and search.call_count == 2 and get.call_count == 3
     assert not call(isolated, "admin/desk")["articles"]
+
+
+def test_product_premise_summary_and_replacement(monkeypatch):
+    from pjt03.operations import discovery
+
+    item = dict(id="example", title="架空の製品")
+    board = dict(day="2026-12-23", items=[item])
+    monkeypatch.setattr(discovery, "dashboard", lambda store, clock: board)
+    req = dict(rights=dict(event=item["id"]))
+
+    def update(status, diagnostic):
+        discovery._outcome(
+            dict(view=board),
+            req,
+            status,
+            dict(reason="PREMISE_REQUIRED", check_origin="validation", premise_check=diagnostic),
+        )
+        return discovery.held_reviews(None, None)
+
+    diag = dict(field="related_note", category="NOTE_AS_FACT")
+    (review,) = update("DRAFT_HELD", diag)
+    assert review["premise_summary"] == "関連講義の視点（考察を事実として分類）"
+    (review,) = update("DRAFT_HELD", dict(diag, text="secret"))
+    assert "premise_summary" not in review and "premise_check" not in item
+    assert update("DRAFT_REVIEW", diag) == []
+    assert "check_origin" not in item

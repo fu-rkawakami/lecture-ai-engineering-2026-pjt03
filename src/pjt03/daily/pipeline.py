@@ -64,6 +64,54 @@ def measured(night):
     return {key: data[key] for key in FIELDS}
 
 
+# Only these combinations can come from validated_claims. Never echo stored fields.
+_PREMISE_FIELDS = {
+    "significance": "注目する理由",
+    "example": "活用例",
+    "explanation": "解説",
+    "focus": "着眼点",
+    "discussion": "議論の問い",
+    "related_note": "関連講義の視点",
+}
+_PREMISE_CAUSES = {
+    "MISSING_PREMISE": "根拠とする事実の指定なし",
+    "INFERENCE_REFERENCE": "別の考察を根拠に指定",
+    "NO_SUMMARY_REFERENCE": "要約中の事実を参照していない",
+    "NOTE_AS_FACT": "考察を事実として分類",
+}
+_PREMISE_LABELS = {
+    (field, category): f"{title}（{label}）"
+    for field, title in _PREMISE_FIELDS.items()
+    for category, label in _PREMISE_CAUSES.items()
+    if category != "NOTE_AS_FACT" or field == "related_note"
+}
+
+
+def _premise_pair(diagnostic):
+    if not isinstance(diagnostic, dict) or diagnostic.keys() != {"field", "category"}:
+        return None
+    field, category = diagnostic["field"], diagnostic["category"]
+    if isinstance(field, str) and isinstance(category, str) and field in _PREMISE_FIELDS:
+        return field, category
+    return None
+
+
+def premise_summary(reason, origin, diagnostic):
+    pair = _premise_pair(diagnostic)
+    if reason != "PREMISE_REQUIRED" or not pair:
+        return None
+    if origin == "judge" and pair[1] == "JUDGE_PREMISE":
+        return f"{_PREMISE_FIELDS[pair[0]]}（考察を裏付ける事実が不足）"
+    if origin == "validation":
+        return _PREMISE_LABELS.get(pair)
+    return None
+
+
+def premise_view(row, reason):
+    label = premise_summary(reason, row.get("check_origin"), row.get("premise_check"))
+    return {"premise_summary": label} if label else {}
+
+
 _VALIDATION_LABELS = {
     "NUMBER_MISMATCH": "数値・単位",
     "DATE_ROLE_MISMATCH": "日付の用途",
@@ -74,6 +122,7 @@ _VALIDATION_LABELS = {
     "MISSING_EVIDENCE_REF": "根拠番号なし",
     "HEADING_ONLY": "見出しだけでは根拠不足",
     "PREMISE_REQUIRED": "考察の前提",
+    **{f"{field}:{category}": label for (field, category), label in _PREMISE_LABELS.items()},
     "INVALID_OUTPUT": "応答形式",
     "OTHER": "その他",
 }
@@ -96,7 +145,11 @@ def validation_counts(rows, checked):
             and detail.get("category") == "DATE_ROLE_MISMATCH"
         ):
             reason = "DATE_ROLE_MISMATCH"
-        if not isinstance(reason, str) or reason not in _VALIDATION_LABELS:
+        if reason == "PREMISE_REQUIRED":
+            pair = _premise_pair(row.get("premise_check"))
+            if pair in _PREMISE_LABELS:
+                reason = ":".join(pair)
+        elif not isinstance(reason, str) or ":" in reason or reason not in _VALIDATION_LABELS:
             reason = "OTHER"
         counts[reason] = counts.get(reason, 0) + 1
     return counts

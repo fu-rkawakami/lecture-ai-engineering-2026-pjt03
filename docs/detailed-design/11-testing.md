@@ -416,6 +416,8 @@ Aの根拠文書がない場合、Bの長文での逆転、Cの因果関係の�
 
 **再発時の切り分け**　初回は [JSONモード](https://developers.openai.com/api/docs/guides/structured-outputs#json-mode) でJSONの指示を `instructions` にだけ置いていた。入力メッセージの不足を疑うが、出力形式も同時に変えており単独の原因とは断定できない。以後は [HTTP 400の固定応答試験](../../tests/test_model_adapters.py)で、許可したエラー識別子と引数名だけが `http_400` に残ることを確かめる。未知値は `UNCLASSIFIED`・`UNKNOWN` とする。応答本文は残さない。
 
+[考察の前提の再検査](../../scripts/audit_paper_premises.py)は開発用の論文集合と完了済み報告を引数にとる。元の識別子・許可・照合記録・設問を検査した後、通過稿の考察ごとに前提の参照だけをメモリ上で1か所ずつ変更する。参照なし、要約以外の事実のみ、別の考察への参照の3分類で、該当項目と原因が一致することを確認する。対象や分類が不足した場合は成功としない。外部送信、原稿保存、掲載なし。[別の講義からの視点の誤分類](../../tests/test_editorial.py)と[AIの内容判定](../../tests/test_replay_cloud.py)は架空例で検査する。
+
 数値不一致の保留には `number_check` として欄・文番号・事実か考察か・不一致の区分を記録する。指定した根拠の外、考察の前提の外、単位違い、値の不一致を分ける。原文・数値・生成文を診断項目に残さず、[架空の入力](../../tests/test_paper_pilot.py)で判定する。過去の保留分には遡って区分を付けない。
 
 [OpenAI](https://developers.openai.com/api/docs/pricing/)・[Google](https://ai.google.dev/gemini-api/docs/pricing)の通常単価で計算。17回の使用量から求めた0.166093米ドルと、先頭の未精算予約0.001792米ドルが台帳に一致。予約額の累計は0.518656米ドル。事業者の請求額やクレジット充当額、AWS基盤費は未照合。終了後に鍵の読み取り権限を外し、台帳の終了状態とTerraformの差分なしを確認した。

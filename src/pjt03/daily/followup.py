@@ -312,7 +312,14 @@ def _refill(desk, day, rows):
         review = store.get("REVIEW", eid)
         if review and review["day"] == key and review["grant"] == desk.permit.grant:
             review.update(state=result["status"], reason=result["reason"])
-            for name in ("number_check", "check_origin", "auto_repair"):
+            for name in (
+                "number_check",
+                "check_origin",
+                "auto_repair",
+                "evidence_gap",
+                "premise_check",
+            ):
+                review.pop(name, None)
                 if name in result:
                     review[name] = result[name]
             related.append(review)

@@ -130,6 +130,9 @@ def test_premise_required_distinguishes_judge_and_validation(origin, patch):
         result["reason"],
         result["check_origin"],
     ) == ("check", "HELD", "PREMISE_REQUIRED", origin)
+    assert result["premise_check"] == dict(
+        field="explanation", category=("JUDGE_PREMISE" if origin == "judge" else "MISSING_PREMISE")
+    )
 
 
 def repair_trial(*, first="不足", repeat=False, unchanged=False, malformed=False, save_fails=False):

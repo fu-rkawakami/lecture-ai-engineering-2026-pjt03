@@ -251,3 +251,49 @@ def test_partial_article_at_cap_settled_and_reported_once(
     assert "unfinished" not in str(report)
     wake(isolated)
     assert calls.count("article") == 1 and not list(store.query("NEWS", ""))
+
+
+@pytest.mark.parametrize(
+    "index,refs,category",
+    [
+        (5, [], "MISSING_PREMISE"),
+        (5, [0], "NO_SUMMARY_REFERENCE"),
+        (6, [2, 5], "INFERENCE_REFERENCE"),
+    ],
+)
+def test_premise_in_review_report_and_dashboard(isolated, monkeypatch, index, refs, category):
+    import json
+
+    from pjt03.adapters import models
+    from pjt03.daily.pipeline import premise_summary
+
+    store, clock = isolated
+    clock.at = clock.at.replace(day=22)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    send = models.send_once
+
+    def missing(*args, **kwargs):
+        reply = send(*args, **kwargs)
+        if calls[-1] == "check":
+            body = json.loads(reply.body["text"])
+            body["claims"][index].update(premise_ids=refs, reason="記録禁止の照合理由")
+            reply.body["text"] = json.dumps(body)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", missing)
+    assert wake(isolated) == "DONE"
+    (record,) = store.query("REVIEW", "")
+    assert record["reason"] == "PREMISE_REQUIRED" and record["check_origin"] == "validation"
+    diag = record["premise_check"]
+    assert set(diag) == {"field", "category"} and diag["category"] == category
+    label = premise_summary(record["reason"], record["check_origin"], diag)
+    assert label
+    desk = call(isolated, "admin/desk")
+    (review,) = desk["reviews"]
+    assert review["premise_summary"] == label
+    day = next(r for r in desk["insights"]["days"] if r["day"] == "2026-12-23")
+    assert day["validation_summary"] == label + " 1件"
+    report = call(isolated, PATH)
+    assert label in report["csv"] and label in report["markdown"]
+    assert "記録禁止の照合理由" not in str([record, desk, report])
+    assert calls.count("check") == 1 and not list(store.query("NEWS", ""))

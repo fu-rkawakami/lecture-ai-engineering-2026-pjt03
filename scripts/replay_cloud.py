@@ -67,6 +67,8 @@ def evaluate(event, invoke, grant, banned):
                 summary["number_issue"] = {
                     key: exc.detail[key] for key in ("field", "sentence", "kind", "category")
                 }
+            if detail := claims.premise_diagnostic(exc):
+                summary["premise_check"] = detail
             if isinstance(exc, claims.EvidenceGap):
                 summary["evidence_gap"] = exc.category
             summary["check_origin"] = "judge" if isinstance(exc, claims.JudgeHold) else "validation"
@@ -131,6 +133,8 @@ def evaluate_repair(event, invoke, grant, banned, *, save):
         summary["repair_comparison"] = row["repair_comparison"]
     if row["status"] == "DRAFT":
         return dict(summary, state="VERIFIED", claims=len(row["proof"]["claims"]))
+    if "premise_check" in row:
+        summary["premise_check"] = row["premise_check"]
     if "evidence_gap" in row:
         summary["evidence_gap"] = row["evidence_gap"]
     if "check_origin" in row:

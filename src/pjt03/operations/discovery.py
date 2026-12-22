@@ -9,7 +9,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, Source, digest, encoded
-from pjt03.daily import early, funnel
+from pjt03.daily import early, funnel, pipeline
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
 from pjt03.daily.early import issue_date, opening
@@ -781,12 +781,18 @@ def _outcome(board, req, status, result=None):
     for item in board["view"]["items"]:
         if item["id"] == req["rights"]["event"]:
             item["reason"] = status
+            for key in ("check_origin", "check_reason", "premise_check"):
+                item.pop(key, None)
             if (
                 status == "DRAFT_HELD"
                 and result
                 and result.get("check_origin") in ("judge", "validation")
             ):
                 item.update(check_origin=result["check_origin"], check_reason=result["reason"])
+                if pipeline.premise_summary(
+                    result["reason"], result["check_origin"], result.get("premise_check")
+                ):
+                    item["premise_check"] = result["premise_check"]
 
 
 def held_reviews(store, clock):
@@ -799,6 +805,7 @@ def held_reviews(store, clock):
             state="HELD",
             reason=item["check_reason"],
             check_origin=item["check_origin"],
+            **pipeline.premise_view(item, item["check_reason"]),
         )
         for item in board["items"]
         if item.get("reason") == "DRAFT_HELD"

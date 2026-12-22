@@ -905,6 +905,10 @@ def test_optional_angle_checks(story, raw):
     ans["claims"][-1]["premise_ids"] = []
     with pytest.raises(Hold, match="PREMISE_REQUIRED"):
         verify_claims(draft, sel, ("fixture",), ans)
+    ans["claims"][-1].update(kind="fact", verdict="一致", evidence=[0])
+    with pytest.raises(Hold, match="PREMISE_REQUIRED") as caught:
+        verify_claims(draft, sel, ("fixture",), ans)
+    assert caught.value.detail == {"field": "related_note", "category": "NOTE_AS_FACT"}
     ans["claims"].pop()
     with pytest.raises(Hold, match="UNCHECKED_TEXT"):
         verify_claims(draft, sel, ("fixture",), ans)

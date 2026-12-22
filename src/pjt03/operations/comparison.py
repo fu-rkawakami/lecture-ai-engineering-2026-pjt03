@@ -172,6 +172,8 @@ def compare(store, clock, permit, receipt_hash):
             outcome = _evaluate(handler, event, stage, due)
         except Hold as exc:
             outcome = dict(state="HELD", reason=exc.reason)
+            if detail := claims.premise_diagnostic(exc):
+                outcome["premise_check"] = detail
             if isinstance(exc, claims.NumberMismatch):
                 outcome.update(number_check=exc.detail)
         except Pause as exc:

@@ -17,6 +17,7 @@ from pjt03.editorial.claims import (
     compare_findings,
     criteria,
     perspectives,
+    premise_diagnostic,
     reference,
     selection_data,
     sentences,
@@ -494,6 +495,8 @@ def generate_selected(
         if exc.reason == "DRAFT_LIMIT":
             return  # The ledger filled after selection. Keep DEFERRED.
         row.update(status="HELD", reason=exc.reason)
+        if detail := premise_diagnostic(exc):
+            row["premise_check"] = detail
         if isinstance(exc, NumberMismatch):
             row["number_check"] = exc.detail
         return

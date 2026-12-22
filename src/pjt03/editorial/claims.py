@@ -146,6 +146,22 @@ class JudgeHold(Hold):
         )
 
 
+class PremiseGap(Hold):
+    """Structural defect, never a semantic verdict or a repair instruction."""
+
+    def __init__(self, field, category):
+        super().__init__("PREMISE_REQUIRED")
+        self.detail = dict(field=field, category=category)
+
+
+def premise_diagnostic(issue):
+    if isinstance(issue, PremiseGap):
+        return issue.detail
+    if isinstance(issue, JudgeHold) and issue.reason == "PREMISE_REQUIRED":
+        return dict(field=issue.detail["field"], category="JUDGE_PREMISE")
+    return None
+
+
 class NumberMismatch(Hold):
     """Trace the failed comparison without retaining any claim, amount or source text."""
 
@@ -302,16 +318,17 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
                 or verdict not in ("妥当", "前提不足", "飛躍")
             ):
                 raise Hold()
-            if verdict == "妥当" and (
-                not premises
-                or any(checked[i].kind != "fact" for i in premises)
-                or not any(checked[i].field == "summary" for i in premises)
-            ):
-                raise Hold("PREMISE_REQUIRED")
+            if verdict == "妥当":
+                if not premises:
+                    raise PremiseGap(part["field"], "MISSING_PREMISE")
+                if any(checked[i].kind != "fact" for i in premises):
+                    raise PremiseGap(part["field"], "INFERENCE_REFERENCE")
+                if not any(checked[i].field == "summary" for i in premises):
+                    raise PremiseGap(part["field"], "NO_SUMMARY_REFERENCE")
         else:
             raise Hold()
         if part["field"] == "related_note" and c["kind"] != "inference":
-            raise Hold("PREMISE_REQUIRED")
+            raise PremiseGap(part["field"], "NOTE_AS_FACT")
         claim = Claim(
             pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"])
         )

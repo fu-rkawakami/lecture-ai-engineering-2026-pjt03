@@ -81,6 +81,7 @@ export type ReviewRecord = {
   state: string;
   reason: string;
   check_origin?: "judge" | "validation";
+  premise_summary?: string;
   auto_repair?: Repair;
 };
 

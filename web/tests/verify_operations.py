@@ -129,7 +129,8 @@ DESK = dict(
             day="2026-12-17",
             title="製品例",
             state="HELD",
-            reason="CONTRADICTION",
+            reason="PREMISE_REQUIRED",
+            premise_summary="解説（考察を裏付ける事実が不足）",
             check_origin="judge",
         ),
     ],
@@ -145,10 +146,11 @@ DESK = dict(
             day="2026-12-17",
             title="検査例",
             state="HELD",
-            reason="EVIDENCE_REQUIRED",
+            reason="PREMISE_REQUIRED",
+            premise_summary="関連講義の視点（別の考察を根拠に指定）",
             check_origin="validation",
         ),
-        dict(day="2026-12-16", title="過去の記録", state="HELD", reason="EVIDENCE_REQUIRED"),
+        dict(day="2026-12-16", title="過去の記録", state="HELD", reason="PREMISE_REQUIRED"),
     ],
     sources=[],
     metrics=dict(published=1, answers=2, views=5, last_monitor="OK", spent_micro_usd=500),
@@ -1628,6 +1630,16 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 log.locator("summary").click()
                 expect(log.get_by_text("照合例")).to_contain_text("照合AIの判定")
                 expect(log.get_by_text("検査例")).to_contain_text("プログラムの検査")
+                expect(log.get_by_text("検査例")).to_contain_text(
+                    "関連講義の視点（別の考察を根拠に指定）"
+                )
+                expect(log.get_by_text("過去の記録")).to_contain_text(
+                    "考察の前提に関する保留（詳細記録なし）"
+                )
+                expect(product_log.get_by_text("製品例")).to_contain_text(
+                    "解説（考察を裏付ける事実が不足）"
+                )
+                expect(log).not_to_contain_text("PREMISE_REQUIRED")
                 expect(log.get_by_text("過去の記録")).not_to_contain_text("照合AIの判定")
                 log.locator("summary").click()
             expect(page.get_by_role("region", name="自動照合の集計")).to_contain_text(

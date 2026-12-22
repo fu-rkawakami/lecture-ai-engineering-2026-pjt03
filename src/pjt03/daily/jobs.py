@@ -272,7 +272,13 @@ def _night(desk, day):
                 failures += 1
             if row["status"] != "DRAFT" and event.event_id not in calls:
                 review = store.get("REVIEW", event.event_id) or dict(pk="REVIEW", sk=event.event_id)
-                for key_name in ("number_check", "check_origin", "auto_repair", "evidence_gap"):
+                for key_name in (
+                    "number_check",
+                    "check_origin",
+                    "auto_repair",
+                    "evidence_gap",
+                    "premise_check",
+                ):
                     review.pop(key_name, None)
                     if key_name in row:
                         review[key_name] = row[key_name]

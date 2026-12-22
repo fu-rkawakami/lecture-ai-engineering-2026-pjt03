@@ -5,7 +5,7 @@ from datetime import date
 
 from pjt03.collection.feed import ARXIV_ABS_PATH
 from pjt03.common.clock import JST, millis
-from pjt03.daily import early
+from pjt03.daily import early, pipeline
 from pjt03.daily.desk import Desk, minute
 from pjt03.editorial.selection import Hold, exact, exclusion_key
 
@@ -166,6 +166,7 @@ def dashboard(desk):
             day=r["day"],
             title=r["title"],
             state=r["state"],
+            **(pipeline.premise_view(r, r["reason"]) if r["state"] == "HELD" else {}),
             reason=r["selection"]["reason"] if _eligible(r) else r["reason"],
             **(
                 {"check_origin": r["check_origin"]}

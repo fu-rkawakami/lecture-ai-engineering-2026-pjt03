@@ -44,7 +44,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
           {r.auto_repair && "　初稿で" + repairLabel(r.auto_repair) + "を検出"}
           {r.check_origin === "judge" && "　照合AIの判定"}
           {r.check_origin === "validation" && "　プログラムの検査"}
-          　{r.reason}
+          　{r.premise_summary ?? (r.reason === "PREMISE_REQUIRED" ? "考察の前提に関する保留（詳細記録なし）" : r.reason)}
         </p>
       ))}
     </details>
