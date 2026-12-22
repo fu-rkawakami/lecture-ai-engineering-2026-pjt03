@@ -408,7 +408,7 @@ def test_tool_preview_and_model_launch_are_distinct_and_scoped(job, stage):
     assert journal.runs.get.call_count == 1
 
 
-def _fresh_product(job, isolated, monkeypatch, release_day):
+def _fresh_product(job, isolated, monkeypatch, release_day, *, markup=FEATURE):
     """Full fixture edition with an empty paper route and one fresh product release."""
     import json
 
@@ -427,7 +427,7 @@ def _fresh_product(job, isolated, monkeypatch, release_day):
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
     notes = (
         feed(
-            FEATURE.replace("in one region.", "in one region. " + sample["facts"][0]).replace(
+            markup.replace("in one region.", "in one region. " + sample["facts"][0]).replace(
                 "See ", sample["facts"][1] + " See "
             )
         )
@@ -727,3 +727,58 @@ def test_review_modes_reuses_evidence_and_never_repeats_selection(job, isolated,
     assert store.get("CLOUD_RECOVERY", str(due))["supplement"] == original
     assert journal.runs.get.call_count == 1
     assert not store.get("ISSUE", str(due))
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, inline):
+    from test_operations import call, wake
+
+    from pjt03.daily import supply
+
+    markup = (
+        """<h3>Feature</h3><p>Gemini Marble (gemini-marble) is available in
+        General Availability (GA) on the Gemini platform.</p>
+        <p>Gemini Marble supports a new tool in one region.</p><p>See the guide.</p>"""
+        if inline
+        else """<h3>Feature</h3><p>Decisions API and Gemini Marble (Preview)</p>
+        <p>The Decisions API and Gemini Marble (gemini-marble) are available in
+        Preview on the Gemini platform. Only in one region.</p><p>See the guide.</p>"""
+    )
+    desk, day, calls, get = _fresh_product(job, isolated, monkeypatch, 23, markup=markup)
+    if inline:
+        # The model and scope lead the evidence in this format. The fixture's
+        # two test facts move from positions 0,1 to 1,2 in both model replies.
+        import json
+
+        from pjt03.adapters import models
+
+        send = models.send_once
+
+        def cite_source(*args, **kwargs):
+            reply = send(*args, **kwargs)
+            result = json.loads(reply.body["text"])
+            if calls[-1] == "select":
+                result.update(evidence=1, condition=2)
+            elif calls[-1] == "check":
+                for claim in result["claims"]:
+                    claim["evidence"] = [index + 1 for index in claim["evidence"]]
+            reply.body["text"] = json.dumps(result, ensure_ascii=False)
+            return reply
+
+        monkeypatch.setattr(models, "send_once", cite_source)
+    assert wake(isolated) == "WAITING"
+    desk.clock.at = minute(day - timedelta(days=1), 18, 3)
+    assert wake(isolated) == "PARTIAL"
+    assert calls == ["select", "article", "check", "question"]
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["state"] == "READY"
+    scope, accuracy, questions = (
+        draft["facts"] if inline else [draft["facts"][i] for i in (2, 0, 1)]
+    )
+    assert ("General Availability (GA)" if inline else "Decisions API") in scope
+    assert "in one region." in accuracy and "76%" in accuracy
+    assert "support tickets" in questions
+    night = desk.store.get("NIGHT", day.isoformat())
+    assert supply.measured(night) == dict(papers=0, products=1, assisted=0)
+    assert not call(isolated, "v1/news")["items"]
+    assert sum(c.args[0] == cloud.FEED for c in get.call_args_list) == 1
