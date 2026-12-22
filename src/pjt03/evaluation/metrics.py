@@ -10,6 +10,8 @@ from pjt03.evaluation.sampling import QUOTAS
 
 # Evaluation only. Request admission uses the independent reservation ledger.
 DAILY_API_TARGET_MICRO_USD = 2_000_000
+INDEXED_THROUGH = 8
+LAST_LECTURE = 13
 
 ALLOCATION = {
     "01": "AX BY CZ",
@@ -424,13 +426,13 @@ def recommendation(rows):
 
 def lecture_match(data):
     """Paired F02 accuracy. Keep unindexed lectures and negatives visible."""
-    require(data.keys() == {"reference", "rows"})
+    require(type(data) is dict and data.keys() == {"reference", "rows"})
     require(data["reference"] in ("human", "assisted"))
     require(type(data["rows"]) is list and data["rows"])
     seen = set()
     counts = {key: Counter() for key in ("indexed", "unindexed", "unrelated")}
     for row in data["rows"]:
-        require(row.keys() == {"event", "expected", "before", "after"})
+        require(type(row) is dict and row.keys() == {"event", "expected", "before", "after"})
         key = text(row["event"])
         require(key not in seen)
         seen.add(key)
@@ -438,13 +440,22 @@ def lecture_match(data):
             # 0 = explicitly unrelated, null = no prediction (always a miss).
             if row[field] is None and field != "expected":
                 continue
-            require(integer(row[field]) <= 13)
+            require(integer(row[field]) <= LAST_LECTURE)
         expected = row["expected"]
-        group = counts["unrelated" if not expected else "indexed" if expected <= 8 else "unindexed"]
+        if expected == 0:
+            group = counts["unrelated"]
+        else:
+            group = counts["indexed" if expected <= INDEXED_THROUGH else "unindexed"]
         before, after = (int(row[k] == expected) for k in ("before", "after"))
+        paired = row["before"] is not None and row["after"] is not None
         group.update(
             dict(
                 n=1,
+                missing_before=int(row["before"] is None),
+                missing_after=int(row["after"] is None),
+                pairs=int(paired),
+                paired_before=before * paired,
+                paired_after=after * paired,
                 before=before,
                 after=after,
                 gained=int(after and not before),
@@ -459,6 +470,10 @@ def lecture_match(data):
                 after=ratio(c["after"], c["n"]),
                 gained=c["gained"],
                 lost=c["lost"],
+                missing_before=c["missing_before"],
+                missing_after=c["missing_after"],
+                paired_before=ratio(c["paired_before"], c["pairs"]),
+                paired_after=ratio(c["paired_after"], c["pairs"]),
             )
             for name, c in counts.items()
         },

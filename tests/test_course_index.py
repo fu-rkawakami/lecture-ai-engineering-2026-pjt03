@@ -243,3 +243,58 @@ def test_private_retrieval_rejects_ambiguous_files(
     with pytest.raises(SystemExit, match="preflight failed"):
         probe.main()
     assert capsys.readouterr() == ("", "")
+
+
+def test_pairwise_accuracy_is_not_inflated_by_recovered_outputs():
+    rows = [
+        dict(event="recovered", expected=3, before=None, after=3),
+        dict(event="downgrade", expected=5, before=5, after=0),
+        dict(event="missing", expected=2, before=None, after=None),
+        dict(event="rejected", expected=0, before=0, after=0),
+    ]
+    groups = lecture_match(dict(reference="assisted", rows=rows))["groups"]
+    g = groups["indexed"]
+    assert g["before"] == g["after"] == dict(n=1, d=3, rate=1 / 3)
+    assert (g["gained"], g["lost"]) == (1, 1)
+    assert (g["missing_before"], g["missing_after"]) == (2, 1)
+    assert g["paired_before"] == dict(n=1, d=1, rate=1)
+    assert g["paired_after"] == dict(n=0, d=1, rate=0)
+    assert groups["unrelated"]["paired_before"]["n"] == 1
+    assert groups["unindexed"]["paired_after"]["rate"] is None
+
+
+def test_unrelated_is_distinct_from_missing_and_unindexed():
+    rows = [
+        dict(event="last", expected=13, before=12, after=13),
+        dict(event="wrong", expected=0, before=0, after=1),
+        dict(event="missing", expected=0, before=None, after=0),
+    ]
+    groups = lecture_match(dict(reference="human", rows=rows))["groups"]
+    assert groups["unindexed"]["gained"] == 1
+    g = groups["unrelated"]
+    assert (g["gained"], g["lost"], g["missing_before"]) == (1, 1, 1)
+    assert g["paired_before"]["rate"] == 1
+    assert g["paired_after"]["rate"] == 0
+
+
+@pytest.mark.parametrize("bad", [None, False, -1, 14, 1.0])
+def test_invalid_reference_lecture(bad):
+    with pytest.raises(ValueError):
+        lecture_match(
+            dict(reference="human", rows=[dict(event="bad", expected=bad, before=1, after=1)])
+        )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        dict(reference="other", rows=[{}]),
+        dict(reference="human", rows=[]),
+        dict(reference="assisted", rows=[None]),
+    ],
+)
+def test_invalid_lecture_match_input(bad):
+    with pytest.raises(ValueError):
+        lecture_match(bad)

@@ -152,7 +152,7 @@ PYTHONPATH=src python scripts/check_course_retrieval.py \
 {"mode":"synthetic","lecture_match":{"reference":"assisted","rows":[{"event":"example","expected":5,"before":2,"after":5}]}}
 ```
 
-実測は `mode=measurement`。独立した人手判定は `human`、Quri等で支援した参考判定は `assisted`。出来事IDは重複不可。正解は主な講義回1〜13または対象外0とし、判定不能の予測は `null` で誤りに含める。正解別に第1〜8回、第9〜13回、対象外の3群で一致率と改善・悪化の件数を返す。空の群は未測定。これは主な回の一致を調べる補助指標で、複数の許容回を扱う正式評価は別に行う。
+実測は `mode=measurement`。独立した人手判定は `human`、Quri等で支援した参考判定は `assisted`。出来事IDは重複不可。正解は主な講義回1〜13または対象外0とし、判定不能の予測は `null` で誤りに含める。正解別に第1〜8回、第9〜13回、対象外の3群で一致率と改善・悪化の件数を返す。改善・悪化は判定不能から一致、一致から判定不能への変化も含む。各群の `missing_before` と `missing_after` に判定不能数を示す。補助指標 `paired_before` と `paired_after` は両条件で判定できた同一の出来事だけを分母にする。対象外を選んだ回答は有効な判定として残す。空の群は未測定。これは主な回の一致を調べる補助指標で、複数の許容回を扱う正式評価は別に行う。
 
 拡張集計では全行に真偽値 `judge_held`（AIの保留）、`review_prompt`（自動保留せず再確認を促したか）、`operator_held`（人の最終保留）を付ける。AIの保留は機械全体の保留に含める。確認を促しただけの例は検出数に加えず、その後に人が誤りを保留できた数と、正しい例を人が新たに保留した数を別に返す。N02の目標判定には機械全体の結果を使う。
 
