@@ -384,3 +384,11 @@ python -m pytest -q tests/test_product_intake_design.py tests/test_feed_rules.py
 Hub 40件は既出などの対象外17件、登録企業の新着1件、その他の新着22件。リンク先の追加取得、個別の利用許可の推定、AI送信は行っていない。元の候補表は変更せず、追加モデル費用は0米ドル。根拠がそろった候補と初回の自動到達はいずれも0/50件のまま。
 
 **この7日間の素材で届く上限**　配信日ごとに、初回の全素材が1件ずつ検査を通り、新規原稿になったと仮定する。実際の試験で検査は省略していない。日ごとの[原稿枠](../../src/pjt03/daily/desk.py)を当てると、最大でも順に3、3、0、0、1、3、0件で、合計10件（1日平均1.43件）。全日5枠に広げても合計16件で目標の21件に届かない。製品の素材は7日で1件。製品だけで14件を目指すには、すべてが通ると仮定しても追加で13件の異なる適格な素材と、それを扱える日の空き枠が要る。初回後の補完や繰り越しは含めない。
+
+<a name="copilot-pair"></a>
+
+### 発表元を識別した後に何を自動で確かめられたか
+
+12月23日04時14分（日本時間）、固定50件中のGitHub候補を対象に、[公式RSS](https://blog.github.com/changelog/feed/) と[GitHub Docsの対応モデル一覧](https://docs.github.com/en/copilot/reference/ai-models/supported-models)を[検証用の処理](../detailed-design/04-collection.md#copilot-pair)に入力した。RSSの直近10件から元の引用先と同じURLが1件見つかった。[12月21日の発表](https://blog.github.com/changelog/2026-12-21-claude-opus-5-6-and-claude-sonnet-5-6-in-github-copilot/)の2モデルがいずれも一般提供と確認でき、うち1モデルに利用条件の脚注を検出した。共同発表なので1件と数える。
+
+この比較が示すのは同じ発表元の別資料から発表日と提供状況を照合できたことまで。Docsは観測時点の情報で、発表当時の版の復元には使えない。利用条件の該当性を機械だけで判断することもできない。Docsの[ライセンス](https://github.com/github/docs/blob/main/LICENSE)をChangelogの本文に流用しない。元の候補表のハッシュは検証前後で一致した。比較のためのAI送信・追加モデル費用・新規原稿・掲載はすべてゼロ。同じ発表はすでに個別調査済みで、自動供給実績には含めない。

@@ -19,6 +19,14 @@
 - preview は配信日、重複除外後の全件数、候補IDと原稿版の対応を返す。候補表と日次実績は更新しない。特集の登録と本人承認は別の手続きで行う。
 - published はこの対応と閲覧可能な特集IDの積集合を数える。これは個別調査分のみの指標で、日次の自動掲載とは別に示す。同じ出来事は重複計上しない。[試験](../../tests/test_feature_intake.py)で50件中、未承認0件、承認後5件、1件取り下げ後4件を確認する。
 
+<a name="copilot-pair"></a>
+
+**検証限定の資料照合**　[check_copilot_sources.py](../../scripts/check_copilot_sources.py) の `check(item, sources, day, observed)` は、23日分のGitHub候補の調査用で、日次の取得設定には含めない。呼び出し元が、Web検索で引用された未確認候補と、[GitHub Changelog](https://blog.github.com/changelog/) の公式RSS・[GitHub Docs API](https://docs.github.com/en/get-started/using-github-docs/github-docs-api) の対応モデル一覧を入力する。検査自体には通信・保存権限を持たせない。
+
+- RSSでリンクが一意に一致し、見出しがClaudeの1モデルまたは2モデルのCopilot提供を示す場合に限る。公開日時はタイムゾーンを含む `pubDate` で確認し、URLの日付だけで代用しない。観測時と配信予定時の両方で公開から72時間以内とする。
+- Docsの該当表だけで全モデルの名前、開発元、一般提供の表示、参照された脚注の存在と一意性を照合する。欠落・不一致・重複があればその発表全体を保留する。返すのは発表数・モデル数・脚注付きモデル数だけ。脚注の条件を満たすか、日次の利用許可があるかまでは判定しない。
+- [境界試験](../../tests/test_copilot_sources.py)と[実データでの検証](../evaluation/release-replay.md#copilot-pair)を分ける。原稿化・照合AI・確認待ち到達の件数には足さない。
+
 ### 実装の入口
 
 [Journal.prepare](../../src/pjt03/discovery/pipeline.py) は通常配信の許可と既存の arXiv 収集処理を使い、指定した経路の結果、編集候補、発見記録への参照、保留理由を返す。追加経路の既定は空。[通常用の夜の関数](10-infrastructure.md#discovery)から [discover](../../src/pjt03/operations/discovery.py) を呼び、同じ枠で取得したarXivの結果を再利用する。
