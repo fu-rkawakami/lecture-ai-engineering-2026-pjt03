@@ -1,3 +1,4 @@
+import { draftStatus } from "./review-queue";
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
@@ -195,7 +196,7 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
   return (
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <ReviewSummary
-        status={item.expired || item.approval_closed ? "EXPIRED" : item.carried ? "CARRIED" : item.state} title={item.title} primary={item.primary}
+        status={draftStatus(item)} title={item.title} primary={item.primary}
         origin={item.release_granted ? "製品ニュース" : "論文"}
         date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { filtered, groupOf, rowDate } from "../src/review-queue.ts";
+import { draftStatus, filtered, groupOf, reviewRows, rowDate } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   kind: "daily",
@@ -85,9 +85,9 @@ test("groupOf maps daily and feature states to buckets", () => {
     [daily("r8", { state: "PREVIEW", approval_closed: true }), "history"],
     [daily("expired", { state: "HELD", expired: true }), "history"],
     [daily("h1", { state: "HELD" }), "held"],
-    [daily("h2", { state: "AUDIT" }), "held"],
-    [daily("h3", { state: "RECHECK" }), "held"],
-    [daily("h4", { state: "REWRITE" }), "held"],
+    [daily("h2", { state: "AUDIT" }), "history"],
+    [daily("h3", { state: "RECHECK" }), "revising"],
+    [daily("h4", { state: "REWRITE" }), "revising"],
     [daily("a1", { state: "APPROVED" }), "approved"],
     [daily("p1", { state: "PUBLISHED" }), "published"],
     [daily("x1", { state: "REJECTED" }), "history"],
@@ -116,7 +116,7 @@ test("rowDate uses approval_day for daily rows unless approval_closed", () => {
 });
 
 test("filtered filters by bucket and preserves input order", () => {
-  const held = daily("h", { state: "AUDIT" });
+  const held = daily("h", { state: "HELD" });
   const readyDaily = daily("rd", { state: "READY", carried: true });
   const published = daily("p", { state: "PUBLISHED" });
   const readyFeature = feature("rf", { state: "READY" });
@@ -216,5 +216,33 @@ test("the editor preserves short and detailed article shapes with or without a r
     const linked = editableFields({ detail, related_note: "費用の差も検討しよう。" });
     assert.deepEqual(linked, { ...legacy, related_note: "関連講義の視点" });
     assert.match(repairLabel({ field: "related_note", reason: "EVIDENCE_REQUIRED" }), /関連講義の視点/);
+  }
+});
+
+test("only open corrections require action; the final recheck stays in progress", () => {
+  const product = { state: "HELD", release_hold: true, editable: false };
+  for (const flags of [{edit_closed: true}, {manual_count: 3}, {release_hold: false}]) {
+    const row = daily("closed", {...product, ...flags});
+    assert.equal(draftStatus(row.item), "EDIT_CLOSED");
+    assert.equal(groupOf(row), "history");
+  }
+  assert.equal(groupOf(daily("waiting", product)), "held");
+  assert.equal(groupOf(daily("return", {...product, release_hold: false, returnable: true})), "held");
+  const checking = daily("final", {...product, state: "RECHECK", manual_count: 3, edit_closed: true});
+  assert.equal(groupOf(checking), "revising");
+  assert.equal(groupOf(daily("expired", {...checking.item, expired: true})), "history");
+});
+
+test("all includes each matching daily or feature draft in exactly one of six groups", () => {
+  const rows = reviewRows(
+    ["AUDIT", "PUBLISHED", "APPROVED", "REWRITE", "HELD", "RECHECK", "READY"].map(
+      state => daily(state, {state}).item
+    ), {version: 1, items: [feature("news").item]}
+  );
+  const groups = ["ready", "held", "revising", "approved", "published", "history"];
+  assert.deepEqual(rows.map(groupOf), ["ready", "ready", "held", "revising", "revising", "approved", "published", "history"]);
+  for (const kind of ["all", "paper", "product"]) {
+    const parts = groups.flatMap(bucket => filtered(rows, filters({bucket, kind})));
+    assert.deepEqual(keys(parts), keys(filtered(rows, filters({kind}))));
   }
 });

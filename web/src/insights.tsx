@@ -50,7 +50,7 @@ const stages = [
 ] as const;
 const states: Record<string,string> = {
   DONE:"完了", WAITING:"再開待ち", FAILED:"失敗", RUNNING:"処理中",
-  PARTIAL:"一部未完了", OK:"正常", CHECK_REQUIRED:"要確認",
+  PARTIAL:"一部未完了", OK:"正常終了", CHECK_REQUIRED:"一部失敗",
 };
 export const statusLabel = (status?: string | null) => status ? states[status] ?? status : "記録なし";
 const fields:Record<string,string> = {
@@ -165,11 +165,11 @@ export function Performance({data, selection, choose}:{
       </select>
     </div>
     <p className={ui.note}>
-      夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : statusLabel(d.state)}　　 朝の監視　{statusLabel(d.monitor)}
+      原稿準備　{d.awaiting_primary ? "一次資料の確認待ち" : statusLabel(d.state)}　　 日次処理（朝の判定）　{statusLabel(d.monitor)}
     </p>
     {d.monitor === "CHECK_REQUIRED" && (
       <div className={ui.monitorNotice} tabIndex={-1} ref={notice}
-        role="region" aria-label={`${d.day} 朝の監視の詳細`}>
+        role="region" aria-label={`${d.day} 日次処理の詳細`}>
         <strong>{d.day} 配信分　{d.monitor_note ?? "朝の監視で確認が必要な項目がありました。"}</strong>
         {d.pipeline && (d.pipeline.generation_hold > 0 || d.pipeline.check_error > 0) && (
           <div>生成保留 {count(d.pipeline.generation_hold)}　照合・再修正が未完了 {count(d.pipeline.check_error)}</div>
@@ -224,7 +224,7 @@ export function Performance({data, selection, choose}:{
       <p className={ui.note}>各情報源の取得件数には、ほかの情報源と重複する候補も含みます。</p>
     </section>}
     <h2>直近の7配信日</h2>
-    <p className={ui.note}>全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　監視結果が正常だった割合　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
+    <p className={ui.note}>全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　日次処理の正常終了率　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
     <Trend days={days}/>
     <p className={ui.note}>確認時間は保存した操作の合計です。推論費用は失敗を含む配信分の記録から計算した推定額で、精算待ちのある日は表示しません。日額上限の集計は日本時間の予約日が基準です。</p>
   </section>;

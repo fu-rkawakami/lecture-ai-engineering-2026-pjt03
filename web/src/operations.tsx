@@ -363,7 +363,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
   );
   const monitorStatus = target ? (
     <button type="button" className={styles.monitorLink}
-      aria-label={`監視 要確認　${target.day} 配信分の運転実績を見る`}
+      aria-label={`日次処理 一部失敗　${target.day} 配信分の運転実績を見る`}
       onClick={() => {
         setReportDay({day: target.day, jump: true});
         setSection("運転実績");
@@ -404,7 +404,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
           <div className={styles.workspace}>
             <div className={styles.compact} data-expanded={expanded}>
               <span>公開 {desk.metrics.published}件</span>
-              <span data-warning={!!monitor && monitor !== "OK"}>監視 {monitorStatus}</span>
+              <span data-warning={monitor === "CHECK_REQUIRED"}>日次処理 {monitorStatus}</span>
               <button type="button" aria-expanded={expanded} aria-controls="metrics"
                 onClick={() => setExpanded(!expanded)}>
                 集計・費用 <ChevronDown size={15} aria-hidden />
@@ -426,8 +426,8 @@ export function Operations({ privateFeatures, pilot, actions }: {
                   <dd>{desk.metrics.answers} 件</dd>
                 </div>
                 <div>
-                  <dt>監視</dt>
-                  <dd data-warning={!!monitor && monitor !== "OK"}>{monitorStatus}</dd>
+                  <dt>日次処理</dt>
+                  <dd data-warning={monitor === "CHECK_REQUIRED"}>{monitorStatus}</dd>
                 </div>
                 <div>
                   <dt>
@@ -515,7 +515,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
               )}
               {section === "運転実績" && desk.insights && (
                 <>
-                  {control?.enabled && control.live && <p>日次処理　有効</p>}
+                  {control?.enabled && control.live && <p>定期実行　有効</p>}
                   <Performance data={desk.insights} selection={reportDay} choose={day => setReportDay({day})} />
                   {desk.early && <EarlyReport load={() => admin("early-report")} />}
                 </>

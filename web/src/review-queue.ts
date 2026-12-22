@@ -15,7 +15,7 @@ export type FeatureBatch = { items: FeatureDraft[]; version: number };
 export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; batchVersion: number };
 export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
 
-const priority = { ready: 0, held: 1, approved: 2, published: 3, history: 4 };
+const priority = { ready: 0, held: 1, revising: 2, approved: 3, published: 4, history: 5 };
 
 export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): ReviewRow[] {
   const rows: ReviewRow[] = drafts.map(item => ({
@@ -31,7 +31,7 @@ export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): Review
 }
 
 
-export type Bucket = "ready" | "held" | "approved" | "published" | "history" | "all";
+export type Bucket = keyof typeof priority | "all";
 
 export type Filters = {
   bucket: Bucket;
@@ -41,16 +41,30 @@ export type Filters = {
   to: string;
 };
 
-export function groupOf(row: ReviewRow): Exclude<Bucket, "all"> {
-  const state = row.item.state;
-  if (row.kind === "daily" && (row.item.expired || row.item.approval_closed)) return "history";
-  if (state === "READY" || state === "PREVIEW") return "ready";
-  if (state === "HELD" || state === "AUDIT" || state === "RECHECK" || state === "REWRITE") {
-    return "held";
+export function draftStatus(item: Draft): string {
+  if (item.expired || item.approval_closed) return "EXPIRED";
+  if (item.state === "READY" && item.carried) return "CARRIED";
+  if (item.state === "HELD") {
+    // Waiting for a product review slot is temporary. A closed edit window is final.
+    const closed = item.release_hold
+      ? item.edit_closed || (item.manual_count ?? 0) >= 3
+      : item.editable === false && !item.returnable;
+    if (closed) return "EDIT_CLOSED";
   }
+  return item.state;
+}
+
+export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
+  if (state === "READY" || state === "PREVIEW" || state === "CARRIED") return "ready";
+  if (state === "HELD") return "held";
+  if (state === "RECHECK" || state === "REWRITE") return "revising";
   if (state === "APPROVED") return "approved";
   if (state === "PUBLISHED") return "published";
   return "history";
+}
+
+export function groupOf(row: ReviewRow): Exclude<Bucket, "all"> {
+  return bucketOfStatus(row.kind === "daily" ? draftStatus(row.item) : row.item.state);
 }
 
 export function rowDate(row: ReviewRow): string {

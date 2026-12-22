@@ -772,11 +772,11 @@ def check_filters(page, early=False):
 
 
 def check_monitor_jump(page):
-    jump = page.get_by_role("button", name="監視 要確認", exact=False)
+    jump = page.get_by_role("button", name="日次処理 一部失敗", exact=False)
     expect(jump).to_have_count(1)
     menu = page.get_by_role("group", name="運営メニュー")
     day = page.get_by_label("配信日", exact=True)
-    notice = page.get_by_role("region", name="2027-02-08 朝の監視の詳細")
+    notice = page.get_by_role("region", name="2027-02-08 日次処理の詳細")
     for action in ("click", "keyboard"):
         if action == "click":
             jump.click()
@@ -802,9 +802,13 @@ def check_monitor_jump(page):
 def check_menu(page):
     expect(page.get_by_role("heading", level=1)).to_be_focused()
     expect(page.get_by_text("日次処理が有効", exact=False)).to_have_count(0)
-    expect(page.get_by_text("日次処理　有効", exact=True)).to_have_count(0)
+    expect(page.get_by_text("定期実行　有効", exact=True)).to_have_count(0)
     queue = page.get_by_role("region", name="原稿の確認")
     expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
+    labels = queue.get_by_role("group", name="原稿の状態").locator("button span")
+    expect(labels).to_have_text(
+        ["確認待ち", "要修正", "改稿中", "掲載待ち", "掲載中", "履歴", "すべて"]
+    )
     expect(queue).not_to_contain_text("日次原稿は6時45分まで")
     expect(queue).not_to_contain_text("出典と照合して承認してください。")
     expect(queue.locator(":scope > h2 + p")).to_have_count(0)
@@ -824,7 +828,7 @@ def check_menu(page):
     expect(draft).to_have_attribute("aria-pressed", "true")
     page.keyboard.press("Enter")
     expect(perf).to_have_attribute("aria-pressed", "true")
-    expect(page.get_by_text("日次処理　有効", exact=True)).to_be_visible()
+    expect(page.get_by_text("定期実行　有効", exact=True)).to_be_visible()
 
 
 def state_button(inbox, key):
@@ -1817,8 +1821,11 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     )
                 ]
                 page.get_by_role("button", name="更新", exact=True).click()
-                state_button(inbox, "held").click()
-                page.locator("summary").filter(has_text="照合保留分").click()
+                expect(state_button(inbox, "held")).to_contain_text("0")
+                state_button(inbox, "history").click()
+                audit_row = page.locator("summary").filter(has_text="照合保留分")
+                expect(audit_row).to_contain_text("評価専用")
+                audit_row.click()
                 expect(approve).to_have_count(0)
                 page.get_by_label("判断の理由").fill("保留の根拠を確認")
                 assess = page.get_by_role("button", name="判定を記録", exact=True)

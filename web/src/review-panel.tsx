@@ -2,7 +2,7 @@ import { ChevronDown } from "lucide-react";
 import ui from "./review-list.module.css";
 import type { ReactNode } from "react";
 import type { Question, ReviewArticle, Send } from "./review-model";
-import type { FeatureRow } from "./review-queue";
+import { bucketOfStatus, type FeatureRow } from "./review-queue";
 import { StorySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
@@ -13,9 +13,10 @@ const state: Record<string, string> = {
   READY: "確認待ち",
   EXPIRED: "期限切れ",
   CARRIED: "繰り越し中",
-  AUDIT: "照合保留・評価専用",
-  HELD: "保留",
-  APPROVED: "承認済み",
+  AUDIT: "評価専用",
+  HELD: "要修正",
+  EDIT_CLOSED: "修正受付終了",
+  APPROVED: "掲載待ち",
   PUBLISHED: "掲載中",
   HIDDEN: "取り下げ",
   REJECTED: "却下",
@@ -35,9 +36,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, f
   date: string; version: number; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
-  const tone = ready || status === "PREVIEW" ? "ready" : status === "APPROVED" ? "approved" :
-    status === "PUBLISHED" ? "published" : status === "REJECTED" ? "rejected" :
-    ["HELD", "AUDIT", "REWRITE", "RECHECK"].includes(status) ? "held" : "history";
+  const tone = status === "REJECTED" ? "rejected" : bucketOfStatus(status);
   return (
     <summary className={ui.row}>
       <span className={ui.badge} data-tone={tone}>{state[status] ?? status}</span>

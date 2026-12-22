@@ -6,7 +6,7 @@ import type { Send } from "./review-model";
 import ui from "./review-list.module.css";
 
 const tabs: Record<Bucket, string> = {
-  ready: "確認待ち", held: "保留・改稿中", approved: "承認済み",
+  ready: "確認待ち", held: "要修正", revising: "改稿中", approved: "掲載待ち",
   published: "掲載中", history: "履歴", all: "すべて",
 };
 const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
@@ -26,8 +26,9 @@ export function ReviewList({ rows, send, partial, children }: {
   const { bucket, query, kind, from, to } = filter;
   const invalid = !!from && !!to && from > to;
   const scoped = filtered(rows, { ...filter, bucket: "all" });
-  const counts = {ready: 0, held: 0, approved: 0, published: 0, history: 0, all: scoped.length};
+  const counts = {ready: 0, held: 0, revising: 0, approved: 0, published: 0, history: 0, all: scoped.length};
   for (const row of scoped) counts[groupOf(row)]++;
+  const nextBucket = (["held", "revising", "approved", "published"] as const).find(key => counts[key] > 0);
   const matches = bucket === "all" ? scoped : scoped.filter(row => groupOf(row) === bucket);
   const pages = Math.ceil(matches.length / pageSize);
   const current = Math.max(1, Math.min(page, pages));
@@ -118,13 +119,16 @@ export function ReviewList({ rows, send, partial, children }: {
           {partial && "（一部のみ）"}{(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
         {active && <button type="button" onClick={() => update({...initial, bucket})}><X size={14} aria-hidden />条件をクリア</button>}
       </div>
-      {bucket === "history" && <small>却下・取り下げ・期限切れの原稿などを表示します。</small>}
+      {bucket === "held" && <small>照合で指摘があり、修正が必要な原稿です。</small>}
+      {bucket === "revising" && <small>AIによる改稿や、修正後の再照合を待っている原稿です。</small>}
+      {bucket === "approved" && <small>承認済みで、朝7時の掲載を待っている原稿です。</small>}
+      {bucket === "history" && <small>却下・取り下げ・期限切れ・修正受付終了・評価専用の原稿などを表示します。</small>}
+      {bucket === "all" && <small>確認待ちから履歴まで、6つの状態の原稿をまとめて表示します。</small>}
       {!invalid && !shown.length && (
         <div className={ui.empty}>
           {bucket === "ready" && !active && !partial ? <>
             <CheckCheck size={24} aria-hidden /><strong>確認待ちの原稿はありません</strong>
-            {counts.held > 0 ? <button type="button" onClick={() => update({bucket:"held"})}>保留・改稿中の{counts.held}件を見る</button>
-              : counts.published > 0 && <button type="button" onClick={() => update({bucket:"published"})}>掲載中の{counts.published}件を見る</button>}
+            {nextBucket && <button type="button" onClick={() => update({bucket:nextBucket})}>{tabs[nextBucket]}の{counts[nextBucket]}件を見る</button>}
           </> : partial ? "取得できた範囲に該当する原稿はありません。" : "条件に合う原稿はありません。"}
         </div>
       )}
