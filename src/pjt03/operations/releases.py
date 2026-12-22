@@ -46,6 +46,15 @@ def grant_draft(binding, req, approval, plan, day, permit):
 
 
 def _registered(binding, rights):
+    if "garden_grant" in rights:
+        from datetime import date
+
+        from .cloud_updates import garden_enabled
+
+        if not garden_enabled(
+            binding, rights["rule_id"], date.fromisoformat(rights["day"])
+        ) or rights["garden_grant"] != digest(encoded(binding["garden_grant"])):
+            return False
     if "record_grant" in rights:
         from .record_updates import active as record_active
 

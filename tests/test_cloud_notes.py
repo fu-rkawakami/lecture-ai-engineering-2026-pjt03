@@ -147,3 +147,40 @@ def test_integration_requires_tool_and_model_id_in_same_paragraph():
     ):
         with pytest.raises(Invalid):
             cn.notes(feed(rejected), DAY, NOW)
+
+
+def garden(model="Opus", version="8.7", stage="General Availability (GA) in ", fast=True):
+    title = f"Claude {model} {version}"
+    slug = title.lower().replace(" ", "-").replace(".", "-")
+    option = ', including support for fast mode (<code>"speed": "fast"</code>)' if fast else ""
+    return f"""<h3>Feature</h3><p><strong>Anthropic's {title}</strong></p>
+    <p><a href="https://example.invalid/model">{title}</a> (<code>{slug}</code>) is available in
+    {stage}Model Garden{option}.</p>"""
+
+
+def test_garden_requires_explicit_scope_and_keeps_model_qualifiers_separate():
+    data = feed(FEATURE + garden() + garden("Sonnet", stage="", fast=False))
+    assert [n.product for n in cn.notes(data, DAY, NOW)] == ["Gemini Marble"]
+    (old, opus, sonnet), held = cn.screen(data, DAY, NOW, include_claude=True, include_heading=True)
+    assert held == 0 and old.product == "Gemini Marble"
+    assert opus.release == "GA" and "fast mode" in opus.facts[0]
+    assert sonnet.release == "Available"
+    assert sonnet.facts == (
+        "Claude Sonnet 8.7 (claude-sonnet-8-7) is available in Model Garden.",
+        sonnet.title,
+    )
+    assert cn.screen(data, DAY + timedelta(days=3), NOW, include_claude=True) == ((), 0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        garden().replace("opus-8-7", "opus-8-70"),
+        garden().replace("is available", "is not available"),
+        garden() + "<p>Restricted to invited customers.</p>",
+        garden() + garden(stage="Public Preview in "),
+    ],
+)
+def test_unverified_or_ambiguous_garden_does_not_displace_gemini(bad):
+    (note,), held = cn.screen(feed(bad + FEATURE), DAY, NOW, include_claude=True)
+    assert held and note.title == TITLE

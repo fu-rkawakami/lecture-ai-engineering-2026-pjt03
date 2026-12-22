@@ -139,7 +139,30 @@ def _body(nodes):
             yield "• " + _paragraph(item, tag="li")
 
 
-def _sections(html, *, include_heading=False):
+_CLAUDE = re.compile(r"Anthropic['’]s (Claude (?:Opus|Sonnet|Haiku) [1-9][0-9]?\.[0-9]{1,2})")
+
+
+def _garden_offer(title, product, nodes, include_heading):
+    """Bind a single Model Garden offer to its exact model and ID, including any qualifier."""
+    model_id = product.lower().replace(" ", "-").replace(".", "-")
+    prefix = re.escape(f"{product} ({model_id}) is available in ")
+    try:
+        facts = tuple(_body(nodes))
+    except Invalid:
+        facts = ()
+    match = len(facts) == 1 and re.fullmatch(
+        prefix + r"(?:(General Availability \(GA\)|Public Preview) in )?Model Garden"
+        r'(?:, including support for fast mode \("speed": "fast"\))?\.',
+        facts[0],
+    )
+    if not match:
+        return title, product, "", ()
+    # "Available" alone does not imply GA, or any other provider's availability.
+    stage = {None: "Available", "General Availability (GA)": "GA", "Public Preview": "Preview"}
+    return title, product, stage[match[1]], (*facts, title) if include_heading else facts
+
+
+def _sections(html, *, include_heading=False, include_claude=False):
     # Accept a strict subset of balanced markup. A hidden or unknown node
     # could change the meaning of a sentence if omitted during extraction.
     root = ElementTree.fromstring("<section>" + html + "</section>", forbid_dtd=True)
@@ -155,6 +178,9 @@ def _sections(html, *, include_heading=False):
         if len(header) or header.attrib or (header.tail or "").strip() or i + 1 >= end:
             raise Invalid()
         title = _paragraph(root[i + 1])
+        if include_claude and (offer := _CLAUDE.fullmatch(title)):
+            yield _garden_offer(title, offer[1], root[i + 2 : end], include_heading)
+            continue
         if not (match := _LABEL.fullmatch(title)):
             continue
         product, integration, label = match.groups()
@@ -192,7 +218,12 @@ def _sections(html, *, include_heading=False):
 
 
 def _notes(
-    data: bytes, target: datetime, now: datetime, *, include_heading: bool
+    data: bytes,
+    target: datetime,
+    now: datetime,
+    *,
+    include_heading: bool,
+    include_claude: bool = False,
 ) -> tuple[tuple[Note, ...], int]:
     try:
         at, observed = millis(target), millis(now)
@@ -202,8 +233,10 @@ def _notes(
             start = millis(when)
             if min(at, observed) < start or max(at, observed) - start > MAX_AGE:
                 continue
-            for title, product, release, facts in _sections(html, include_heading=include_heading):
-                key = (product.casefold(), release)
+            for title, product, release, facts in _sections(
+                html, include_heading=include_heading, include_claude=include_claude
+            ):
+                key = (product.casefold(), "" if product.startswith("Claude ") else release)
                 count += 1
                 if key in candidates or not facts:
                     candidates[key] = None
@@ -218,10 +251,17 @@ def _notes(
 
 
 def screen(
-    data: bytes, day: date, now: datetime, *, include_heading: bool = False
+    data: bytes,
+    day: date,
+    now: datetime,
+    *,
+    include_heading: bool = False,
+    include_claude: bool = False,
 ) -> tuple[tuple[Note, ...], int]:
     """Return fresh offers and the count of unusable, individually identified sections."""
-    return _notes(data, minute(day, 7), now, include_heading=include_heading)
+    return _notes(
+        data, minute(day, 7), now, include_heading=include_heading, include_claude=include_claude
+    )
 
 
 def notes(

@@ -44,6 +44,27 @@ def scope(binding, day):
     return None
 
 
+def garden_grant(key, grant):
+    # Additional owner approval for this feed version only. An existing
+    # Gemini rule, a vendor list or a Web Search match is insufficient.
+    return dict(
+        rule=key,
+        grant=grant,
+        scope="google-model-garden-claude-v1",
+        first_due="2026-12-23",
+        last_due="2026-12-27",
+    )
+
+
+def garden_enabled(binding, key, day):
+    expected = garden_grant(key, binding["grant"])
+    return (
+        binding.get("purpose") == "early"
+        and binding.get("garden_grant") == expected
+        and expected["first_due"] <= day.isoformat() <= expected["last_due"]
+    )
+
+
 class _NoteApproval(Approval):
     @property
     def event_id(self):
@@ -135,6 +156,8 @@ def _resume(desk, day, key, rule, marker, *, comparison=False):
     for row in rows:
         auth, event = _event(key, rule, day, row)
         rights = row["rights"]
+        if row["product"].startswith("Claude ") != ("garden_grant" in rights):
+            raise Hold("PERMISSION_CHANGED")
         if auth.fingerprint != rights["approval"]:
             raise Hold("EVIDENCE_CHANGED")
         if not comparison and (
@@ -149,7 +172,7 @@ def _resume(desk, day, key, rule, marker, *, comparison=False):
     return events, calls
 
 
-def collect(desk, day, journal, *, recovery_title=None):
+def collect(desk, day, journal, *, recovery_title=None, supplement=False):
     """One GET per issue. Bind the exact paragraph set and never send a full feed."""
     store = desk.store
     desk.check(desk.now())
@@ -163,16 +186,20 @@ def collect(desk, day, journal, *, recovery_title=None):
         raise Hold("PURPOSE_DENIED")
     if not minute(day - timedelta(days=1), 0) <= desk.now() < minute(day, 6, 45):
         raise Hold("WINDOW_CLOSED")
-    recovery = recovery_title is not None
+    recovery = recovery_title is not None or supplement
     pk = "CLOUD_RECOVERY" if recovery else "CLOUD_NOTES"
     marker = store.get(pk, day.isoformat())
     binding = store.get("SETUP", "READY")
     choice = scope(binding, day)
     if not choice:
-        if marker:
+        if marker or supplement:
             raise Hold("PERMISSION_CHANGED")
         return [], {}
     key, rule = choice
+    garden = garden_enabled(binding, key, day) and recovery_title is None
+    if supplement:
+        if not garden or marker or not _empty_issue(desk, day, key, binding):
+            raise Hold("PURPOSE_DENIED")
     if marker:
         return _resume(desk, day, key, rule, marker)
     if not journal.reserve_endpoint(
@@ -187,12 +214,18 @@ def collect(desk, day, journal, *, recovery_title=None):
     data = journal.fetch_endpoint(cloud.FEED, (cloud.FEED,), kind="rss")
     # Version only fresh acquisitions. Reopened snapshots keep their original
     # fact numbers, approval and request fingerprints, even within this edition.
-    notes, held = cloud.screen(data, day, desk.now(), include_heading=day >= HEADING_EDITION)
+    notes, held = cloud.screen(
+        data, day, desk.now(), include_heading=day >= HEADING_EDITION, include_claude=garden
+    )
     recovered = store.get("CLOUD_RECOVERY", day.isoformat()) if not recovery else {}
+    previous = store.get("CLOUD_RECOVERY", (day - timedelta(days=1)).isoformat()) if garden else {}
     rows = []
     ids = []
     for note in notes:
-        if recovery and (
+        is_garden = note.product.startswith("Claude ")
+        if supplement and (not is_garden or note.when.date() != day - timedelta(days=2)):
+            continue
+        if recovery_title is not None and (
             note.when.date() != day - timedelta(days=2) or note.title != recovery_title
         ):
             continue
@@ -208,6 +241,7 @@ def collect(desk, day, journal, *, recovery_title=None):
         if (
             identity in desk.permit.excluded
             or identity in recovered.get("ids", [])
+            or (is_garden and identity in previous.get("ids", []))
             or store.get("NEWS", identity)
             or store.get("REVIEW", identity)
         ):
@@ -216,10 +250,14 @@ def collect(desk, day, journal, *, recovery_title=None):
         grant_draft(binding, row, auth, binding["discovery_plan"], day, desk.permit)
         rights = row["rights"]
         rights.update(version=event.lead.version, license=cloud.LICENSE)
+        if is_garden:
+            rights["garden_grant"] = digest(encoded(binding["garden_grant"]))
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
         binding["primary_approvals"].append(auth.fingerprint)
         ids.append(identity)
         rows.append(row)
+    if supplement and set(ids) != set(binding["garden_supplement"]["ids"]):
+        raise Hold("EVIDENCE_CHANGED")
     desk.check(desk.now())
     snapshot = f"{pk}#{day}"
     marker.update(
@@ -237,3 +275,88 @@ def collect(desk, day, journal, *, recovery_title=None):
     # cannot be reinserted by a worker that read it before the GET.
     store.commit(binding, marker, cached)
     return _resume(desk, day, key, rule, marker)
+
+
+def _empty_issue(desk, day, key, binding):
+    store = desk.store
+    due = day.isoformat()
+    request = binding.get("garden_supplement", {})
+    ids = request.get("ids", [])
+    night = store.get("NIGHT", due)
+    notes = store.get("CLOUD_NOTES", due)
+    return (
+        request.get("due") == due
+        and request.get("rule") == key
+        and request.get("grant") == desk.permit.grant
+        and 1 <= len(ids) == len(set(ids)) <= 2
+        and day - timedelta(days=1) == desk.now().date()
+        and night.get("state") == notes.get("state") == "DONE"
+        and night.get("grant") == notes.get("grant") == desk.permit.grant
+        and notes.get("rule") == key
+        and night.get("received") == notes.get("matched") == 0
+        and not store.get("ISSUE", due)
+    )
+
+
+def supplement_garden(store, clock, permit):
+    """One owner-triggered pass after an empty selection, with no client-supplied inputs."""
+    from pjt03.daily.calls import Pause
+    from pjt03.daily.desk import Desk, occupied
+    from pjt03.editorial.paper_pilot import edit_events
+    from pjt03.run_control.costs import can_repair
+
+    from .discovery import _journal
+    from .release_edit import save_hold
+
+    desk = Desk(store, clock, permit)
+    day = desk.now().date() + timedelta(days=1)
+    due = day.isoformat()
+    if permit.purpose != "early" or desk.now() < minute(day - timedelta(days=1), 18):
+        raise Hold("PURPOSE_DENIED")
+    if store.get("CLOUD_RECOVERY", due):
+        return dict(state="DUPLICATE")
+    binding = store.get("SETUP", "READY")
+    journal = _journal(store, clock, day, permit, binding["discovery_plan"])
+    events, handlers = collect(desk, day, journal, supplement=True)
+    by_id = {event.event_id: event for event in events}
+    receipt = store.get("CLOUD_RECOVERY", due)
+
+    def invoke(event, stage, **fields):
+        return handlers[event.event_id](event, stage, **fields)
+
+    def enqueue(row):
+        event = by_id[row["event_id"]]
+        handler = handlers[event.event_id]
+        handler.validate(event, desk.now())
+        release = dict(rights=handler.rights, version=event.lead.version)
+        desk.enqueue(day, event, row, release=release, night=True)
+
+    try:
+        rows = edit_events(
+            events,
+            permit.grant,
+            minute(day, 7),
+            invoke,
+            refill=True,
+            on_draft=enqueue,
+            product_review=True,
+            already=occupied(desk.rows(), due),
+            can_repair=lambda e: can_repair(store, day, e, handlers[e.event_id]),
+            banned=permit.banned,
+        )
+        for row in rows:
+            if "held_article" in row:
+                eid = row["event_id"]
+                save_hold(desk, day, by_id[eid], row, handlers[eid])
+        result = dict(
+            state="DONE",
+            outcomes=[
+                {k: row[k] for k in ("event_id", "status", "reason", "question_issue") if k in row}
+                for row in rows
+            ],
+        )
+    except (Pause, Hold) as exc:
+        result = dict(state="PARTIAL", reason=exc.reason)
+    receipt["supplement"] = result
+    store.commit(receipt, active_grant=permit.grant)
+    return result

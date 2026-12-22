@@ -52,6 +52,14 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         from .search_diagnostic import diagnose
 
         return diagnose(store, clock, active(store, now))
+    if (
+        lane == "job"
+        and store.settings.purpose == "early"
+        and event == {"action": "supplement_garden"}
+    ):
+        from .cloud_updates import supplement_garden
+
+        return supplement_garden(store, clock, active(store, now))
     if lane == "job" and store.settings.purpose == "early" and event == {"action": "recover_empty"}:
         from pjt03.operations.recovery import recover
 

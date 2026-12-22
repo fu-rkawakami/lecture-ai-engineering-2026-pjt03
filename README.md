@@ -135,7 +135,7 @@ Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/
 | [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示す。 |
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。利用を許可した[モデルカード](docs/detailed-design/04-collection.md#hub-card)からは、公開日と仕様を確認して記事を作れる | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認する。 |
 | [BigQuery 公式フィード](https://docs.cloud.google.com/bigquery/docs/release-notes) | [日付別の候補調査](docs/evaluation/requirements-audit.md#official-probe)のみ。本文は保存せず、AI送信・掲載には使わない。 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)と個別の例外を確認する。 |
-| [Google Cloud リリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes) | Geminiの新機能の提供開始やプレビューを公式発表で確認 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)に従い、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の対象段落に限って日本語に要約・編集し、記事に出典とライセンスを表示する。 |
+| [Google Cloud リリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes) | Geminiの新機能と、Model GardenでのClaudeの提供状況を確認 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)に従い、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の対象段落に限って日本語に要約・編集し、記事に出典とライセンスを表示する。 |
 | [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。12月は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱う。論文本文・PDFは対象外。 |
 
 自作コードには [Apache License 2.0](LICENSE) を適用する。実際の論文、配布教材、非公開の評価データ、APIキー、依存パッケージを含むLambda用ZIPは配布しない。

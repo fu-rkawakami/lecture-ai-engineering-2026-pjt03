@@ -545,3 +545,122 @@ def test_truncated_product_survives_resume(job, isolated, monkeypatch, stage, ca
     assert not call(isolated, "admin/desk")["articles"]
     label = "照合の出力上限" if stage == "check" else "原稿生成の出力上限"
     assert label in str(call(isolated, "admin/discovery"))
+
+
+def garden_job(job, *, extra=False):
+    from test_cloud_notes import garden
+
+    desk, _ = job
+    due = DAY + timedelta(days=4)
+    key = register(desk)
+    desk.clock.at = minute(due - timedelta(days=1), 21)
+    binding = desk.store.get("SETUP", "READY")
+    binding["garden_grant"] = updates.garden_grant(key, desk.permit.grant)
+    if extra:
+        desk.store.commit(
+            dict(pk="NIGHT", sk=str(due), state="DONE", received=0, grant=desk.permit.grant)
+        )
+        desk.store.commit(
+            dict(
+                pk="CLOUD_NOTES",
+                sk=str(due),
+                state="DONE",
+                matched=0,
+                grant=desk.permit.grant,
+                rule=key,
+            )
+        )
+        binding["garden_supplement"] = dict(
+            due=str(due),
+            rule=key,
+            grant=desk.permit.grant,
+            ids=[updates.note_id("Claude Opus 8.7", "GA", "2026-12-21")],
+        )
+    desk.store.commit(binding)
+    journal = discovery._journal(
+        desk.store, desk.clock, due, desk.permit, binding["discovery_plan"]
+    )
+    journal.runs.get = Mock(return_value=feed(garden()).replace(b"18", b"21"))
+    return desk, due, journal
+
+
+def test_garden_owner_grant_expires_and_revocation_blocks_cached_draft(job):
+    desk, due, journal = garden_job(job)
+    binding = desk.store.get("SETUP", "READY")
+    key = binding["garden_grant"]["rule"]
+    assert not updates.garden_enabled(binding, key, due - timedelta(days=1))
+    assert not updates.garden_enabled(binding, key, early.STOP.date())
+    assert not updates.garden_enabled(binding, "other", due)
+    (event,), calls = updates.collect(desk, due, journal)
+    calls[event.event_id].guard(event)
+    assert b"claude-opus-8-7" in calls[event.event_id].request(event, "select", {})[1]
+    binding = desk.store.get("SETUP", "READY")
+    del binding["garden_grant"]
+    desk.store.commit(binding)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        calls[event.event_id].guard(event)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        updates.collect(desk, due, journal)
+    assert journal.runs.get.call_count == 1
+
+
+def test_garden_supplement_preserves_empty_issue_and_never_retries(job, monkeypatch):
+    from pjt03.editorial import paper_pilot
+
+    desk, due, journal = garden_job(job, extra=True)
+    store = desk.store
+    before = [store.get(pk, str(due)) for pk in ("NIGHT", "CLOUD_NOTES")]
+    monkeypatch.setattr(discovery, "_journal", lambda *args: journal)
+
+    def edit(events, *args, **kwargs):
+        (event,) = events
+        assert event.lead.announcement.product == "Claude Opus 8.7"
+        return [dict(event_id=event.event_id, status="HELD", reason="OFF_TOPIC")]
+
+    monkeypatch.setattr(paper_pilot, "edit_events", edit)
+    result = updates.supplement_garden(store, desk.clock, desk.permit)
+    assert result["outcomes"][0]["status"] == "HELD"
+    assert updates.supplement_garden(store, desk.clock, desk.permit)["state"] == "DUPLICATE"
+    assert before == [store.get(pk, str(due)) for pk in ("NIGHT", "CLOUD_NOTES")]
+    assert journal.runs.get.call_count == 1
+    assert not desk.rows()
+
+
+def test_supplement_without_empty_selection_or_exact_scope_cannot_send(job):
+    desk, due, journal = garden_job(job)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        updates.collect(desk, due, journal, supplement=True)
+    journal.runs.get.assert_not_called()
+
+
+def test_supplement_rejects_unapproved_sibling_before_any_model_call(job):
+    from test_cloud_notes import garden
+
+    desk, due, journal = garden_job(job, extra=True)
+    journal.runs.get.return_value = feed(garden() + garden("Sonnet")).replace(b"18", b"21")
+    with pytest.raises(Hold, match="EVIDENCE_CHANGED"):
+        updates.collect(desk, due, journal, supplement=True)
+    assert not desk.store.get("CACHE", f"CLOUD_RECOVERY#{due}")
+    assert not desk.rows()
+
+
+def test_garden_owner_job_reads_only_pinned_feed_and_runs_once(job, isolated, monkeypatch):
+    from test_operations import mock_services
+
+    from pjt03.operations.worker import execute
+
+    desk, due, journal = garden_job(job, extra=True)
+    services = mock_services(isolated, monkeypatch)
+    monkeypatch.setattr(discovery, "safe_get", journal.runs.get)
+    request = {"action": "supplement_garden"}
+    with pytest.raises(ValueError):
+        execute(desk.store, desk.clock, dict(request, url=cloud.FEED), lane="job")
+    result = execute(desk.store, desk.clock, request, lane="job")
+    assert result["state"] == "DONE"
+    assert len(result["outcomes"]) == 1
+    assert execute(desk.store, desk.clock, request, lane="job") == {"state": "DUPLICATE"}
+    assert services.count("select") == 1 and services.count("article") >= 1
+    assert services.count("check") >= 1
+    journal.runs.get.assert_called_once_with(cloud.FEED, (cloud.FEED,), kind="rss")
+    assert not desk.store.get("ISSUE", str(due))
+    assert all(row["state"] == "READY" for row in desk.rows())
