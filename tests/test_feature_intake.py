@@ -129,3 +129,33 @@ def test_links_are_hints_only(isolated):
     items.append(dict(items[3], id="new", url=items[3]["url"] + "/"))
     assert not fi.candidates(board, {items[4]["url"]})
     assert not fi.published({"total": 0, "matches": {}}, [])["target_met"]
+
+
+def test_localized_and_model_landing_pages_not_automatic_grants(isolated):
+    _, board = issue(isolated)
+    a, b, *_ = board["view"]["items"]
+    a["url"] = "https://openai.com/is-IS/index/fictional-product/"
+    b["url"] = "https://www.anthropic.com/claude-opus-9-9-and-sonnet-9-9"
+    assert fi.candidates(board, set())[a["url"]] == ("0", "OpenAI")
+    assert fi.candidates(board, set())[b["url"]] == ("1", "Anthropic")
+    assert a["url"] not in fi.candidates(board, {"https://openai.com/index/fictional-product/"})
+    board["view"]["items"].append(
+        dict(a, id="alias", url="https://openai.com/ja-JP/index/fictional-product")
+    )
+    assert a["url"] not in fi.candidates(board, set())
+    assert all(not i.get("verified") for i in board["view"]["items"])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://openai.com/is-is/index/test/",
+        "https://openai.com/is-IS/index/../admin",
+        "https://openai.com.evil.invalid/is-IS/index/test",
+        "https://www.anthropic.com/claude-opus-9-9/other",
+        "https://www.anthropic.com/claude-opus-9-9?redirect=x",
+        "https://www.anthropic.com/pricing",
+    ],
+)
+def test_unknown_or_ambiguous_path_not_matched(url):
+    assert not fi._source(url)

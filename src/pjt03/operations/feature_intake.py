@@ -21,7 +21,18 @@ _REVIEW = {
 }
 
 
+_LOCALIZED = re.compile(r"https://openai\.com/[a-z]{2}-[A-Z]{2}/index/([a-z0-9]+(?:-[a-z0-9]+)*)/?")
+_CLAUDE = re.compile(
+    r"https://www\.anthropic\.com/claude-(?:opus|sonnet|haiku)-[0-9]+-[0-9]+"
+    r"(?:-and-(?:opus|sonnet|haiku)-[0-9]+-[0-9]+)?/?"
+)
+
+
 def _source(url):
+    if _LOCALIZED.fullmatch(url):
+        return "OpenAI"
+    if _CLAUDE.fullmatch(url):
+        return "Anthropic"
     prefix, _, slug = url.removesuffix("/").rpartition("/")
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", slug):
         if issuer := _REVIEW.get(prefix):
@@ -30,6 +41,8 @@ def _source(url):
 
 
 def _key(url):
+    if localized := _LOCALIZED.fullmatch(url):
+        return "https://openai.com/index/" + localized[1]
     return publication_key(url).removesuffix("/")
 
 
