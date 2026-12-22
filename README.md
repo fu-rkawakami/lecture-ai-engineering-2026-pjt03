@@ -9,6 +9,8 @@ AIE Journalは、AIエンジニアリング実践講座の受講生が、気に�
 
 論文も製品ニュースも、要約から「講義とのつながり」まで続けて読めます。もう少し考えてみたいときは、**「理解度チェック」**を開いてください。
 
+本人限定の試験運転では、12月17〜20日の4日間で朝の新着は計4件、掲載できたのは2日でした。実原稿で照合AIと運営者の判断が一致したのは[7件中3件](docs/evaluation/llm-as-a-judge.md#early-seven)です。掲載前に人が出典を確認しています。
+
 **[架空の記事でデモを試せます](#demo)。** 新着論文と話題の製品ニュースを、講義回や掲載日と一緒に同じ一覧で読めます。受講生への配信はまだ始めていません。
 
 [記事の読み方](#screens) · [工夫した点](#features) · [検証状況](#verified) · [情報源と利用条件](#licenses) · [設計書と版管理](#versioning)
@@ -28,7 +30,7 @@ AIE Journalは、AIエンジニアリング実践講座の受講生が、気に�
 
 ## 最終課題での取り組み
 
-### 工夫した点
+### 特に評価してほしいポイント
 
 以下の3つの課題の解決を目指しています。
 
@@ -46,9 +48,28 @@ AIE Journalは、AIエンジニアリング実践講座の受講生が、気に�
 
 確認待ちの原稿には修正指示を添えてAIに差し戻せます。記事自体を見送る場合は「却下」を選ぶと、生成枠が残っていれば次の候補から原稿を用意します。
 
+<details>
+<summary>運営・学習機能と課題要件の対応</summary>
+
+| 要件 | できることと確認範囲 |
+| --- | --- |
+| R-1 | 出典の確認、編集、承認、却下、掲載後の取り下げ。変更した版には再承認が必要です。 |
+| O-1 | 閲覧と論点別の回答を匿名で集計します。受講生による利用は未測定です。 |
+| O-2 | 架空プロフィールで、つまずいた論点を別の出来事で練習できるか検証しました。 |
+| O-3 | 記事の内容を自分の状況に当てはめて考える問いを生成します。 |
+| O-4 | 同じ発表を扱う記事をまとめ、重複掲載を防ぎます。 |
+| O-5 | 講座AWSで本人限定の収集・編集・朝の掲載を試験しています。 |
+| O-6 | デモ動画は未提出です。 |
+
+[必須要件 M-1〜M-9 の実装状況](docs/evaluation/requirements-audit.md) · [要件と試験の対応表](docs/requirements.md#mapping)
+
+</details>
+
 <a name="demo"></a>
 
 ### デモを試す
+
+公開デモは自作の講義例を使います。運用版は[指定の講義一覧とキーワードを組み込みます](docs/detailed-design/05-editorial.md#assigned-catalog)。
 
 AWSアカウントやAIのAPIキーは不要です。Python 3.14、[uv](https://docs.astral.sh/uv/)、make を用意し、リポジトリ直下で実行します。初回は依存パッケージを取得します。
 
@@ -74,7 +95,7 @@ make daily-reader
 
 ### 実装と検証の範囲
 
-2026年12月21日時点。研究ニュースと製品ニュースで、実際のデータを使って確認できた範囲が異なります。
+2026年12月22日時点。研究ニュースと製品ニュースで、実際のデータを使って確認できた範囲が異なります。
 
 | 対象 | 確認できたこと |
 | --- | --- |
@@ -113,6 +134,7 @@ Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/
 | [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索情報の表示には該当箇所に明瞭な引用リンクが必要です。[運営画面](docs/detailed-design/09-web-admin.md#search-citations)では引用元を開ける候補だけに検索由来の見出しを表示します。リンク先の利用条件は個別に確認します。 |
 | [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示します。 |
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。利用を許可した[モデルカード](docs/detailed-design/04-collection.md#hub-card)からは、公開日と仕様を確認して記事を作れます | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認します。 |
+| [BigQuery 公式フィード](https://docs.cloud.google.com/bigquery/docs/release-notes) | [日付別の候補調査](docs/evaluation/requirements-audit.md#official-probe)のみ。本文は保存せず、AI送信・掲載には使いません。 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)と個別の例外を確認します。 |
 | [Google Cloud リリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes) | Geminiの新機能の提供開始やプレビューを公式発表で確認 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)に従い、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の対象段落に限って日本語に要約・編集し、記事に出典とライセンスを表示します |
 | [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。12月は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱います。論文本文・PDFは対象外です。 |
 

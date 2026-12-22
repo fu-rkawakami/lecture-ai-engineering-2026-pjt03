@@ -4,6 +4,16 @@
 
 ここでは手元で再現できる判定と、その入出力を定める。初回の試験では自作RSSと、同じ入力に対して固定したモデル応答を使う。外部APIとBedrockの生成精度、費用、AWS上の排他制御は別に確かめる。
 
+<a name="assigned-catalog"></a>
+
+## F02 運用版の講義一覧
+
+[運用ビルド](../../scripts/build_operations.py)に `--order-pdf` で非公開の発注書v1.0を渡す。[変換処理](../../scripts/course_catalog.py)は pdftotext で付録を抽出し、改行と文字の表記を正規化する。全13回の順序と、目視確認した表のSHA-256を確認する。欠落、重複、版の相違、読み取り失敗時はビルドを中止する。
+
+運用ZIP内の `config/lectures.json` は回番号をキー、テーマとキーワードを値とする。論文と製品の選定は同じ表を参照し、論点表と合わせて `TOPIC_HASH` に反映する。PDF原本は同梱しない。ZIPのリポジトリ内への出力は拒否し、所有者だけが読み書きできるモードで保存する。ZIPは非公開とし、外部APIへの送信条件は配置前に確認する。公開リポジトリの[自作例](../../config/lectures.json)はデモと試験用。教材検索は任意で、無効時も指定表を使う。
+
+旧表で得た関連判定と新しい表での結果は区別する。再測定では同一の開発例と正解、モデル、推論設定を用い、旧版・新版の指示文と表の版を記録する。変更前の集計や模擬応答から精度改善を推定しない。
+
 <a name="course-index"></a>
 
 ## F02 教材から講義候補を探す
@@ -92,7 +102,7 @@
 
 | stage | 予定する事業者・モデルID | 思考設定 | 測定前に固定する内容 |
 | --- | --- | --- | --- |
-| `select` | OpenAI `gpt-6-luna` | `reasoning.effort=high` | 自作の対応表・論点一覧、選定基準 |
+| `select` | OpenAI `gpt-6-luna` | `reasoning.effort=high` | 指定のテーマ・キーワードと自作の論点一覧、選定基準 |
 | `article` | Google `gemini-helium` | `generation_config.thinking_level=high` | 選定結果と根拠 |
 | `check` | OpenAI `gpt-6.2-sol` | `reasoning.effort=high` | 取得版・原稿・判断基準。生成側の自己評価を渡さない |
 | `question` | Google `gemini-helium` | `generation_config.thinking_level=high` | 照合済み版・論点ID・判断基準 |

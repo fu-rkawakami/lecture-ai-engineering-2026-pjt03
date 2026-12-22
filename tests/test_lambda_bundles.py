@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
     [
         ("build_intake.py", ["candidate"], ".", "candidate"),
         ("build_intake.py", ["watch"], ".", "observation_watch"),
-        ("build_paper_pilot.py", [], "src", "paper_pilot"),
+        ("build_paper_pilot.py", ["--fixture-only"], "src", "paper_pilot"),
     ],
 )
 def test_packaged_handler(tmp_path, builder, args, source_dir, entry):

@@ -2,6 +2,8 @@
 
 [入力条件](../../docs/detailed-design/05-editorial.md#paper-input)・[予算と続行条件](../../docs/detailed-design/03-run-control.md#paper-budget)・[集計結果](../../docs/detailed-design/11-testing.md#paper-results)
 
+運用用ZIPの作成時は pdftotext と、リポジトリ外の発注書v1.0を指す環境変数 PJT03_ORDER_PDF が必要。--fixture-only はオフラインのインポート試験専用。
+
 ## まず手元で確認する
 
 通常の検証は外部通信を使わない。リポジトリ直下で次を実行する。
@@ -19,7 +21,7 @@ make check
 1. [arXiv API](https://info.arxiv.org/help/api/user-manual.html) の `id_list` で開発用の既知の論文をまとめて取得する。[利用条件](https://info.arxiv.org/help/api/tou.html)を確認し、単一接続で3秒以上の間隔を空ける。実観測とは別に、初版と対象版の日時を確認し、比較・最終評価から除くIDを記録する。
 2. Atomの各エントリから版付きID、タイトル、要旨、初版・更新日時を取り出し、カテゴリに `cs.CL` があるものに絞る。文字列の空白を `" ".join(value.split())` で整え、[指定の6項目](../../docs/detailed-design/05-editorial.md#paper-input)を10件の配列として固定する。記事データはGitの外に置く。本文、PDF、教材、正解集合は使わない。
 3. `PJT03_MANIFEST` には配列を `pjt03.common.config.encoded` で直列化したSHA-256を使う。対象と順序の一致を確かめる。入力の出所と利用条件は担当者が事前に確認する。
-4. [認証確認の手順](../editorial-check/README.md)と同じ固定版の依存ライブラリを用意する。Terraformの状態、作業先、ZIPはこの実行用の同期外の別ディレクトリに置く。`scripts/build_paper_pilot.py` に依存先とZIP出力先を渡す。論文や秘密値をZIPに入れない。
+4. [認証確認の手順](../editorial-check/README.md)と同じ固定版の依存ライブラリを用意する。Terraformの状態、作業先、ZIPはこの実行用の同期外の別ディレクトリに置く。`scripts/build_paper_pilot.py --order-pdf "$PJT03_ORDER_PDF"` に依存先とZIP出力先を渡す。論文や秘密値をZIPに入れない。
 
 ## 講座AWSでの手動実行
 

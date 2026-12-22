@@ -50,11 +50,16 @@ def _link(node, rel):
 
 
 def entries(data: bytes) -> list[tuple[datetime, str, str]]:
+    """The scheduled path only accepts the original, explicitly licensed feed."""
+    return _entries(data, IDENTITY, FEED, PAGE)
+
+
+def _entries(data: bytes, identity: str, feed: str, page: str) -> list[tuple[datetime, str, str]]:
     """Validate every entry before returning any date, anchor and section HTML."""
     if len(data) > LIMIT:
         raise ValueError
     root = ElementTree.fromstring(data, forbid_dtd=True)
-    if root.tag != ATOM + "feed" or _text(root, "id") != IDENTITY or _link(root, "self") != FEED:
+    if root.tag != ATOM + "feed" or _text(root, "id") != identity or _link(root, "self") != feed:
         raise ValueError
     seen = set()
     groups = []
@@ -68,8 +73,8 @@ def entries(data: bytes) -> list[tuple[datetime, str, str]]:
         if (
             anchor in seen
             or _text(entry, "title") != label
-            or _text(entry, "id") != IDENTITY + anchor
-            or _link(entry, "alternate") != PAGE + anchor
+            or _text(entry, "id") != identity + anchor
+            or _link(entry, "alternate") != page + anchor
         ):
             raise ValueError
         seen.add(anchor)

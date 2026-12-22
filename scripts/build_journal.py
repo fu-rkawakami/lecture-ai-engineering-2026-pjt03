@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from build_editorial_check import ROOT, build
 
 
-def bundle(deps, out, web, *, operations=False):
+def bundle(deps, out, web, *, operations=False, order_pdf=None):
     if not (web / "index.html").is_file() or not any(
         b"/owner.json" in f.read_bytes() for f in web.rglob("*.js")
     ):
@@ -28,6 +28,11 @@ def bundle(deps, out, web, *, operations=False):
     ):
         files[p] = p
     if operations:
+        from course_catalog import assigned_catalog
+
+        if order_pdf is None:
+            raise ValueError("An assigned course appendix is required for operations")
+        files["config/lectures.json"] = assigned_catalog(order_pdf)
         files.pop("tests/fixtures/news/synthetic.json")
         for stage in (
             "select",

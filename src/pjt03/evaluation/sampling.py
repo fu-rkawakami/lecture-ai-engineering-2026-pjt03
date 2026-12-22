@@ -30,7 +30,7 @@ def identity_hashes(row):
     return {digest(s.encode()) for s in identities(row)}
 
 
-def components(rows):
+def components(rows, *, identify=identities):
     """Join transitive matches, including a manual alias spanning two URLs."""
     parent = {}
 
@@ -41,13 +41,13 @@ def components(rows):
         return key
 
     for row in rows:
-        keys = identities(row)
+        keys = identify(row)
         target = min(map(root, keys))
         for key in keys:
             parent[root(key)] = target
     groups = defaultdict(list)
     for row in rows:
-        groups[root(min(identities(row)))].append(row)
+        groups[root(min(identify(row)))].append(row)
     return groups.values()
 
 

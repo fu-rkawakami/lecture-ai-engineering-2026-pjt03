@@ -118,7 +118,7 @@ def test_live_success_payload_settlement_next_day_and_no_leaks(env, monkeypatch,
     sent_route, instruction, data, max_out, sent_key, sent_client = calls[0]
     assert sent_route == route and max_out == 4096
     # Connectivity tests must replay the original v1 bytes, independent of daily editorial work.
-    filename = "select.txt" if stage == "select" else "probe-article-v1.txt"
+    filename = "probe-select-v1.txt" if stage == "select" else "probe-article-v1.txt"
     assert instruction == (ROOT / "prompts" / filename).read_text(encoding="utf-8")
     payload = json.loads(data)
     assert payload["source_data"]["facts"] == row["facts"]

@@ -28,8 +28,8 @@ def readme_gaps(data):
         )
         if word not in section
     ]
-    if not re.search(r"^### (?:工夫した点|特に評価してほしい点)[ \t]*$", section, re.MULTILINE):
-        gaps.append("工夫した点")
+    if not re.search(r"^### 特に評価してほしいポイント[ \t]*$", section, re.MULTILINE):
+        gaps.append("特に評価してほしいポイント")
     return gaps
 
 

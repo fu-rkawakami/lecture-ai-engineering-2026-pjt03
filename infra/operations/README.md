@@ -77,7 +77,8 @@ test "$(aws sts get-caller-identity --query Account --output text)" = "${TF_VAR_
 uv export --locked --no-dev --no-emit-project -o "$WORK/requirements.txt"
 uv pip install --target "$WORK/deps" --python-version 3.14 --python-platform x86_64-manylinux_2_28 --only-binary :all: -r "$WORK/requirements.txt"
 (cd web && unset NEXT_PUBLIC_PJT03_OWNER && npm ci && npm run check && NEXT_PUBLIC_PJT03_OPERATIONS=1 npm run build)
-uv run --locked python scripts/build_operations.py --deps "$WORK/deps" --output "$TF_VAR_zip_path" --web "$PWD/web/out"
+# PJT03_ORDER_PDF はリポジトリ外にある発注書v1.0の絶対パス。pdftotext が必要。
+uv run --locked python scripts/build_operations.py --order-pdf "$PJT03_ORDER_PDF" --deps "$WORK/deps" --output "$TF_VAR_zip_path" --web "$PWD/web/out"
 terraform -chdir=infra/operations init -lockfile=readonly -backend-config="path=$WORK/operations.tfstate"
 terraform -chdir=infra/operations validate
 terraform -chdir=infra/operations test

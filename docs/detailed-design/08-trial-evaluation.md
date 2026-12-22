@@ -92,6 +92,16 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 2. **order**　`compare` に前段の出力を置く。`development` は既存の除外を維持し、比較群を含めない。`sources` に事前登録した取得元の配列、`extended=false`、`candidates` に全候補を入れる。記事行ごとに許諾等を満たすかを `usable`、モデル・埋め込み利用歴を `model_used` で入力する。利用歴ありは処理を拒否する。開発・比較と重なる出来事を除き、[代表と固定順](../requirements.md#sampling)を適用する。入力と除外理由は運営側で保持する。
 3. **split**　`order` に前段の出力を置き、`labels` を代表の `id` ごとに記録する。各ラベルには `class`（related・ai・other）、`lectures`（講義回の配列、対象外は空）、`topic`（論点IDまたはnull）、`reason, facts`（文字列）を付ける。人手で順に判定し、途中を飛ばせない。必要数に届くと判定を打ち切る。最終30・5・5件、調整15・3・2件。不足なら `state=extend` となり両集合を出さない。延長時は全期間を `extended=true` で再処理し、初回のsplit出力を `prior` に付ける。旧候補・除外対象・取得元の維持を検査する。`state=fixed` で初めて集合が確定する。未充足は `missing` に残す。
 
+<a name="products-sample"></a>
+
+## 製品発表の補足枠
+
+[製品評価](../requirements.md#products-sample)は `python -m pjt03.evaluation products INPUT.json OUTPUT.json` でリポジトリ外に固定する。入力は候補 `rows` （配列）と既使用分 `excluded`。後者には開発・作業時間比較・調整・論文評価の4配列 `development, comparison, tune, papers` をすべて用意する。いずれかが空または未確定なら抽出を止める。各行に `source, language, version_id, event, canonical_url, primary, published_at, fetched_at` を持ち、元発表の個別URLが分かれば `official` も記録する。時刻はUnixミリ秒、primary は一次資料ならtrue。取得許可と除外台帳の完全性は別途確認する。
+
+[抽出器](../../src/pjt03/evaluation/products.py)は版・出来事・正規化URLを通じてつながる記録をまとめ、期間外の既使用分と一致するグループも除外する。The Durability Curveの一覧とGoogle CloudのGemini・BigQueryの日別更新一覧はURLを共有するため、出来事IDを製品・版・発表単位で統一する。候補の版ID重複はエラー。期間内の一次資料、公開日時、URL等の順で代表を決め、`PJT03-product-v1|` と代表の出来事IDを連結したUTF-8のSHA-256昇順で先頭10件を選ぶ。
+
+出力は `kind=products-v1, ids, eligible, shortfall, exclusion_counts, input_hash, sha256`。除外台帳の各区分の件数と、各配列を並べ直した入力のハッシュを残す。原文・正解は含めない。分割と正解の固定後に人が[評価項目](../requirements.md#products-sample)を別表で集計する。論文用の `accuracy` には入力しない。
+
 ## report の入力と判定
 
 `mode` に `measurement` または `synthetic` を指定し、下表の項目を1つ以上添える。未入力の項目は報告しない。割合は `n, d, rate`、分母0の率や未検証の達成判定は `null`。集計値には識別用の原文・正解・個別回答を出さない。
