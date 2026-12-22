@@ -116,6 +116,7 @@ def _events(rows):
 
 
 GROUNDED_EDITION = date(2026, 12, 21)
+PAPER_FOCUS_EDITION = date(2026, 12, 23)
 EXAMPLE_EDITION = date(2026, 12, 22)
 
 
@@ -123,7 +124,11 @@ def instruction(stage, *, daily=False, release=False, edition=None, secondary=Fa
     folder = ROOT / "prompts"
     # Use a standalone template so long abstracts fit without clipping evidence.
     if daily and stage == "article" and not release:
-        return (folder / "daily-article.txt").read_text(encoding="utf-8")
+        # Preserve the request fingerprint on resumed editions.
+        old = edition is not None and edition < PAPER_FOCUS_EDITION
+        return (folder / ("daily-article-v1.txt" if old else "daily-article.txt")).read_text(
+            encoding="utf-8"
+        )
     template = "release-article" if release and stage == "article" else stage
     prompt = (folder / f"{template}.txt").read_text(encoding="utf-8")
     if daily and stage == "select":

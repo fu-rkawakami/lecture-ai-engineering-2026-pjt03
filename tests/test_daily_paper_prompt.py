@@ -56,3 +56,53 @@ def test_optional_angle_yields_to_complete_evidence_when_request_is_full(monkeyp
     prompt, data = pilot.inputs(event, "article", daily=True, selection=select)
     assert (prompt, data) == (original, wire)
     assert select["related"]
+
+
+def test_daily_paper_prompt_switch_preserves_payload():
+    from datetime import date
+
+    event = pilot.load_batch(papers(), manifest(papers()))[0]
+
+    def request(day):
+        return pilot.inputs(
+            event,
+            "article",
+            daily=True,
+            edition=date(2026, 12, day),
+            selection=SAMPLE["responses"]["select"],
+        )
+
+    old, payload = request(22)
+    new, same = request(23)
+    assert old.startswith((pilot.ROOT / "prompts/daily-article-v1.txt").read_text())
+    assert new.startswith((pilot.ROOT / "prompts/daily-article.txt").read_text())
+    assert old != new and payload == same
+
+
+@pytest.mark.parametrize(
+    "text,limit,reason",
+    [
+        (None, True, "ARTICLE_OUTPUT_LIMIT"),
+        (" ", False, "ARTICLE_EMPTY"),
+        ('{"title":', True, "ARTICLE_OUTPUT_LIMIT"),
+        ('{"title":', False, "ARTICLE_JSON_INVALID"),
+        ('{"title":"a","title":"b"}', False, "ARTICLE_JSON_INVALID"),
+        ('{"title":null}', False, "ARTICLE_FIELDS_INVALID"),
+        ("{}", True, "MODEL_ABSTAINED"),
+    ],
+)
+def test_daily_paper_rejects_invalid_response(text, limit, reason):
+    from pjt03.editorial.response import parse_paper_response
+
+    with pytest.raises(Hold, match=reason):
+        parse_paper_response(text, at_limit=limit)
+
+
+def test_daily_paper_requires_complete_fields_even_at_limit():
+    from pjt03.editorial.response import parse_paper_response
+
+    core = dict(title="題", summary="要約", focus="焦点", explanation="説明", discussion="問い")
+    assert parse_paper_response(json.dumps(core), at_limit=True) == core
+    for extra in (dict(unknown="x"), dict(detail="x"), dict(focus=" "), dict(summary=42)):
+        with pytest.raises(Hold, match="ARTICLE_FIELDS_INVALID"):
+            parse_paper_response(json.dumps(core | extra))

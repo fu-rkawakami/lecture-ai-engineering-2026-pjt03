@@ -303,6 +303,7 @@ def _night(desk, day):
             reason=events.source_failure,
         )
         if permit.purpose == "early":
+            run["generation_counts"] = pipeline.generation_counts(rows, checked)
             run["validation_counts"] = pipeline.validation_counts(rows, checked)
     except HarvestError as exc:
         run.update(

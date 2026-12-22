@@ -10,6 +10,31 @@ PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 DEVELOPMENT_PERCENT = 20
 
 
+def google_extra(total):
+    """Only an operator-approved entry on the matching cost day can raise the cap."""
+    grant = total.get("google_dev_grant")
+    if grant is None:
+        return 0
+    if not isinstance(grant, dict):
+        raise Hold("BUDGET_BLOCKED")
+    day, amount = grant.get("day"), grant.get("extra_micro_usd")
+    if not (
+        type(day) is str
+        and day
+        and total.get("pk") == "PROBE_DAY#" + day
+        and total.get("sk") == "TOTAL"
+        and type(amount) is int
+        and 0 < amount <= 250_000
+    ):
+        raise Hold("BUDGET_BLOCKED")
+    return amount
+
+
+def provider_limit(total, provider):
+    base = PROVIDER_LIMITS.get(provider, 0)
+    return base + (google_extra(total) if provider == "google" else 0)
+
+
 def _empty():
     return {"spent": 0, "reserved": 0}
 
@@ -28,7 +53,8 @@ def breakdown(total, limit):
     dev_limit = limit * DEVELOPMENT_PERCENT // 100
     dev_room = max(0, dev_limit - sum(map(_used, dev.values())))
     result = {}
-    for name, cap in PROVIDER_LIMITS.items():
+    for name, base in PROVIDER_LIMITS.items():
+        cap = provider_limit(total, name)
         provider = shared.get(name, _empty())
         test = dev.get(name, _empty())
         regular = daily.get(name, _empty())
@@ -40,7 +66,7 @@ def breakdown(total, limit):
         ):
             raise Hold("BUDGET_BLOCKED")
         room = max(0, min(remaining, cap - _used(provider)))
-        quota = min(dev_limit, cap * DEVELOPMENT_PERCENT // 100)
+        quota = min(dev_limit, base * DEVELOPMENT_PERCENT // 100 + (cap - base))
         # Old usage might all be testing: never let it unlock a second allowance.
         headroom = max(0, quota - _used(test) - _used(legacy))
         result[name] = dict(

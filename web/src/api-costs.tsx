@@ -67,7 +67,7 @@ export function CostTable({ data }: { data: ApiCosts }) {
             })}
           </tbody>
         </table>
-        <p>検証は日額の20%まで（OpenAI {fmt(data.allocation.openai.development_limit)}、Gemini {fmt(data.allocation.google.development_limit)}）。定期処理は検証の未使用分も使えます。予約可能額は共通の残り枠を含むため合算できません。未分類の過去分も検証の枠から差し引きます。</p>
+        <p>本日の検証上限は、OpenAI {fmt(data.allocation.openai.development_limit)}、Gemini {fmt(data.allocation.google.development_limit)}です。定期処理は検証の未使用分も使えます。予約可能額は共通の残り枠を含むため合算できません。未分類の過去分も検証の枠から差し引きます。</p>
       </div>}
       <p>この環境で使った検索・生成・照合などの推定額です。各社の残高、AWS利用料、別環境の試験は含みません。</p>
       <p>予約日で集計し、使用量が分かる失敗分も含めます。未精算は別枠で表示し、予算の判定には含めます。日額上限は各社と合計の両方に適用します。</p>

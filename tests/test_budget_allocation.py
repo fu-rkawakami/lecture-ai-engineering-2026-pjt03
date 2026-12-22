@@ -97,3 +97,52 @@ def test_development_overrun_and_slots_are_isolated(isolated):
         budget.reserve(day, clock.at, "new", "article", "r", simulated=False, development=True)
     budget.reserve(day, clock.at, "live", "article", "r", simulated=False)
     assert store.get("PROBE#" + day.isoformat(), "DRAFTS")["events"] == ["live"]
+
+
+def test_dated_google_development_grant_does_not_borrow_daily_capacity(isolated):
+    store, clock = isolated
+    day = clock.at.date()
+    budget = Budget(store, 4_000_000, 8192, 16384)
+
+    def reserve(name):
+        return budget.reserve(
+            day, clock.at, name, "article", name, simulated=False, development=True
+        )
+
+    budget.settle(reserve("first"), clock.at, "UNKNOWN")
+    row = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
+    row["google_dev_grant"] = dict(day=day.isoformat(), extra_micro_usd=250000)
+    store.commit(row)
+    for k in ("a", "b"):
+        budget.settle(reserve(k), clock.at, "UNKNOWN")
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        reserve("beyond")
+    summary = call(isolated, "admin/costs")
+    assert summary["providers"]["google"]["ceiling"] == 1250000
+    assert summary["providers"]["openai"]["ceiling"] == 3000000
+    assert summary["total"]["ceiling"] == 4000000
+    allocation = summary["allocation"]["google"]
+    assert allocation["development_limit"] == 450000
+    assert allocation["development_available"] == 450000 - 3 * 135168
+    assert allocation["daily_available"] >= 800000
+    clock.advance(86400)
+    other = call(isolated, "admin/costs")
+    assert other["providers"]["google"]["ceiling"] == 1000000
+    assert other["allocation"]["google"]["development_limit"] == 200000
+
+
+@pytest.mark.parametrize(
+    "day,extra", [("2026-12-23", 250000), ("2026-12-22", 250001), ("2026-12-22", True)]
+)
+def test_invalid_grant_cannot_raise_limit(day, extra):
+    from pjt03.run_control.allocations import breakdown
+
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        breakdown(
+            dict(
+                pk="PROBE_DAY#2026-12-22",
+                sk="TOTAL",
+                google_dev_grant=dict(day=day, extra_micro_usd=extra),
+            ),
+            4000000,
+        )

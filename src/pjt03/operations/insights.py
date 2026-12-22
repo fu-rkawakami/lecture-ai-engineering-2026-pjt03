@@ -298,6 +298,12 @@ def aggregate(store, dates, grant, *, detail=None):
         if not detail:
             if stages := pipeline.measured(night):
                 daily["pipeline"] = stages
+                if stages["generation_hold"]:
+                    label = pipeline.generation_text(
+                        night.get("generation_counts"), stages["generation_hold"]
+                    )
+                    if label:
+                        daily["generation_summary"] = label
                 if stages["validation_hold"]:
                     label = pipeline.validation_text(
                         night.get("validation_counts"), stages["validation_hold"]

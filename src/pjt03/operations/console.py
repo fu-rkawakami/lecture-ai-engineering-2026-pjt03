@@ -18,7 +18,7 @@ from pjt03.operations import inspection, trial
 from pjt03.operations.insights import attach_visibility, insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.allocations import breakdown
+from pjt03.run_control.allocations import breakdown, provider_limit
 from pjt03.run_control.costs import PROVIDER_LIMITS
 
 
@@ -159,6 +159,7 @@ def api_costs(store, clock):
             continue
         if day == today:
             current = row
+            providers["google"]["ceiling"] = min(limit, provider_limit(row, "google"))
         for name, amounts in [("total", total), *providers.items()]:
             if name == "total":
                 spent, held = row["spent_micro_usd"], row["reserved_micro_usd"]

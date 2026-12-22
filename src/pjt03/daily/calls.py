@@ -14,8 +14,14 @@ from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.course_index import hints
-from pjt03.editorial.paper_pilot import DAILY_LIMITS, GROUNDED_EDITION, REWRITE_INPUT, inputs
-from pjt03.editorial.response import parse_response
+from pjt03.editorial.paper_pilot import (
+    DAILY_LIMITS,
+    GROUNDED_EDITION,
+    PAPER_FOCUS_EDITION,
+    REWRITE_INPUT,
+    inputs,
+)
+from pjt03.editorial.response import parse_paper_response, parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
 from pjt03.run_control.costs import REPAIR_POLICY, ROUTES, Budget
 from pjt03.run_control.model_policy import classify_failure
@@ -220,6 +226,11 @@ class Calls:
                 raise Hold("PURPOSE_DENIED")
             validate_request(desk, self.day, event.event_id, review_version, release_lease)
             fingerprint = digest(encoded(["release_review", review_version, fingerprint]))
+        paper = (
+            stage == "article"
+            and self.day >= PAPER_FOCUS_EDITION
+            and (not event.routes or "arxiv" in event.routes)
+        )
         cached = store.get("CACHE", fingerprint)
         if cached:
             if (
@@ -231,6 +242,8 @@ class Calls:
                 raise Hold("RECOVERY_UNAVAILABLE")
             if digest(cached["text"].encode()) != cached["hash"]:
                 raise Hold("REVISION_MISMATCH")
+            if paper:
+                return parse_paper_response(cached["text"])
             return parse_response(cached["text"], stage)
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.runtime import credential
@@ -343,7 +356,11 @@ class Calls:
             raise Hold("ARTICLE_OUTPUT_LIMIT")
         if stage == "question" and not text and usage.visible == 0 and usage.thinking >= limits[1]:
             raise Hold("QUESTION_OUTPUT_LIMIT")
-        result = parse_response(text, stage)
+        result = (
+            parse_paper_response(text, at_limit=usage.outputs == limits[1])
+            if paper
+            else parse_response(text, stage)
+        )
         if millis(at) < millis(minute(self.day, 7, 15)):
             store.commit(
                 dict(

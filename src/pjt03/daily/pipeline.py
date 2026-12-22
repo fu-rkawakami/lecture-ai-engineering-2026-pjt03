@@ -102,18 +102,59 @@ def validation_counts(rows, checked):
     return counts
 
 
+_GENERATION_LABELS = {
+    "ARTICLE_OUTPUT_LIMIT": "生成の出力上限",
+    "ARTICLE_JSON_INVALID": "JSON形式",
+    "ARTICLE_FIELDS_INVALID": "原稿の項目",
+    "ARTICLE_EMPTY": "本文なし",
+    "INVALID_OUTPUT": "応答形式",
+    "BUDGET_BLOCKED": "予算不足",
+    "COST_OVERRUN": "予約額超過",
+    "BILLING_BLOCKED": "支払い制限",
+    "AUTH_BLOCKED": "認証エラー",
+    "ROUTE_BLOCKED": "利用経路の停止",
+    "TEMPORARY_FAILURE": "APIの一時障害",
+    "OUTCOME_UNKNOWN": "APIの結果不明",
+    "USAGE_UNKNOWN": "利用量不明",
+    "MODEL_ABSTAINED": "根拠不足で作成見送り",
+    "INPUT_TOO_LARGE": "入力上限",
+    "UNSAFE_TEXT": "使用できない文字やリンク",
+    "COPY_REVIEW": "原文との長い一致",
+    "HEADLINE_REVIEW": "見出しの形式",
+    "OTHER": "その他",
+}
+
+
+def generation_counts(rows, checked):
+    counts = {}
+    for row in rows:
+        if _outcome(row, checked) != "generation_hold":
+            continue
+        reason = row.get("reason")
+        if not isinstance(reason, str) or reason not in _GENERATION_LABELS:
+            reason = "OTHER"
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
+def generation_text(counts, total):
+    return _reason_text(counts, total, _GENERATION_LABELS)
+
+
 def validation_text(counts, total):
+    return _reason_text(counts, total, _VALIDATION_LABELS)
+
+
+def _reason_text(counts, total, labels):
     """Reject partial, inconsistent or legacy records. Render only trusted labels."""
     if type(total) is not int or not isinstance(counts, dict):
         return None
     if (
-        any(k not in _VALIDATION_LABELS or type(v) is not int or v <= 0 for k, v in counts.items())
+        any(k not in labels or type(v) is not int or v <= 0 for k, v in counts.items())
         or sum(counts.values()) != total
     ):
         return None
     return (
-        "、".join(
-            f"{title} {counts[key]}件" for key, title in _VALIDATION_LABELS.items() if key in counts
-        )
+        "、".join(f"{title} {counts[key]}件" for key, title in labels.items() if key in counts)
         or "なし"
     )

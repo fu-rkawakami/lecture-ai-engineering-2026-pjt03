@@ -15,6 +15,7 @@ type Pipeline = Record<
 
 type Day = {
   pipeline?: Pipeline;
+  generation_summary?: string;
   validation_summary?: string;
   search_counts?: Partial<Record<"ja" | "en",{reported:number;completed?:number;requested?:number;cap?:number}>>;
   funnel?: StageCounts;
@@ -103,6 +104,9 @@ function StageReport({d}:{d:Day}) {
           <p className={ui.note}>{total ? "全件が照合を通過しました。" : "新たに選定した素材はありません。"}</p>}
       </div>
     </div>
+    {p.generation_hold > 0 && <p className={ui.note}>
+      生成保留の内訳　{d.generation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+    </p>}
     {p.validation_hold > 0 && <p className={ui.note}>
       機械検査の内訳　{d.validation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
     </p>}

@@ -211,3 +211,43 @@ def test_report_separates_publication_probe_and_incomplete_search(isolated, monk
     assert not first["照合通過"] and not first["The Durability Curve件数"]
     assert first["Hugging Face Hub件数"] == "2" and first["Web検索状態"] == "PENDING"
     assert "=secret" not in str(result)
+
+
+@pytest.mark.parametrize(
+    "run_day, reason, label",
+    [
+        (21, "INVALID_OUTPUT", "応答形式 1件"),
+        (22, "ARTICLE_OUTPUT_LIMIT", "生成の出力上限 1件"),
+    ],
+)
+def test_partial_article_at_cap_settled_and_reported_once(
+    isolated, monkeypatch, run_day, reason, label
+):
+    from pjt03.adapters import models
+    from pjt03.run_control.costs import Usage
+
+    store, clock = isolated
+    clock.at = clock.at.replace(day=run_day)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    original = models.decode_reply
+
+    def decode(route, reply):
+        if calls[-1] == "article":
+            return '{"title":"unfinished', Usage(100, 84, 16300, 0, 0)
+        return original(route, reply)
+
+    monkeypatch.setattr(models, "decode_reply", decode)
+    assert wake(isolated) == "DONE"
+    day = f"2026-12-{run_day + 1}"
+    night = store.get("NIGHT", day)
+    assert night["generation_counts"] == {reason: 1}
+    (attempt,) = [r for r in store.query("PROBE#" + day, "TRY#") if r["stage"] == "article"]
+    assert attempt["max_output"] == 16384 and attempt["status"] == "SETTLED"
+    days = call(isolated, "admin/desk")["insights"]["days"]
+    assert next(d for d in days if d["day"] == day)["generation_summary"] == label
+    report = call(isolated, PATH)
+    entry = next(r for r in rows(report) if r["配信日"] == day)
+    assert entry["生成保留の主な理由"] == label and label in report["markdown"]
+    assert "unfinished" not in str(report)
+    wake(isolated)
+    assert calls.count("article") == 1 and not list(store.query("NEWS", ""))

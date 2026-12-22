@@ -50,6 +50,7 @@ def bundle(deps, out, web, *, operations=False, order_pdf=None):
             "release-evidence",
             "rewrite",
             "daily-article",
+            "daily-article-v1",
             "daily-select",
             "release-select",
         ):

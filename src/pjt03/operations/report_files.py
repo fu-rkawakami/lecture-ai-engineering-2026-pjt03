@@ -3,7 +3,7 @@
 import csv
 from io import StringIO
 
-from pjt03.daily.pipeline import validation_text
+from pjt03.daily.pipeline import generation_text, validation_text
 from pjt03.daily.route_outcomes import recorded_outcome
 
 COLUMNS = dict(
@@ -90,6 +90,7 @@ ROUTES = {
     "web_search": "Web検索",
 }
 STAGES = {
+    "generation_hold": "生成保留",
     "judge_hold": "照合AI保留",
     "validation_hold": "機械検査保留",
     "check_error": "照合未完了",
@@ -120,6 +121,8 @@ def _breakdown(day):
     for key, title in STAGES.items():
         fields[title] = _count(day["pipeline"].get(key))
         cells.append(show(fields[title]))
+    fields["生成保留の主な理由"] = generation_text(day.get("generation_counts"), fields["生成保留"])
+    cells.append(show(fields["生成保留の主な理由"]))
     fields["機械検査の主な理由"] = validation_text(
         day.get("validation_counts"), fields["機械検査保留"]
     )
@@ -226,8 +229,8 @@ def export_files(days, quality, as_of):
             "",
             "| 配信日 | arXiv | "
             + " | ".join([*ROUTES.values(), *STAGES.values()])
-            + " | 機械検査の主な理由 |",
-            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+            + " | 生成保留の主な理由 | 機械検査の主な理由 |",
+            "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
             *(line for _, line in breakdown),
             "",
             "## 集計時点までの全記録（判定前の日を含む）",

@@ -15,7 +15,7 @@ from pjt03.common.config import (
 )
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
-from pjt03.run_control.allocations import reserve_share, settle_share
+from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share
 from pjt03.run_control.model_policy import request_issue
 
 REPAIR_POLICY = "owner-repair-v1"
@@ -397,7 +397,7 @@ class Budget:
             raise Hold("BUDGET_BLOCKED")
         if type(self.store.settings) is OperationsLedger:
             check_provider_totals(total)
-            ceiling = PROVIDER_LIMITS.get(selected.provider, 0)
+            ceiling = provider_limit(total, selected.provider)
             provider = total.setdefault("providers", {}).setdefault(
                 selected.provider, dict(reserved=0, spent=0)
             )

@@ -40,3 +40,24 @@ def parse_response(raw: object, stage: str) -> dict:
     if not parsed and stage in ("article", "question"):
         raise Hold("MODEL_ABSTAINED")
     return parsed
+
+
+def parse_paper_response(text, *, at_limit=False):
+    """Classify the daily paper response without recording any model-authored text."""
+    from pjt03.editorial.checks import article_fields
+
+    if text is None or (isinstance(text, str) and not text.strip()):
+        raise Hold("ARTICLE_OUTPUT_LIMIT" if at_limit else "ARTICLE_EMPTY")
+    try:
+        parsed = parse_response(text, "article")
+    except Hold as exc:
+        if exc.reason != "INVALID_OUTPUT":
+            raise
+        raise Hold("ARTICLE_OUTPUT_LIMIT" if at_limit else "ARTICLE_JSON_INVALID") from None
+    if parsed.keys() != set(article_fields(parsed)) or any(
+        not isinstance(value, str) or not value.strip() or len(value) > 2000
+        for key, value in parsed.items()
+        if key != "related_note"
+    ):
+        raise Hold("ARTICLE_FIELDS_INVALID")
+    return parsed
