@@ -103,6 +103,16 @@ python -m pjt03.evaluation caps "$private/caps.private.json" "$private/summary.p
 - `caps` は `manifest, mode, availability, before, after` を受ける。`availability` は論文の出来事IDをキーに、利用可能 ready、許可不足 policy、版の不一致 version、重複 overlap、原稿なし no_draft、未確認 unverified のいずれかを全件記録する。ready以外の試行を拒否し、利用可能数・欠測理由と候補不足を分ける。両条件に `cap`、上限以外の共通設定の `settings_sha256`、`attempts` を指定する。同じ `event` の `input_sha256, draft_sha256` は一致させる。試行ごとに `visible, thinking, micro_usd` と `result` を記録する。通過・AI保留・機械保留は `pass, judge_hold, validation_hold`。トークン数から終了理由を推定せず、応答で上限による打ち切りが確認できた時だけ `output_limit`、形式不正は `invalid`、結果不明は `unknown`（数値3項目はnull）。
 - `overall` は各条件の全試行。`paired` は両条件で確定した組。`unresolved_pairs` は結果不明を含む組、`unmatched` は片側のみ。`full_coverage` は論文20件がすべて確定した場合のみ真。合成例は `mode=synthetic` とする。
 
+<a name="paired-judge"></a>
+### 照合指示を変えるときの比較
+
+[比較用の関数](../../scripts/judge_pair.py)は外部通信を行わない。日次の論文・製品の指示文が変わるときは `ARMS` に比較対象の配信日を指定する。試験前に対象IDと版、処理順、モデル、推論強度、上限、費用枠、既知の誤りの位置を固定する。生成し直した別の原稿は同じ組にしない。
+
+1. 選定・生成を各1回まで実行する。対象外、生成の中断、原稿検査で止まった件数を残す。自動修正と出題は行わない。
+2. `requests` に選定、原稿、利用許可の識別子を渡す。両条件を組み立ててから、指示文だけが異なることを検査する。片側の入力超過時はどちらも送らない。送信する場合は順序を交互にし、送信ごとの入力と指示文の照合値、使用量、費用を非公開で記録する。
+3. `decision` は全主張と参照先の検査後、判定と指摘された欄を返す。判定不能は `invalid` とし、否定的な判定と区別する。新旧の入力照合値と精算を照合し、両側の確定した組だけを `summarize` に渡す。片側未実施、結果不明は別記して再送しない。
+4. 実記事と正誤を設定した自作例は別に集計する。自作例の正解は採点時にだけ結合する。誤りを入れた欄を照合AIが指摘できたかを採点し、数値検査だけで止まった場合や別の欄だけを指摘した場合は検出に加えない。正しい例では誤った指摘を数える。分母が0なら未測定とする。[試験](../../tests/test_judge_pair.py)
+
 ## 比較群と評価セット
 
 **共通の入力**　記事の識別にはF01で正規化済みの `canonical_url`、人が付けた出来事ID `event`、任意の公式URL `official` を使う。URLまたは出来事IDの一致を推移的に統合する。開発済みの識別子を `development` 配列に記録する。記事行にはさらに `source, language, version_id, primary, published_at, fetched_at` が必要。primaryは一次情報の真偽値、時刻はUnixミリ秒。本文と要旨は渡さない。
