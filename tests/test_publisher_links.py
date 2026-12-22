@@ -234,3 +234,35 @@ def test_correlate_matches_exact_versioned_name_and_skips_bad_candidates():
             "durability",
         ),
     }
+
+
+def test_exact_landing_page_only_matches_the_named_primary_records():
+    from pjt03.discovery.publishers import recognized_issuer
+
+    page = "https://www.anthropic.com/claude-opus-9-1-and-sonnet-9-2"
+
+    def match(title, url=page, **extra):
+        return official_hit(
+            _h("durability", title, url, signal=extra.pop("issuer", "Anthropic"), **extra)
+        )
+
+    assert match("Claude Opus 9.1") == "Anthropic"
+    assert match("Claude Sonnet 9.2", page + "/") == "Anthropic"
+    assert not recognized_issuer(page)
+    for name in (
+        "Claude Sonnet 9.1",
+        "Claude Opus 9.10",
+        "Claude Opus 9.1 Fast",
+        "Claude Haiku 9.1",
+        "",
+    ):
+        assert not match(name)
+    for url in (
+        page + "/other",
+        page + "?tracking",
+        page.replace("com", "com.example.invalid"),
+        page.replace("sonnet", "opus"),
+    ):
+        assert not match("Claude Opus 9.1", url)
+    for kw in (dict(issuer="Google"), dict(kind="secondary"), dict(day=None)):
+        assert not match("Claude Opus 9.1", **kw)

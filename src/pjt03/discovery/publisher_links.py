@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from datetime import date
 
-from .publishers import REFERENCE_PAGES, other_providers_model, recognized_issuer
+from .publishers import REFERENCE_PAGES, claude_page, other_providers_model, recognized_issuer
 from .suggestions import cited, linkable
 from .types import Hit
 
@@ -31,6 +31,8 @@ def official_hit(hit: Hit) -> str:
             return ""
     except TypeError, ValueError:
         return ""
+    if hit.signal == "Anthropic" and hit.title and claude_page(hit.url, hit.title):
+        return "Anthropic"
     issuer = recognized_issuer(hit.url)
     if (
         not issuer

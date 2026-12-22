@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pjt03.common.clock import JST
 from pjt03.common.config import digest, encoded
 from pjt03.daily import early
-from pjt03.discovery.publishers import publication_key, recognized_issuer
+from pjt03.discovery.publishers import claude_page, publication_key, recognized_issuer
 from pjt03.editorial.selection import Hold, fold
 
 from . import discovery, products
@@ -22,16 +22,12 @@ _REVIEW = {
 
 
 _LOCALIZED = re.compile(r"https://openai\.com/[a-z]{2}-[A-Z]{2}/index/([a-z0-9]+(?:-[a-z0-9]+)*)/?")
-_CLAUDE = re.compile(
-    r"https://www\.anthropic\.com/claude-(?:opus|sonnet|haiku)-[0-9]+-[0-9]+"
-    r"(?:-and-(?:opus|sonnet|haiku)-[0-9]+-[0-9]+)?/?"
-)
 
 
 def _source(url):
     if _LOCALIZED.fullmatch(url):
         return "OpenAI"
-    if _CLAUDE.fullmatch(url):
+    if claude_page(url):
         return "Anthropic"
     prefix, _, slug = url.removesuffix("/").rpartition("/")
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", slug):

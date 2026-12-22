@@ -96,6 +96,29 @@ def other_providers_model(item):
     return bool(providers and issuer not in providers)
 
 
+_CLAUDE = re.compile(
+    r"https://www\.anthropic\.com/claude-(?:opus|sonnet|haiku)-[0-9]+-[0-9]+"
+    r"(?:-and-(?:opus|sonnet|haiku)-[0-9]+-[0-9]+)?/?"
+)
+
+
+def claude_page(url, name=None):
+    """A publication hint only. Do not widen the allowlist for HTTP access."""
+    if not isinstance(url, str) or not _CLAUDE.fullmatch(url):
+        return False
+    if name is None:
+        return True
+    if not isinstance(name, str) or not re.fullmatch(
+        r"Claude (?:Sonnet|Haiku|Opus) [1-9][0-9]*[.][0-9]+", name
+    ):
+        return False
+    slug = url.rstrip("/").rsplit("/", 1)[-1]
+    parts = slug.removeprefix("claude-").split("-and-")
+    if len({part.split("-")[0] for part in parts}) != len(parts):
+        return False
+    return name.removeprefix("Claude ").lower().replace(" ", "-").replace(".", "-") in parts
+
+
 def recognized_issuer(url):
     if not isinstance(url, str) or not url.startswith("https://"):
         return ""

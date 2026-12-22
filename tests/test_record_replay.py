@@ -541,3 +541,19 @@ def test_record_brief_checks_every_claim(monkeypatch, case):
             assert report["check_origin"] == "validation"
         else:
             assert report["reason"] == "NUMBER_MISMATCH"
+
+
+def test_joint_announcement_stays_one_group_and_cannot_replace_existing_copy():
+    page = "https://www.anthropic.com/claude-opus-9-1-and-sonnet-9-2"
+    names = ("Claude Opus 9.1", "Claude Sonnet 9.2")
+    data = _data(
+        [_release(str(i), name, source=page, lab="Anthropic") for i, name in enumerate(names)]
+    )
+    spec = Group("Anthropic", SPEC.day, page, names)
+    assert len(resolve_group(data, spec, prior=set(), excluded=set())) == 2
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        resolve_group(data, spec, prior={page + "/"}, excluded=set())
+    with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
+        resolve_group(
+            data, Group("Anthropic", SPEC.day, page, names[:1]), prior=set(), excluded=set()
+        )
