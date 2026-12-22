@@ -5,7 +5,7 @@ from datetime import date
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold
-from pjt03.daily import quality
+from pjt03.daily import early, quality
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import NEWS, minute, occupied
@@ -272,7 +272,9 @@ def _rewrite(desk, day, row):
 def _refill(desk, day, rows):
     key = day.isoformat()
     limit = desk.issue_limit(day)
-    if not any(r["state"] == "REJECTED" for r in rows) or occupied(rows, key) >= limit:
+    # A one-off replay is not a request to start the next routine generation.
+    rejected = any(r["state"] == "REJECTED" and not early.is_fact_replay(r) for r in rows)
+    if not rejected or occupied(rows, key) >= limit:
         return None
     store = desk.store
     batch = store.get("CACHE", f"SPARES#{day}")

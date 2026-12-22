@@ -42,6 +42,7 @@ export type Filters = {
 };
 
 export function draftStatus(item: Draft): string {
+  if (item.publication_closed) return "NOT_LISTED";
   if (item.expired || item.approval_closed) return "EXPIRED";
   if (item.state === "READY" && item.carried) return "CARRIED";
   if (item.state === "HELD") {
@@ -52,6 +53,18 @@ export function draftStatus(item: Draft): string {
     if (closed) return "EDIT_CLOSED";
   }
   return item.state;
+}
+
+export function slotStatus(item: Draft): string {
+  if (item.publication_closed) return "当日の掲載は見送りました。翌日には繰り越しません。";
+  const slots = item.slots;
+  if (!slots) return "";
+  if (item.state === "APPROVED") {
+    if (!slots.rank) return "現在の掲載条件を満たしていません。";
+    const position = slots.rank <= slots.limit ? "枠内" : "枠外";
+    return `現在の順位は${slots.rank}位（${position}）です。`;
+  }
+  return slots.approved >= slots.limit ? "承認すると掲載枠を超え、順位で掲載が決まります。" : "";
 }
 
 export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {

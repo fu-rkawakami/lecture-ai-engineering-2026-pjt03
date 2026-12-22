@@ -34,6 +34,7 @@ def test_both_kinds_and_next_issue_awaiting_review(isolated, monkeypatch):
     assert measured["judge_hold"] == measured["validation_hold"] == 0
     clock.at = early.START.replace(day=17, hour=16)
     old = store.get("NIGHT", "2026-12-17")
+    assert old["initial_supply"] == dict(papers=1, products=0, assisted=1)
     store.commit(
         dict(
             pk="NIGHT",

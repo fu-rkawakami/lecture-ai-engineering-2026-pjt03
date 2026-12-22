@@ -8,7 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
-from pjt03.daily import early, funnel, pipeline, quality, route_outcomes
+from pjt03.daily import early, funnel, pipeline, quality, route_outcomes, supply
 from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
 from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -176,6 +176,8 @@ def _night(desk, day):
             raise Pause("BUDGET_BLOCKED", millis(minute(now.date() + timedelta(days=1), 0)))
         run["started"] = True
 
+        arrivals = {r["sk"]: r["night_pass"].get("origin") for r in resumed}
+
         def checkpoint(row):
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
@@ -185,9 +187,11 @@ def _night(desk, day):
                 release_info = dict(rights=handler.rights, version=event.lead.version)
                 if getattr(handler, "mode_review", False):
                     release_info["selection_rule"] = "fast-mode-k11"
-                desk.enqueue(day, event, row, release=release_info, night=True)
             else:
-                desk.enqueue(day, event, row, night=True)
+                release_info = None
+            if not desk.enqueue(day, event, row, release=release_info, night=True, initial=True):
+                return
+            arrivals[event.event_id] = supply.origin(release_info)
             if tally:
                 tally.drafted.add(row["event_id"])
 
@@ -317,6 +321,7 @@ def _night(desk, day):
             reason=events.source_failure,
         )
         if permit.purpose == "early":
+            run["initial_supply"] = supply.freeze(arrivals)
             run["check_error_counts"] = pipeline.check_error_counts(rows, checked)
             run["generation_counts"] = pipeline.generation_counts(rows, checked)
             run["validation_counts"] = pipeline.validation_counts(rows, checked)

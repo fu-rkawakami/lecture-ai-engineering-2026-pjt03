@@ -23,6 +23,11 @@ CARRY_FIRST = date(2026, 12, 20)
 MAX_AGE = 72 * 3600 * 1000
 
 
+def is_fact_replay(row):
+    """The signed source grant identifies reviewed facts even after evidence expiry."""
+    return "replay_id" in row.get("release", {}).get("rights", {})
+
+
 def carry_limit(day, purpose, until):
     """Return seconds like review_until. Require permission through the next purge."""
     if purpose != "early" or not CARRY_FIRST <= day < LAST.date():
@@ -36,6 +41,7 @@ def carry_deadline(row):
     if (
         row.get("state") != "READY"
         or not row.get("carry_until")
+        or is_fact_replay(row)
         or row.get("expired")
         or row.get("retired_hash")
         or not row.get("evidence", {}).get("facts")

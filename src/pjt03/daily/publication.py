@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 
 from pjt03.common.clock import millis, morning_times
 from pjt03.daily.approval import approved_attachment, is_approved, question_approval
-from pjt03.daily.early import MAX_AGE
+from pjt03.daily.early import MAX_AGE, is_fact_replay
 from pjt03.editorial.selection import ISSUE_LIMIT, publication_rank
 
 ISSUE = "ISSUE"
@@ -61,6 +61,10 @@ def prepare_issue(
                 )
                 attachments.append(row)
             continue
+        # A reviewed-facts approval applies only to its original edition, even
+        # if the source is still fresh and the first morning run was missed.
+        if row["due"] != key and is_fact_replay(row):
+            continue
         if row.get("carry_until") and day > date.fromisoformat(row["due"]) + timedelta(days=1):
             continue
         if (
@@ -92,7 +96,9 @@ def prepare_issue(
         else:
             ready.append(row)
     scheduled_at = millis(release)
-    selected = [r.copy() for r in sorted(ready, key=lambda r: _rank(r, scheduled_at))[:limit]]
+    ready.sort(key=lambda r: _rank(r, scheduled_at))
+    selected = [r.copy() for r in ready[:limit]]
+    replay_overflow = sum(is_fact_replay(r) for r in ready[limit:])
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
     partial = night.get("state") != "DONE" or night.get("grant") != grant
@@ -108,9 +114,11 @@ def prepare_issue(
         candidates=candidates,
         cutoff=cutoff,
         stale=stale,
-        carry=len(ready) - len(selected),
+        carry=len(ready) - len(selected) - replay_overflow,
         partial=partial,
     )
+    if replay_overflow:
+        issue["replay_overflow"] = replay_overflow
     if attachments:
         issue["question_updates"] = [row["sk"] for row in attachments]
     return issue, selected + attachments

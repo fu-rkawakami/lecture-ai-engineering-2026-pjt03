@@ -198,7 +198,7 @@ class Desk:
         self.store.commit(*rows, **conditions)
         return True
 
-    def enqueue(self, day, event, record, *, release=None, related=(), night=False):
+    def enqueue(self, day, event, record, *, release=None, related=(), night=False, initial=False):
         self.check(self.now())
         story = event.lead
         eid = event.event_id
@@ -264,6 +264,10 @@ class Desk:
         if night:
             # Persist beside the draft so a timeout cannot lose an accepted check.
             row["night_pass"] = dict(day=day.isoformat(), repaired="auto_repair" in record)
+            if initial:
+                from .supply import origin
+
+                row["night_pass"]["origin"] = origin(release)
         if not record.get("question") and record.get("question_issue"):
             row["question_issue"] = record["question_issue"]
         if "auto_repair" in record:
@@ -289,6 +293,7 @@ class Desk:
             self.permit.purpose in ("daily", "early")
             and row["state"] in ("READY", "HELD", "REJECTED")
             and not row.get("rewrite_used")
+            and not early.is_fact_replay(row)
             and "record_grant" not in row.get("release", {}).get("rights", {})
             and bool(row.get("selection") and row["evidence"].get("facts"))
             and self.now() < minute(date.fromisoformat(row["due"]), 6, 30)
@@ -334,6 +339,42 @@ class Desk:
             return day.isoformat()
         return None
 
+    def _replay_slots(self, rows, items):
+        """Preview the shared ranking; publication rechecks permissions and time independently."""
+        now = self.now()
+        days = {
+            i["date"] for i in items if i.get("fact_replay") and i["state"] in ("READY", "APPROVED")
+        }
+        for key in days:
+            day = date.fromisoformat(key)
+            release, _ = morning_times(day)
+            if now.date() > day or (now >= release and self.store.get(ISSUE, key)):
+                for item in items:
+                    if (
+                        item.get("fact_replay")
+                        and item["date"] == key
+                        and item["state"] == "APPROVED"
+                    ):
+                        item["publication_closed"] = True
+                continue
+            at = max(release, now)
+            approved = [
+                row
+                for row in rows
+                if row["state"] == "APPROVED" and row["due"] <= key and self._usable(row, at=at)
+            ]
+            preview, _ = prepare_issue(approved, {}, at, self.permit.grant, limit=len(approved))
+            ranked = {eid: rank for rank, eid in enumerate(preview["ids"], 1)}
+            for item in items:
+                if item["state"] not in ("READY", "APPROVED") or item.get("approval_closed"):
+                    continue
+                if item.get("approval_day", item["date"]) != key and item["id"] not in ranked:
+                    continue
+                slots = dict(day=key, limit=self.issue_limit(day), approved=len(ranked))
+                if item["id"] in ranked:
+                    slots["rank"] = ranked[item["id"]]
+                item["slots"] = slots
+
     def admin(self):
         rows = self.rows()
 
@@ -341,6 +382,8 @@ class Desk:
             view = _view(row, True)
             if "release" in row:
                 view["release_granted"] = True
+                if early.is_fact_replay(row):
+                    view["fact_replay"] = True
             if self.permit.purpose in ("early", "daily"):
                 view.update(
                     judge=quality.judge(row),
@@ -411,11 +454,14 @@ class Desk:
                 view.update(facts=[], original_title="審査期限終了")
             return view
 
-        return [
+        items = [
             current(r)
             for r in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"]))
             if self._usable(r) and ("supplement" not in r or is_approved(r))
         ]
+        if self.permit.purpose == "early":
+            self._replay_slots(rows, items)
+        return items
 
     def reviews(self):
         self.check(self.now())

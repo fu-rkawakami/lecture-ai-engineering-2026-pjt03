@@ -51,6 +51,26 @@ def invoke(isolated, eid, action="select_reviewed_facts"):
     return worker.execute(*isolated, dict(action=action, event_id=eid), lane="job")
 
 
+def recovery(isolated, eid, kind):
+    job = isolated[0].get(replay.PK, replay.PREFIX + eid)
+    return dict(
+        action="recover_reviewed_facts",
+        event_id=eid,
+        edition=str(replay.DAY),
+        operation_id=digest(encoded([eid, kind, job["revision"]])),
+        target_revision=job["revision"],
+        recovery_kind=kind,
+    )
+
+
+def recover(isolated, eid, kind):
+    payload = recovery(isolated, eid, kind)
+    assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
+    result = worker.execute(*isolated, payload, lane="job")
+    assert worker.execute(*isolated, payload, lane="job")["state"] == "ALREADY_CLAIMED"
+    return result
+
+
 def test_replay(isolated, monkeypatch):
     desk, board, sources = setup(isolated)
     store, clock = isolated
@@ -175,7 +195,7 @@ def test_bound_fallback_reuses_known_selection(isolated, monkeypatch):
     assert exhausted_article(store, replay.DAY, first)
     assert not exhausted_article(store, replay.DAY, second)
     monkeypatch.setattr(models, "decode_reply", real)
-    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "READY"
+    assert recover(isolated, first, "extend_article")["state"] == "READY"
     assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
     assert calls == ["select", "article", "article", "check", "question"]
     assert not exhausted_article(store, replay.DAY, first)
@@ -215,7 +235,7 @@ def test_limited_extra_only_for_matching_work(isolated, monkeypatch):
         Budget(store, 4_000_000, 8192, 16384).reserve(
             replay.DAY, clock.now(), second, "article", "x", simulated=False, repair_phase="initial"
         )
-    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "READY"
+    assert recover(isolated, first, "resume")["state"] == "READY"
     assert calls == ["select", "article", "check", "question"]
 
 
@@ -259,7 +279,7 @@ def test_replay_measurement_requires_live_receipts(isolated, monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("verdict", ["一致", "不足"])
+@pytest.mark.parametrize("verdict", ["一致", "不足", "BUDGET_BLOCKED"])
 def test_targeted_is_narrow_and_rechecked(isolated, monkeypatch, verdict):
     from pjt03.adapters import models
     from pjt03.evaluation.replay_receipts import verified_funnel
@@ -286,7 +306,21 @@ def test_targeted_is_narrow_and_rechecked(isolated, monkeypatch, verdict):
     monkeypatch.setattr(models, "send_once", scripted)
     invoke(isolated, eid)
     assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "HELD"
-    final = invoke(isolated, eid, "replay_reviewed_facts")
+    if verdict == "BUDGET_BLOCKED":
+        # The one-day supplement covers initial/repair only, even for an authorized event.
+        total = desk.store.get("PROBE_DAY#2026-12-22", "TOTAL")
+        total["spent_micro_usd"] += 980000
+        total["providers"]["google"]["spent"] += 980000
+        total["allocation"]["daily"]["google"]["spent"] += 980000
+        total["google_replay_grant"] = dict(
+            day="2026-12-22", edition="2026-12-23", events=[eid], extra_micro_usd=750000
+        )
+        desk.store.commit(total)
+        assert recover(isolated, eid, "targeted") == dict(state="STOPPED", reason=verdict)
+        assert desk.store.get(total["pk"], "TOTAL") == total
+        assert calls.count("check") == calls.count("article") == 2
+        return
+    final = recover(isolated, eid, "targeted")
     assert final["state"] == ("READY" if verdict == "一致" else "HELD"), final
     assert invoke(isolated, eid, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
     assert calls.count("check") == calls.count("article") == 3
@@ -321,7 +355,7 @@ def test_truncated_replay_check_requires_full_cap(isolated, monkeypatch, thinkin
         "reason": "INVALID_OUTPUT",
     }
     monkeypatch.setattr(models, "decode_reply", original)
-    result = invoke(isolated, eid, "replay_reviewed_facts")
+    result = recover(isolated, eid, "extend_check")
     if thinking == 6048:
         assert result["state"] == "ALREADY_CLAIMED" and calls.count("check") == 1
         return

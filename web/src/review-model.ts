@@ -24,6 +24,9 @@ export type Draft = Partial<StoryBody> & {
   edition?: number;
   previous?: Partial<Record<keyof typeof articleFields, string>>;
   release_granted?: boolean;
+  fact_replay?: boolean;
+  slots?: { day: string; limit: number; approved: number; rank?: number };
+  publication_closed?: boolean;
   release_hold?: boolean;
   manual_count?: number;
   edit_closed?: boolean;

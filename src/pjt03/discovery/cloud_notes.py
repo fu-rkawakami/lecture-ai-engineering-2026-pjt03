@@ -162,6 +162,46 @@ def _garden_offer(title, product, nodes, include_heading):
     return title, product, stage[match[1]], (*facts, title) if include_heading else facts
 
 
+# Alternative first paragraphs from the same licensed feed. Keep the model
+# as the identity so alternate wording cannot create a second approval.
+_MODEL = r"Gemini(?: (?:[A-Z][A-Za-z0-9-]*|[0-9]+(?:\.[0-9]+)*)){1,4}"
+_JOINT = re.compile(rf"Decisions API and ({_MODEL}) \((Preview|Public Preview)\)")
+_INLINE = re.compile(
+    rf"({_MODEL}) \(([a-z0-9.-]+)\) is available in "
+    r"(General Availability \(GA\)|Preview|Public Preview) on the Gemini platform"
+    r"(?: on the `?global`? endpoint \(locations/global\))?\."
+)
+
+
+def _additional_offer(title, nodes):
+    joint = _JOINT.fullmatch(title)
+    inline = _INLINE.fullmatch(title)
+    if not (joint or inline):
+        return None
+    product = (joint or inline)[1]
+    release = "GA" if inline and inline[3] == "General Availability (GA)" else "Preview"
+    held = title, product, release, ()
+    model_id = product.lower().replace(" ", "-")
+    try:
+        body = tuple(_body(nodes))
+    except Invalid:
+        return held
+    if not body or len("\n".join((title, *body)).encode()) > 3200:
+        return held
+    if joint:
+        # Require the API, model, exact identifier and stage in the same statement.
+        prefix = f"The Decisions API and {product} ({model_id}) are available in "
+        if not re.match(
+            re.escape(prefix) + r"(?:Public )?Preview on the Gemini platform\.", body[0]
+        ):
+            return held
+        return title, product, release, (*body, title)
+    if inline[2] != model_id or not body[0].startswith(product + " supports "):
+        return held
+    # The first paragraph is itself evidence. Include its scope exactly once.
+    return title, product, release, (title, *body)
+
+
 def _sections(html, *, include_heading=False, include_claude=False):
     # Accept a strict subset of balanced markup. A hidden or unknown node
     # could change the meaning of a sentence if omitted during extraction.
@@ -180,6 +220,9 @@ def _sections(html, *, include_heading=False, include_claude=False):
         title = _paragraph(root[i + 1])
         if include_claude and (offer := _CLAUDE.fullmatch(title)):
             yield _garden_offer(title, offer[1], root[i + 2 : end], include_heading)
+            continue
+        if include_heading and (offer := _additional_offer(title, root[i + 2 : end])):
+            yield offer
             continue
         if not (match := _LABEL.fullmatch(title)):
             continue

@@ -47,6 +47,23 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
     if (
         lane == "job"
         and store.settings.purpose == "early"
+        and event.get("action") == "recover_reviewed_facts"
+        and set(event)
+        == {"action", "event_id", "edition", "operation_id", "target_revision", "recovery_kind"}
+    ):
+        from .fact_replay import run
+
+        return run(
+            store,
+            clock,
+            active(store, now),
+            event["event_id"],
+            select_only=None,
+            recovery=event,
+        )
+    if (
+        lane == "job"
+        and store.settings.purpose == "early"
         and set(event) == {"action", "event_id"}
         and event["action"] in ("select_reviewed_facts", "replay_reviewed_facts")
     ):

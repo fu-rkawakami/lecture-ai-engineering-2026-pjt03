@@ -34,6 +34,7 @@ export function ReviewList({ rows, send, partial, children }: {
   const current = Math.max(1, Math.min(page, pages));
   const start = (current - 1) * pageSize;
   const shown = matches.slice(start, start + pageSize);
+  const slots = shown.flatMap(row => row.kind === "daily" && row.item.slots ? [row.item.slots] : [])[0];
   const active = !!(query || from || to || kind !== "all");
   const update = (changes: Partial<Filters>) => {
     setFilter({ ...filter, ...changes });
@@ -121,7 +122,12 @@ export function ReviewList({ rows, send, partial, children }: {
       </div>
       {bucket === "held" && <small>照合で指摘があり、修正が必要な原稿です。</small>}
       {bucket === "revising" && <small>AIによる改稿や、修正後の再照合を待っている原稿です。</small>}
-      {bucket === "approved" && <small>承認済みで、朝7時の掲載を待っている原稿です。</small>}
+      {slots && <p className={ui.slots} role="status">
+        <strong>{slots.day} 朝刊　最大{slots.limit}件</strong>　承認済みの掲載候補 {slots.approved}件（絞り込み前）<br />
+        通常稿と事実を補完した原稿で同じ枠を使います。掲載したい原稿を選んで承認してください。
+        上限を超えると掲載時の順位で決まり、枠外の補完稿は翌日に繰り越しません。
+      </p>}
+      {bucket === "approved" && !slots && <small>承認済みで、朝7時の掲載を待っている原稿です。</small>}
       {bucket === "history" && <small>却下・取り下げ・期限切れ・修正受付終了・評価専用の原稿などを表示します。</small>}
       {bucket === "all" && <small>確認待ちから履歴まで、6つの状態の原稿をまとめて表示します。</small>}
       {!invalid && !shown.length && (

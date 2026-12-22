@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { draftStatus, filtered, groupOf, reviewRows, rowDate } from "../src/review-queue.ts";
+import { draftStatus, filtered, groupOf, reviewRows, rowDate, slotStatus } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   kind: "daily",
@@ -72,6 +72,21 @@ const filters = (overrides = {}) => ({
 });
 
 const keys = (rows) => rows.map((row) => row.key);
+
+test("shared slot preview distinguishes eligible approvals from ended one-day replay", () => {
+  const slots = { day: "2026-12-23", limit: 5, approved: 5 };
+  const ready = daily("r", { fact_replay: true, slots });
+  assert.match(slotStatus(ready.item), /掲載枠を超え/);
+  const approved = daily("a", { state: "APPROVED", fact_replay: true, slots: { ...slots, approved: 6, rank: 6 } });
+  assert.match(slotStatus(approved.item), /6位（枠外）/);
+  assert.equal(groupOf(approved), "approved");
+  assert.match(slotStatus({ ...approved.item, slots: { ...slots, rank: 5 } }), /5位（枠内）/);
+  const ended = daily("e", { state: "APPROVED", fact_replay: true, publication_closed: true });
+  assert.equal(draftStatus(ended.item), "NOT_LISTED");
+  assert.equal(groupOf(ended), "history");
+  assert.match(slotStatus(ended.item), /繰り越しません/);
+  assert.equal(slotStatus(daily("legacy").item), "");
+});
 
 test("groupOf maps daily and feature states to buckets", () => {
   const cases = [

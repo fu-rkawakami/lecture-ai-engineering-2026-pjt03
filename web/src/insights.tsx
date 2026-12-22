@@ -14,6 +14,7 @@ type Pipeline = Record<
 >;
 
 type Day = {
+  fact_replay?: { drafts: number; approved: number; published: number | null };
   pipeline?: Pipeline;
   generation_summary?: string;
   check_error_summary?: string;
@@ -67,7 +68,7 @@ const visibleSummary = (d:Day) => {
   if (d.visible === 0 && d.features === 0) return total;
   const regular = Math.max(0, d.visible - d.features).toLocaleString("ja-JP");
   const manual = d.features.toLocaleString("ja-JP");
-  return `${total}（通常 ${regular} 件・手動追加 ${manual} 件）`;
+  return `${total}（${d.fact_replay ? "日次・補完込み" : "通常"} ${regular} 件・手動追加 ${manual} 件）`;
 };
 
 function Pairs({rows}:{rows:[string,string][]}) {
@@ -205,6 +206,10 @@ export function Performance({data, selection, choose}:{
     <dl className={ui.flow}>
       {stages.map(([k,title])=><div key={k}><dt>{title}</dt><dd>{d[k]??"—"}</dd></div>)}
     </dl>
+    {d.fact_replay && <p className={ui.note}>
+      うち事実補完分　確認原稿 {count(d.fact_replay.drafts)}　承認済み {count(d.fact_replay.approved)}　朝の掲載 {count(d.fact_replay.published)}。
+      補完分は初回の選定・照合の内訳に含みません。
+    </p>}
     <p className={ui.note}>受取素材は論文と利用可能な製品発表です。関連・既存には選定前からある原稿を含みます。</p>
     <StageReport d={d}/>
     <Pairs rows={[

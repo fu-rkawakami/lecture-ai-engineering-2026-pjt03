@@ -12,6 +12,7 @@ import styles from "./operations.module.css";
 const state: Record<string, string> = {
   READY: "確認待ち",
   EXPIRED: "期限切れ",
+  NOT_LISTED: "掲載見送り",
   CARRIED: "繰り越し中",
   AUDIT: "評価専用",
   HELD: "要修正",
@@ -31,9 +32,9 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, feature = false }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, feature = false }: {
   status: string; title: string; primary: number; origin: string;
-  date: string; version: number; feature?: boolean;
+  date: string; version: number; position?: string; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
   const tone = status === "REJECTED" ? "rejected" : bucketOfStatus(status);
@@ -45,6 +46,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, f
         <span className={ui.byline}>
           <b>{origin}</b><span>第{primary}回</span>
           {!feature && <span>原稿 v{version}</span>}
+          {status === "APPROVED" && position && <span>{position}</span>}
           {ready && <span>{feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補"}</span>}
         </span>
       </span>

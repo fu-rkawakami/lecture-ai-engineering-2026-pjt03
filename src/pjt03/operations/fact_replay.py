@@ -1,7 +1,9 @@
 """Private, one-edition replay of reviewed facts. No HTML fetch or client-supplied draft."""
 
+import re
 from datetime import date, datetime, time, timedelta, timezone
 
+from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.calls import Calls, Pause
@@ -15,6 +17,7 @@ from pjt03.editorial.paper_pilot import REWRITE_INPUT, checked_selection, edit_e
 from pjt03.editorial.selection import LECTURES, TOPICS, exact, plain, priority
 from pjt03.run_control.costs import (
     MAX_DRAFT_EVENTS,
+    ROUTES,
     can_repair,
     exhausted_article,
     exhausted_replay,
@@ -22,10 +25,14 @@ from pjt03.run_control.costs import (
 
 from . import discovery, feature_intake
 from .releases import allowed, grant_draft
+from .replay_cache import VerifiedFailure, confirmed_cache, run_key
 
 DAY = date(2026, 12, 23)
 PK = "CACHE"
 PREFIX = "FACT_REPLAY#"
+PROBE = "PROBE#" + str(DAY)
+LEASE_MS = 780_000  # Longer than the 720 s job timeout.
+RECOVERIES = ("resume", "restore", "extend_article", "extend_check", "targeted")
 ISSUERS = {"Shopify", "GitHub", "Amazon", "Cognizant", "OpenAI", "Anthropic"}
 
 
@@ -147,9 +154,10 @@ def install(desk, expected_board, sources, *, development=True):
 class ReplayCalls(Calls):
     publisher_check = True
 
-    def __init__(self, desk, job):
+    def __init__(self, desk, job, recovery_kind=None):
         super().__init__(desk, DAY)
         self.job = job
+        self.recovery_kind = recovery_kind
         self.development = job["spec"]["development"]
         self.extended_replay_check = job.get("extended_replay_check", False)
         self.retry_truncated = job.get("retry_truncated", False)
@@ -172,6 +180,52 @@ class ReplayCalls(Calls):
                 raise Hold("INPUT_TOO_LARGE")
         return prompt, data
 
+    def verify_selection(self, event):
+        prompt, data = self.request(event, "select", dict(lectures=LECTURES, topics=TOPICS))
+        limits = self.limits("select")
+        key = self.fingerprint(event, "select", limits, prompt, data)
+        paid = confirmed_cache(
+            self.desk, self.job, "select", None, key, limits=limits, split_selection=None
+        )
+        if encoded(paid) != encoded(self.job["selection"]):
+            raise Hold("REVISION_MISMATCH")
+
+    def cached(self, stage, phase, fingerprint, limits, *, paper, require_live):
+        if self.recovery_kind is None:
+            return super().cached(
+                stage, phase, fingerprint, limits, paper=paper, require_live=require_live
+            )
+        store = self.desk.store
+        key = run_key(self.job, stage, phase)
+        if store.get(PROBE, "RUN#" + key):
+            try:
+                return confirmed_cache(
+                    self.desk,
+                    self.job,
+                    stage,
+                    phase,
+                    fingerprint,
+                    limits=limits,
+                    split_selection=None,
+                )
+            except VerifiedFailure:
+                raise
+            except Hold as exc:
+                # Even an optional quiz with an unverifiable receipt blocks recovery.
+                raise Pause(exc.reason) from None
+        if (
+            store.get("CACHE", fingerprint)
+            or next(store.query(PROBE, "TRY#" + key + "#"), None)
+            or (stage == "select" and "selection" in self.job)
+            or (self.recovery_kind == "extend_check" and stage == "article" and phase == "initial")
+            or getattr(self, "cache_only", False)
+        ):
+            raise Pause("RECOVERY_UNAVAILABLE")
+        if self.recovery_kind == "restore":
+            # This is a new, unsent stage. Restoration never authorizes a reservation.
+            raise Pause("RESUME_REQUIRED")
+        return None
+
     def validate(self, event, now):
         binding = self.desk.store.get("SETUP", "READY")
         board = _board(self.desk, binding)
@@ -183,6 +237,8 @@ class ReplayCalls(Calls):
             and digest(encoded(board["view"]["items"])) == spec["board"]
             and job["sk"] == PREFIX + event.event_id
             and rights["event"] == event.event_id
+            and rights["day"] == str(DAY)
+            and job["expires_at"] * 1000 > millis(now)
             and event.event_id not in self.desk.permit.excluded
             and rights["grant"] == self.desk.permit.grant
             and rights["version"] == event.lead.version
@@ -259,58 +315,145 @@ def targeted_edit(event, grant, banned, invoke, held):
     return result
 
 
-def run(store, clock, permit, eid, *, select_only):
+def _recovery(desk, job, request):
+    """Bind a one-time operation to this edition and this exact job revision."""
+    kind = request["recovery_kind"]
+    operation = request["operation_id"]
+    revision = request["target_revision"]
+    if not (
+        request["edition"] == str(DAY)
+        and type(revision) is int
+        and revision > 0
+        and kind in RECOVERIES
+        and type(operation) is str
+        and re.fullmatch(r"[A-Za-z0-9_-]{16,64}", operation)
+    ):
+        raise Hold("INVALID_PERMISSION")
+    eid = request["event_id"]
+    store = desk.store
+    key = "FACT_RECOVERY#" + digest(operation.encode())
+    if job.get("revision") != revision or store.get(PK, key):
+        return None
+    state = job["state"]
+    reason = job.get("reason")
+    interrupted = state in ("SELECTING", "STARTED") and (
+        0 < job.get("lease_until", 0) <= millis(desk.now())
+    )
+    if kind == "resume":
+        eligible = state == "STOPPED" and reason in ("BUDGET_BLOCKED", "RESUME_REQUIRED")
+        if interrupted:
+            stage, phase = ("select", None) if state == "SELECTING" else ("article", "initial")
+            eligible = not store.get(PROBE, "RUN#" + run_key(job, stage, phase))
+    elif kind == "restore":
+        eligible = interrupted
+    elif kind == "targeted":
+        eligible = (
+            state == "HELD"
+            and reason in TARGET_REASONS
+            and job["spec"]["development"] is False
+            and not job.get("targeted")
+        )
+    else:
+        article = kind == "extend_article"
+        eligible = (
+            state == "HELD"
+            and reason == "INVALID_OUTPUT"
+            and not job.get("targeted")
+            and not job.get("retry_truncated" if article else "extended_replay_check")
+            and (
+                exhausted_article(store, DAY, eid)
+                if article
+                else exhausted_replay(store, DAY, eid, "check")
+            )
+        )
+    if not eligible:
+        return None
+    if (state == "SELECTING" and "selection" in job) or (
+        state in ("STARTED", "HELD") and "selection" not in job
+    ):
+        raise Hold("REVISION_MISMATCH")
+    for stage in ROUTES:
+        pending = store.get("PROBE_PENDING", "PENDING#" + digest(encoded([eid, stage])))
+        if pending.get("active"):
+            raise Hold("OUTCOME_UNKNOWN")
+    return dict(
+        pk=PK,
+        sk=key,
+        event_id=eid,
+        edition=str(DAY),
+        target_revision=revision,
+        recovery_kind=kind,
+        expires_at=job["expires_at"],
+    )
+
+
+def run(store, clock, permit, eid, *, select_only, recovery=None):
     desk = Desk(store, clock, permit)
     binding = store.get("SETUP", "READY")
     board = _board(desk, binding)
     if not isinstance(eid, str) or eid not in binding.get("fact_replay", {}):
         raise Hold("INVALID_PERMISSION")
     job = store.get(PK, PREFIX + eid)
-    resume = (
-        not select_only
-        and job.get("state") == "STOPPED"
-        and job.get("reason") == "BUDGET_BLOCKED"
-        and "selection" in job
-    )
-    extended = (
-        not select_only
-        and job.get("state") == "HELD"
-        and job.get("reason") == "INVALID_OUTPUT"
-        and not job.get("retry_truncated")
-        and exhausted_article(store, DAY, eid)
-    )
-    longer_check = (
-        not select_only
-        and job.get("state") == "HELD"
-        and job.get("reason") == "INVALID_OUTPUT"
-        and not job.get("extended_replay_check")
-        and not job.get("targeted")
-        and exhausted_replay(store, DAY, eid, "check")
-    )
-    targeted = (
-        not select_only
-        and job.get("state") == "HELD"
-        and job.get("reason") in TARGET_REASONS
-        and not job.get("targeted")
-        and job.get("spec", {}).get("development") is False
-    )
-    if not (resume or extended or targeted or longer_check) and job.get("state") != (
-        "PENDING" if select_only else "SELECTED"
-    ):
+    claims = []
+    kind = None
+    if recovery is not None:
+        if recovery["event_id"] != eid:
+            raise Hold("INVALID_PERMISSION")
+        claim = _recovery(desk, job, recovery)
+        if not claim:
+            return dict(state="ALREADY_CLAIMED")
+        claims.append(claim)
+        kind = claim["recovery_kind"]
+        select_only = "selection" not in job
+    elif job.get("state") != ("PENDING" if select_only else "SELECTED"):
         return dict(state="ALREADY_CLAIMED")
     _, _, event = _material(job["spec"]["source"], board, _available(desk, board))
-    sender = ReplayCalls(desk, job)
-    sender.validate(event, desk.now())
-    if targeted:
-        job["targeted"] = True
-    if resume or extended or targeted or longer_check:
+    sender = ReplayCalls(desk, job, kind)
+    try:
+        sender.validate(event, desk.now())
+        # Verify the paid selection before buying any output or consuming a recovery ID.
+        if not select_only:
+            try:
+                sender.verify_selection(event)
+            except Hold as exc:
+                if not kind:
+                    raise
+                # Record this operation without consuming any paid extension.
+                # A held draft retains its reason so a later validated request
+                # can still use the one permitted targeted edit.
+                if job["state"] != "HELD":
+                    job.update(state="STOPPED", reason=exc.reason)
+                try:
+                    store.commit(
+                        job, *claims, active_grant=permit.grant, setup_revision=binding["revision"]
+                    )
+                except Conflict:
+                    return dict(state="ALREADY_CLAIMED")
+                return dict(state="STOPPED", reason=exc.reason)
+    except Hold:
+        if store.get(PK, PREFIX + eid).get("revision") != job["revision"]:
+            return dict(state="ALREADY_CLAIMED")
+        raise
+    if "reason" in job:
         job.setdefault("stops", []).append(job.pop("reason"))
-        if longer_check:
-            job["extended_replay_check"] = sender.extended_replay_check = True
-        if extended:
-            job["retry_truncated"] = sender.retry_truncated = True
-    job["state"] = "SELECTING" if select_only else "STARTED"
-    store.commit(job, active_grant=permit.grant, setup_revision=binding["revision"])
+    if kind == "targeted":
+        job["targeted"] = True
+    if kind == "extend_check":
+        job["extended_replay_check"] = sender.extended_replay_check = True
+    if kind == "extend_article":
+        job["retry_truncated"] = sender.retry_truncated = True
+    job.update(
+        state="SELECTING" if select_only else "STARTED",
+        lease_until=millis(desk.now()) + LEASE_MS,
+    )
+    try:
+        store.commit(job, *claims, active_grant=permit.grant, setup_revision=binding["revision"])
+    except Conflict:
+        if store.get(PK, PREFIX + eid).get("revision") != job["revision"] or (
+            claims and store.get(PK, claims[0]["sk"])
+        ):
+            return dict(state="ALREADY_CLAIMED")
+        raise
 
     if select_only:
         try:
@@ -355,7 +498,10 @@ def run(store, clock, permit, eid, *, select_only):
             sender.validate(event, desk.now())
             release = dict(rights=job["spec"]["rights"], version=event.lead.version)
             job.update(state="READY", repaired="auto_repair" in row)
-            if not desk.enqueue(DAY, event, row, release=release, related=(job,)):
+            from pjt03.evaluation.replay_receipts import arrival_receipt
+
+            receipt = arrival_receipt(desk, job, event, row)
+            if not desk.enqueue(DAY, event, row, release=release, related=(job, receipt)):
                 raise Hold("REVISION_MISMATCH")
             return dict(state="READY", repaired=job["repaired"])
         job.update(state=row["status"], reason=row["reason"])

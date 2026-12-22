@@ -204,6 +204,18 @@ class Calls:
             )
         )
 
+    def cached(self, stage, phase, fingerprint, limits, *, paper, require_live):
+        cached = self.desk.store.get("CACHE", fingerprint)
+        if not cached:
+            return None
+        if require_live and cached.get("expires_at", 0) * 1000 <= millis(self.desk.now()):
+            raise Hold("RECOVERY_UNAVAILABLE")
+        if digest(cached["text"].encode()) != cached["hash"]:
+            raise Hold("REVISION_MISMATCH")
+        if paper:
+            return parse_paper_response(cached["text"])
+        return parse_response(cached["text"], stage)
+
     def __call__(
         self,
         event,
@@ -286,20 +298,21 @@ class Calls:
             and self.day >= PAPER_FOCUS_EDITION
             and (not event.routes or "arxiv" in event.routes)
         )
-        cached = store.get("CACHE", fingerprint)
-        if cached:
-            if (
+        cached = self.cached(
+            stage,
+            repair_phase,
+            fingerprint,
+            limits,
+            paper=paper,
+            require_live=bool(
                 repair_phase
                 or release_lease is not None
                 or rewrite_version is not None
                 or getattr(self, "comparison", False)
-            ) and cached.get("expires_at", 0) * 1000 <= millis(desk.now()):
-                raise Hold("RECOVERY_UNAVAILABLE")
-            if digest(cached["text"].encode()) != cached["hash"]:
-                raise Hold("REVISION_MISMATCH")
-            if paper:
-                return parse_paper_response(cached["text"])
-            return parse_response(cached["text"], stage)
+            ),
+        )
+        if cached is not None:
+            return cached
         if getattr(self, "cache_only", False):
             raise Hold("RECOVERY_UNAVAILABLE")
         if type(store.settings) is OperationsLedger:

@@ -51,6 +51,10 @@
 .meta button, .empty button {
   display: inline-flex; align-items: center; gap: 4px; color: var(--blue); font-weight: 650; min-height: 44px; flex: none;
 }
+.slots {
+  padding: 12px 14px; margin: 4px 0 12px; border-left: 3px solid var(--blue);
+  background: #edf5ff; color: #263f60; font-size: 14px; line-height: 1.7;
+}
 .empty {
   color: var(--sub); display: flex; align-items: center; justify-content: center; flex-direction: column;
   gap: 6px; padding: 34px 10px; text-align: center; background: #f8fafc; border: 1px dashed #c6d1de; border-radius: 8px;

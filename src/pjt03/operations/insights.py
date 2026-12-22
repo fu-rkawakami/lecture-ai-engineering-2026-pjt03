@@ -318,6 +318,17 @@ def aggregate(store, dates, grant, *, detail=None):
             **summary,
         )
         if not detail:
+            # Keep the frozen initial funnel and historical totals intact.
+            replay = [row for row in drafts[day] if early.is_fact_replay(row)]
+            if replay:
+                published = set(issue["ids"]) if daily["published"] is not None else None
+                daily["fact_replay"] = dict(
+                    drafts=len(replay),
+                    approved=_summary(replay)["approved"],
+                    published=sum(row["sk"] in published for row in replay)
+                    if published is not None
+                    else None,
+                )
             if daily["monitor"] == "CHECK_REQUIRED":
                 daily["monitor_note"] = monitor_note(monitor.get("reason"), night)
             if stages := pipeline.measured(night):

@@ -1,4 +1,4 @@
-import { draftStatus } from "./review-queue";
+import { draftStatus, slotStatus } from "./review-queue";
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
@@ -167,6 +167,8 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
   const audit = item.state === "AUDIT";
   const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
   const source = sourceUrl(item.url);
+  const position = slotStatus(item);
+  const origin = item.fact_replay ? "製品ニュース・事実補完" : item.release_granted ? "製品ニュース" : "論文";
   const canEdit = item.editable === true && !audit;
   const canRewrite = item.returnable === true && !audit;
   const rewriteTooLong = Array.from(reason.trim()).length > 300;
@@ -178,7 +180,7 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
   }
   if (item.state === "READY" || (item.state === "HELD" && !item.release_hold)) actions.push(["reject", "却下"]);
   if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
-  if (item.state === "APPROVED" && q && !item.with_question && (!daily || item.facts?.length))
+  if (item.state === "APPROVED" && !item.publication_closed && q && !item.with_question && (!daily || item.facts?.length))
     actions.push(["approve_question", "設問を追加承認"]);
   const scheduleQuestion = item.state === "PUBLISHED" && item.can_schedule_question === true &&
     !item.question_scheduled_for && !item.with_question && q && item.facts?.length;
@@ -197,9 +199,10 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <ReviewSummary
         status={draftStatus(item)} title={item.title} primary={item.primary}
-        origin={item.release_granted ? "製品ニュース" : "論文"}
+        origin={origin} position={position}
         date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />
+      {position && (item.state === "READY" || item.publication_closed) && <p className={styles.note}>{position}</p>}
       {item.state === "PUBLISHED" && item.question_scheduled_for && (
         <p className={styles.note}>設問は承認済みです。{item.question_scheduled_for} 朝7時の更新で追加予定です。</p>
       )}
@@ -213,7 +216,8 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
         <p className={styles.note}>
           {item.carried && "前回の締切を過ぎた原稿です。"}
           {item.approval_day} 6時45分までに承認すると、当日朝の掲載候補になります。
-          {item.approval_day !== item.approval_last ? "未承認の場合は翌日に一度だけ繰り越します。" : "これ以降の繰り越しはありません。"}
+          {item.fact_replay ? "補完稿はこの配信日限りです。承認後も枠外なら翌日に繰り越しません。" :
+            item.approval_day !== item.approval_last ? "未承認の場合は翌日に一度だけ繰り越します。" : "これ以降の繰り越しはありません。"}
         </p>
       )}
       {timed && (
@@ -351,10 +355,15 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
                       : action === "rewrite"
                       ? "原稿を差し戻しますか？\n\n修正指示　" + reason.trim() +
                         "\n\nこの指示・原稿・出典をGeminiに送り、改稿をOpenAIで再照合します。出典は追加されません。改稿後に承認が必要です。"
+                      : action === "reject" && item.fact_replay
+                      ? "補完稿「" + item.title + "」を却下しますか？ 記事と設問は掲載されません。"
                       : action === "reject" && item.returnable !== undefined
                       ? "「" + item.title + "」を却下しますか？ 記事と設問は掲載されず、候補と生成枠が残っていれば次の候補を試します。"
                       : (action.startsWith("approve") && human === "error" ? "事実確認は「誤りあり」です。\n" : "") +
-                      "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？",
+                      "「" + item.title + "」を" + label.replace(/する$/, "") + "しますか？" +
+                      (action.startsWith("approve") && item.state === "READY" && item.slots
+                        ? "\n" + item.slots.day + " 朝刊は最大" + item.slots.limit + "件です。" + position +
+                          (item.fact_replay ? "補完稿の掲載は当日限りです。" : "") : ""),
                   )
                 }
               >
