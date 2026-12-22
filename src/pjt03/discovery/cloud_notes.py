@@ -125,7 +125,7 @@ def _paragraph(element, *, tag="p"):
     return text
 
 
-def _body(nodes):
+def _body(nodes, *, paragraph_items=False):
     """Keep every condition, including lists, in order or reject the entire section."""
     for node in nodes:
         if node.tag != "ul":
@@ -136,7 +136,19 @@ def _body(nodes):
         for item in node:
             # Use one evidence item per bullet. Never combine mentions of a
             # service and a model ID across separate list items.
-            yield "• " + _paragraph(item, tag="li")
+            if paragraph_items and len(item) and item[0].tag == "p":
+                # Atom may wrap each bullet in one or more paragraphs. Keep
+                # the entire bullet together, including qualification paragraphs.
+                if (
+                    item.tag != "li"
+                    or item.attrib
+                    or (item.text or "").strip()
+                    or (item.tail or "").strip()
+                ):
+                    raise Invalid()
+                yield "• " + " ".join(_paragraph(paragraph) for paragraph in item)
+            else:
+                yield "• " + _paragraph(item, tag="li")
 
 
 _CLAUDE = re.compile(r"Anthropic['’]s (Claude (?:Opus|Sonnet|Haiku) [1-9][0-9]?\.[0-9]{1,2})")
@@ -169,23 +181,33 @@ _JOINT = re.compile(rf"Decisions API and ({_MODEL}) \((Preview|Public Preview)\)
 _INLINE = re.compile(
     rf"({_MODEL}) \(([a-z0-9.-]+)\) is available in "
     r"(General Availability \(GA\)|Preview|Public Preview) on the Gemini platform"
-    r"(?: on the `?global`? endpoint \(locations/global\))?\."
+    r"(?: on the (?:global|`global`) endpoint \(locations/global\))?\."
 )
 
 
 def _additional_offer(title, nodes):
     joint = _JOINT.fullmatch(title)
-    inline = _INLINE.fullmatch(title)
+    inline = _INLINE.match(title)
     if not (joint or inline):
         return None
     product = (joint or inline)[1]
+    # Some feeds join the launch and capability sentences in one <p>.
+    # Split only at the exact launch statement. Never discard trailing text.
+    continuation = ""
+    if inline and inline.end() < len(title):
+        continuation = title[inline.end() :]
+        title = inline[0]
     release = "GA" if inline and inline[3] == "General Availability (GA)" else "Preview"
     held = title, product, release, ()
     model_id = product.lower().replace(" ", "-")
     try:
-        body = tuple(_body(nodes))
+        body = tuple(_body(nodes, paragraph_items=True))
     except Invalid:
         return held
+    if continuation:
+        if not continuation.startswith(" "):
+            return held
+        body = (continuation[1:], *body)
     if not body or len("\n".join((title, *body)).encode()) > 3200:
         return held
     if joint:

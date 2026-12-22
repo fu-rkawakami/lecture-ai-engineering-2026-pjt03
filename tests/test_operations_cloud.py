@@ -730,7 +730,8 @@ def test_review_modes_reuses_evidence_and_never_repeats_selection(job, isolated,
 
 
 @pytest.mark.parametrize("inline", [True, False])
-def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, inline):
+@pytest.mark.parametrize("reflow", [True, False])
+def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, inline, reflow):
     from test_operations import call, wake
 
     from pjt03.daily import supply
@@ -744,6 +745,17 @@ def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, i
         <p>The Decisions API and Gemini Marble (gemini-marble) are available in
         Preview on the Gemini platform. Only in one region.</p><p>See the guide.</p>"""
     )
+    if reflow:
+        if inline:
+            markup = markup.replace(
+                "</p>\n        <p>Gemini Marble supports", " Gemini Marble supports"
+            )
+            assert markup.count("<p>") == 2
+        else:
+            markup = markup.replace(
+                "<p>See the guide.</p>",
+                "<ul><li><p>See the guide.</p><p>Trial regions only.</p></li></ul>",
+            )
     desk, day, calls, get = _fresh_product(job, isolated, monkeypatch, 23, markup=markup)
     if inline:
         # The model and scope lead the evidence in this format. The fixture's
@@ -778,6 +790,8 @@ def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, i
     assert ("General Availability (GA)" if inline else "Decisions API") in scope
     assert "in one region." in accuracy and "76%" in accuracy
     assert "support tickets" in questions
+    if not inline and reflow:
+        assert questions.endswith("Trial regions only.")
     night = desk.store.get("NIGHT", day.isoformat())
     assert supply.measured(night) == dict(papers=0, products=1, assisted=0)
     assert not call(isolated, "v1/news")["items"]
