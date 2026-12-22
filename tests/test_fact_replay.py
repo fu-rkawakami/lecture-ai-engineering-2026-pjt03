@@ -217,3 +217,43 @@ def test_limited_extra_only_for_matching_work(isolated, monkeypatch):
         )
     assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "READY"
     assert calls == ["select", "article", "check", "question"]
+
+
+def test_replay_measurement_requires_live_receipts(isolated, monkeypatch):
+    from pjt03.evaluation.replay_receipts import verified_funnel
+
+    desk, board, sources = setup(isolated)
+    store, _ = isolated
+    ids = replay.install(desk, board, sources)
+    calls = mock_services(isolated, monkeypatch)
+    for eid in ids:
+        invoke(isolated, eid)
+        invoke(isolated, eid, "replay_reviewed_facts")
+    articles = call(isolated, "admin/desk")["articles"]
+    calls.clear()
+    assert verified_funnel(desk, articles) == dict(total=50, ready=5, target_met=True)
+    receipts = list(store.query("PROBE#" + str(replay.DAY), "TRY#"))
+    bad = next(a for a in receipts if a["stage"] == "check")
+    bad["simulated"] = True
+    store.commit(bad)
+    assert verified_funnel(desk, articles) == dict(total=50, ready=4, target_met=False)
+    original = next(
+        a for a in receipts if a["event_id"] != bad["event_id"] and a["stage"] == "article"
+    )
+    cache = store.get("CACHE", original["request_hash"])
+    cache["text"] += " "
+    store.commit(cache)
+    assert verified_funnel(desk, articles)["ready"] == 3
+    changed = {original["event_id"], bad["event_id"]}
+    denied = next(a for a in receipts if a["stage"] == "select" and a["event_id"] not in changed)
+    expired = store.get("CACHE", denied["request_hash"])
+    expired["expires_at"] = int(desk.now().timestamp())
+    store.commit(expired)
+    assert verified_funnel(desk, articles)["ready"] == 2
+    remaining = [k for k in ids if k not in changed and k != denied["event_id"]]
+    unknown = next(a for a in receipts if a["event_id"] == remaining[0] and a["stage"] == "check")
+    unknown["outcome"] = "UNKNOWN"
+    store.commit(unknown)
+    assert verified_funnel(desk, articles)["ready"] == 1
+    assert verified_funnel(desk, [])["ready"] == 0
+    assert calls == []
