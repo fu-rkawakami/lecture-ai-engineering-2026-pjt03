@@ -59,6 +59,8 @@ python -m pytest -q tests/test_early_discovery.py -k four_routes_wait_for_owner
 
 **出典と数値検査の再現試験**　同社の別モデルで日とURLのない記録が、年月の明らかに違う場合まで候補の照合を止めていた。判定修正後はMistralの12行とMetaの9行を別月と識別し、対象の2発表が選定へ進んだ。公開記録にある価格3組を日本語にした固定例では、英語のドル記号を単位として扱う修正で一致が0/3から3/3になった。入力と出力の逆転、円への置換、根拠にない課金単位、年のない無料期限の4例は前後とも保留。これは[機械検査の比較](../../tests/test_price_checks.py)で、初回の原稿に同じ誤りがあったと断定するものではない。
 
+**製品の選定基準**　[切替試験](../../tests/test_discovery_pipeline.py)で本人限定の12月23日分は旧指示、24日分は新指示となることを公式発表と二次資料で確認する。通常配信、論文、原稿作成、照合、設問の指示は変えない。[開発用の追加試験](../evaluation/development-regression.md#product-focus)では弱関連の採用数、既に採用できた候補の取りこぼし、主講義の一致を別々に比較する。
+
 **本人限定の選定上限**　[製品の入力境界](../../tests/test_discovery_pipeline.py)で上限ちょうどと1バイト超過を比較する。[論文の日次処理](../../tests/test_early_operations.py)で新旧の送信上限、予約額、上限ちょうどの有効な応答を確認する。[途中再開](../../tests/test_early_report.py)では本文のない出力上限到達が1回の送信で保留となり、照合・生成の失敗に混ざらないことを確かめる。[実データの結果](../evaluation/development-regression.md#selection-limits)には入力検査と実際の応答を分けて残す。
 
 **選定の出力枠**　初回のAstraと次のMistral・Metaは、推論と可視出力の合計が1,536トークンに達し、受理できる応答本文がなかった。Mistralは推論1,424・可視112、MetaとAstraは推論1,536・可視0。元の `INVALID_OUTPUT` は保持し、使用量が当該試行の上限と一致して受理した本文がない場合に限り、診断に `SELECT_OUTPUT_LIMIT` を併記する。自動再送は行わない。この2件の選定費用は計0.001966米ドル。

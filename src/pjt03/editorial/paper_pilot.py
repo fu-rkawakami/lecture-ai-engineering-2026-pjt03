@@ -120,6 +120,7 @@ GROUNDED_EDITION = date(2026, 12, 21)
 PAPER_FOCUS_EDITION = date(2026, 12, 23)
 EXAMPLE_EDITION = date(2026, 12, 22)
 SELECTION_EDITION = date(2026, 12, 23)
+PRODUCT_RELEVANCE_EDITION = date(2026, 12, 24)
 
 
 def selection_limits(edition, *, early):
@@ -129,7 +130,7 @@ def selection_limits(edition, *, early):
     return LIMITS["select"]
 
 
-def instruction(stage, *, daily=False, release=False, edition=None, secondary=False):
+def instruction(stage, *, daily=False, release=False, edition=None, secondary=False, early=False):
     folder = ROOT / "prompts"
     # Use a standalone template so long abstracts fit without clipping evidence.
     if daily and stage == "article" and not release:
@@ -143,7 +144,9 @@ def instruction(stage, *, daily=False, release=False, edition=None, secondary=Fa
     if daily and stage == "select":
         prompt += "\n" + (folder / "daily-select.txt").read_text(encoding="utf-8")
         if release:
-            prompt += "\n" + (folder / "release-select.txt").read_text(encoding="utf-8")
+            focused = early and edition is not None and edition >= PRODUCT_RELEVANCE_EDITION
+            name = "release-select-v2.txt" if focused else "release-select.txt"
+            prompt += "\n" + (folder / name).read_text(encoding="utf-8")
     if release:
         if edition is None or edition >= GROUNDED_EDITION:
             if stage == "article":
@@ -196,7 +199,7 @@ def inputs(event, stage, *, daily=False, edition=None, early=False, record_brief
         )
     else:
         prompt = instruction(
-            stage, daily=daily, release=release, edition=edition, secondary=bool(kind)
+            stage, daily=daily, release=release, edition=edition, secondary=bool(kind), early=early
         )
         if record_article:
             prompt += "\n" + (ROOT / "prompts/record-article.txt").read_text(encoding="utf-8")

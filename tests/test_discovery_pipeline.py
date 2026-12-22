@@ -600,3 +600,45 @@ def test_owner_release_selection_byte_boundary(journal):
             build(padding - 2047, owner, edition)
     assert daily_limits(OperationsLedger("daily"), day)["select"] == (10240, 1536)
     assert daily_limits(OperationsLedger("early"), day)["select"] == (12288, 4096)
+
+
+@pytest.mark.parametrize("secondary", [False, True])
+def test_daily_product_selection_prompt_is_pinned_to_owner_edition(secondary):
+    from pjt03.editorial.paper_pilot import instruction
+    from pjt03.editorial.selection import ROOT
+
+    def prompt(day, *, early=True, stage="select", release=True, daily=True):
+        return instruction(
+            stage, daily=daily, release=release, edition=day, secondary=secondary, early=early
+        )
+
+    before, after = date(2026, 12, 23), date(2026, 12, 24)
+    v1 = (ROOT / "prompts/release-select.txt").read_text()
+    v2 = (ROOT / "prompts/release-select-v2.txt").read_text()
+    assert v1 in prompt(before) and v2 not in prompt(before)
+    assert prompt(after) == prompt(before).replace(v1, v2)
+    assert "AIでの用途を仮定" in prompt(after)
+    assert prompt(after, early=False) == prompt(before)
+    assert v2 not in prompt(None)
+    assert prompt(after, release=False) == prompt(before, release=False)
+    assert prompt(after, daily=False) == prompt(before, daily=False)
+    for stage in ("article", "check", "question"):
+        assert prompt(after, stage=stage) == prompt(before, stage=stage)
+
+
+def test_owner_selection_changes_only_product_prompt_and_keeps_all_evidence(journal):
+    from pjt03.editorial.paper_pilot import inputs
+    from pjt03.editorial.selection import ROOT
+
+    paper, release = journal.prepare([APPROVAL], load_papers=papers).events
+
+    def build(event, day, *, owner=True):
+        return inputs(event, "select", daily=True, early=owner, edition=date(2026, 12, day))
+
+    old, original = build(release, 23)
+    new, payload = build(release, 24)
+    assert (old, original) == build(release, 24, owner=False)
+    assert (new, payload) == build(release, 27)
+    assert payload == original and b"Official fact." in payload
+    assert (ROOT / "prompts/release-select-v2.txt").read_text() in new
+    assert build(paper, 23) == build(paper, 24)
