@@ -18,7 +18,7 @@
 
 ## F02 教材から講義候補を探す
 
-[教材検索](../../src/pjt03/editorial/course_index.py)は[日次の選定](../../src/pjt03/daily/calls.py)からだけ使う。先行運転と通常配信の `select` が対象で、既定は無効。観測・評価候補の収集や試読からは呼ばない。運営版QuriのAPIには接続しない。
+[教材検索](../../src/pjt03/editorial/course_index.py)は[日次の選定](../../src/pjt03/daily/calls.py)から使う。外部送信を伴わない[開発用の検査](08-trial-evaluation.md#lecture-match)は検索語の組み立てと順位付けを共用し、配信権限を持たない。先行運転と通常配信の `select` が対象で、既定は無効。観測・評価候補の収集や試読からは呼ばない。運営版QuriのAPIには接続しない。
 
 1. [非公開レイヤー](10-infrastructure.md#course-layer)の許可、期限とファイルのSHA-256を確認する。[open-quriの公開スキーマ](https://github.com/matsuolab/open-quri/blob/bcb264974e95470549067f75b40f94afffe42435/apps/demo-api/src/infrastructure/index_db.py)に合わせ、`index_meta.schema_version`（キー `schema_version` の値）が2のSQLiteを読み取り専用で開く。
 2. 指定コースかつ第1〜8回に対応する講義に限定し、`materials.visible=1` の教材の `blocks.content` を使う。資料本文の語を正規化し、英数字の語と漢字・カタカナの連続2文字を抽出する。8回分がそろわない、許可が無効、期限切れ、版違いなら `COURSE_INDEX_UNAVAILABLE` で保留する。

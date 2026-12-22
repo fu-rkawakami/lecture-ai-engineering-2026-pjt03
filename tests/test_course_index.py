@@ -144,3 +144,102 @@ def test_paired_scores():
     assert scores["groups"]["unrelated"]["before"]["rate"] == 0
     with pytest.raises(ValueError):
         lecture_match(dict(data, rows=data["rows"] * 2))
+
+
+@pytest.fixture
+def diagnostic(monkeypatch):
+    from importlib import import_module
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    return import_module("check_course_retrieval")
+
+
+def test_private_retrieval_preflight(diagnostic, corpus, tmp_path, monkeypatch):
+    from test_paper_pilot import manifest, papers
+
+    probe = diagnostic
+    path = tmp_path / "index.sqlite"
+    blocks = index._load(
+        path, digest(path.read_bytes()), "aie", tuple((f"l{i}", i) for i in range(1, 9))
+    )
+    batch = papers()
+    for paper in batch:
+        paper.update(title="question search", abstract="terracotta")
+    batch[-1]["title"] = "terracotta"
+    ref = dict(
+        batch_sha256=manifest(batch),
+        reference="assisted",
+        by_version={row["id"]: 5 for row in reversed(batch)},
+    )
+    ref["by_version"][batch[0]["id"]] = 9
+    ref["by_version"][batch[1]["id"]] = 0
+    catalog = {str(n): f"テーマ{n}" for n in range(1, 14)}
+    metrics = probe.check(batch, ref, blocks, catalog)
+    assert metrics["indexed_top1"] == metrics["indexed_top3"] == dict(n=7, d=8, rate=7 / 8)
+    assert metrics["hints_fit"] == 9 and metrics["no_hits"] == 1
+    assert metrics["indexed_usable_top3"] == metrics["indexed_top3"]
+    assert all(v["rate"] == 1 for v in metrics["outside_hints_fit"].values())
+    original = probe.inputs
+
+    def shrink(*args, **kwargs):
+        if "course_matches" in kwargs:
+            raise Hold("INPUT_TOO_LARGE")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(probe, "inputs", shrink)
+        limited = probe.check(batch, ref, blocks, catalog)
+    assert limited["indexed_top3"]["n"] == 7
+    assert limited["indexed_usable_top3"]["n"] == 0
+    assert limited["hints_too_large"] == 9
+    assert all(v["n"] == 0 for v in limited["outside_hints_fit"].values())
+    assert (
+        probe.check(
+            batch, dict(ref, by_version=dict.fromkeys(ref["by_version"], 0)), blocks, catalog
+        )["indexed_top3"]["rate"]
+        is None
+    )
+    assert "question" not in str(metrics) and "marker" not in str(metrics)
+    with pytest.raises(ValueError):
+        probe.check(batch, dict(ref, by_version={}), blocks, catalog)
+    with pytest.raises(Hold):
+        probe.check(batch, dict(ref, batch_sha256=""), blocks, catalog)
+    with pytest.raises(ValueError):
+        probe.check(
+            batch, dict(ref, by_version=dict.fromkeys(ref["by_version"], True)), blocks, catalog
+        )
+
+
+def test_private_retrieval_rejects_ambiguous_files(
+    diagnostic, corpus, tmp_path, monkeypatch, capsys
+):
+    from zipfile import ZipFile
+
+    probe = diagnostic
+    path = tmp_path / "index.sqlite"
+    duplicate = tmp_path / "labels.private.json"
+    duplicate.write_text('{"id": 5, "id": 8}')
+    with pytest.raises(ValueError):
+        probe.read(duplicate)
+    with ZipFile(tmp_path / "index.zip", "w") as z:
+        z.writestr("data/index.sqlite", b"mismatched")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "check",
+            "--archive",
+            str(tmp_path / "index.zip"),
+            "--index",
+            str(path),
+            "--batch",
+            "unused",
+            "--reference",
+            "unused",
+            "--order-pdf",
+            "unused",
+        ],
+    )
+    with pytest.raises(SystemExit, match="preflight failed"):
+        probe.main()
+    assert capsys.readouterr() == ("", "")

@@ -126,6 +126,26 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 
 ### 教材検索の有無で講義判定を比較する
 
+#### 外部送信前の確認
+
+[事前検査](../../scripts/check_course_retrieval.py)は、配布ZIP内のSQLiteと展開済みファイル、[指定講義表](05-editorial.md#assigned-catalog)、開発用論文10件と参考判定を照合する。各ファイルはGit管理外に置く。
+
+```sh
+PYTHONPATH=src python scripts/check_course_retrieval.py \
+  --archive "$ARCHIVE" --index "$INDEX" --order-pdf "$ORDER_PDF" \
+  --batch "$BATCH" --reference "$REFERENCE"
+```
+
+参考判定は `reference`（`assisted` または `human`）、`batch_sha256`（入力リストを `digest(encoded(batch))` で固定）、`by_version`（版付き論文IDから0〜13の整数への対応）を持つ。資料の表示順では照合しない。版の違い、重複、欠測、基準入力の上限超過は検査失敗にする。
+
+- 第1〜8回が参考判定の論文に限り、検索1位・上位3候補での一致と、入力上限を適用した後の上位3候補での一致を数える。
+- 第9〜13回と対象外はそれぞれ、検索候補が入力可能だった割合を記録する。候補があってもAIが選ぶとは限らない。分母0は未測定。
+- 標準出力は集計と入力の照合用ハッシュだけ。検査は送信許可を与えない。結果は非公開で保管する。
+
+#### AIによる選定の比較
+
+両条件で指定講義表と論点表を固定する。教材検索ありの入力にだけ候補と読み方を加える。講義回の参考判定は入力に含めない。出来事ID順に検索あり・なしの実行順を交互に入れ替える。モデル利用の確認と[非公開配置の条件](10-infrastructure.md#course-layer)がそろうまで外部送信しない。
+
 [選定](05-editorial.md#course-index)の前後で同じ出来事、正解、モデル、推論設定、選定条件を使う。比較用の入力はリポジトリ外に置き、`python -m pjt03.evaluation report INPUT.json OUTPUT.json` で再集計する。以下は形式を示す架空例。
 
 ```json

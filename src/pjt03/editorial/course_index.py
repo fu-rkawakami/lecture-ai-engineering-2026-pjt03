@@ -94,6 +94,11 @@ def retrieve(root, query, now):
     except sqlite3.Error, OSError, TypeError, KeyError, ValueError, AttributeError, OverflowError:
         raise Hold("COURSE_INDEX_UNAVAILABLE") from None
 
+    return rank(rows, counts, query)
+
+
+def rank(rows, counts, query):
+    """Rank preloaded blocks without accessing providers or returning passages."""
     # Inverse document frequency downweights boilerplate. One best block per lecture
     # so the longest lecture cannot dominate. Never include filenames or passages.
     weights = {
@@ -115,10 +120,14 @@ def retrieve(root, query, now):
     ]
 
 
+def query_for(event):
+    story = event.lead
+    return "\n".join([story.title, *story.facts])
+
+
 def hints(event, stage, provider, now):
     if stage != "select" or not os.environ.get("PJT03_COURSE_INDEX"):
         return []
     if os.environ["PJT03_COURSE_INDEX"] != "enabled" or provider != "openai":
         raise Hold("COURSE_INDEX_UNAVAILABLE")
-    story = event.lead
-    return retrieve(ROOT, "\n".join([story.title, *story.facts]), now)
+    return retrieve(ROOT, query_for(event), now)
