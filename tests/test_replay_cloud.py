@@ -363,3 +363,34 @@ def test_report_number_location_without_original_values():
         field="summary", sentence=2, kind="fact", category="VALUE_UNMATCHED"
     )
     assert "97" not in str(result) and "Kairo" not in str(result)
+
+
+def test_daily_coverage_counts_once_without_exporting_the_note():
+    first = NOW.date()
+    last = first + timedelta(days=3)
+    observed = NOW + timedelta(days=4)
+    report = module["coverage"](feed(), first, last, observed)
+    assert report["invalid_days"] == 0
+    assert report["distinct_observed"] == 1
+    assert [row["fresh"] for row in report["days"]] == [1, 1, 1, 0]
+    assert [row["first"] for row in report["days"]] == [1, 0, 0, 0]
+    assert all(word not in str(report) for word in ("Gemini", "region", "https://"))
+
+
+def test_daily_coverage_never_converts_invalid_or_future_data_to_zero():
+    first = NOW.date()
+    last = first + timedelta(days=3)
+    observed = NOW + timedelta(days=4)
+    run = module["coverage"]
+    report = run(feed(FEATURE + FEATURE), first, last, observed)
+    assert report["invalid_days"] == 3
+    assert [row["first"] for row in report["days"]] == [None, None, None, 0]
+    for start, end, at in [
+        (first - timedelta(days=1), last, observed),
+        (first, last, NOW),
+        (first, last, observed.replace(tzinfo=None)),
+        (last, first, observed),
+        (first, first + timedelta(days=366), observed + timedelta(days=400)),
+    ]:
+        with pytest.raises(ValueError):
+            run(feed(), start, end, at)

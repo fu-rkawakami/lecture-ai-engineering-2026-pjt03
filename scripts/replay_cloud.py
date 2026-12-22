@@ -1,7 +1,7 @@
 """Read one previously approved Google Cloud feed in memory. No credentials or publication."""
 
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from xml.etree.ElementTree import ParseError
 
 from defusedxml.common import DefusedXmlException
@@ -13,6 +13,55 @@ from pjt03.editorial.paper_pilot import checked_selection, generate_selected
 from pjt03.editorial.selection import LECTURES, TOPICS, Hold
 
 STAGES = ("select", "article", "check")
+
+
+def coverage(data, start, end, observed, *, include_claude=False, screen=cloud.screen):
+    """Estimate fresh offers on a fixed snapshot, never infer arrival or publication.
+
+    Simulate editorial time, not the time a record first became available in Atom.
+    Keep invalid days visible and deduplicate within the requested period only.
+    """
+    from pjt03.daily.desk import minute
+
+    if (
+        observed.utcoffset() is None
+        or start > end
+        or (end - start).days >= 366
+        or end == date.max
+        or minute(end, 18, 3) > observed
+    ):
+        raise ValueError
+    # Malformed identity or a truncated start cannot represent a run of empty days.
+    if min(when.date() for when, _, _ in cloud.entries(data)) > start:
+        raise ValueError
+    dates = []
+    seen = set()
+    for index in range((end - start).days + 1):
+        day = start + timedelta(days=index)
+        row = {"collection_date": day.isoformat(), "fresh": None, "first": None, "held": None}
+        dates.append(row)
+        try:
+            notes, held = screen(
+                data,
+                day + timedelta(days=1),
+                minute(day, 18, 3),
+                include_heading=True,
+                include_claude=include_claude,
+            )
+        except cloud.Invalid:
+            continue
+        keys = {
+            (note.when, note.product.casefold(), note.release)
+            for note in notes
+            if start <= note.when.date() <= day
+        }
+        row.update(fresh=len(keys), first=len(keys - seen), held=held)
+        seen.update(keys)
+    return dict(
+        days=dates,
+        invalid_days=sum(row["first"] is None for row in dates),
+        distinct_observed=len(seen),
+    )
 
 
 def sample(
