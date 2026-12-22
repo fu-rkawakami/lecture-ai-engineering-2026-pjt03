@@ -17,6 +17,7 @@ from pjt03.discovery.types import clean_url
 from pjt03.editorial.selection import exact
 from pjt03.operations import runtime
 
+from . import direct_feed
 from .release_identity import covered
 from .source_kind import extra_fields, validate_source
 
@@ -31,7 +32,11 @@ def _fields(data):
     return (
         FIELDS
         + extra_fields(data)
-        + "".join(" " + k for k in ("page", "unversioned", "report_headlines") if k in data)
+        + "".join(
+            " " + k
+            for k in ("page", "unversioned", "report_headlines", "discover_from_feed")
+            if k in data
+        )
     )
 
 
@@ -137,6 +142,12 @@ def manage(store, clock, data):
         raise Hold("INVALID_PERMISSION")
     if data.get("action") == "add":
         hub_card = _validate(data, now, _limit(binding))
+        if "discover_from_feed" in data and (
+            binding.get("purpose") != "early"
+            or not direct_feed.eligible(data)
+            or any(r.get("discover_from_feed") for r in rules.values())
+        ):
+            raise Hold("INVALID_PERMISSION")
         if len(rules) >= MAX_RULES or any(r["feed"] == data["feed"] for r in rules.values()):
             raise Hold("INVALID_PERMISSION")
         rule = dict(
@@ -265,14 +276,35 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
         for item in duplicates:
             item.update(reason="AUTO_DUPLICATE", reviewable=False)
         desk.store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
-    if not binding.get("feed_rules") or len(board["requests"]) >= 10:
+    if not binding.get("feed_rules"):
         return
     scopes = list(_scopes(binding, board, day))
     if not scopes:
         return
+    direct = next(
+        (
+            (k, r)
+            for k, r in scopes
+            if direct_feed.eligible(r) and binding.get("purpose") == "early"
+        ),
+        None,
+    )
+
+    def stop(state):
+        if direct:
+            board["auto_started"] = True
+            board["feed_attempt"] = dict(rule=direct[0], state=state)
+            desk.store.commit(
+                board, active_grant=desk.permit.grant, setup_revision=binding["revision"]
+            )
+
+    if len(board["requests"]) >= 10:
+        stop("AUTO_LIMIT")
+        return
     try:
         hidden, refs = overflow(journal, board, day)
     except Hold, ValueError:
+        stop("HISTORY_UNAVAILABLE")
         # Missing hits may conceal an ambiguous match. Keep manual work independent.
         return
     refs.update(board["refs"])
@@ -280,10 +312,12 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
         item for item in hidden if publication_key(item["url"]) not in prior
     ]
     offers = list(_offers(scopes, items))
-    if not offers:
+    if not offers and not direct:
         return
     board["auto_started"] = True
     store = desk.store
+    if direct:
+        board["feed_attempt"] = dict(rule=direct[0], state="STARTED")
     by_id = {i["id"]: i for i in items}
     for _, _, items in offers:
         for item in items:
@@ -301,13 +335,18 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
         offers.sort(key=lambda offer: offer[0])
         offset = day.toordinal() * remaining % len(offers)
         offers = offers[offset:] + offers[:offset]
+    if direct and not any(k == direct[0] for k, _, _ in offers):
+        offers.append((*direct, []))
     for key, rule, items in offers:
+        discover = bool(direct and key == direct[0])
         unique = [i for i in items if overlap[i["id"]] == 1]
         for item in items:
             item["reason"] = "AUTO_UNMATCHED" if overlap[item["id"]] == 1 else "AUTO_AMBIGUOUS"
-        if not unique or len(board["requests"]) >= 10:
+        if not unique and not discover:
             continue
-        if remaining == 0:
+        if remaining == 0 or len(board["requests"]) >= 10:
+            if discover:
+                board["feed_attempt"] = dict(rule=key, state="AUTO_LIMIT")
             for item in unique:
                 item["reason"] = "AUTO_LIMIT"
             continue
@@ -315,7 +354,25 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
         try:
             body = _read(journal, binding, key, rule)
             found = matches(rule, unique, body, day, desk.now())
+            new_ids = set()
+            if discover:
+                for match, entry, ref in direct_feed.additions(
+                    key, rule, body, day, desk.now(), by_id.values(), scopes, prior
+                ):
+                    if len(found) >= 10:
+                        break
+                    ident = entry["id"]
+                    if ident not in by_id:
+                        new_ids.add(ident)
+                        by_id[ident] = entry
+                        refs[ident] = ref
+                        found.append(match)
+                board["feed_attempt"].update(state="DONE", count=0)
         except (OSError, Hold, ValueError) as exc:
+            if discover:
+                board["feed_attempt"]["state"] = (
+                    "OUTCOME_UNKNOWN" if isinstance(exc, OSError) else "FAILED"
+                )
             for item in unique:
                 item["reason"] = exc.reason if isinstance(exc, Hold) else "AUTO_FAILED"
             continue
@@ -364,6 +421,9 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
                 continue
             if not _include(board, req, by_id, refs):
                 continue
+            if new_ids.intersection(data["ids"]):
+                board["view"]["total"] += 1
+                board["feed_attempt"]["count"] += 1
             binding["release_grants"] = staged["release_grants"]
             binding["primary_approvals"].append(approval.fingerprint)
             cache[journal.cache_key(approval)] = body

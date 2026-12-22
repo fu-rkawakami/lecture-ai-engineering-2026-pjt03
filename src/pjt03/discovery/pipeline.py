@@ -116,6 +116,11 @@ class Journal:
             post = validate_scope(scope)
         if post and (not post.accepts(approval.primary) or len(approval.refs) != 1):
             raise Hold("PERMISSION_CHANGED")
+        if any(route == "official_rss" for route, _ in approval.refs):
+            from pjt03.operations.direct_feed import verify
+
+            verify(self.runs, approval, setup)
+            return
         for route, key in approval.refs:
             policy = next((p for p in self.policies if p.route == route), None)
             if not policy:
@@ -198,6 +203,9 @@ class Journal:
 
         def authorize(_):
             self._allow(approval)
+            if key not in cache and any(route == "official_rss" for route, _ in approval.refs):
+                # A cold restart must never repeat the one pre-authorized feed GET.
+                raise Hold("EVIDENCE_REQUIRED")
             if key not in cache and not self._reserve(approval):
                 raise Hold("INTERVAL")
             return True

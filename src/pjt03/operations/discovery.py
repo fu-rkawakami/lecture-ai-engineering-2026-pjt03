@@ -274,6 +274,13 @@ def discover(desk, day, papers):
             "overflow" in row
             or any(i["reviewable"] for i in view["items"])
             or cloud_scope(binding, day) is not None
+            or (
+                binding.get("purpose") == "early"
+                and any(
+                    rule.get("discover_from_feed") is True
+                    for rule in binding.get("feed_rules", {}).values()
+                )
+            )
         )
     )
     if proceed:

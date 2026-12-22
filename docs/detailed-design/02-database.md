@@ -71,7 +71,7 @@
 
 <a name="intake-attempt"></a>
 
-**公式RSS先行取得の記録（[次期案](04-collection.md#product-intake-next)）**　試行対象がある配信日だけ、`DISCOVERY_BOARD` に `feed_attempt`（許可版の識別子・状態・件数）を1件置く。候補が0件でも記録する。取得前に許可版と未着手を条件に `STARTED` を保存できた場合だけ通信する。履歴不足は `HISTORY_UNAVAILABLE`、満枠は `AUTO_LIMIT` として通信しない。成功は `DONE` と候補数、失敗は `FAILED`、成否不明は `OUTCOME_UNKNOWN` とし、成功以外の件数は空欄。中断後に残った `STARTED` は結果不明として扱い、同日再送しない。一覧のサイズ・期限を守り、状態と件数のみを日次集計に転記する。
+**公式RSS単独取得の記録（[本人限定](04-collection.md#product-intake-next)）**　試行対象がある配信日だけ、`DISCOVERY_BOARD` に `feed_attempt`（許可版の識別子・状態・件数）を1件置く。候補が0件でも記録する。取得前に許可版と未着手を条件に `STARTED` を保存できた場合だけ通信する。履歴不足は `HISTORY_UNAVAILABLE`、満枠は `AUTO_LIMIT` として通信しない。成功は `DONE` と単独で新規追加した候補数、失敗は `FAILED`、成否不明は `OUTCOME_UNKNOWN` とし、成功以外の件数は空欄。中断後に残った `STARTED` は結果不明として扱い、同日再送しない。一覧のサイズ・期限を守り、状態と件数のみを日次集計に転記する。
 
 継続許可は `SETUP/READY.feed_rules` に格納する。単一ページ指定の `page` と版番号なしの `unversioned` は任意の真偽値とし、旧登録で省略した属性は補わず、登録IDを保つ。登録内容・確認時刻・設定版・運転許可・発見計画からIDを作り、発表ごとの指紋に `rule_id` を含め、原稿の権限にも同じIDと短い方の期限を固定する。自動照合の開始は `DISCOVERY_BOARD.auto_started` を取得前に条件付きで確定する。当日依頼と許可の指紋は同じトランザクションで保存する。設定か候補一覧の版が変わった場合は古い結果を書き込まない。撤回後に同じ条件を再登録しても新しいIDとなり、過去の権限は戻らない。
 

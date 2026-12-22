@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v2.53.1**　2026年12月22日 更新　｜　[版管理](../../README.md#versioning)
+**v2.54.0**　2026年12月22日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -20,7 +20,7 @@
 
 **記事の出典**　[報道RSSの照合](04-collection.md#recurring-checks) → [出典登録と読者画面](09-web-admin.md#source-labels) → [生成と照合](05-editorial.md#evidence-kind) → [掲載試験](11-testing.md#secondary-tests)。報道などを使えるのは、許可と内容を確認できた資料の範囲に限る。
 
-**公式RSSによる製品の発見（次期案）**　[対象と制限](04-collection.md#product-intake-next)・[架空例の比較と残る試験](11-testing.md#product-intake-test)。通常の公式RSSを単独で取得する設定はまだ使えない。
+**公式RSSによる製品の発見（本人限定・初期状態は無効）**　[個別の許可と取得条件](04-collection.md#product-intake-next)・[承認と撤回の結合試験](11-testing.md#product-intake-test)。新たに許可した1本だけを対象にする。
 
 **製品候補の確認**　[優先表示・検索の引用・段階別の件数](09-web-admin.md#search-citations)を[模擬試験](11-testing.md#brief-tests)で確認した。[モデル公開の短報](04-collection.md#release-record)は許可・版・鮮度の検査に加え、[固定応答で原稿作成と照合](../../tests/test_brief_review.py)を試験。[過去分の検証](11-testing.md#record-replay)では許可した記録の一致を確かめ、選定、[5項目の短報作成](05-editorial.md#record-article)、主張ごとの照合を試す。[日次の短報](11-testing.md#brief-tests)は既定で無効。同時発表の複数モデルも含め、架空資料で承認・掲載・撤回まで検証した。実運転では未有効。
 

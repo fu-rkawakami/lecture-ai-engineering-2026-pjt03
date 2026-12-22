@@ -86,6 +86,11 @@ def capture(run, board, tally=None):
         if isinstance(r, dict) and r.get("status") in ("DONE", "EMPTY", "PARTIAL")
     ]
     counts = {}
+    if attempt := board.get("feed_attempt"):
+        state = attempt["state"]
+        run["feed_attempt"] = {"state": "OUTCOME_UNKNOWN" if state == "STARTED" else state}
+        if state == "DONE":
+            run["feed_attempt"]["count"] = attempt["count"]
     # Per-route hits already have repeated IDs within that route collapsed.
     if routes and all(type(r.get("count")) is int and r["count"] >= 0 for r in routes):
         hits = {r.get("id"): r["count"] for r in routes}
@@ -93,7 +98,11 @@ def capture(run, board, tally=None):
             # The discovery board projects only eligible papers. Include those
             # present at intake but rejected by the later publication-age test.
             hits["arxiv"] = len(tally.papers)
-        counts["fetched"] = sum(hits.values()) + run.get("cloud_matched", 0)
+        counts["fetched"] = (
+            sum(hits.values())
+            + run.get("cloud_matched", 0)
+            + run.get("feed_attempt", {}).get("count", 0)
+        )
         curve = hits.get("durability", 0)
         dated = run.get("durability_dated_count") if curve else 0
         if type(dated) is int and 0 <= dated <= curve:
