@@ -237,6 +237,12 @@ def test_cloud_cycle(env, monkeypatch):
         call(env, url, sub, user="another")
     assert not call(env, url, sub, user="reader")["already_counted"]
     assert call(env, url, dict(sub, reason=2), user="reader")["already_counted"]
+    # Operator previews use the reader UI, but never contribute to reader totals.
+    preview = call(env, "v1/news/" + key, user="owner")
+    answer = dict(sub, operation_id=preview["operation"]["operation_id"])
+    assert not call(env, url, answer, user="owner")["already_counted"]
+    assert store.get("STATS", day + "#" + key)["views"] == 1
+    call(env, "v1/news/" + key, user="reader")
     assert len(list(store.query("STATS", MORNING.date().isoformat() + "#ANSWERS#"))) == 1
     events.unregister("before-parameter-build.dynamodb.*", check_keys)
     clock.advance(900)
@@ -245,7 +251,8 @@ def test_cloud_cycle(env, monkeypatch):
     assert late.value.code == "OPERATION_EXPIRED"
     assert wake(env) == "OK"
     info = call(env, "admin/desk")
-    assert info["metrics"]["answers"] == info["metrics"]["views"] == 1
+    assert info["metrics"]["answers"] == 1
+    assert info["metrics"]["views"] == 2
     assert info["metrics"]["last_monitor"] == "OK"
     assert not info["articles"][0]["facts"]
     assert len(call(env, "admin/report")["operations"]["charges"]) == 4

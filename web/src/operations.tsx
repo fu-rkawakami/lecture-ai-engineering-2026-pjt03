@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
-import { Performance, Quality, statusLabel, type Insights } from "./insights";
+import { Performance, Quality, ReaderUsage, statusLabel, type Insights } from "./insights";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
   ClipboardCheck, Rss, BookOpenCheck, Settings2,
@@ -73,6 +73,10 @@ type Desk = {
     spent_micro_usd: number;
   };
 };
+
+// Paused deliveries can still have reader totals without a daily report.
+const hasPerformance = (desk?: Desk) =>
+  !!desk && (!!desk.insights || desk.metrics.views > 0 || desk.metrics.answers > 0);
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
@@ -290,7 +294,8 @@ export function Operations({ privateFeatures, pilot, actions }: {
       setStale(false);
       setDesk(latest);
       setBatch(special);
-      if (!latest || (!latest.insights && (section === "運転実績" || section === "AI評価"))) setSection("原稿");
+      if (!latest || (section === "運転実績" && !hasPerformance(latest)) ||
+          (section === "AI評価" && !latest.insights)) setSection("原稿");
       if (!latest && !special) return "原稿を取得できませんでした。「更新」で再確認してください。";
       return "";
     });
@@ -372,7 +377,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
     </button>
   ) : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
-  const sections = tabs.filter((t) => t==="運転実績" || t==="AI評価"
+  const sections = tabs.filter((t) => t==="運転実績" ? hasPerformance(desk) : t==="AI評価"
     ? Boolean(desk?.insights) : !limited || t === "原稿" ||
       (t === "情報源" && desk?.discovery_enabled && !archive && !desk.preview) ||
       (t === "設定" && !archive));
@@ -416,14 +421,6 @@ export function Operations({ privateFeatures, pilot, actions }: {
                 <div>
                   <dt>現在公開中</dt>
                   <dd>{desk.metrics.published} 件</dd>
-                </div>
-                <div>
-                  <dt>閲覧累計</dt>
-                  <dd>{desk.metrics.views} 件</dd>
-                </div>
-                <div>
-                  <dt>回答累計</dt>
-                  <dd>{desk.metrics.answers} 件</dd>
                 </div>
                 <div>
                   <dt>日次処理</dt>
@@ -513,11 +510,12 @@ export function Operations({ privateFeatures, pilot, actions }: {
                   日次処理は停止中です。{!control.live && "AWSの定期起動が無効です。"}
                 </p>
               )}
-              {section === "運転実績" && desk.insights && (
+              {section === "運転実績" && hasPerformance(desk) && (
                 <>
                   {control?.enabled && control.live && <p>定期実行　有効</p>}
-                  <Performance data={desk.insights} selection={reportDay} choose={day => setReportDay({day})} />
-                  {desk.early && <EarlyReport load={() => admin("early-report")} />}
+                  {desk.insights && <Performance data={desk.insights} selection={reportDay} choose={day => setReportDay({day})} />}
+                  <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
+                  {desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
                 </>
               )}
               {section === "AI評価" && desk.insights && (

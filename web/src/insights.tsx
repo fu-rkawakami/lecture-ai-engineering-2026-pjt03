@@ -142,6 +142,26 @@ function CheckSummary({days}:{days:Day[]}) {
   </section>;
 }
 
+export function ReaderUsage({views, answers, early}: {
+  views: number; answers: number; early?: boolean;
+}) {
+  const times = (n: number) => n.toLocaleString("ja-JP") + " 回";
+  return (
+    <section className={ui.report} aria-labelledby="reader-usage">
+      <h2 id="reader-usage">読者の利用状況（全期間）</h2>
+      <Pairs rows={[
+        ["記事詳細の閲覧", times(views)],
+        ["理解度チェックの回答", times(answers)],
+      ]}/>
+      <p className={ui.note}>
+        {early
+          ? "現在は本人限定です。管理者が記事を開いたり回答したりしても、回数は増えません。"
+          : "読者の再閲覧も含みます。同じ回答の再送は1回と数え、管理者の操作は集計に含みません。"}
+      </p>
+    </section>
+  );
+}
+
 export function Performance({data, selection, choose}:{
   data: Insights;
   selection: {day: string; jump?: boolean};

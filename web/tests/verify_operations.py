@@ -771,7 +771,10 @@ def check_filters(page, early=False):
     expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
 
 
-def check_monitor_jump(page):
+def check_monitor_jump(page, *, early):
+    headers = page.locator("#metrics dt")
+    expect(headers).to_have_count(3)
+    expect(headers).to_contain_text(["現在公開中", "日次処理", "本日のAPI費用"])
     jump = page.get_by_role("button", name="日次処理 一部失敗", exact=False)
     expect(jump).to_have_count(1)
     menu = page.get_by_role("group", name="運営メニュー")
@@ -792,6 +795,10 @@ def check_monitor_jump(page):
         expect(notice).to_be_in_viewport()
         expect(notice).to_contain_text("選定・原稿作成の一部が完了しませんでした。")
         expect(notice).to_contain_text("照合・再修正が未完了 1 件")
+        usage = page.get_by_role("region", name="読者の利用状況（全期間）")
+        expect(usage.locator("dt")).to_have_text(["記事詳細の閲覧", "理解度チェックの回答"])
+        expect(usage.locator("dd")).to_have_text(["0 回", "0 回"] if early else ["5 回", "2 回"])
+        expect(usage).to_contain_text("本人限定" if early else "管理者の操作は集計に含みません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if page.viewport_size["width"] <= 700:
         expect(page.get_by_role("button", name="集計・費用")).to_have_attribute(
@@ -803,6 +810,7 @@ def check_menu(page):
     expect(page.get_by_role("heading", level=1)).to_be_focused()
     expect(page.get_by_text("日次処理が有効", exact=False)).to_have_count(0)
     expect(page.get_by_text("定期実行　有効", exact=True)).to_have_count(0)
+    expect(page.get_by_role("region", name="読者の利用状況（全期間）")).to_have_count(0)
     queue = page.get_by_role("region", name="原稿の確認")
     expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
     labels = queue.get_by_role("group", name="原稿の状態").locator("button span")
@@ -1207,6 +1215,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
         desk["metrics"] = dict(
             DESK["metrics"], last_monitor="CHECK_REQUIRED", monitor_day="2027-02-08"
         )
+        if desk is early_desk:
+            desk["metrics"].update(views=0, answers=0)
         days = [d.copy() for d in DESK["insights"]["days"]]
         days[-3]["monitor"] = "CHECK_REQUIRED"
         days[-2].update(
@@ -1325,6 +1335,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 posts.append((path, req.post_data_json))
                 if path == "/api/admin/control":
                     current = early_desk if early else daily_desk
+                    current.pop("insights", None)
                     current["control"] = dict(current["control"], enabled=False, live=width != 320)
                 if (
                     path == "/api/admin/decision"
@@ -1496,7 +1507,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("選定結果はまだ")).to_have_count(0)
                 expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_have_count(0)
                 expect(page.get_by_role("region", name="選定・照合の履歴")).to_have_count(0)
-                check_monitor_jump(page)
+                check_monitor_jump(page, early=early)
                 page.get_by_role("group", name="運営メニュー").get_by_role(
                     "button", name="原稿", exact=True
                 ).click()
@@ -1620,7 +1631,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
             check_filters(page, True)
             footer.get_by_role("button", name="運営画面へ").press("Enter")
             check_menu(page)
-            check_monitor_jump(page)
+            check_monitor_jump(page, early=early)
             page.get_by_label("配信日", exact=True).select_option("2027-02-09")
             expect(page.get_by_text("収集から掲載まで")).to_be_visible()
             expect(page.get_by_text("一次資料の確認待ち")).to_be_visible()
@@ -1888,6 +1899,15 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(warning).to_contain_text("AWSの定期起動が無効です。")
             page.get_by_role("button", name="原稿", exact=True).click()
             expect(warning).to_be_visible()
+            performance = page.get_by_role("button", name="運転実績", exact=True)
+            if early:
+                expect(performance).to_have_count(0)
+            else:
+                performance.click()
+                expect(page.get_by_label("配信日", exact=True)).to_have_count(0)
+                usage = page.get_by_role("region", name="読者の利用状況（全期間）")
+                expect(usage.locator("dd")).to_have_text(["5 回", "2 回"])
+                page.get_by_role("button", name="原稿", exact=True).click()
             if early and preview:
                 page.get_by_role("button", name="← 記事一覧へ").click()
                 footer.get_by_role("button", name="過去の原稿へ").click()
