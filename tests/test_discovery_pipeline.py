@@ -622,8 +622,10 @@ def test_daily_product_selection_prompt_is_pinned_to_owner_edition(secondary):
     assert v2 not in prompt(None)
     assert prompt(after, release=False) == prompt(before, release=False)
     assert prompt(after, daily=False) == prompt(before, daily=False)
-    for stage in ("article", "check", "question"):
+    for stage in ("article", "question"):
         assert prompt(after, stage=stage) == prompt(before, stage=stage)
+    assert v2 not in prompt(after, stage="check")
+    assert prompt(after, stage="check", early=False) == prompt(before, stage="check")
 
 
 def test_owner_selection_changes_only_product_prompt_and_keeps_all_evidence(journal):

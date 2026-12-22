@@ -280,6 +280,8 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 ## 配置・検証・停止
 
+[運用版ZIPの試験](../../tests/test_operations_bundle.py)では架空の講義一覧を使って [配布用ZIP](../../scripts/build_journal.py) を組み立て、展開先から各工程の指示文を読み出す。公開記録用の `record-brief.txt` と `record-article.txt` を両方含める。検証用の指示文と架空記事は配布しない。
+
 | 段階 | 確認内容と合格条件 |
 | --- | --- |
 | 事前確認 | 講座用の認証を確認し、操作先・期限・費用条件を照合する。`terraform fmt -check`、`terraform init`、`terraform validate`、`terraform plan` で予定外の変更がないことを確認する。 |

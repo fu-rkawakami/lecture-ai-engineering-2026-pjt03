@@ -587,6 +587,7 @@ def test_selection_limits_are_not_generation_failures():
         dict(event_id="b", reason="INPUT_TOO_LARGE"),
         dict(event_id="c", reason="INPUT_TOO_LARGE", selection={"primary": 3}),
         dict(event_id="d", reason="ARTICLE_OUTPUT_LIMIT"),
+        dict(event_id="e", reason="CHECK_OUTPUT_LIMIT"),
     ]
     result = progress(active, rows, set(), set(), set())
     assert result["reasons"] == {
@@ -594,5 +595,6 @@ def test_selection_limits_are_not_generation_failures():
         "選定の入力上限": 1,
         "原稿作成保留": 1,
         "原稿生成の出力上限": 1,
+        "照合の出力上限": 1,
     }
     assert result["drafted"] == 0

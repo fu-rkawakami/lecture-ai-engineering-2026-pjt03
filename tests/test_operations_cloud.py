@@ -408,19 +408,17 @@ def test_tool_preview_and_model_launch_are_distinct_and_scoped(job, stage):
     assert journal.runs.get.call_count == 1
 
 
-@pytest.mark.parametrize("held", [False, True])
-def test_issue_with_heading_multiple_findings_and_one_repair(job, isolated, monkeypatch, held):
+def _fresh_product(job, isolated, monkeypatch, release_day):
     """Full fixture edition with an empty paper route and one fresh product release."""
     import json
 
     from test_discovery_pipeline import CURVE, DATA, RELEASE
-    from test_operations import call, mock_services, wake
+    from test_operations import mock_services
 
-    from pjt03.adapters import models
     from pjt03.daily.harvest import HarvestError
     from pjt03.editorial.selection import ROOT
 
-    day = DAY + timedelta(days=2)
+    day = DAY.replace(day=release_day) + timedelta(days=1)
     desk, _ = job
     desk.clock.at = minute(day - timedelta(days=1), 16)
     register(desk)
@@ -433,13 +431,31 @@ def test_issue_with_heading_multiple_findings_and_one_repair(job, isolated, monk
                 "See ", sample["facts"][1] + " See "
             )
         )
-        .replace(b"December 18", b"December 20")
-        .replace(b"December_18", b"December_20")
-        .replace(b"2026-12-18", b"2026-12-20")
+        .replace(b"December 18", f"December {release_day}".encode())
+        .replace(b"December_18", f"December_{release_day}".encode())
+        .replace(b"2026-12-18", f"2026-12-{release_day}".encode())
     )
-    old = encoded(dict(DATA, data_through="2026-12-20", releases=[dict(RELEASE, day="2026-11-01")]))
+    old = encoded(
+        dict(
+            DATA, data_through=f"2026-12-{release_day}", releases=[dict(RELEASE, day="2026-11-01")]
+        )
+    )
     get = Mock(side_effect=lambda url, allowed, **kw: {CURVE: old, cloud.FEED: notes}[url])
     monkeypatch.setattr(discovery, "safe_get", get)
+    return desk, day, calls, get
+
+
+@pytest.mark.parametrize("held,release_day", [(False, 20), (True, 20), (False, 23), (True, 23)])
+def test_issue_with_heading_multiple_findings_and_one_repair(
+    job, isolated, monkeypatch, held, release_day
+):
+    import json
+
+    from test_operations import call, wake
+
+    from pjt03.adapters import models
+
+    desk, day, calls, get = _fresh_product(job, isolated, monkeypatch, release_day)
     send = models.send_once
     payloads = []
 
@@ -452,6 +468,7 @@ def test_issue_with_heading_multiple_findings_and_one_repair(job, isolated, monk
         if stage == "article" and "repair_request" in payload:
             result["title"] += "の検証"
         if stage == "check":
+            assert ("理由を短くしても" in instruction) == (release_day == 23)
             if calls.count("check") == 1:
                 result["claims"][0].update(verdict="不足", reason="見出しの対象を確認")
                 result["claims"][3].update(verdict="不足", reason="国内向けの根拠なし")
@@ -489,3 +506,42 @@ def test_issue_with_heading_multiple_findings_and_one_repair(job, isolated, monk
         assert verified["facts"] == draft["facts"]
         assert calls[-1] == "check" and calls.count("check") == 3
         assert not call(isolated, "v1/news")["items"]
+
+
+@pytest.mark.parametrize("stage,cap", [("article", 16384), ("check", 8192)])
+def test_truncated_product_survives_resume(job, isolated, monkeypatch, stage, cap):
+    from test_operations import call, wake
+
+    from pjt03.adapters import models
+    from pjt03.daily import jobs
+    from pjt03.run_control.costs import Usage
+
+    desk, day, calls, _ = _fresh_product(job, isolated, monkeypatch, 23)
+    decode = models.decode_reply
+    edit = jobs.edit_events
+
+    def truncated(route, reply):
+        if calls[-1] == stage:
+            return '{"unfinished":', Usage(100, 30, cap - 30, 0, 0)
+        return decode(route, reply)
+
+    def pause(*args, **kwargs):
+        edit(*args, **kwargs)
+        raise jobs.Pause("TIME_SLICE")
+
+    monkeypatch.setattr(models, "decode_reply", truncated)
+    assert wake(isolated) == "WAITING"
+    desk.clock.at = minute(day - timedelta(days=1), 18, 3)
+    monkeypatch.setattr(jobs, "edit_events", pause)
+    assert wake(isolated) == "WAITING"
+    monkeypatch.setattr(jobs, "edit_events", edit)
+    desk.clock.advance(900)
+    assert wake(isolated) == "PARTIAL"
+    assert calls == ["select", "article"] + (["check"] if stage == "check" else [])
+    night = desk.store.get("NIGHT", day.isoformat())
+    key = "check_error_counts" if stage == "check" else "generation_counts"
+    assert night[key] == {stage.upper() + "_OUTPUT_LIMIT": 1}
+    assert not night["pipeline"]["judge_hold"]
+    assert not call(isolated, "admin/desk")["articles"]
+    label = "照合の出力上限" if stage == "check" else "原稿生成の出力上限"
+    assert label in str(call(isolated, "admin/discovery"))

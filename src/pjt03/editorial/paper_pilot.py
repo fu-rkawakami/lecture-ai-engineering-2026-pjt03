@@ -121,6 +121,7 @@ PAPER_FOCUS_EDITION = date(2026, 12, 23)
 EXAMPLE_EDITION = date(2026, 12, 22)
 SELECTION_EDITION = date(2026, 12, 23)
 PRODUCT_RELEVANCE_EDITION = date(2026, 12, 24)
+FOCUSED_CHECK_EDITION = date(2026, 12, 24)
 
 
 def selection_limits(edition, *, early):
@@ -132,6 +133,19 @@ def selection_limits(edition, *, early):
 
 def instruction(stage, *, daily=False, release=False, edition=None, secondary=False, early=False):
     folder = ROOT / "prompts"
+    if daily and early and stage == "check" and edition and edition >= FOCUSED_CHECK_EDITION:
+        # Keep the evidence and the complete draft, not directions for other stages.
+        prompt = (folder / "daily-check.txt").read_text(encoding="utf-8")
+        if not release:
+            return prompt + "論文の要旨以外の条件や結果を補わない。"
+        for name in ("release-check.txt", "release-evidence.txt"):
+            prompt += "\n" + (folder / name).read_text(encoding="utf-8")
+        if secondary:
+            return prompt + "\n" + (folder / "secondary.txt").read_text(encoding="utf-8")
+        return prompt + (
+            "\n公式発表でも予告と提供開始、提供経路、対象者、利用条件、従来との差を区別する。"
+            "発表元の性能主張には帰属と比較条件が必要。第三者の検証結果として扱わない。"
+        )
     # Use a standalone template so long abstracts fit without clipping evidence.
     if daily and stage == "article" and not release:
         # Preserve the request fingerprint on resumed editions.

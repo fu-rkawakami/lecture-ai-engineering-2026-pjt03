@@ -106,3 +106,64 @@ def test_daily_paper_requires_complete_fields_even_at_limit():
     for extra in (dict(unknown="x"), dict(detail="x"), dict(focus=" "), dict(summary=42)):
         with pytest.raises(Hold, match="ARTICLE_FIELDS_INVALID"):
             parse_paper_response(json.dumps(core | extra))
+
+
+@pytest.mark.parametrize("release,secondary", [(False, False), (True, False), (True, True)])
+def test_focused_verification_is_owner_only_and_fits_old_budget(release, secondary):
+    from datetime import date
+
+    def check(day, *, early=True):
+        return pilot.instruction(
+            "check",
+            daily=True,
+            release=release,
+            secondary=secondary,
+            early=early,
+            edition=date(2026, 12, day),
+        )
+
+    before, after = check(23), check(24)
+    assert before == check(24, early=False)
+    assert len(after.encode()) < len(before.encode())
+    assert "理由を短くしても主張や参照を省かない" in after
+    assert "summary の事実" in after and "premise_ids" in after
+    if release:
+        assert "節見出し" in after and "提供" in after
+    if secondary:
+        assert "提供元と媒体を区別" in after
+
+
+def test_check_preserves_original_evidence_and_complete_long_draft():
+    from datetime import date
+
+    event = pilot.load_batch(papers(), manifest(papers()))[0]
+    sentences = [
+        dict(sentence=0, field="summary", text="架空の要約。"),
+        dict(sentence=1, field="related_note", text="別の視点。"),
+    ]
+
+    def check(day):
+        return pilot.inputs(
+            event,
+            "check",
+            daily=True,
+            early=True,
+            edition=date(2026, 12, day),
+            reference="x" * 64,
+            sentences=sentences,
+            criteria=[],
+        )
+
+    old, payload = check(23)
+    new, same = check(24)
+    assert same == payload and "related_noteは考察" in new
+    assert json.loads(same)["source_data"]["facts"] == list(event.lead.facts)
+    fmt = len(pilot.encoded(pilot.response_format(pilot.ROUTES["check"])))
+    extra = 12288 - 512 - fmt - len(new.encode()) - len(same)
+    sentences[0]["text"] += "A" * extra
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        check(23)
+    assert json.loads(check(24)[1])["sentences"] == sentences
+    sentences[0]["text"] += "B"
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        check(24)

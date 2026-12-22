@@ -16,6 +16,7 @@ from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.course_index import hints
 from pjt03.editorial.paper_pilot import (
     DAILY_LIMITS,
+    FOCUSED_CHECK_EDITION,
     GROUNDED_EDITION,
     PAPER_FOCUS_EDITION,
     REWRITE_INPUT,
@@ -385,9 +386,16 @@ class Calls:
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)
         out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
-        limit_reason = (
-            _limit_reason(stage, text, usage, limits[1]) if daily_paper or stage == "select" else ""
+        track_limit = (
+            daily_paper
+            or stage == "select"
+            or (
+                stage in ("article", "check")
+                and store.settings == OperationsLedger("early")
+                and self.day >= FOCUSED_CHECK_EDITION
+            )
         )
+        limit_reason = _limit_reason(stage, text, usage, limits[1]) if track_limit else ""
         try:
             cost = budget.settle(
                 ticket, at, "DONE", usage=usage, output_hash=out, reason=limit_reason
