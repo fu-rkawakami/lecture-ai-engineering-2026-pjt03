@@ -568,3 +568,35 @@ def test_recovered_citations_survive_reload_without_charging_or_promoting(journa
     assert runs.search.send.call_count == 2
     total = runs.store.get("PROBE_DAY#2027-02-07", "TOTAL")
     assert total["reserved_micro_usd"] == 510192 and total["spent_micro_usd"] == 0
+
+
+def test_owner_release_selection_byte_boundary(journal):
+    from pjt03.adapters.models import response_format
+    from pjt03.common.config import encoded
+    from pjt03.daily.calls import daily_limits
+    from pjt03.editorial.paper_pilot import inputs
+    from pjt03.run_control.costs import ROUTES
+
+    _, release = journal.prepare([APPROVAL], load_papers=papers).events
+    day = date(2026, 12, 23)
+
+    def build(n, early=True, edition=day):
+        return inputs(
+            release, "select", daily=True, early=early, edition=edition, lectures=["講義" + "x" * n]
+        )
+
+    prompt, data = build(0)
+    overhead = (
+        len(prompt.encode()) + len(data) + len(encoded(response_format(ROUTES["select"]))) + 512
+    )
+    padding = 12288 - overhead
+    assert padding > 2048
+    assert b"x" * padding in build(padding)[1]
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        build(padding + 1)
+    for owner, edition in [(True, date(2026, 12, 22)), (False, day), (True, None)]:
+        build(padding - 2048, owner, edition)
+        with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+            build(padding - 2047, owner, edition)
+    assert daily_limits(OperationsLedger("daily"), day)["select"] == (10240, 1536)
+    assert daily_limits(OperationsLedger("early"), day)["select"] == (12288, 4096)

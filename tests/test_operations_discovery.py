@@ -576,3 +576,23 @@ def test_missing_citation_never_exposes_metadata_or_reissues_search(env, monkeyp
     assert b"private-citation-title" not in encoded(exposed)
     assert b"missing.example.test" not in encoded(exposed)
     assert get.call_count == 3 and search.call_count == 2
+
+
+def test_selection_limits_are_not_generation_failures():
+    from pjt03.operations.candidate_view import progress
+
+    active = dict(view=dict(day="2026-12-23", total=0, items=[]))
+    rows = [
+        dict(event_id="a", reason="SELECT_OUTPUT_LIMIT"),
+        dict(event_id="b", reason="INPUT_TOO_LARGE"),
+        dict(event_id="c", reason="INPUT_TOO_LARGE", selection={"primary": 3}),
+        dict(event_id="d", reason="ARTICLE_OUTPUT_LIMIT"),
+    ]
+    result = progress(active, rows, set(), set(), set())
+    assert result["reasons"] == {
+        "選定の出力上限": 1,
+        "選定の入力上限": 1,
+        "原稿作成保留": 1,
+        "原稿生成の出力上限": 1,
+    }
+    assert result["drafted"] == 0

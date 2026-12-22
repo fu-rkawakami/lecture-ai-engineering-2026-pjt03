@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
-from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily.calls import check_input
 from pjt03.daily.desk import MAX_AGE, minute
 from pjt03.daily.inbox import collect
@@ -303,7 +303,14 @@ class Journal:
                 != evidence_version(approval.primary, story.title, story.published_at, checksum)
             ):
                 raise Hold("EVIDENCE_CHANGED")
-        return inputs(event, stage, daily=True, edition=self.runs.day, **fields)
+        return inputs(
+            event,
+            stage,
+            daily=True,
+            edition=self.runs.day,
+            early=self.runs.store.settings == OperationsLedger("early"),
+            **fields,
+        )
 
     def prepare(self, approvals=(), *, load_papers=collect) -> Batch:
         self._check()

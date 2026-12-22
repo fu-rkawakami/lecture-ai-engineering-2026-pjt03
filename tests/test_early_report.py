@@ -361,7 +361,7 @@ def test_paper_check_complete_at_exact_limit(isolated, monkeypatch):
     assert night["check_error_counts"] == {} and night["pipeline"]["passed"] == 1
 
 
-@pytest.mark.parametrize("stage", ["article", "check"])
+@pytest.mark.parametrize("stage", ["select", "article", "check"])
 def test_resume_preserves_limit_without_resending(isolated, monkeypatch, stage):
     from pjt03.adapters import models
     from pjt03.daily import jobs
@@ -375,7 +375,9 @@ def test_resume_preserves_limit_without_resending(isolated, monkeypatch, stage):
 
     def decode(route, reply):
         if calls[-1] == stage:
-            return None, Usage(100, 0, 8192 if stage == "check" else 16384, 0, 0)
+            return None, Usage(
+                100, 0, {"select": 4096, "check": 8192, "article": 16384}[stage], 0, 0
+            )
         return original(route, reply)
 
     def pause(*args, **kwargs):
@@ -394,6 +396,7 @@ def test_resume_preserves_limit_without_resending(isolated, monkeypatch, stage):
     night = store.get("NIGHT", "2026-12-23")
     assert night["check_error_counts"] == ({"CHECK_OUTPUT_LIMIT": 1} if stage == "check" else {})
     assert night["generation_counts"] == ({"ARTICLE_OUTPUT_LIMIT": 1} if stage == "article" else {})
+    assert night["pipeline"]["selection_hold"] == int(stage == "select")
     assert night["pipeline"]["check_error"] == int(stage == "check")
     assert night["pipeline"]["generation_hold"] == int(stage == "article")
 

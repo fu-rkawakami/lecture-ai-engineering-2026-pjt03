@@ -119,6 +119,14 @@ def _events(rows):
 GROUNDED_EDITION = date(2026, 12, 21)
 PAPER_FOCUS_EDITION = date(2026, 12, 23)
 EXAMPLE_EDITION = date(2026, 12, 22)
+SELECTION_EDITION = date(2026, 12, 23)
+
+
+def selection_limits(edition, *, early):
+    """Use the same envelope for prompt checks, reservations and the provider call."""
+    if early and edition is not None and edition >= SELECTION_EDITION:
+        return (12288, 4096)
+    return LIMITS["select"]
 
 
 def instruction(stage, *, daily=False, release=False, edition=None, secondary=False):
@@ -174,7 +182,7 @@ def _other_findings(issue, claims):
     return findings
 
 
-def inputs(event, stage, *, daily=False, edition=None, record_brief=False, **fields):
+def inputs(event, stage, *, daily=False, edition=None, early=False, record_brief=False, **fields):
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
     kind = SECONDARY.get(story.source.source_id) if release else None
@@ -243,6 +251,8 @@ def inputs(event, stage, *, daily=False, edition=None, record_brief=False, **fie
         )
     fmt = len(encoded(response_format(ROUTES[stage]))) if ROUTES[stage].provider == "openai" else 0
     limit = REWRITE_INPUT if rewriting or repairing else LIMITS[stage][0]
+    if daily and stage == "select":
+        limit = selection_limits(edition, early=early)[0]
     available = limit - len(prompt.encode()) - fmt - 512
     data = encoded(payload)
     if release and repairing and (edition is None or edition >= GROUNDED_EDITION):

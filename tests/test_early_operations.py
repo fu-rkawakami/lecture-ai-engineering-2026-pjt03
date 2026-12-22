@@ -561,3 +561,36 @@ def test_early_cleanup_without_reason_scan(isolated, monkeypatch, revoked):
         assert projections == [{"pk", "sk", "revision"}] * 2
     assert "reason" not in store.get("DECISION#legacy", "V#1")
     assert store.get("DECISION#legacy", "V#2")["revision"] == 1
+
+
+@pytest.mark.parametrize("day,limit,amount", [(21, 1536, 1792), (22, 4096, 3277)])
+def test_selection_reserves_matching_limit_and_accepts_complete_answer(
+    isolated, monkeypatch, day, limit, amount
+):
+    store, clock = isolated
+    clock.at = clock.at.replace(day=day)
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    send, decode = models.send_once, models.decode_reply
+
+    def capture(route, prompt, data, cap, **kwargs):
+        if route == ROUTES["select"]:
+            assert cap == limit and route.effort == "high"
+            assert "early" not in json.loads(data)
+        return send(route, prompt, data, cap, **kwargs)
+
+    def at_cap(route, reply):
+        text, usage = decode(route, reply)
+        if route == ROUTES["select"]:
+            usage = Usage(500, 150, limit - 150, 0, 0)
+        return text, usage
+
+    monkeypatch.setattr(models, "send_once", capture)
+    monkeypatch.setattr(models, "decode_reply", at_cap)
+    assert wake(isolated) == "DONE"
+    assert calls.count("select") == 1 and "article" in calls
+    (ticket,) = [
+        r for r in store.query(f"PROBE#2026-12-{day + 1}", "TRY#") if r["stage"] == "select"
+    ]
+    assert ticket["reserved_micro_usd"] == amount
+    assert ticket["max_output"] == limit
+    assert ticket["actual_micro_usd"] == ROUTES["select"].micros(500, limit)

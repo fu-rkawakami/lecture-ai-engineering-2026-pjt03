@@ -18,6 +18,7 @@ from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
 from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share
 from pjt03.run_control.model_policy import request_issue
 
+_OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT")
 REPAIR_POLICY = "owner-repair-v1"
 MAX_DRAFT_EVENTS = 6  # Distinct events per issue, including failed drafts.
 
@@ -325,9 +326,9 @@ class Budget:
             raise Hold("OUTCOME_UNKNOWN")
         if run["status"] == "SETTLED":
             # Replaying the same pass must not hide a known terminal output failure.
-            if run.get("request_hash") == request_hash and run.get("output_limit") in (
-                "ARTICLE_OUTPUT_LIMIT",
-                "CHECK_OUTPUT_LIMIT",
+            if (
+                run.get("request_hash") == request_hash
+                and run.get("output_limit") in _OUTPUT_LIMITS
             ):
                 raise Hold(run["output_limit"])
             raise Hold("ALREADY_SETTLED")
@@ -558,7 +559,7 @@ class Budget:
         )
         if reason:
             row["reason"] = reason
-        if outcome == "DONE" and reason in ("ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT"):
+        if outcome == "DONE" and reason in _OUTPUT_LIMITS:
             run["output_limit"] = reason
         if failed_check:
             row["failed_check"] = failed_check

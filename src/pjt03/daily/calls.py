@@ -20,6 +20,7 @@ from pjt03.editorial.paper_pilot import (
     PAPER_FOCUS_EDITION,
     REWRITE_INPUT,
     inputs,
+    selection_limits,
 )
 from pjt03.editorial.response import parse_paper_response, parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
@@ -83,6 +84,7 @@ def daily_limits(settings, day):
     if settings == OperationsLedger("early") and day >= GROUNDED_EDITION:
         return {
             **DAILY_LIMITS,
+            "select": selection_limits(day, early=True),
             "article": (DAILY_LIMITS["article"][0], 16384),
             "question": (DAILY_LIMITS["question"][0], 8192),
         }
@@ -103,6 +105,8 @@ def _limit_reason(stage, text, usage, cap):
     try:
         if not isinstance(usage, Usage) or usage.outputs != cap:
             return ""
+        if stage == "select" and not text:
+            return "SELECT_OUTPUT_LIMIT"
         if stage == "article":
             parse_paper_response(text, at_limit=True)
         elif stage == "check":
@@ -141,7 +145,14 @@ class Calls:
         check_input(event, self.desk.permit, now)
 
     def request(self, event, stage, fields):
-        return inputs(event, stage, daily=True, edition=self.day, **fields)
+        return inputs(
+            event,
+            stage,
+            daily=True,
+            edition=self.day,
+            early=self.desk.store.settings == OperationsLedger("early"),
+            **fields,
+        )
 
     def guard(self, event):
         now = self.desk.now()
@@ -374,7 +385,9 @@ class Calls:
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)
         out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
-        limit_reason = _limit_reason(stage, text, usage, limits[1]) if daily_paper else ""
+        limit_reason = (
+            _limit_reason(stage, text, usage, limits[1]) if daily_paper or stage == "select" else ""
+        )
         try:
             cost = budget.settle(
                 ticket, at, "DONE", usage=usage, output_hash=out, reason=limit_reason
