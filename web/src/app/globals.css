@@ -200,6 +200,9 @@ dialog input { display: block; padding: 10px; border: 1px solid var(--color-line
 .reading h1 span { display: inline-block; max-width: 100%; vertical-align: top; }
 .draft-note { color: var(--muted); font-size: 13px; margin-top: 14px; }
 .abstract,.notes p,.outcome p,.situation { font-size: 16px; line-height: 1.95; color: #24262a; word-break: auto-phrase; }
+.other-perspective { margin-top: 20px; padding: 4px 0 4px 16px; border-left: 3px solid var(--sky); }
+.other-perspective h3 { font-weight: 650; font-size: 14px; color: var(--color-accent); }
+.reading .other-perspective p { margin-top: 4px; line-height: 1.9; }
 .article-related { display: flex; gap: 15px; flex-wrap: wrap; margin-top: 17px; color: var(--muted); font-size: 13px; }
 .card-source { margin-top: 10px; font-size: 13px; line-height: 1.65; color: var(--muted); }
 .reading .source { display: block; border-top: 1px solid var(--ink); padding-top: 16px; margin-top: 36px; }

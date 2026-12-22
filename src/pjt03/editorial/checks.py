@@ -5,7 +5,16 @@ import re
 from dataclasses import asdict, dataclass
 
 from pjt03.editorial.calendar_dates import conflicting_dates, separate_dates
-from pjt03.editorial.selection import Hold, Selection, check_exclusions, exact, fold, index, plain
+from pjt03.editorial.selection import (
+    TOPICS,
+    Hold,
+    Selection,
+    check_exclusions,
+    exact,
+    fold,
+    index,
+    plain,
+)
 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
 WORD = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
@@ -450,20 +459,34 @@ class DetailedArticle(Article):
     example: str
 
 
+@dataclass(frozen=True)
+class LinkedArticle(Article):
+    related_note: str
+
+
+@dataclass(frozen=True)
+class LinkedDetailedArticle(DetailedArticle):
+    related_note: str
+
+
 # Preserve the exact fields and hashes of previously approved short articles.
 BODY_FIELDS = ("detail", "significance", "example")
 ARTICLE_FIELDS = tuple(Article.__dataclass_fields__)
 
 
 def article_fields(row: dict) -> tuple[str, ...]:
-    return ARTICLE_FIELDS + BODY_FIELDS if any(k in row for k in BODY_FIELDS) else ARTICLE_FIELDS
+    base = ARTICLE_FIELDS + BODY_FIELDS if any(k in row for k in BODY_FIELDS) else ARTICLE_FIELDS
+    return (*base, "related_note") if "related_note" in row else base
 
 
 def read_article(row: dict) -> Article:
     fields = article_fields(row)
     if not row.keys() >= set(fields):
         raise Hold("REVIEW_REQUIRED")
-    cls = DetailedArticle if "detail" in fields else Article
+    if "related_note" in fields:
+        cls = LinkedDetailedArticle if "detail" in fields else LinkedArticle
+    else:
+        cls = DetailedArticle if "detail" in fields else Article
     return cls(**{name: row[name] for name in fields})
 
 
@@ -471,15 +494,36 @@ def story_body(draft: Article) -> dict[str, str]:
     return {k: getattr(draft, k) for k in BODY_FIELDS} if isinstance(draft, DetailedArticle) else {}
 
 
+class InvalidNoteFormat(Hold):
+    """Only a formatting failure in a generated optional note may be recovered."""
+
+
 def parse_article(output: object) -> Article:
     if type(output) is not dict:
         raise Hold()
     d = exact(output, " ".join(article_fields(output)))
+    if "related_note" in d and (
+        not isinstance(d["related_note"], str)
+        or not d["related_note"].strip()
+        or len(d["related_note"]) > 100
+    ):
+        raise InvalidNoteFormat()
     data = {k: plain(v) for k, v in d.items()}
     if "detail" in data:
         sections = [fold(data[k]) for k in ("summary", *BODY_FIELDS)]
         if len(set(sections)) != len(sections) or any(len(data[k]) > 300 for k in BODY_FIELDS):
             raise Hold()
+    if "related_note" in data:
+        note = fold(data["related_note"])
+        if (
+            not re.fullmatch(r"[^。!?]+[。!?]", note)
+            or re.search(r"第\s*\d+\s*回", note)
+            or any(
+                note.rstrip("。!?") in fold(data[k])
+                for k in ("explanation", "discussion", "focus", "summary")
+            )
+        ):
+            raise InvalidNoteFormat()
     draft = read_article(data)
     check_headline(draft.title)
     return draft
@@ -520,8 +564,22 @@ def article(output: object, selection: Selection, banned: tuple[str, ...]) -> Ar
     if not selection.included:
         raise Hold("NOT_RELEVANT")
     draft = parse_article(output)
+    if hasattr(draft, "related_note") and (
+        len(selection.related) != 1
+        or selection.primary in selection.related
+        or not any(selection.related[0] in topic["lectures"] for topic in TOPICS.values())
+    ):
+        raise Hold("INVALID_LECTURE")
     check_texts(selection, list(asdict(draft).values()), banned)
     return draft
+
+
+def generated_article(output, selection, banned):
+    try:
+        return article(output, selection, banned)
+    except InvalidNoteFormat:
+        # Revalidate the entire remaining article. Never bypass unsafe text, copy or judge holds.
+        return article({k: v for k, v in output.items() if k != "related_note"}, selection, banned)
 
 
 def check_texts(selection: Selection, fields: list[str], banned: tuple[str, ...]):
@@ -578,7 +636,13 @@ def check_answer_hints(
 
     front = [
         compact(s)
-        for s in (draft.explanation, draft.focus, selection_reason, *story_body(draft).values())
+        for s in (
+            draft.explanation,
+            draft.focus,
+            getattr(draft, "related_note", ""),
+            selection_reason,
+            *story_body(draft).values(),
+        )
     ]
     for option in (choice, reason):
         if any(fragment in text for fragment in grams(compact(option), 10) for text in front):

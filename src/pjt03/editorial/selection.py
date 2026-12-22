@@ -106,7 +106,7 @@ class Selection:
         return self.strength != "該当なし"
 
 
-def select(event: Event, output: object) -> Selection:
+def select(event: Event, output: object, *, archived: bool = False) -> Selection:
     d = exact(
         output,
         "primary related topic relation strength reason evidence condition deadline deadline_evidence "
@@ -142,12 +142,18 @@ def select(event: Event, output: object) -> Selection:
     if not isinstance(d["related"], list):
         raise Hold("INVALID_LECTURE")
     related = tuple(sorted(lecture(i) for i in d["related"]))
-    if primary in related or len(set(related)) != len(related):
+    if (
+        primary in related
+        or len(set(related)) != len(related)
+        or (not archived and len(related) > 1)
+    ):
         raise Hold("INVALID_LECTURE")
     topic = d["topic"]
     if topic is not None and (not isinstance(topic, str) or topic not in TOPICS):
         raise Hold("UNKNOWN_TOPIC")
-    if topic and set(TOPICS[topic]["lectures"]).isdisjoint((primary, *related)):
+    # Older, immutable pilot runs allowed the quiz topic to come from a secondary lecture.
+    allowed = (primary, *related) if archived else (primary,)
+    if topic and set(TOPICS[topic]["lectures"]).isdisjoint(allowed):
         raise Hold("TOPIC_REVIEW")
     facts = event.lead.facts
     evidence = index(d["evidence"], len(facts))

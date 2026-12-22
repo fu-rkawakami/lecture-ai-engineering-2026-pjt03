@@ -115,12 +115,23 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 | operations 内の費用 | `charges` 各行に一意の `id`、`delivery_day`、`reserved_micro_usd, actual_micro_usd`（整数、未精算の実額はnull）。未掲載・失敗分を配信日に含め、`ledger_complete` が真かつ全14日精算済みで目標判定。任意の `infrastructure_micro_usd` を別掲。単価の根拠や自己負担額は台帳に保存。 |
 | work | `compare` と基準日ごとの `measurements`。各行に `selected, selection_s, active_s, wait_s, same_policy`。基準日18時を鮮度判定に使い、実際の作業秒は別の時計で測る。絞り込みだけなら合計秒はnull。3件を両方式で同条件で完了した3組で判定。任意の一括事後判定 `post`（日付別の対象外数と判定不能数の組）は全6群、`timing_locked=true`、`judge_version` が必要。 |
 | engagement | `web_days` は2月16〜22日の日付をキーに、通常読者の記事詳細の延べ取得件数を入れる。観測不明は `null`。 |
+| lecture_sets | [主講義の複数正解と関連講義の点検](#lecture-sets)。正解の固定日時と初回実行日時、出来事単位の結果。 |
 | lecture_match | [教材検索の有無による講義判定の比較](#lecture-match)。独立した人手判定とAI支援付きの参考判定を別々に入力する。 |
 | recommendation | 架空履歴の初回確認記録の配列。設問 `id`、`topic`、時差付きISO日時 `published_at`、前半7日の設問は7日後同時刻の `checked_at` と `result`（hit・withdrawn・none・same_event・unapproved）。撤回、期間外は別掲。 |
 
 このCLIは隔離・許可済みの記録の抽出と再計算を担当する。取得漏れの判定、利用許可、設定固定時刻、モデル利用歴、閲覧の除外、D03の候補判定などは元の記録と照合する。試読者の募集や実際の運転、外部モデル採点、時間計測の実施を架空例の成功から推定しない。
 
 **閲覧の集計**　運営画面の `metrics.web_days` は日本時間で前日までを表示する。通常読者の一覧取得は `STATS` の `日付#LIST` に記録し、詳細の取得件数には加えない。一覧のみなら詳細0件。記録のない日は、通常閲覧の開放と計測の正常性を確認できたときだけ0に補う。未開放や障害で不明な日は欠測とし、分母に含めない。日別件数から人数は求めない。
+
+<a name="lecture-sets"></a>
+### 主講義と補足を別々に測る
+
+`lecture_sets` の `reference` は独立判定なら `human`、Quri等の支援を受けた場合は `assisted`。正解を固定した `labels_fixed_at` が初回の `first_run_at` より前であることをUnixミリ秒で検査する。原本の版と独立判定の記録は非公開で保存する。
+
+- `rows` は一意の `event`、主講義として許容する回の配列 `accepted`（対象外は空）、予測 `primary`（`accuracy` と同じく対象外null、未判定0）、表示した `related`（空または1回）、補足の判定 `related_valid`（妥当ならtrue、不適切ならfalse、未点検・表示なしならnull）。
+- 主講義の的中率は正解集合に入った数を関連全件で割る。対象外の誤採用と未判定も別記する。正式評価の `accuracy` の層別判定を維持する。過去の単一正解の比較は遡って採点し直さない。
+- 補足は要約の根拠、関連講義の論点、主講義と異なる判断の3点で点検する。適合率は妥当数を点検済み数で割り、表示数、点検率、未点検数を併記する。分母0は未測定。すべての関連講義を列挙する課題ではないため再現率とF1は使わない。
+- 次の開発比較は論文、製品、第9〜13回、対象外を含む20件を用意し、2名が独立に判定して相違を解消する。選定を固定して解説補助の有無を比べる。各条件3回の揺れ、修正数、承認時間と試読者の反応を記録する。照合AIは根拠不足の候補を示す。人の正解には代用しない。
 
 <a name="lecture-match"></a>
 

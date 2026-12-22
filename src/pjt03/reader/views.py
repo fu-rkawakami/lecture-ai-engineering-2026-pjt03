@@ -104,6 +104,10 @@ def detail(
         data["kind"] = "pending"
     else:
         data.update(kind="article", commentary=_commentary(item))
+    if (note := getattr(report.article, "related_note", None)) and len(
+        report.selection.related
+    ) == 1:
+        data["related_note"] = note
     if body := story_body(report.article):
         data["body"] = body
     validate("NewsDetail", data)

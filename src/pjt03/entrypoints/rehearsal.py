@@ -156,6 +156,15 @@ class Night:
     reports: tuple[Report, ...]
 
 
+def sample_rows() -> list[dict]:
+    data = json.loads(SAMPLE.read_bytes())
+    # The immutable v1 connectivity fixture predates the one-angle selection rule.
+    for row in data:
+        if selected := row["responses"].get("select"):
+            selected["related"] = selected["related"][:1]
+    return data
+
+
 def rehearse(store: Store) -> tuple[Night, ...]:
     if (
         store.settings.env != "local"
@@ -163,7 +172,7 @@ def rehearse(store: Store) -> tuple[Night, ...]:
         or store.settings.fetch_enabled
     ):
         raise ConfigError("PURPOSE_DENIED")
-    data = json.loads(SAMPLE.read_bytes())
+    data = sample_rows()
     from pjt03.entrypoints.demo import revision
 
     rev = revision()

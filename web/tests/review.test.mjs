@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { editableFields, repairLabel } from "../src/review-model.ts";
 import { filtered, groupOf, rowDate } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
@@ -205,4 +206,15 @@ test("filtered combines bucket, kind, date range, and query", () => {
     ),
     [match.key],
   );
+});
+
+test("the editor preserves short and detailed article shapes with or without a related perspective", () => {
+  for (const detail of [undefined, "本文"]) {
+    const legacy = editableFields({ detail });
+    assert.equal(Object.hasOwn(legacy, "detail"), !!detail);
+    assert.equal(Object.hasOwn(legacy, "related_note"), false);
+    const linked = editableFields({ detail, related_note: "費用の差も検討しよう。" });
+    assert.deepEqual(linked, { ...legacy, related_note: "関連講義の視点" });
+    assert.match(repairLabel({ field: "related_note", reason: "EVIDENCE_REQUIRED" }), /関連講義の視点/);
+  }
 });

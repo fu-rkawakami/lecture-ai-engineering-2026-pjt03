@@ -211,6 +211,7 @@ def _commentary(item: dict) -> str:
     return f"""<section class="commentary"><h2>講義とのつながり</h2>
     <span class="tag">{_e(item["relation"])}</span>
     <p>{_e(item["explanation"])}</p>
+    {("<p>関連講義の視点　" + _e(item["related_note"]) + "</p>") if "related_note" in item else ""}
     <h3>着眼点</h3><p>{_e(item["focus"])}</p>
     <div class="idea"><h3>話し合うなら</h3><p>{_e(item["discussion"])}</p></div></section>"""
 

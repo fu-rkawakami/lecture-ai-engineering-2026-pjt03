@@ -2,8 +2,8 @@
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial.checks import (
-    ARTICLE_FIELDS,
     BODY_FIELDS,
+    article_fields,
     check_answer_hints,
     parse_article,
     story_body,
@@ -141,7 +141,7 @@ def with_supplement(row, body, approved_at, *, owner):
         or body.keys() != set(BODY_FIELDS)
     ):
         raise Hold("REVISION_MISMATCH")
-    draft = parse_article({**{k: row["item"][k] for k in ARTICLE_FIELDS}, **body})
+    draft = parse_article({**{k: row["item"][k] for k in article_fields(row["item"])}, **body})
     if story_body(draft) != body:
         raise Hold("REVIEW_REQUIRED")
     if row["with_question"]:

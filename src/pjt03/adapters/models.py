@@ -159,7 +159,7 @@ def response_format(route: Route) -> dict:
         name = "selection"
         schema = obj(
             primary=optional_num,
-            related=numbers,
+            related={**numbers, "maxItems": 1},
             topic=optional_text,
             relation=optional_text,
             strength=string,

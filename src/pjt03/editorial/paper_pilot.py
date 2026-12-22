@@ -1,7 +1,7 @@
 """Private development run on pinned, pre-observation arXiv metadata only."""
 
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime
 
 from pjt03.adapters.models import response_format
@@ -9,13 +9,14 @@ from pjt03.collection.feed import normalize
 from pjt03.common.attribution import SECONDARY
 from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
-from pjt03.editorial.checks import article, check_hints, copied, question
+from pjt03.editorial.checks import article, check_hints, copied, generated_article, question
 from pjt03.editorial.claims import (
     EvidenceGap,
     JudgeHold,
     NumberMismatch,
     compare_findings,
     criteria,
+    perspectives,
     reference,
     selection_data,
     sentences,
@@ -185,6 +186,28 @@ def inputs(event, stage, *, daily=False, edition=None, record_brief=False, **fie
         )
         if record_article:
             prompt += "\n" + (ROOT / "prompts/record-article.txt").read_text(encoding="utf-8")
+    # Repairs may drop the optional note, but cannot introduce a new one.
+    base_prompt = prompt
+    previous = fields.get("repair_request", {}).get("previous")
+    if stage == "article" and not record_brief and (previous is None or "related_note" in previous):
+        chosen = fields.get("selection", {})
+        extra = chosen.get("related", ()) if isinstance(chosen, dict) else ()
+        if len(extra) == 1 and (angles := perspectives(extra[0])):
+            # Only our own public decision labels. No textbook snippets or index data.
+            fields["related_angles"] = angles
+            fields["main_angles"] = perspectives(chosen.get("primary"))
+            prompt += (
+                "\n解説と問いは主講義に絞る。上記の項目に加え、related_anglesの論点から、"
+                "要約の事実に基づく別の判断をrelated_noteに100字以内の日本語1文で書いてよい。"
+                "回番号・IDや正解は書かず句点で終える。別の判断がなければ項目を省く。"
+            )
+    if stage == "check" and any(
+        isinstance(x, dict) and x.get("field") == "related_note"
+        for x in fields.get("sentences", ())
+    ):
+        prompt += "\nrelated_noteは考察。要約の事実に基づかない場合は前提不足、指定した補足の論点に沿わない場合や主解説の言い換えは飛躍とする。"
+    if stage == "question" and "related_note" in fields.get("draft", {}):
+        fields["draft"] = {k: v for k, v in fields["draft"].items() if k != "related_note"}
     if "course_matches" in fields:
         if not daily or stage != "select":
             raise Hold("PURPOSE_DENIED")
@@ -249,6 +272,14 @@ def inputs(event, stage, *, daily=False, edition=None, record_brief=False, **fie
             )
             if len(guide.encode()) + len(data) <= available:
                 prompt += guide
+    if len(data) > available and "related_angles" in fields and not (rewriting or repairing):
+        # The optional angle must never displace source evidence or a viable primary draft.
+        payload.pop("main_angles")
+        payload.pop("related_angles")
+        payload["selection"] = dict(payload["selection"], related=[])
+        data = encoded(payload)
+        prompt = base_prompt
+        available = limit - len(prompt.encode()) - fmt - 512
     if len(data) > available:
         raise Hold("INPUT_TOO_LARGE")
     return prompt, data
@@ -327,6 +358,11 @@ def _display(issues):
     return [{k: x[k] for k in ("field", "kind", "position", "category", "reason")} for x in issues]
 
 
+def article_selection(sel, draft):
+    """A candidate is not a reader-facing link until the draft supplies its own angle."""
+    return replace(sel, related=()) if sel.related and not hasattr(draft, "related_note") else sel
+
+
 def generate_selected(
     sel,
     row,
@@ -340,6 +376,7 @@ def generate_selected(
     with_question=True,
     on_finding=None,
     product_review=False,
+    manual=False,
 ):
     """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
     event = sel.event
@@ -356,7 +393,7 @@ def generate_selected(
             "check",
             reference=reference(sel, draft, (grant,)),
             sentences=sentences(draft),
-            criteria=criteria(sel),
+            criteria=criteria(sel, draft),
             **phase,
         )
         try:
@@ -411,7 +448,10 @@ def generate_selected(
 
     selection = selection_data(sel)
     try:
-        draft = article(invoke(event, "article", selection=selection, **phase), sel, banned)
+        parse = article if manual else generated_article
+        draft = parse(invoke(event, "article", selection=selection, **phase), sel, banned)
+        sel = article_selection(sel, draft)
+        row["selection"] = selection_data(sel)
         try:
             proof = verify(draft)
         except (JudgeHold, NumberMismatch) as issue:
@@ -431,15 +471,17 @@ def generate_selected(
                 repair_request=dict(previous=previous, feedback=feedback, **repair_hints),
                 **phase,
             )
-            revised = article(output, sel, banned)
+            revised = parse(output, sel, banned)
             if revised == draft:
                 row["check_origin"] = origin
                 if compare_product:
                     row["held_article"] = previous
                     row["held_findings"] = _display(initial_findings)
                 raise  # Keep the original hold, including its origin and numeric category.
-            if asdict(revised).keys() != previous.keys():
+            if asdict(revised).keys() - {"related_note"} != previous.keys() - {"related_note"}:
                 raise Hold("INVALID_OUTPUT") from None
+            sel = article_selection(sel, revised)
+            row["selection"] = selection_data(sel)
             proof = verify(revised)
             draft = revised
             row["previous"] = previous

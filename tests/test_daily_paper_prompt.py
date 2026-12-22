@@ -15,7 +15,8 @@ def test_daily_prompt_fits_long_paper_without_trimming_evidence():
     event = pilot.load_batch(rows, manifest(rows))[0]
     selection = SAMPLE["responses"]["select"]
     prompt, payload = pilot.inputs(event, "article", daily=True, selection=selection)
-    assert prompt == (pilot.ROOT / "prompts/daily-article.txt").read_text()
+    assert prompt.startswith((pilot.ROOT / "prompts/daily-article.txt").read_text())
+    assert "related_note" in prompt
     assert len(prompt.encode()) + len(payload) + 512 <= 8192
     data = json.loads(payload)
     assert data["source_data"]["title"] == rows[0]["title"]
@@ -43,3 +44,15 @@ def test_paper_requires_core_fields_and_all_or_none_of_the_details():
     ):
         with pytest.raises(Hold):
             parse_article(malformed)
+
+
+def test_optional_angle_yields_to_complete_evidence_when_request_is_full(monkeypatch):
+    rows = papers()
+    event = pilot.load_batch(rows, manifest(rows))[0]
+    select = SAMPLE["responses"]["select"]
+    main = dict(select, related=[])
+    original, wire = pilot.inputs(event, "article", daily=True, selection=main)
+    monkeypatch.setitem(pilot.LIMITS, "article", (len(original.encode()) + len(wire) + 512, 100))
+    prompt, data = pilot.inputs(event, "article", daily=True, selection=select)
+    assert (prompt, data) == (original, wire)
+    assert select["related"]

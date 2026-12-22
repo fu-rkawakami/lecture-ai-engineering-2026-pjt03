@@ -155,6 +155,7 @@ def samples(desk):
                 state=row["state"],
                 date=row["due"],
                 primary=selection["primary"],
+                related=selection["related"],
                 topic=selection["topic"],
                 why=selection["reason"],
                 strength=selection["strength"],
@@ -289,7 +290,7 @@ def recheck(desk, day):
                 release_lease=entry["revision"],
                 reference=claims.reference(sel, draft, grants),
                 sentences=claims.sentences(draft),
-                criteria=claims.criteria(sel),
+                criteria=claims.criteria(sel, draft),
             )
             proof = claims.verify_claims(draft, sel, grants, reply)
         except Pause as exc:

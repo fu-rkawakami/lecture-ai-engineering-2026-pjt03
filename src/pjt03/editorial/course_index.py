@@ -97,7 +97,7 @@ def retrieve(root, query, now):
     return rank(rows, counts, query)
 
 
-def rank(rows, counts, query):
+def rank(rows, counts, query, *, lectures=None):
     """Rank preloaded blocks without accessing providers or returning passages."""
     # Inverse document frequency downweights boilerplate. One best block per lecture
     # so the longest lecture cannot dominate. Never include filenames or passages.
@@ -106,6 +106,9 @@ def rank(rows, counts, query):
     }
     best = {}
     for number, tokens in rows:
+        # Apply the scope before taking the top hits but keep corpus-wide IDF.
+        if lectures is not None and number not in lectures:
+            continue
         matches = sorted(
             (t for t in weights.keys() & tokens if weights[t] > 0), key=lambda t: (-weights[t], t)
         )
@@ -117,6 +120,27 @@ def rank(rows, counts, query):
     return [
         dict(lecture=n, matched=best[n][1])
         for n in sorted(best, key=lambda n: (-best[n][0], n))[:MAX_HITS]
+    ]
+
+
+def explanation_hints(rows, counts, query, primary, related=()):
+    """Offline only. Check query overlap for selected lectures, never re-select."""
+    if not isinstance(related, (list, tuple)) or len(related) > 1:
+        raise ValueError("Expected at most one related lecture")
+    selected = (primary, *related)
+    if any(type(n) is not int or not 1 <= n <= 13 for n in selected) or primary in related:
+        raise ValueError("Expected distinct selected lecture numbers")
+    indexed = {number for number, _ in rows}
+    matches = {
+        hit["lecture"]: hit["matched"] for hit in rank(rows, counts, query, lectures=selected)
+    }
+    return [
+        dict(
+            lecture=n,
+            status="unindexed" if n not in indexed else "matched" if n in matches else "no_hit",
+            matched=matches.get(n, []),
+        )
+        for n in selected
     ]
 
 

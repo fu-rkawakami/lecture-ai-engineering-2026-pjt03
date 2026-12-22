@@ -160,7 +160,9 @@ def server(desk, password: str, port: int = PORT):
             if path == "/admin":
                 raw = body.decode()
                 meta = _fields(
-                    raw, (*required, *FIELDS, *BODY_LABELS, *QUIZ, "confirmed"), optional=True
+                    raw,
+                    (*required, *FIELDS, *BODY_LABELS, "related_note", *QUIZ, "confirmed"),
+                    optional=True,
                 )
                 if meta.get("action") in ("edit_article", "edit_question"):
                     required += tuple(

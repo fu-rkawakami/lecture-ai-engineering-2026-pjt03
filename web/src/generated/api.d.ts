@@ -242,13 +242,16 @@ export interface components {
             significance: string;
             example: string;
         };
-        /** @description 設問待ちには設問も解説も含めない。復習と監視には閲覧用IDを発行しない。 */
+        /** @description 関連講義の視点を示す1文。関連回が1つに定まり、解答を明かさない場合のみ記事詳細に含める。 */
+        RelatedNote: string;
+        /** @description 設問待ちには設問も解答に関わる解説も含めない。復習と監視には閲覧用IDを発行しない。 */
         NewsDetail: components["schemas"]["ExerciseDetail"] | components["schemas"]["ReviewExerciseDetail"] | components["schemas"]["ReadOnlyDetail"] | components["schemas"]["ArticleDetail"] | components["schemas"]["QuietArticleDetail"] | components["schemas"]["PendingDetail"] | components["schemas"]["QuietPendingDetail"];
         ExerciseDetail: {
             /** @constant */
             kind: "exercise";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -264,6 +267,7 @@ export interface components {
             kind: "exercise";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -278,6 +282,7 @@ export interface components {
             kind: "read_only";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -291,6 +296,7 @@ export interface components {
             kind: "article";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -305,6 +311,7 @@ export interface components {
             kind: "article";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -318,6 +325,7 @@ export interface components {
             kind: "pending";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]
@@ -331,6 +339,7 @@ export interface components {
             kind: "pending";
             article: components["schemas"]["Card"];
             body?: components["schemas"]["StoryBody"];
+            related_note?: components["schemas"]["RelatedNote"];
             sources: [
                 components["schemas"]["Source"],
                 ...components["schemas"]["Source"][]

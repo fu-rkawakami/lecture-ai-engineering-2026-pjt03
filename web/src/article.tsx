@@ -75,14 +75,15 @@ function readingPrompt(card: Card) {
   return perspectives[card.primary];
 }
 
-function Learning({ card, explanation, relation, children }: {
-  card: Card; explanation?: string; relation?: string; children: ReactNode;
+function Learning({ card, explanation, relation, perspective, children }: {
+  card: Card; explanation?: string; relation?: string; perspective?: ReactNode; children: ReactNode;
 }) {
   return (
     <>
       <section className="connection">
         <h2 id="lesson-connection" tabIndex={-1}><BookOpen aria-hidden />講義とのつながり</h2>
         <p>{relation && <strong>{relation}　</strong>}{explanation ?? readingPrompt(card)}</p>
+        {perspective}
       </section>
       <details className="practice">
         <summary>
@@ -111,8 +112,15 @@ function Reflection({ notes }: { notes: Pick<Result["commentary"], "focus" | "di
 }
 
 export function Article({ item, saved, back, reload, unavailable, daily, next }: Props) {
+  const lecture = item.article.related[0];
+  const perspective = item.kind !== "sample" && item.related_note && item.article.related.length === 1 ? (
+    <aside className="other-perspective">
+      <h3>別の視点　第{lecture}回 {lectures[lecture]}</h3>
+      <p>{item.related_note}</p>
+    </aside>
+  ) : null;
   return (
-    <ArticleLayout announcement={item.article.announced} card={item.article} sources={item.sources} saved={saved} back={back}
+    <ArticleLayout hasPerspective={!!perspective} announcement={item.article.announced} card={item.article} sources={item.sources} saved={saved} back={back}
       next={next} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily} sample={item.kind === "sample"}>
       {item.kind === "sample" && (
         <Learning card={item.article}>
@@ -120,21 +128,23 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
         </Learning>
       )}
       {item.kind === "exercise" && (
-        <Learning card={item.article}>
+        <Learning card={item.article} perspective={perspective}>
           <PaperQuiz key={item.question.question_version} item={item} reload={reload} unavailable={unavailable} />
         </Learning>
       )}
       {item.kind === "article" && (
-        <Learning card={item.article} relation={item.commentary.relation} explanation={item.commentary.explanation}>
+        <Learning card={item.article} perspective={perspective} relation={item.commentary.relation} explanation={item.commentary.explanation}>
           <Reflection notes={item.commentary} />
         </Learning>
       )}
+      {(item.kind === "read_only" || item.kind === "pending") && perspective}
       {item.kind === "pending" && <p>設問の準備中です。</p>}
     </ArticleLayout>
   );
 }
 
-function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
+function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
+  hasPerspective: boolean;
   canJump?: boolean;
   next?: ReactNode;
   card: Card; sources: Detail["sources"] | []; saved: Saved;
@@ -181,7 +191,7 @@ function ArticleLayout({ card: c, sources, saved, back, daily, sample, announcem
             ? "AIを使って要約・解説を作成しています。数値や結論は出典もご確認ください。"
             : "論文の要旨からAIが作成した確認前の原稿です。数値や結論は原文でも確認してください。"}
         </p>
-        {c.related.length > 0 && <div className="article-related">
+        {!hasPerspective && c.related.length > 0 && <div className="article-related">
           {c.related.map((n) => (
             <span key={n}>
               関連　第{n}回 {lectures[n]}

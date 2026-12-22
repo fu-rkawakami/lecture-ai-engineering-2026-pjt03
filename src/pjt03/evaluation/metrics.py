@@ -478,3 +478,62 @@ def lecture_match(data):
             for name, c in counts.items()
         },
     )
+
+
+def lecture_sets(data):
+    """Score one primary against preassigned alternatives and audit displayed notes separately."""
+    require(
+        type(data) is dict
+        and data.keys() == {"reference", "labels_fixed_at", "first_run_at", "rows"}
+    )
+    require(data["reference"] in ("human", "assisted"))
+    require(integer(data["labels_fixed_at"]) < integer(data["first_run_at"]))
+    rows = data["rows"]
+    require(type(rows) is list and rows)
+    seen = set()
+    in_scope = hits = false = undecided = undecided_out = 0
+    shown = judged = valid = 0
+    for row in rows:
+        require(
+            type(row) is dict
+            and row.keys() == {"event", "accepted", "primary", "related", "related_valid"}
+        )
+        event = text(row["event"])
+        require(event not in seen)
+        seen.add(event)
+        accepted, primary, related = row["accepted"], row["primary"], row["related"]
+        require(type(accepted) is list and type(related) is list and len(related) <= 1)
+        require(all(integer(n, 1) <= LAST_LECTURE for n in (*accepted, *related)))
+        require(len(set(accepted)) == len(accepted))
+        # Use the formal accuracy conventions, including for an unknown negative.
+        if primary is not None:
+            require(integer(primary) <= LAST_LECTURE)
+        undecided += primary == 0
+        if accepted:
+            in_scope += 1
+            hits += primary in accepted
+        else:
+            false += primary not in (None, 0)
+            undecided_out += primary == 0
+
+        judgment = row["related_valid"]
+        if related:
+            require(primary not in (None, 0) and primary not in related)
+            shown += 1
+            if judgment is not None:
+                judged += 1
+                valid += flag(judgment)
+        else:
+            require(judgment is None)
+
+    return dict(
+        reference=data["reference"],
+        primary_hit=ratio(hits, in_scope),
+        false_accept=ratio(false, len(rows) - in_scope),
+        undecided=undecided,
+        undecided_out=undecided_out,
+        related_shown=ratio(shown, len(rows)),
+        related_judged=ratio(judged, shown),
+        related_precision=ratio(valid, judged),
+        related_unjudged=shown - judged,
+    )

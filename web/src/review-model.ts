@@ -37,6 +37,8 @@ export type Draft = Partial<StoryBody> & {
   title: string;
   summary: string;
   explanation: string;
+  related?: number[];
+  related_note?: string;
   focus: string;
   discussion: string;
   primary: number;
@@ -70,7 +72,7 @@ export type Draft = Partial<StoryBody> & {
 };
 
 export type ReviewArticle = Pick<Draft,
-  "title" | "summary" | "explanation" | "focus" | "discussion" | keyof StoryBody
+  "title" | "summary" | "explanation" | "related" | "related_note" | "focus" | "discussion" | keyof StoryBody
 >;
 
 export type ReviewRecord = {
@@ -84,19 +86,26 @@ export type ReviewRecord = {
 
 export type Send = (path: string, payload: object, confirmText: string, onSaved?: () => void) => Promise<void>;
 
-export const baseFields = {
+const baseFields = {
   title: "見出し",
   summary: "要約",
   explanation: "解説",
   focus: "着眼点",
   discussion: "議論の問い",
 };
-export const articleFields = {
+const detailedFields = {
   ...baseFields,
   detail: "詳しい内容",
   example: "活用例（架空）",
   significance: "注目する理由と注意点",
 };
+export const articleFields = { ...detailedFields, related_note: "関連講義の視点" };
+
+export function editableFields(item: Pick<Draft, "detail" | "related_note">) {
+  const fields = item.detail ? detailedFields : baseFields;
+  return item.related_note === undefined ? fields : { ...fields, related_note: articleFields.related_note };
+}
+
 export const questionFields = {
   situation: "状況",
   choices: "判断の選択肢",

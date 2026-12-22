@@ -203,3 +203,30 @@ def test_changed_checked_text_cannot_receive_new_approval(desk, field):
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         desk.decide("draft", version, "approve", "確認", confirmed=True)
     assert desk.store.get(NEWS, "draft")["state"] == "READY"
+
+
+@pytest.mark.parametrize("decision", ["approve", "approve_both"])
+def test_related_note_only_visible_on_the_approved_detail(desk, decision):
+    from pjt03.daily.approval import is_approved, proof_binding
+    from pjt03.daily.desk import NEWS
+    from pjt03.daily.revision import fields_for
+
+    api = _api(desk)
+    note = "検索する文書が変わったときにも候補を拾えるかを考えよう。"
+    queue(desk, "angle", body={"related_note": note})
+    night(desk)
+    assert "related_note" in fields_for(desk.store.get(NEWS, "angle")["item"])
+    assert "related_note" not in fields_for({})
+    desk.decide("angle", 1, decision, "確認")
+    desk.clock.at = MORNING
+    desk.publish()
+    assert note not in str(api.news())
+    detail = api.detail("angle")
+    assert detail["related_note"] == note
+    assert detail["article"]["related"] == [5]
+    assert ("question" in detail) == (decision == "approve_both")
+    row = desk.store.get(NEWS, "angle")
+    assert is_approved(row)
+    original = proof_binding(row)
+    row["item"]["related_note"] = "承認後に変わった視点。"
+    assert proof_binding(row) != original and not is_approved(row)

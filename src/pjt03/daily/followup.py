@@ -246,7 +246,10 @@ def _rewrite(desk, day, row):
     row["previous"] = {k: item[k] for k in fields_for(item)}
     for k in fields_for(item):
         item.pop(k, None)
-    item.update(result["article"], question=result.get("question"))
+    row["selection"] = result["selection"]
+    item.update(
+        result["article"], question=result.get("question"), related=result["selection"]["related"]
+    )
     row.update(
         judge_profile=quality.profile(
             release="release" in row,

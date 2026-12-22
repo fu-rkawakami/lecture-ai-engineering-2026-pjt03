@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
 import {
-  articleFields, baseFields, questionFields, repairLabel, type Draft, type Send,
+  articleFields, editableFields, questionFields, repairLabel, type Draft, type Send,
 } from "./review-model";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceKinds } from "./source-footer";
@@ -21,7 +21,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
   setDirty: (dirty: boolean) => void;
   blocked: boolean;
 }) {
-  const labels = quiz ? questionFields : item.detail ? articleFields : baseFields;
+  const labels = quiz ? questionFields : editableFields(item);
   const initial: FieldValues = Object.fromEntries(
     Object.keys(labels).map((key) => [
       key,
@@ -51,11 +51,11 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
             const text = String(form.get(k)).trim();
             const lines = text.split(/\r?\n/).map((s) => s.trim());
             if (
-              !text ||
+              !text || (k === "related_note" && Array.from(text).length > 100) ||
               (k === "answer" && (lines.length !== 2 || !lines.every((v) => /^[123]$/.test(v)))) ||
               (k !== "answer" && Array.isArray(initial[k]) && (lines.length !== 3 || lines.some((v) => !v)))
             ) {
-              setInvalid("本文、選択肢の行数、正解の番号を確認してください。");
+              setInvalid("本文の文字数、選択肢の行数、正解の番号を確認してください。");
               return;
             }
             changes[k] =
@@ -86,7 +86,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
           return (
             <div key={key}>
               <label>
-                {label}
+                {label}{key === "related_note" && "（100字以内で1文）"}
                 <textarea
                   name={key}
                   rows={3}

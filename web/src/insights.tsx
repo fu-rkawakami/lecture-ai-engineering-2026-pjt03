@@ -51,7 +51,7 @@ const states: Record<string,string> = {
 };
 export const statusLabel = (status?: string | null) => status ? states[status] ?? status : "記録なし";
 const fields:Record<string,string> = {
-  title:"見出し", summary:"要約", explanation:"解説", focus:"着眼点", discussion:"議論の問い",
+  title:"見出し", summary:"要約", explanation:"解説", related_note:"関連講義の視点", focus:"着眼点", discussion:"議論の問い",
   situation:"状況", choices:"判断の選択肢", reasons:"理由の選択肢", conditions:"条件",
   answer:"正解", rationale:"設問解説",
 };

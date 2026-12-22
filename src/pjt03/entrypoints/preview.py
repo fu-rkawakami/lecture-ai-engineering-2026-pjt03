@@ -1,6 +1,5 @@
 """Export a self-contained simulation from synthetic data, never from a live DB."""
 
-import json
 import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -20,7 +19,7 @@ from pjt03.delivery.edition import Book
 from pjt03.editorial.checks import quantities
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import ROOT, TOPICS, sample_exclusion
-from pjt03.entrypoints.rehearsal import FEEDS, SAMPLE, feed_for, fixture_rss, rehearse
+from pjt03.entrypoints.rehearsal import FEEDS, feed_for, fixture_rss, rehearse, sample_rows
 from pjt03.entrypoints.sources import render as source_page
 from pjt03.learning.practice import Profile, present
 
@@ -123,7 +122,7 @@ def source_example(morning, book, examples, simulated_now):
 def preview_data(store: Store) -> dict:
     # Do not accept a path, URL, query or environment override for the fixture.
     nights = rehearse(store)
-    examples = {row["url"]: row for row in json.loads(SAMPLE.read_bytes())}
+    examples = {row["url"]: row for row in sample_rows()}
     book = Book()
     for night in nights:
         reviews = []

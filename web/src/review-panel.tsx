@@ -62,6 +62,12 @@ export function ReviewContent({ article, question: q }: { article: ReviewArticle
       <StorySections body={article} />
       <h4>解説</h4>
       <p>{article.explanation}</p>
+      {article.related_note && (
+        <>
+          <h4>関連講義の視点{article.related?.length === 1 && `　第${article.related[0]}回`}</h4>
+          <p>{article.related_note}</p>
+        </>
+      )}
       <h4>着眼点</h4>
       <p>{article.focus}</p>
       <h4>議論の問い</h4>

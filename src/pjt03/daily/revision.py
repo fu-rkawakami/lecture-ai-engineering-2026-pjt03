@@ -25,7 +25,8 @@ BODY_LABELS = dict(
 
 
 def fields_for(item):
-    return {**FIELDS, **BODY_LABELS} if any(k in item for k in BODY_LABELS) else FIELDS
+    labels = {**FIELDS, **BODY_LABELS} if any(k in item for k in BODY_LABELS) else FIELDS
+    return {**labels, "related_note": "関連講義の視点"} if "related_note" in item else labels
 
 
 QUIZ = dict(
@@ -148,7 +149,7 @@ def recheck(desk, day):
                 review_version=row["review_version"],
                 reference=reference(sel, draft, grants),
                 sentences=sentences(draft),
-                criteria=criteria(sel),
+                criteria=criteria(sel, draft),
             )
             row["judge_profile"] = quality.profile()
             proof = verify_claims(draft, sel, grants, reply)

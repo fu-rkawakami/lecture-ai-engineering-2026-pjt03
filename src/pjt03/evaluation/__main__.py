@@ -12,6 +12,7 @@ from pjt03.evaluation.metrics import (
     artificial,
     engagement,
     lecture_match,
+    lecture_sets,
     operations,
     recommendation,
     trial,
@@ -28,6 +29,7 @@ METRICS = dict(
     work=work,
     engagement=engagement,
     lecture_match=lecture_match,
+    lecture_sets=lecture_sets,
     recommendation=recommendation,
 )
 

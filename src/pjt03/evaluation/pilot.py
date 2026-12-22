@@ -157,7 +157,7 @@ def audit(batch, report, first=None):
     originals = Counter()
     for event, row in pairs:
         if "selection" in row:
-            result = select(event, row["selection"])
+            result = select(event, row["selection"], archived=True)
             stats["classified"] += 1
             stats["relevant"] += int(result.included)
         if row["status"] != "DRAFT":

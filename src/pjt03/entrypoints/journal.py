@@ -1,6 +1,5 @@
 """Daily owner sandbox. Only the packaged fictional feed and fixed answers are inputs."""
 
-import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -13,7 +12,7 @@ from pjt03.daily.desk import Desk, minute
 from pjt03.daily.policy import Permit
 from pjt03.editorial.events import Announcement, Story, group
 from pjt03.editorial.paper_pilot import edit_events
-from pjt03.entrypoints.rehearsal import FEEDS, SAMPLE, feed_for, fixture_rss
+from pjt03.entrypoints.rehearsal import FEEDS, feed_for, fixture_rss, sample_rows
 
 NAME = "pjt03-course-journal"
 STOP = datetime(2026, 12, 28, tzinfo=JST)
@@ -62,11 +61,7 @@ def prepare(desk, day, *, scheduled=False):
     if desk.store.get("NIGHT", day.isoformat()):
         return
     at = desk.now()
-    rows = {
-        r["url"]: r
-        for r in json.loads(SAMPLE.read_bytes())
-        if r["when"].startswith(at.date().isoformat())
-    }
+    rows = {r["url"]: r for r in sample_rows() if r["when"].startswith(at.date().isoformat())}
     stories = []
     for _, source in FEEDS.values():
         batch = [r for url, r in rows.items() if feed_for(url) == source]

@@ -265,7 +265,7 @@ class _Work:
             "check",
             reference=reference(sel, draft, self.grants),
             sentences=sentences(draft),
-            criteria=criteria(sel),
+            criteria=criteria(sel, draft),
         )
         proof = verify_claims(draft, sel, self.grants, reply)
         quiz = issue = None
@@ -275,7 +275,10 @@ class _Work:
             try:
                 quiz = question(
                     self.call(
-                        "question", topic=sel.topic, criteria=criteria(sel), draft=asdict(draft)
+                        "question",
+                        topic=sel.topic,
+                        criteria=criteria(sel),
+                        draft={k: v for k, v in asdict(draft).items() if k != "related_note"},
                     ),
                     sel,
                     banned,

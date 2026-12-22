@@ -12,8 +12,8 @@ from pjt03.daily import early
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import Desk
 from pjt03.editorial import claims
-from pjt03.editorial.checks import article
-from pjt03.editorial.paper_pilot import checked_selection
+from pjt03.editorial.checks import generated_article
+from pjt03.editorial.paper_pilot import article_selection, checked_selection
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import LECTURES, TOPICS
 from pjt03.operations import cloud_updates, recovery
@@ -70,16 +70,17 @@ def _evaluate(handler, event, stage, due):
         )
     sel = _selection(handler.desk.store, due.isoformat(), event, handler.desk.now())
     permit = handler.desk.permit
-    draft = article(
+    draft = generated_article(
         handler(event, "article", selection=claims.selection_data(sel)), sel, permit.banned
     )
+    sel = article_selection(sel, draft)
     grants = (permit.grant,)
     reply = handler(
         event,
         "check",
         reference=claims.reference(sel, draft, grants),
         sentences=claims.sentences(draft),
-        criteria=claims.criteria(sel),
+        criteria=claims.criteria(sel, draft),
     )
     proof = claims.verify_claims(draft, sel, grants, reply)
     return dict(state="VERIFIED", claims=len(proof.claims))

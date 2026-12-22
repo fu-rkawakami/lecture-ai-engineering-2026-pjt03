@@ -9,9 +9,15 @@ from pjt03.daily.early import issue_date
 from pjt03.discovery.publishers import RESEARCH_POSTS
 from pjt03.discovery.types import Invalid
 from pjt03.editorial import claims
-from pjt03.editorial.checks import article
+from pjt03.editorial.checks import generated_article
 from pjt03.editorial.claims import selection_data
-from pjt03.editorial.paper_pilot import DRAFTS, GROUNDED_EDITION, edit_events, generate_selected
+from pjt03.editorial.paper_pilot import (
+    DRAFTS,
+    GROUNDED_EDITION,
+    article_selection,
+    edit_events,
+    generate_selected,
+)
 from pjt03.editorial.response import parse_response
 from pjt03.run_control.costs import can_repair, exhausted_check
 from pjt03.run_control.policy import LEASE_MS
@@ -52,14 +58,15 @@ def _verify_first_check(desk, day, sender, event, sel):
         or digest(cached["text"].encode()) != cached["hash"]
     ):
         raise Hold("RECOVERY_UNAVAILABLE")
-    draft = article(parse_response(cached["text"], "article"), sel, desk.permit.banned)
+    draft = generated_article(parse_response(cached["text"], "article"), sel, desk.permit.banned)
+    sel = article_selection(sel, draft)
     prompt, data = sender.request(
         event,
         "check",
         dict(
             reference=claims.reference(sel, draft, (desk.permit.grant,)),
             sentences=claims.sentences(draft),
-            criteria=claims.criteria(sel),
+            criteria=claims.criteria(sel, draft),
         ),
     )
     limit = 8192 if sender.publisher_check else 4096
@@ -89,7 +96,9 @@ def _verify_edit(desk, day, sender, event, proposal, enqueue):
     row = dict(
         event_id=event.event_id, id=event.lead.version, status="HELD", selection=selection_data(sel)
     )
-    generate_selected(sel, row, desk.permit.grant, invoke, desk.permit.banned, on_draft=enqueue)
+    generate_selected(
+        sel, row, desk.permit.grant, invoke, desk.permit.banned, on_draft=enqueue, manual=True
+    )
     return row
 
 

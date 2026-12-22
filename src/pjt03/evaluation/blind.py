@@ -22,7 +22,7 @@ def review(batch, report):
         key = digest(encoded([version, event.event_id]))
         sources[key] = dict(title=story.title, facts=story.facts)
         if "selection" in row:
-            predictions[key] = select(event, row["selection"]).primary
+            predictions[key] = select(event, row["selection"], archived=True).primary
         if row["status"] == "DRAFT":
             paper = check_draft(event, row, report["policy"])
             drafts[key] = dict(

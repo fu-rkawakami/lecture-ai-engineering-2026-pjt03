@@ -76,12 +76,21 @@ def reference_for_catalog(
     )
 
 
-def criteria(selection: Selection) -> list[dict]:
-    return [
+def perspectives(number: int) -> dict[str, str]:
+    return {key: v["decision"] for key, v in TOPICS.items() if number in v["lectures"]}
+
+
+def criteria(selection: Selection, draft: Article | None = None) -> list[dict]:
+    primary = [
         v
         for key, v in TOPICS.items()
         if key == selection.topic or (not selection.topic and selection.primary in v["lectures"])
     ] or [{"decision": "講義との具体的な接点と判断に必要な条件を説明できるか。"}]
+    if hasattr(draft, "related_note"):
+        if len(selection.related) != 1:
+            raise Hold("INVALID_LECTURE")
+        primary.append({"related_note": perspectives(selection.related[0])})
+    return primary
 
 
 def sentences(draft: Article) -> list[dict]:
@@ -96,6 +105,7 @@ def sentences(draft: Article) -> list[dict]:
         "explanation",
         "focus",
         "discussion",
+        "related_note",
     ):
         if field not in fields:
             continue
@@ -300,6 +310,8 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
                 raise Hold("PREMISE_REQUIRED")
         else:
             raise Hold()
+        if part["field"] == "related_note" and c["kind"] != "inference":
+            raise Hold("PREMISE_REQUIRED")
         claim = Claim(
             pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"])
         )

@@ -38,7 +38,7 @@ def checked_rows(papers, report):
 def check_draft(event, row, policy) -> Paper:
     if row["status"] != "DRAFT":
         raise Hold("NOT_READY")
-    selected = select(event, row["selection"])
+    selected = select(event, row["selection"], archived=True)
     draft = article(row["article"], selected, ())
     proof = row["proof"]
     grants = (digest(encoded(policy)),)

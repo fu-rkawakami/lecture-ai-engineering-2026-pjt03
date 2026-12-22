@@ -18,7 +18,7 @@ _OUTCOMES = {
     ("pass", "correct"): "tn",
 }
 _EDITS = {"edit_article", "edit_question", "ai_rewrite"}
-_FIELDS = FIELDS.keys() | BODY_LABELS.keys() | QUIZ.keys()
+_FIELDS = FIELDS.keys() | BODY_LABELS.keys() | QUIZ.keys() | {"related_note"}
 
 
 # Only fixed snapshot categories can reach the historic dashboard.

@@ -176,10 +176,11 @@ def test_bad_model_fields_hold_before_generation(review, story, raw, bad):
 @pytest.mark.parametrize("topic", list(TOPICS))
 def test_registered_topics_preserved(review, story, raw, topic):
     assert len(TOPICS) == 15
-    raw["responses"]["select"].update(topic=topic, primary=13, related=TOPICS[topic]["lectures"])
+    primary = TOPICS[topic]["lectures"][0]
+    raw["responses"]["select"].update(topic=topic, primary=primary, related=[])
     raw["responses"]["question"].update(topic=topic)
     r = review(story, raw)
-    assert r.question.topic == topic and r.selection.primary == 13
+    assert r.question.topic == topic and r.selection.primary == primary
 
 
 def test_question_problem_does_not_block_article(review, story, raw):
@@ -349,11 +350,13 @@ def test_do_not_weaken_display_checks(text):
         plain(text)
 
 
-def test_topic_lecture_requires_matching_primary_or_related(review, story, raw):
+def test_topic_must_match_primary_even_when_related_matches(review, story, raw):
     raw["responses"]["select"].update(primary=13, related=[1])
     assert review(story, raw).reason == "TOPIC_REVIEW"
-    raw["responses"]["select"]["related"] = [1, 4]
-    assert review(story, raw).status == "READY"
+    raw["responses"]["select"]["related"] = [4]
+    assert review(story, raw).reason == "TOPIC_REVIEW"
+    raw["responses"]["select"].update(primary=4, related=[1, 5])
+    assert review(story, raw).reason == "INVALID_LECTURE"
 
 
 def test_parse_text_model_boundary(review, story, raw):
@@ -820,3 +823,133 @@ def test_sections_are_checked_in_full(raw, review, story):
     for invalid in ("", a["summary"], "長" * 301):
         with pytest.raises(Hold):
             parse_article(dict(a, detail=invalid))
+
+
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("product", [True, False])
+def test_main_and_optional_angle(story, raw, linked, product):
+    from pjt03.editorial.claims import reference
+    from pjt03.editorial.paper_pilot import generate_selected, inputs
+
+    event = group([story]).events[0]
+    if product:
+        event = replace(event, routes=("hub",))
+    responses = raw["responses"]
+    sel = select(event, responses["select"])
+    text = "短い質問でも、検索の候補に必要な資料が入っているかを先に確かめよう。"
+    if linked:
+        responses["article"]["related_note"] = text
+    row = {}
+    calls = []
+
+    def invoke(e, stage, **fields):
+        calls.append(stage)
+        prompt, wire = inputs(e, stage, daily=True, **fields)
+        data = json.loads(wire)
+        if stage == "article":
+            assert data["related_angles"] and "related_note" in prompt
+        elif stage == "check":
+            assert ("related_note" in prompt) == linked
+            assert (fields["sentences"][-1]["field"] == "related_note") == linked
+            return dict(unanimous(responses["article"], [0, 1]), reference=fields["reference"])
+        else:
+            assert fields["topic"] == "K04" and "related_note" not in data["draft"]
+        return responses[stage]
+
+    generate_selected(sel, row, "fixture", invoke, ())
+    assert row["status"] == "DRAFT", row.get("reason")
+    assert calls == ["article", "check", "question"]
+    assert row["selection"]["related"] == ((5,) if linked else ())
+    draft = read_article(row["article"])
+    assert getattr(draft, "related_note", None) == (text if linked else None)
+    assert row["proof"]["reference"] == reference(
+        replace(sel, related=row["selection"]["related"]), draft, ("fixture",)
+    )
+    if linked:
+        assert row["proof"]["reference"] != reference(
+            sel, replace(draft, related_note="別の問い。"), ("fixture",)
+        )
+
+
+def test_optional_angle_checks(story, raw):
+    from pjt03.editorial.checks import article, check_answer_hints
+    from pjt03.editorial.claims import reference, verify_claims
+
+    event = group([story]).events[0]
+    sel = select(event, raw["responses"]["select"])
+    standard = raw["responses"]["article"]
+    for note in [
+        "視点一。視点二。",
+        "第5回の視点。",
+        "文字" * 50 + "。",
+        standard["explanation"].split("。")[0] + "。",
+    ]:
+        with pytest.raises(Hold):
+            article(dict(standard, related_note=note), sel, ())
+    extra = "検索の候補に必要な資料が含まれるかを確認する。"
+    output = dict(
+        standard,
+        related_note=extra,
+        detail="詳しい説明。",
+        example="架空の例。",
+        significance="今回の意味。",
+    )
+    with pytest.raises(Hold, match="INVALID_LECTURE"):
+        article(output, replace(sel, related=()), ())
+    draft = article(output, sel, ())
+    assert asdict(draft) == output
+    with pytest.raises(Hold, match="ANSWER_HINT"):
+        check_answer_hints(draft, extra, "正解の理由")
+    ans = unanimous(output, [0, 1])
+    ans.update(reference=reference(sel, draft, ("fixture",)))
+    ans["claims"][-1]["premise_ids"] = []
+    with pytest.raises(Hold, match="PREMISE_REQUIRED"):
+        verify_claims(draft, sel, ("fixture",), ans)
+    ans["claims"].pop()
+    with pytest.raises(Hold, match="UNCHECKED_TEXT"):
+        verify_claims(draft, sel, ("fixture",), ans)
+
+
+@pytest.mark.parametrize("phase", ["initial", "repair", "manual"])
+def test_bad_optional_note_never_reuses_old_claims_or_silently_changes_manual_input(
+    story, raw, phase
+):
+    from pjt03.editorial.paper_pilot import generate_selected
+
+    sel = select(group([story]).events[0], raw["responses"]["select"])
+    core = raw["responses"]["article"]
+    refs = []
+
+    def invoke(event, stage, **fields):
+        initial = fields.get("repair_phase") == "initial" and phase == "repair"
+        if stage == "article":
+            return dict(
+                core, related_note="この文の前提を見直そう。" if initial else "二文。二文。"
+            )
+        assert stage == "check"
+        assert (fields["sentences"][-1]["field"] == "related_note") == initial
+        refs.append(fields["reference"])
+        ans = unanimous(
+            dict(core, related_note="この文の前提を見直そう。") if initial else core, [0, 1]
+        )
+        if initial:
+            ans["claims"][-1]["verdict"] = "前提不足"
+        return dict(ans, reference=fields["reference"])
+
+    row = {}
+    generate_selected(
+        sel,
+        row,
+        "fixture",
+        invoke,
+        (),
+        manual=phase == "manual",
+        auto_repair=phase == "repair",
+        with_question=False,
+    )
+    if phase == "manual":
+        assert row["status"] == "HELD" and refs == []
+    else:
+        assert row["status"] == "DRAFT" and not row["selection"]["related"]
+        assert row["article"] == core and row["proof"]["reference"] == refs[-1]
+        assert len(set(refs)) == 1 + (phase == "repair")
