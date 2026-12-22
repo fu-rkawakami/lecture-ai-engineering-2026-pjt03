@@ -13,10 +13,22 @@ from pjt03.discovery.publishers import (
     other_providers_model,
     recognized_issuer,
     reference_page,
+    review_issuer,
 )
 from pjt03.discovery.suggestions import cited, linkable, prioritize
 
 from .feed_rules import _scopes
+
+
+def cited_web_issuer(item):
+    """Use only validated web citations. Do not grant source or model permissions."""
+    if item.get("cited") is not True or item.get("routes") != ["web_search"]:
+        return ""
+    url = item.get("url")
+    issuer = review_issuer(url)
+    if not issuer or url.startswith("https://huggingface.co/") or other_providers_model(item):
+        return ""
+    return issuer
 
 
 def mark_candidates(items, batch, desk, *, day):
@@ -66,12 +78,8 @@ def mark_candidates(items, batch, desk, *, day):
                 item["first_seen"] = True
         if cited(hit):
             item["cited"] = True
-            if (
-                recognized_issuer(hit.url)
-                and not hit.url.startswith("https://huggingface.co/")
-                and not other_providers_model(item)
-            ):
-                item["publisher_hint"] = recognized_issuer(hit.url)
+            if issuer := cited_web_issuer(item):
+                item["publisher_hint"] = issuer
         if hit.route == "hf_hub" and hit.url in direct and item["reason"] == "EVIDENCE_REQUIRED":
             item["publisher_reference"], item["publisher_source"] = direct[hit.url]
             item["publisher_hint"] = recognized_issuer(hit.url)

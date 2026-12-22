@@ -1,45 +1,16 @@
 """Read-only recovery of web leads. No network fetch, inference, approval or write."""
 
-import re
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 
 from pjt03.common.clock import JST
 from pjt03.common.config import digest, encoded
 from pjt03.daily import early
-from pjt03.discovery.publishers import claude_page, publication_key, recognized_issuer
+from pjt03.discovery.publishers import review_issuer as _source
+from pjt03.discovery.publishers import review_key as _key
 from pjt03.editorial.selection import Hold, fold
 
 from . import discovery, products
-
-# Editorial navigation only. Deliberately separate from the automatic publisher rules.
-_REVIEW = {
-    "https://www.shopify.com/news": "Shopify",
-    "https://blog.github.com/changelog": "GitHub",
-    "https://www.aboutamazon.com/news/retail": "Amazon",
-    "https://news.cognizant.com": "Cognizant",
-}
-
-
-_LOCALIZED = re.compile(r"https://openai\.com/[a-z]{2}-[A-Z]{2}/index/([a-z0-9]+(?:-[a-z0-9]+)*)/?")
-
-
-def _source(url):
-    if _LOCALIZED.fullmatch(url):
-        return "OpenAI"
-    if claude_page(url):
-        return "Anthropic"
-    prefix, _, slug = url.removesuffix("/").rpartition("/")
-    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", slug):
-        if issuer := _REVIEW.get(prefix):
-            return issuer
-    return recognized_issuer(url)
-
-
-def _key(url):
-    if localized := _LOCALIZED.fullmatch(url):
-        return "https://openai.com/index/" + localized[1]
-    return publication_key(url).removesuffix("/")
 
 
 def candidates(board, prior):

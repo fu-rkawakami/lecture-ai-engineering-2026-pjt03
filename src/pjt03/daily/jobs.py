@@ -1,7 +1,7 @@
 """Single scheduler entry. It never serves HTTP or decides on behalf of the editor."""
 
 from collections import Counter
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 from fractions import Fraction
 from uuid import uuid4
 
@@ -50,6 +50,35 @@ def _permit_active(store, permit, clock):
 
 def retryable(previous, day):
     return not previous or (previous["day"] < day and previous.get("reason") in TECHNICAL)
+
+
+def _product_preference(desk, day, run, calls):
+    """Choose at most two automatic releases once, after all selection checks."""
+    if not (
+        desk.store.settings == OperationsLedger("early")
+        and date(2026, 12, 24) <= day <= early.LAST.date()
+    ):
+        return None
+    automatic = {
+        eid
+        for eid, handler in calls.items()
+        if supply.origin({"rights": handler.rights}) == "products"
+    }
+    if not automatic:
+        return None
+
+    def preferred(ordered_ids):
+        if "preferred_products" not in run:
+            if millis(desk.now()) >= run["until"]:
+                raise Pause("TIME_SLICE")
+            desk.check(desk.now())
+            # The NIGHT revision pins these choices across interruptions. A
+            # completed, withdrawn or held product never promotes a third one.
+            run["preferred_products"] = [i for i in ordered_ids if i in automatic][:2]
+            desk.store.commit(run, active_grant=desk.permit.grant)
+        return automatic.intersection(run["preferred_products"])
+
+    return preferred
 
 
 def _night(desk, day):
@@ -228,6 +257,7 @@ def _night(desk, day):
             invoke,
             refill=True,
             on_draft=checkpoint,
+            prefer_tied=_product_preference(desk, day, run, calls),
             on_hold=capture,
             product_review=day >= GROUNDED_EDITION,
             can_repair=lambda event: can_repair(

@@ -100,3 +100,47 @@ def test_web_citation_and_chart_on_same_url_keep_independent_origins(title, hint
     curve = next(i for i in report["items"] if i["routes"] == ["durability"])
     assert web["cited"] and bool(web.get("publisher_hint")) == hint
     assert "cited" not in curve and curve["publisher_hint"] == "Mistral"
+
+
+@pytest.mark.parametrize(
+    "path, issuer",
+    [
+        ("www.shopify.com/news/new-tool", "Shopify"),
+        ("www.aboutamazon.com/news/retail/new-tool", "Amazon"),
+        ("blog.github.com/changelog/new-tool", "GitHub"),
+        ("news.cognizant.com/new-tool", "Cognizant"),
+        ("openai.com/is-IS/index/new-tool/", "OpenAI"),
+        ("www.anthropic.com/claude-opus-5-6-and-sonnet-5-6", "Anthropic"),
+        ("www.shopify.com/newsroom/new-tool", None),
+        ("news.cognizant.com.example.org/new-tool", None),
+        ("www.anthropic.com/claude-opus", None),
+        ("huggingface.co/google/new-tool", None),
+    ],
+)
+def test_review_hosts_are_cited_hints_only(path, issuer):
+    from pjt03.discovery.publishers import recognized_issuer
+
+    url = "https://" + path
+    hit = Hit("web_search", url, "New tool", url, position=(0, 2))
+    batch = Batch((Result("web_search", "slot", "DONE", 1, (hit,)),), (), {}, {}, 0)
+    report = project(batch, date(2026, 12, 2), ("web_search",))
+    mark_candidates(
+        report["items"], batch, SimpleNamespace(), day=date.fromisoformat(report["day"])
+    )
+    (row,) = report["items"]
+    assert row.get("publisher_hint") == issuer
+    assert not row["verified"] and row["reason"] == "EVIDENCE_REQUIRED"
+    if issuer:
+        assert not recognized_issuer(url)
+    assert progress({"view": report}, [], set(), set(), set())["evidence"] == 0
+
+
+@pytest.mark.parametrize(
+    "routes,cited",
+    [(["web_search"], False), (["hf_hub"], True), (["durability", "web_search"], True)],
+)
+def test_review_issuer_requires_single_origin_and_current_citation(routes, cited):
+    from pjt03.operations.candidate_view import cited_web_issuer
+
+    row = dict(url="https://news.cognizant.com/sample", title="Sample", routes=routes, cited=cited)
+    assert not cited_web_issuer(row)

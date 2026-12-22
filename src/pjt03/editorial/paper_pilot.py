@@ -344,6 +344,7 @@ def edit_events(
     draft_limit=DRAFTS,
     already=0,
     started_elsewhere=0,
+    prefer_tied=None,
     banned=(),
 ):
     """Finish selection before drafting. The pilot never calls a fourth article."""
@@ -368,7 +369,13 @@ def edit_events(
     # manual draft need not have consumed a model reservation.
     limit = MAX_DRAFT_EVENTS - started_elsewhere if refill else draft_limit - already
     drafted = already
-    for rank, (_, sel, row) in enumerate(sorted(ranked, key=lambda item: item[0]), 1):
+    ranked.sort(key=lambda item: item[0])
+    if prefer_tied is not None and limit > 0 and drafted < draft_limit:
+        preferred = prefer_tied([sel.event.event_id for _, sel, _ in ranked])
+        # Stable sort retains publication order within each group. Only
+        # recency, URL and event ID may yield to a preferred draft.
+        ranked.sort(key=lambda item: (item[0][:-3], item[1].event.event_id not in preferred))
+    for rank, (_, sel, row) in enumerate(ranked, 1):
         row["rank"] = rank
         if rank > limit or drafted >= draft_limit:
             continue

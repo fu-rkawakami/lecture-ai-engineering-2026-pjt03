@@ -130,6 +130,39 @@ def recognized_issuer(url):
     return ANNOUNCEMENTS.get(path, "")
 
 
+# Editorial navigation only. Deliberately separate from the automatic publisher rules.
+_REVIEW = {
+    "https://www.shopify.com/news": "Shopify",
+    "https://blog.github.com/changelog": "GitHub",
+    "https://www.aboutamazon.com/news/retail": "Amazon",
+    "https://news.cognizant.com": "Cognizant",
+}
+
+
+_LOCALIZED = re.compile(r"https://openai\.com/[a-z]{2}-[A-Z]{2}/index/([a-z0-9]+(?:-[a-z0-9]+)*)/?")
+
+
+def review_issuer(url):
+    """The publisher of the cited page, not permission to fetch it or its model vendor."""
+    if not isinstance(url, str):
+        return ""
+    if _LOCALIZED.fullmatch(url):
+        return "OpenAI"
+    if claude_page(url):
+        return "Anthropic"
+    prefix, _, slug = url.removesuffix("/").rpartition("/")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", slug):
+        if issuer := _REVIEW.get(prefix):
+            return issuer
+    return recognized_issuer(url)
+
+
+def review_key(url):
+    if localized := _LOCALIZED.fullmatch(url):
+        return "https://openai.com/index/" + localized[1]
+    return publication_key(url).removesuffix("/")
+
+
 def publication_key(url):
     """For comparing releases only. Never fetch the derived address."""
     if recognized_issuer(url) == "OpenAI" and url.startswith("https://openai.com/"):
