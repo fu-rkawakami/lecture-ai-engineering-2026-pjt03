@@ -4,6 +4,8 @@ These counters live in TOTAL and share its revision and transaction. Never
 assign older charges to a department by inference or release unresolved costs.
 """
 
+import re
+
 from pjt03.common.config import Hold
 
 PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
@@ -28,6 +30,31 @@ def google_extra(total):
     ):
         raise Hold("BUDGET_BLOCKED")
     return amount
+
+
+def supplement(total):
+    """Owner grant limited to five enumerated events in one December issue."""
+    data = total.get("google_replay_grant")
+    if data is None:
+        return 0, ()
+    if not isinstance(data, dict):
+        raise Hold("BUDGET_BLOCKED")
+    amount = data.get("extra_micro_usd")
+    events = data.get("events")
+    if not (
+        total.get("pk") == "PROBE_DAY#2026-12-22"
+        and total.get("sk") == "TOTAL"
+        and data.get("day") == "2026-12-22"
+        and data.get("edition") == "2026-12-23"
+        and type(amount) is int
+        and 0 < amount <= 750_000
+        and isinstance(events, list)
+        and 1 <= len(events) <= 5
+        and all(isinstance(e, str) and re.fullmatch("[a-f0-9]{64}", e) for e in events)
+        and len(set(events)) == len(events)
+    ):
+        raise Hold("BUDGET_BLOCKED")
+    return amount, events
 
 
 def provider_limit(total, provider):

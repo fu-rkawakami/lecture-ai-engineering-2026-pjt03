@@ -156,3 +156,64 @@ def test_revoke_removes_replay_material(isolated):
     (eid,) = replay.install(desk, board, sources[:1])
     expire(desk.store, desk.now(), revoke=True)
     assert not desk.store.get(replay.PK, replay.PREFIX + eid)
+
+
+def test_bound_fallback_reuses_known_selection(isolated, monkeypatch):
+    from pjt03.adapters import models
+    from pjt03.run_control.costs import Usage, exhausted_article
+
+    desk, board, sources = setup(isolated)
+    store, _ = isolated
+    first, second = replay.install(desk, board, sources[:2], development=False)
+    calls = mock_services(isolated, monkeypatch)
+    assert invoke(isolated, first)["state"] == "SELECTED"
+    real = models.decode_reply
+    monkeypatch.setattr(models, "decode_reply", lambda *_: (None, Usage(500, 152, 16232, 0, 0)))
+    assert invoke(isolated, first, "replay_reviewed_facts") == dict(
+        state="HELD", reason="INVALID_OUTPUT"
+    )
+    assert exhausted_article(store, replay.DAY, first)
+    assert not exhausted_article(store, replay.DAY, second)
+    monkeypatch.setattr(models, "decode_reply", real)
+    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "READY"
+    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "ALREADY_CLAIMED"
+    assert calls == ["select", "article", "article", "check", "question"]
+    assert not exhausted_article(store, replay.DAY, first)
+    attempts = list(store.query("PROBE#2026-12-23", "TRY#"))
+    assert sorted(a["max_output"] for a in attempts if a["stage"] == "article") == [16384, 24576]
+
+
+def test_limited_extra_only_for_matching_work(isolated, monkeypatch):
+    from pjt03.run_control.allocations import breakdown, supplement
+    from pjt03.run_control.costs import Budget
+
+    desk, board, sources = setup(isolated)
+    store, clock = isolated
+    first, second = replay.install(desk, board, sources[:2], development=False)
+    calls = mock_services(isolated, monkeypatch)
+    assert invoke(isolated, first)["state"] == "SELECTED"
+    pk = "PROBE_DAY#2026-12-22"
+    total = store.get(pk, "TOTAL")
+    total["spent_micro_usd"] += 980000
+    total["providers"]["google"] = dict(reserved=0, spent=980000)
+    total["allocation"]["daily"]["google"] = dict(reserved=0, spent=980000)
+    store.commit(total)
+    assert invoke(isolated, first, "replay_reviewed_facts") == dict(
+        state="STOPPED", reason="BUDGET_BLOCKED"
+    )
+    total = store.get(pk, "TOTAL")
+    prior = breakdown(total, 4_000_000)
+    total["google_replay_grant"] = dict(
+        day="2026-12-22", edition="2026-12-23", events=[first], extra_micro_usd=750000
+    )
+    assert prior == breakdown(total, 4_000_000)
+    assert supplement(total) == (750000, [first])
+    with pytest.raises(Hold):
+        supplement(dict(total, pk="PROBE_DAY#2026-12-23"))
+    store.commit(total)
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        Budget(store, 4_000_000, 8192, 16384).reserve(
+            replay.DAY, clock.now(), second, "article", "x", simulated=False, repair_phase="initial"
+        )
+    assert invoke(isolated, first, "replay_reviewed_facts")["state"] == "READY"
+    assert calls == ["select", "article", "check", "question"]

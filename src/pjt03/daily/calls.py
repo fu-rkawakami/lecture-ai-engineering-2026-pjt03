@@ -320,6 +320,11 @@ class Calls:
                 repair_phase=repair_phase,
                 comparison=getattr(self, "comparison", False),
                 development=getattr(self, "development", False),
+                retry_truncated=(
+                    stage == "article"
+                    and repair_phase == "initial"
+                    and getattr(self, "retry_truncated", False)
+                ),
             )
         except Hold as exc:
             if exc.reason == "BUDGET_BLOCKED":

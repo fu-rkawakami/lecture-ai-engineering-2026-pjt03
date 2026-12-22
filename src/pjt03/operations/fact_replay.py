@@ -11,7 +11,7 @@ from pjt03.discovery.primary import evidence_hash, evidence_version
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import checked_selection, edit_events
 from pjt03.editorial.selection import LECTURES, TOPICS, exact, plain, priority
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair, exhausted_article
 
 from . import discovery, feature_intake
 from .releases import allowed, grant_draft
@@ -144,6 +144,13 @@ class ReplayCalls(Calls):
         super().__init__(desk, DAY)
         self.job = job
         self.development = job["spec"]["development"]
+        self.retry_truncated = job.get("retry_truncated", False)
+
+    def limits(self, stage):
+        inputs, outputs = super().limits(stage)
+        if stage == "article" and self.retry_truncated:
+            return inputs, 24576
+        return inputs, outputs
 
     def validate(self, event, now):
         binding = self.desk.store.get("SETUP", "READY")
@@ -175,11 +182,28 @@ def run(store, clock, permit, eid, *, select_only):
     if not isinstance(eid, str) or eid not in binding.get("fact_replay", {}):
         raise Hold("INVALID_PERMISSION")
     job = store.get(PK, PREFIX + eid)
-    if job.get("state") != ("PENDING" if select_only else "SELECTED"):
+    resume = (
+        not select_only
+        and job.get("state") == "STOPPED"
+        and job.get("reason") == "BUDGET_BLOCKED"
+        and "selection" in job
+    )
+    extended = (
+        not select_only
+        and job.get("state") == "HELD"
+        and job.get("reason") == "INVALID_OUTPUT"
+        and not job.get("retry_truncated")
+        and exhausted_article(store, DAY, eid)
+    )
+    if not (resume or extended) and job.get("state") != ("PENDING" if select_only else "SELECTED"):
         return dict(state="ALREADY_CLAIMED")
     _, _, event = _material(job["spec"]["source"], board, _available(desk, board))
     sender = ReplayCalls(desk, job)
     sender.validate(event, desk.now())
+    if resume or extended:
+        job.setdefault("stops", []).append(job.pop("reason"))
+        if extended:
+            job["retry_truncated"] = sender.retry_truncated = True
     job["state"] = "SELECTING" if select_only else "STARTED"
     store.commit(job, active_grant=permit.grant, setup_revision=binding["revision"])
 

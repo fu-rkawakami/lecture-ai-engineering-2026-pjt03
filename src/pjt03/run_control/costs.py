@@ -15,7 +15,7 @@ from pjt03.common.config import (
 )
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
-from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share
+from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share, supplement
 from pjt03.run_control.model_policy import request_issue
 
 _OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT")
@@ -165,6 +165,37 @@ def exhausted_check(store, day, event_id):
     )
 
 
+def exhausted_article(store, day, event_id):
+    """Require the actual billed response and no usable text, not a client-reported error."""
+    if store.settings != OperationsLedger("early") or day != date(2026, 12, 23):
+        return False
+    binding = store.get("SETUP", "READY")
+    if event_id not in binding.get("fact_replay", {}) or store.get("NEWS", event_id):
+        return False
+    pk = "PROBE#" + str(day)
+    key = digest(encoded([event_id, "article", None]))
+    run = store.get(pk, "RUN#" + key)
+    if run.get("status") != "SETTLED" or run.get("repair_policy") != REPAIR_POLICY:
+        return False
+    a = store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+    usage = a.get("usage", {})
+    return (
+        a.get("outcome") == "DONE"
+        and a.get("status") == "SETTLED"
+        and a.get("stage") == "article"
+        and a.get("event_id") == event_id
+        and a.get("route") == asdict(HELIUM)
+        and a.get("simulated") is False
+        and a.get("request_hash") == run.get("request_hash")
+        and a.get("output_hash") == ""
+        and a.get("repair_phase") == "initial"
+        and a.get("max_output") == 16384
+        and usage.get("visible", 0) + usage.get("thinking", 0) == 16384
+        and not a.get("overrun")
+        and not store.get("CACHE", a["request_hash"])
+    )
+
+
 def can_repair(store, day, event, sender):
     """Resume pre-policy drafts with their original cache and no additional calls."""
     if (
@@ -231,6 +262,7 @@ class Budget:
         development: bool = False,
         rewrite_version: int | None = None,
         repair_phase: str | None = None,
+        retry_truncated: bool = False,
     ) -> Attempt:
         if (
             not all(
@@ -282,6 +314,18 @@ class Budget:
                 ):
                     raise Hold("REVISION_MISMATCH")
                 key = _repair_key(event_id, stage)
+        if retry_truncated:
+            if (
+                retry_truncated is not True
+                or simulated
+                or stage != "article"
+                or repair_phase != "initial"
+                or self.max_outputs != 24576
+                or day != date(2026, 12, 23)
+                or not exhausted_article(self.store, day, event_id)
+            ):
+                raise Hold("RETRY_BLOCKED")
+            key = digest(encoded(["replay-extended-article", event_id, stage]))
         if rewrite_version is not None:
             current = self.store.get("NEWS", event_id)
             if (
@@ -405,6 +449,18 @@ class Budget:
         if type(self.store.settings) is OperationsLedger:
             check_provider_totals(total)
             ceiling = provider_limit(total, selected.provider)
+            if (
+                selected.provider == "google"
+                and not development
+                and not simulated
+                and self.store.settings == OperationsLedger("early")
+                and day == date(2026, 12, 23)
+                and stage in ("article", "question")
+                and repair_phase in ("initial", "repair")
+            ):
+                extra, authorized = supplement(total)
+                if event_id in authorized:
+                    ceiling += extra
             provider = total.setdefault("providers", {}).setdefault(
                 selected.provider, dict(reserved=0, spent=0)
             )
