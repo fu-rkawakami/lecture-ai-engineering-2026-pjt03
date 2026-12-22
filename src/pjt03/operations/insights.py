@@ -199,6 +199,28 @@ def zero_reason(night, issue, drafts=()):
     return "掲載条件を満たす承認済み原稿がありませんでした。"
 
 
+def monitor_note(reason, night):
+    """Show only known diagnostic categories, never arbitrary captured text."""
+    if reason == "PARTIAL":
+        if night.get("reason") == "DISCOVERY_PARTIAL":
+            return "一部の情報源からの取得が完了しませんでした。"
+        if night.get("state") == "PARTIAL":
+            return "選定・原稿作成の一部が完了しませんでした。"
+        return "掲載時点で原稿準備の完了を確認できませんでした。"
+    return {
+        "MONITOR_LATE": "予定時刻に監視を実行できませんでした。",
+        "MISSING_ISSUE": "朝の掲載記録が見つかりませんでした。",
+        "WEB_LATE": "期限までにWebの掲載確認が終わりませんでした。",
+        "WEB_UNREACHABLE": "監視時にWebに接続できませんでした。",
+        "WEB_UNCONFIRMED": "Webへの掲載を確認できませんでした。",
+        "ISSUE_CHANGED": "掲載内容が確認中に変わりました。",
+        "INDEX_MISMATCH": "記事一覧が掲載記録と一致しませんでした。",
+        "SEARCH_MISMATCH": "検索結果が掲載記録と一致しませんでした。",
+        "DETAIL_MISMATCH": "記事の詳細が掲載記録と一致しませんでした。",
+        "READER_MISMATCH": "読者画面が掲載記録と一致しませんでした。",
+    }.get(reason, "監視の詳しい理由は記録から確認できません。")
+
+
 def insights(store: Store, now: datetime, grant: str) -> dict:
     """Attribute drafts to their scheduled issue and published counts to the actual issue."""
     local = utc(now).astimezone(JST)
@@ -296,6 +318,8 @@ def aggregate(store, dates, grant, *, detail=None):
             **summary,
         )
         if not detail:
+            if daily["monitor"] == "CHECK_REQUIRED":
+                daily["monitor_note"] = monitor_note(monitor.get("reason"), night)
             if stages := pipeline.measured(night):
                 daily["pipeline"] = stages
                 if stages["generation_hold"]:

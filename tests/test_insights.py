@@ -402,3 +402,23 @@ def test_operator_pipeline_preserves_missing_data_and_restricts_projection(env):
     assert latest["discovery"] == dict(merged=41, fresh=2, evidence=2, drafted=2)
     assert latest["discovery_stops"] == {"利用許可・資料の確認待ち": 39}
     assert latest["durability_dated_count"] == 2
+
+
+def test_monitor_diagnostics_do_not_leak_private_reasons_or_other_grants(env):
+    store, _ = env
+    for day, reason, grant in [
+        ("2026-12-14", "PARTIAL", GRANT),
+        ("2026-12-15", "WEB_UNREACHABLE", GRANT),
+        ("2026-12-16", "private-exception", GRANT),
+        ("2026-12-17", "MISSING_ISSUE", "other"),
+    ]:
+        store.commit(
+            dict(pk="NIGHT", sk=day, grant=grant, state="PARTIAL", reason="DISCOVERY_PARTIAL"),
+            dict(pk="MONITOR", sk=day, state="CHECK_REQUIRED", reason=reason),
+        )
+    rows = insights(store, AT, GRANT)["days"][-4:]
+    assert "情報源" in rows[0]["monitor_note"]
+    assert "Webに接続" in rows[1]["monitor_note"]
+    assert "確認できません" in rows[2]["monitor_note"]
+    assert "private-exception" not in str(rows)
+    assert "monitor_note" not in rows[3] and rows[3]["monitor"] is None

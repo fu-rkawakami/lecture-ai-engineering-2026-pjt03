@@ -771,6 +771,34 @@ def check_filters(page, early=False):
     expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
 
 
+def check_monitor_jump(page):
+    jump = page.get_by_role("button", name="監視 要確認", exact=False)
+    expect(jump).to_have_count(1)
+    menu = page.get_by_role("group", name="運営メニュー")
+    day = page.get_by_label("配信日", exact=True)
+    notice = page.get_by_role("region", name="2027-02-08 朝の監視の詳細")
+    for action in ("click", "keyboard"):
+        if action == "click":
+            jump.click()
+        else:
+            day.select_option("2027-02-09")
+            expect(notice).to_have_count(0)
+            jump.press("Enter")
+        expect(menu.get_by_role("button", name="運転実績")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(day).to_have_value("2027-02-08")
+        expect(notice).to_be_focused()
+        expect(notice).to_be_in_viewport()
+        expect(notice).to_contain_text("選定・原稿作成の一部が完了しませんでした。")
+        expect(notice).to_contain_text("照合・再修正が未完了 1 件")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if page.viewport_size["width"] <= 700:
+        expect(page.get_by_role("button", name="集計・費用")).to_have_attribute(
+            "aria-expanded", "false"
+        )
+
+
 def check_menu(page):
     expect(page.get_by_role("heading", level=1)).to_be_focused()
     expect(page.get_by_text("日次処理が有効", exact=False)).to_have_count(0)
@@ -1170,6 +1198,20 @@ def check(browser, out, role, width, *, early=False, preview=False):
     published = []
     page_papers, cursors = [], []
     daily_desk = dict(DESK, articles=[*DESK["articles"], product])
+    # This morning and the preceding morning warned. The newest issue is tomorrow.
+    for desk in [early_desk, daily_desk]:
+        desk["metrics"] = dict(
+            DESK["metrics"], last_monitor="CHECK_REQUIRED", monitor_day="2027-02-08"
+        )
+        days = [d.copy() for d in DESK["insights"]["days"]]
+        days[-3]["monitor"] = "CHECK_REQUIRED"
+        days[-2].update(
+            monitor="CHECK_REQUIRED",
+            state="PARTIAL",
+            monitor_note="選定・原稿作成の一部が完了しませんでした。",
+        )
+        days[-1]["monitor"] = None
+        desk["insights"] = dict(DESK["insights"], days=days)
 
     def route(r):
         req = r.request
@@ -1450,6 +1492,10 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(page.get_by_text("選定結果はまだ")).to_have_count(0)
                 expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_have_count(0)
                 expect(page.get_by_role("region", name="選定・照合の履歴")).to_have_count(0)
+                check_monitor_jump(page)
+                page.get_by_role("group", name="運営メニュー").get_by_role(
+                    "button", name="原稿", exact=True
+                ).click()
                 if width <= 700:
                     compact = page.get_by_role("button", name="集計・費用")
                     expect(compact).to_have_attribute("aria-expanded", "false")
@@ -1570,6 +1616,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
             check_filters(page, True)
             footer.get_by_role("button", name="運営画面へ").press("Enter")
             check_menu(page)
+            check_monitor_jump(page)
+            page.get_by_label("配信日", exact=True).select_option("2027-02-09")
             expect(page.get_by_text("収集から掲載まで")).to_be_visible()
             expect(page.get_by_text("一次資料の確認待ち")).to_be_visible()
             expect(

@@ -448,3 +448,22 @@ def test_operation_expiry_matches_stored_seconds_and_deployment(env, monkeypatch
         clock.at = expected
         with pytest.raises(ApiError, match="OPERATION_EXPIRED"):
             call(env, url, body, user="reader")
+
+
+def test_dashboard_links_the_morning_monitor_after_evening_rollover(env):
+    store, clock = env
+    start(env)
+    day = MORNING.date().isoformat()
+    grant = store.get("SETUP", "READY")["grant"]
+    store.commit(
+        dict(pk="NIGHT", sk=day, grant=grant, state="PARTIAL"),
+        dict(pk="MONITOR", sk=day, state="CHECK_REQUIRED", reason="PARTIAL"),
+    )
+    clock.at = MORNING + timedelta(hours=12)
+    data = call(env, "admin/desk")
+    assert data["metrics"]["monitor_day"] == day
+    assert data["metrics"]["last_monitor"] == "CHECK_REQUIRED"
+    today, tomorrow = data["insights"]["days"][-2:]
+    assert today["day"] == day and today["monitor"] == "CHECK_REQUIRED"
+    assert today["monitor_note"] == "選定・原稿作成の一部が完了しませんでした。"
+    assert tomorrow["monitor"] is None and "monitor_note" not in tomorrow

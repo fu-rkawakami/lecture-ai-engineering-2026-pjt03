@@ -59,6 +59,7 @@ def dashboard(store, clock):
         views=sum(s.get("views", 0) for s in stats),
         published=0,
         last_monitor=last.get("state", "本日未確認"),
+        monitor_day=now.date().isoformat(),
         spent_micro_usd=total.get("spent_micro_usd", 0),
     )
     result = dict(

@@ -69,6 +69,7 @@ type Desk = {
     web_days?: Record<string, number | null>;
     answers: number;
     last_monitor: string;
+    monitor_day?: string;
     spent_micro_usd: number;
   };
 };
@@ -224,6 +225,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const [section, setSection] = useState<Section>("原稿");
+  const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
   const [costs, setCosts] = useState<ApiCosts>();
   const costPanel = useRef<HTMLDivElement>(null);
@@ -354,6 +356,21 @@ export function Operations({ privateFeatures, pilot, actions }: {
   }, []);
 
   const control = desk?.control;
+  // The newest edition can be tomorrow. Match the server's JST monitoring day.
+  const monitor = desk?.metrics.last_monitor;
+  const target = monitor === "CHECK_REQUIRED" && desk?.insights?.days.find(
+    row => row.day === desk.metrics.monitor_day && row.monitor === monitor
+  );
+  const monitorStatus = target ? (
+    <button type="button" className={styles.monitorLink}
+      aria-label={`監視 要確認　${target.day} 配信分の運転実績を見る`}
+      onClick={() => {
+        setReportDay({day: target.day, jump: true});
+        setSection("運転実績");
+      }}>
+      {statusLabel(monitor)}
+    </button>
+  ) : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
   const sections = tabs.filter((t) => t==="運転実績" || t==="AI評価"
     ? Boolean(desk?.insights) : !limited || t === "原稿" ||
@@ -385,14 +402,14 @@ export function Operations({ privateFeatures, pilot, actions }: {
         <fieldset disabled={busy || stale}>
           <legend className="sr-only">記事と配信の管理</legend>
           <div className={styles.workspace}>
-            <button type="button" className={styles.compact} aria-expanded={expanded}
-              aria-controls="metrics" onClick={() => setExpanded(!expanded)}>
+            <div className={styles.compact} data-expanded={expanded}>
               <span>公開 {desk.metrics.published}件</span>
-              <span data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>
-                監視 {statusLabel(desk.metrics.last_monitor)}
-              </span>
-              <b>集計・費用 <ChevronDown size={15} aria-hidden /></b>
-            </button>
+              <span data-warning={!!monitor && monitor !== "OK"}>監視 {monitorStatus}</span>
+              <button type="button" aria-expanded={expanded} aria-controls="metrics"
+                onClick={() => setExpanded(!expanded)}>
+                集計・費用 <ChevronDown size={15} aria-hidden />
+              </button>
+            </div>
             <div id="metrics" className={styles.metrics}>
               <div className={styles.railLabel}>運転状況</div>
               <dl className={styles.stats}>
@@ -410,7 +427,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                 </div>
                 <div>
                   <dt>監視</dt>
-                  <dd data-warning={!!desk.metrics.last_monitor && desk.metrics.last_monitor !== "OK"}>{statusLabel(desk.metrics.last_monitor)}</dd>
+                  <dd data-warning={!!monitor && monitor !== "OK"}>{monitorStatus}</dd>
                 </div>
                 <div>
                   <dt>
@@ -475,6 +492,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                 const Icon = sectionIcons[t];
                 return (
                   <button key={t} aria-pressed={section === t} onClick={() => {
+                    if (t !== "運転実績") setReportDay({day: ""});
                     setSection(t);
                     if (window.matchMedia("(min-width: 1160px)").matches) window.scrollTo(0, 0);
                   }}>
@@ -498,7 +516,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
               {section === "運転実績" && desk.insights && (
                 <>
                   {control?.enabled && control.live && <p>日次処理　有効</p>}
-                  <Performance data={desk.insights} />
+                  <Performance data={desk.insights} selection={reportDay} choose={day => setReportDay({day})} />
                   {desk.early && <EarlyReport load={() => admin("early-report")} />}
                 </>
               )}

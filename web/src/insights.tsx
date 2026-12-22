@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef } from "react";
 import { scores, type Matrix } from "./scores";
 import { duration } from "./review";
 import { names, states as routeStates, reason, steps, type StageCounts } from "./discovery";
@@ -26,6 +26,7 @@ type Day = {
   day: string;
   state: string | null;
   monitor: string | null;
+  monitor_note?: string;
   awaiting_primary?: boolean;
   visible: number | null;
   features: number;
@@ -141,21 +142,40 @@ function CheckSummary({days}:{days:Day[]}) {
   </section>;
 }
 
-export function Performance({data}:{data:Insights}) {
-  const [date,setDate] = useState("");
+export function Performance({data, selection, choose}:{
+  data: Insights;
+  selection: {day: string; jump?: boolean};
+  choose: (day: string) => void;
+}) {
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selection.jump) return;
+    notice.current?.focus({preventScroll: true});
+    notice.current?.scrollIntoView({block: "start"});
+  }, [selection]);
+  const date = selection.day;
   const {days}=data;
   const d=days.find(row=>row.day===date) ?? days[days.length-1];
   const checks=days.filter(row=>row.monitor!==null);
   return <section className={ui.report}>
     <div className={ui.heading}>
       <h2>収集から掲載まで</h2>
-      <select aria-label="配信日" value={d.day} onChange={e=>setDate(e.target.value)}>
+      <select aria-label="配信日" value={d.day} onChange={e=>choose(e.target.value)}>
         {[...days].reverse().map(row=><option key={row.day} value={row.day}>{row.day} 配信分</option>)}
       </select>
     </div>
     <p className={ui.note}>
       夜間処理　{d.awaiting_primary ? "一次資料の確認待ち" : statusLabel(d.state)}　　 朝の監視　{statusLabel(d.monitor)}
     </p>
+    {d.monitor === "CHECK_REQUIRED" && (
+      <div className={ui.monitorNotice} tabIndex={-1} ref={notice}
+        role="region" aria-label={`${d.day} 朝の監視の詳細`}>
+        <strong>{d.day} 配信分　{d.monitor_note ?? "朝の監視で確認が必要な項目がありました。"}</strong>
+        {d.pipeline && (d.pipeline.generation_hold > 0 || d.pipeline.check_error > 0) && (
+          <div>生成保留 {count(d.pipeline.generation_hold)}　照合・再修正が未完了 {count(d.pipeline.check_error)}</div>
+        )}
+      </div>
+    )}
     {d.discovery && <p className={ui.snapshot}>
       {d.funnel ? steps.map(([label, key]) => label + " " + count(d.funnel![key])).join(" ／ ") :
         <>初回集計　候補の統合後 {count(d.discovery.merged)}　／　日時条件を確認 {count(d.discovery.fresh)}　／　選定対象 {count(d.discovery.evidence)}　／　確認原稿 {count(d.discovery.drafted)}</>}
