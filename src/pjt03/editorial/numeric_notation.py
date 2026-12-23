@@ -13,6 +13,7 @@ _METRIC = re.compile(
     r"(?:\b(?:score|accuracy|recall|precision|auc|f1|ratio|correlation|range|interval)"
     r"(?: (?:of|is|was|from))?|(?:スコア|精度|再現率|適合率|相関係数|範囲|区間)[はがをにで]?)"
     r"[ \t:=、]*$"
+    r"|(?<![a-z0-9_])(?:\$ρ\$|ρ)[ \t]*=[ \t]*$"
 )
 _MINUS = re.compile(r"(?:\$-\$|−)[ \t]*(?=[0-9])")
 # Protect the original positions even though the comparison copy may be shorter.

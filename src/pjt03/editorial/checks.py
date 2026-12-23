@@ -230,6 +230,7 @@ _COUNT_NOUNS = {
     "検索戦略": ("retrieval strategy", "retrieval strategies"),
     "大規模言語モデル": (r"(?:llm|large language model)", r"(?:llms|large language models)"),
     "保持方針": ("retention policy", "retention policies"),
+    "成功率": (r"(?:empirical )?success rate", r"(?:empirical )?success rates"),
     "成功条件": (r"(?:empirical )?success criterion", r"(?:empirical )?success criteria"),
     "成功要因": (r"(?:empirical )?success factor", r"(?:empirical )?success factors"),
     "システム": (r"(?:evaluated )?system", r"(?:evaluated )?systems"),
@@ -249,10 +250,12 @@ _QUALIFIED_COUNT = re.compile(
 # range, an approximation, a rate, or a compound such as 'dataset splits'.
 _COUNT_LEAD = (
     r"(?:^|\b(?:across|using|compares?|compared|with|on|tested|in|evaluate[ds]?|"
-    r"answered|contains?|included|includes|lifted|identified|found|a) |"
+    r"answered|contains?|included|includes|lifted|identified|found|a|the) |"
     r"\b(?:datasets|architectures|models|methods|llms) and )"
 )
-_COUNT_END = r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using)\b)"
+_COUNT_END = (
+    r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|guide|inform|spanning|using)\b)"
+)
 
 
 def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
@@ -420,7 +423,7 @@ _OBJECT_COUNT = re.compile(
 )
 _OBJECT_LEAD = (
     r"(?:^|\b(?:with|using|on|across|in|included|ran|examined|analyzed|checked|"
-    r"retrieved|evaluated|sent|returned|recruited|enrolled|surveyed) )"
+    r"retrieved|evaluated|sent|returned|recruited|enrolled|surveyed|study of|analysis of) )"
 )
 
 

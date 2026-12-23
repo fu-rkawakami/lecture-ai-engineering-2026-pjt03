@@ -76,18 +76,28 @@ def test_numeric_judge_uses_same_evidence_and_previous_edition_is_replayable(rel
 
     event = paper(("bulletin",) if release else ("arxiv",))
 
-    def check(day):
+    def check(day, *, trial=False):
         return inputs(
             event,
             "check",
             daily=True,
             early=early,
+            numeric_trial=trial,
             edition=date(2026, 12, day),
             sentences=[dict(sentence=0, field="summary", text="登録者は2人。")],
         )
 
     old, before = check(24)
-    new, after = check(25)
+    from pjt03.common.config import Hold
+
+    assert (old, before) == check(25) == check(27)
+    with pytest.raises(Hold):
+        check(24, trial=True)
+    if not early:
+        with pytest.raises(Hold):
+            check(25, trial=True)
+        return
+    new, after = check(25, trial=True)
     assert before == after
     assert "プロフィール件数" not in old
     assert "プロフィール件数" in new and "対応が確認できなければ不足" in new
@@ -128,3 +138,39 @@ def test_preserve_literal_duration_range_and_units():
     assert not unmatched_facts("遅延は10〜20ミリ秒。", "遅延は10〜20ミリ秒。")
     assert unmatched_facts("遅延は10〜20秒。", "遅延は10〜20ミリ秒。")
     assert unmatched_facts("遅延は10〜20ミリ秒。", "遅延は10〜15ミリ秒と16〜20ミリ秒。")
+
+
+@pytest.mark.parametrize(
+    ("basis", "faithful", "changed"),
+    [
+        (
+            "A study of 852 researcher profiles, in two groups.",
+            "研究者プロフィールは852件。",
+            "研究者は852人。",
+        ),
+        (
+            "The four empirical success rates guide the choice.",
+            "4つの成功率を使う。",
+            "4つの成功要因を使う。",
+        ),
+        ("The two success rates inform policy.", "2つの成功率を使う。", "2つの成功条件を使う。"),
+        ("For the score, $ρ$ = 0.51--0.64.", "相関係数は0.51〜0.64。", "相関係数は0.51〜−0.64。"),
+        ("For the score, ρ = 0.30--0.45.", "相関係数は0.3〜0.45。", "相関係数は0.35〜0.45。"),
+    ],
+)
+def test_numeric_context_in_research_prose(basis, faithful, changed):
+    assert not unmatched_facts(faithful, basis)
+    assert unmatched_facts(changed, basis)
+
+
+@pytest.mark.parametrize(
+    ("basis", "claim"),
+    [
+        ("An analysis of about 852 researcher profiles.", "研究者プロフィールは852件。"),
+        ("The four empirical success rates per group.", "4つの成功率を使う。"),
+        ("The three empirical success criteria guide us.", "3つの成功率を使う。"),
+        ("A variable xρ = 2--5.", "範囲は2〜5。"),
+    ],
+)
+def test_do_not_infer_totals_or_signed_intervals(basis, claim):
+    assert unmatched_facts(claim, basis)
