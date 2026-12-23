@@ -71,6 +71,33 @@ def _credits(item):
     return '<section class="by"><h2>出典</h2>' + "".join(lines) + "</section>"
 
 
+def _credit(url: str) -> str:
+    # Keep the HTML fallback aligned with web/src/source-credits.ts.
+    if url == "https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes":
+        label = "Google Cloud「Gemini platform release notes」を日本語で要約・編集"
+    elif re.fullmatch(
+        r"https://docs\.cloud\.google\.com/release-notes(?:#[A-Z][a-z]+_[0-9]{2}_[0-9]{4})?", url
+    ):
+        label = "Google Cloud「Google Cloud release notes」を日本語で要約・編集"
+    elif re.fullmatch(
+        r"https://developers\.cloudflare\.com/changelog/post/[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*/",
+        url,
+    ):
+        label = "Cloudflare「Changelog」を日本語で要約・編集"
+    elif re.fullmatch(
+        r"https://kubernetes\.io/blog/[0-9]{4}/[0-9]{2}/[0-9]{2}/[a-zA-Z0-9-]+/", url
+    ):
+        label = "Kubernetes「Kubernetes Blog」を日本語で要約・編集"
+    elif url == "https://durabilitycurve.com/chart/":
+        label = "The Durability Curve の利用条件"
+    else:
+        return ""
+    return (
+        f'<br>{label}（<a href="https://creativecommons.org/licenses/by/4.0/" '
+        'target="_blank" rel="noopener noreferrer">CC BY 4.0</a>）'
+    )
+
+
 def _source(item: dict) -> str:
     name = _e(item["source"])
     url = item["url"]
@@ -90,7 +117,7 @@ def _source(item: dict) -> str:
         return name
     return (
         f'<a href="{_e(url)}" target="_blank" rel="noopener noreferrer">'
-        f'{name} の原文を開く <span aria-hidden="true">↗</span></a>'
+        f'{name} の原文を開く <span aria-hidden="true">↗</span></a>{_credit(url)}'
     )
 
 

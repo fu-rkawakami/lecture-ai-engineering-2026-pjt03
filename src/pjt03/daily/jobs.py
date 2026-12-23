@@ -119,7 +119,7 @@ def _night(desk, day):
                     raise Pause("AWAITING_PRIMARY", millis(gate))
             products, calls = collect_releases(desk, day, events)
             if permit.purpose == "early" and binding.get("discovery_plan"):
-                from pjt03.operations import cloud_updates, discovery
+                from pjt03.operations import bulletin_updates, cloud_updates, discovery
 
                 if cloud_updates.scope(binding, day):
                     try:
@@ -132,6 +132,22 @@ def _night(desk, day):
                         run["cloud_matched"] = len(notes)
                     except Hold, ValueError, OSError:
                         run["cloud_failure"] = True
+                if bulletin_updates.scopes(binding, day):
+                    try:
+                        journal = discovery._journal(
+                            store, desk.clock, day, permit, binding["discovery_plan"]
+                        )
+                        items, senders, counts = bulletin_updates.collect(
+                            desk, day, journal, products
+                        )
+                        products.extend(items)
+                        calls.update(senders)
+                        run["bulletin_matched"] = len(items)
+                        run["bulletin_counts"] = counts
+                        if -1 in counts.values():
+                            run["bulletin_failure"] = True
+                    except Hold, ValueError, OSError:
+                        run["bulletin_failure"] = True
         else:
             events, products, calls = papers(), [], {}
         release = minute(day, 7)
@@ -300,7 +316,11 @@ def _night(desk, day):
             if type(store.settings) is OperationsLedger
             else 0
         )
-        failures += int(bool(events.source_failure)) + int(bool(run.get("cloud_failure")))
+        failures += (
+            int(bool(events.source_failure))
+            + int(bool(run.get("cloud_failure")))
+            + int(bool(run.get("bulletin_failure")))
+        )
         for row in rows:
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")

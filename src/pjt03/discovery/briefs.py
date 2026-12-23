@@ -12,15 +12,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pjt03.common.clock import EPOCH, JST, millis, utc
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.daily.early import MAX_AGE, intake_age
+from pjt03.daily.early import LAST, MAX_AGE, intake_age
 
 from .parsers import durability
+from .publisher_links import official_hit
 from .runs import CURVE, Policy
 from .types import Invalid, clean_url
 
 FIELDS = ("id", "lab", "model", "day", "sourcing", "note", "source")
 OPERATIONS = ("fetch", "metadata", "hash", "retain", "openai", "gemini", "draft", "publish")
 LICENSE = "https://creativecommons.org/licenses/by/4.0/"
+
+
+LISTINGS = "model-listings-v1"
+CHART = "https://durabilitycurve.com/chart/"
+CHART_LICENSE = f"CC BY 4.0 · {LICENSE}"
 
 
 def release_window(day: date, zone: str | None = None) -> tuple[datetime, datetime]:
@@ -138,6 +144,19 @@ def _authorize(binding, decision, observed, now, scheduled):
         ):
             raise Hold("PERMISSION_DENIED")
         policy = Policy("durability", plan["policy_id"], plan["until"], plan["min_interval_s"])
+        if decision.action == "listing" or "format" in rule:
+            if not (
+                decision.action == "listing"
+                and rule.get("format") == LISTINGS
+                and observed < millis(LAST)
+                and binding["purpose"] == "early"
+                and rule["owner_approved"] is True
+                and rule["provider_url"] == CHART
+                and rule["basis"] == CHART
+                and rule["license"] == CHART_LICENSE
+                and "zone" not in rule
+            ):
+                raise Hold("PERMISSION_DENIED")
         if not (
             binding["purpose"] in ("daily", "early")
             and binding["grant"]
@@ -234,9 +253,21 @@ def prepare_brief(
             and hit.url
             and hit.signal == decision.issuer
             and hit.title == decision.model
-            and decision.action in ("release", "update")
-            and re.search(r"\d", decision.release)
-            and re.search(r"(?<![\d.])" + re.escape(decision.release) + r"(?![\d.])", hit.title)
+            and (
+                (
+                    decision.action == "listing"
+                    and official_hit(hit)
+                    and decision.release == hit.title
+                    and span == (0, len(note))
+                )
+                or (
+                    decision.action in ("release", "update")
+                    and re.search(r"\d", decision.release)
+                    and re.search(
+                        r"(?<![\d.])" + re.escape(decision.release) + r"(?![\d.])", hit.title
+                    )
+                )
+            )
             and 0 < len(note) <= 4096
             and note.isprintable()
             and type(span) is tuple

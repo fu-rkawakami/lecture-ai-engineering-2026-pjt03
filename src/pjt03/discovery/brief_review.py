@@ -30,7 +30,11 @@ def _event(brief: Brief, binding: dict) -> Event:
             for member in brief.members
         )
         change = " ".join(facts)
-    action = "公開" if item.action == "release" else "更新"
+    if item.action == "listing":
+        # The record does not establish when users could access the model.
+        action = "公開記録"
+    else:
+        action = "公開" if item.action == "release" else "更新"
     facts += (
         f"{brief.provider}の記録による{action}日 {brief.day}、提供元 {item.issuer}、対象 {title}。",
     )

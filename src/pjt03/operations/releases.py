@@ -48,6 +48,10 @@ def grant_draft(binding, req, approval, plan, day, permit):
 
 
 def _registered(binding, rights):
+    if "bulletin" in rights:
+        from .bulletin_updates import active
+
+        return active(binding, rights)
     if "garden_grant" in rights:
         from datetime import date
 

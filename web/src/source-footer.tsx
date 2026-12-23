@@ -27,6 +27,7 @@ export function SourceFooter({ sources, sample, daily }: {
             {sources.map((s, index) => {
               const arxiv = paper.test(s.url);
               const url = daily || arxiv ? sourceUrl(s.url) : null;
+              const record = s.kind === "release_record";
               const label = s.kind ? sourceKinds[s.kind] : arxiv ? "研究論文" : "種別未確認";
               return (
                 <li key={index}>
@@ -36,7 +37,9 @@ export function SourceFooter({ sources, sample, daily }: {
                   </div>
                   {url && (
                     <a target="_blank" href={url.href} rel="noopener noreferrer" referrerPolicy="no-referrer">
-                      <span>{arxiv ? "arXiv で原文を読む" : <><bdi>{s.issuer}</bdi> を開く（{url.hostname}）</>}</span>
+                      <span>{arxiv ? "arXiv で原文を読む"
+                        : record ? `公開記録を開く（${url.hostname}）`
+                        : <><bdi>{s.issuer}</bdi> を開く（{url.hostname}）</>}</span>
                       <ExternalLink size={15} className="shrink-0" aria-hidden />
                     </a>
                   )}

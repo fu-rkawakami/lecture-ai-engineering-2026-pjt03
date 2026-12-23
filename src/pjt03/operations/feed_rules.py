@@ -163,6 +163,10 @@ def manage(store, clock, data):
             )
         ):
             raise Hold("INVALID_PERMISSION")
+        if any(
+            x["rule"]["feed"] == data["feed"] for x in binding.get("bulletin_grants", {}).values()
+        ):
+            raise Hold("INVALID_PERMISSION")
         if len(rules) >= MAX_RULES or any(r["feed"] == data["feed"] for r in rules.values()):
             raise Hold("INVALID_PERMISSION")
         rule = dict(
@@ -346,9 +350,12 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
     seen = set()
     # Count overlapping authorizations before applying the daily request limit.
     # A pinned Google Atom scope uses one slot outside this loop.
+    from .bulletin_updates import scopes as bulletin_scopes
     from .cloud_updates import scope
 
-    remaining = MAX_AUTO_FETCHES - int(bool(scope(binding, day)))
+    remaining = (
+        MAX_AUTO_FETCHES - int(bool(scope(binding, day))) - len(bulletin_scopes(binding, day))
+    )
     if len(offers) > remaining:
         offers.sort(key=lambda offer: offer[0])
         offset = day.toordinal() * remaining % len(offers)

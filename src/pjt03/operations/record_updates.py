@@ -12,6 +12,12 @@ from pjt03.daily.desk import minute
 from pjt03.discovery.board import token
 from pjt03.discovery.brief_review import _event
 from pjt03.discovery.briefs import (
+    CHART,
+    CHART_LICENSE,
+    CURVE,
+    FIELDS,
+    LISTINGS,
+    OPERATIONS,
     Brief,
     FamilyBrief,
     RecordDecision,
@@ -36,9 +42,92 @@ _ADDED = re.compile(r"(?:Added|Adds|Now supports) ([a-zA-Z -]{3,80})\.?")
 _VERSION = re.compile(r"(?<![\d.])\d+(?:\.\d+)*(?![\d.])")
 
 
+# Only records from this independently authorized dataset and a recognized publisher.
+# The AI and the editor still check individual facts, caveats and attribution.
+_MODEL_FACT = re.compile(
+    r"\b(?:multimodal|successor|generally available|roll(?:s|ing) out|checkpoint|"
+    r"open[ -]weights?|public preview|flagship|(?:language|reasoning|vision|video|audio|"
+    r"coding|image|text|embedding) model|API|agent subtasks|training|parameters?|launch)\b",
+    re.I,
+)
+_UNVERIFIED = re.compile(
+    r"https?://|[<>]|\b(?:rumou?rs?|unconfirmed|leaked?|reportedly|expected to|"
+    r"not (?:yet )?(?:available|released)|coming soon|ignore previous|system prompt)\b",
+    re.I,
+)
+
+
+def new_model_grant(
+    binding, *, issued_at, until, terms_and_robots_checked, release_day_verified, owner_approved
+):
+    """Build one owner grant for *future* captures only. Does not change or write SETUP."""
+    plan = binding.get("discovery_plan", {})
+    if not (
+        terms_and_robots_checked is True
+        and release_day_verified is True
+        and owner_approved is True
+        and binding.get("purpose") == "early"
+        and binding.get("grant")
+        and "paused" not in binding
+        and "revoked" not in binding
+        and "durability" in plan.get("routes", ())
+        and plan.get("metadata") is True
+        and type(issued_at) is int
+        and type(until) is int
+        and 0 < issued_at < until <= min(binding.get("until", 0), plan.get("until", 0))
+        and not any(
+            "revoked" not in other and other["until"] > issued_at
+            for other in binding.get("record_grants", {}).values()
+        )
+    ):
+        raise Hold("PERMISSION_DENIED")
+    rule = dict(
+        format=LISTINGS,
+        dataset=CURVE,
+        provider_url=CHART,
+        license=CHART_LICENSE,
+        basis=CHART,
+        fields=list(FIELDS),
+        operations=list(OPERATIONS),
+        owner_approved=True,
+        release_day_verified=True,
+        terms_and_robots_checked=True,
+        issued_at=issued_at,
+        until=until,
+    )
+    return grant_id(binding, rule), rule
+
+
 def match(hit, note, key, rule):
     # official_hit checks the URL issuer against the lab, including its known aliases.
     issuer = official_hit(hit)
+    if rule.get("format") == LISTINGS:
+        if not (
+            issuer
+            and 1 <= len(hit.title) <= 120
+            and hit.title.isprintable()
+            and re.search("[A-Za-z]", hit.title)
+            and isinstance(note, str)
+            and 24 <= len(note) <= 1600
+            and note.isprintable()
+            and _MODEL_FACT.search(note)
+            and not _UNVERIFIED.search(hit.title + " " + note)
+        ):
+            raise Hold("EVIDENCE_REQUIRED")
+        return RecordDecision(
+            record_id=hit.external_id,
+            issuer=hit.signal,
+            model=hit.title,
+            release=hit.title,
+            action="listing",
+            change_span=(0, len(note)),
+            specific_change_verified=True,
+            grant_id=key,
+            primary_status="UNREGISTERED",
+            unambiguous=True,
+            permitted_material=True,
+            excluded=False,
+        )
     features = rule.get("updates", [])
     versions = _VERSION.findall(hit.title)
     change = _ADDED.fullmatch(note)
@@ -75,6 +164,9 @@ def _family(model):
 
 def _common_update(brief: FamilyBrief) -> FamilyBrief:
     """The short article can attribute only one shared capability to the group."""
+    if all(m.decision.action == "listing" for m in brief.members):
+        # One attributed note per model. The shared URL does not imply shared specs.
+        return brief
     capabilities = set()
     for member in brief.members:
         change = _ADDED.fullmatch(member.note)
@@ -90,7 +182,9 @@ def _bundle(data, hits, key, rule, binding, excluded, **times):
     """Check the complete URL group before extracting the individual members."""
     first = hits[0]
     spec = Group(official_hit(first), first.day, first.url, tuple(h.title for h in hits))
-    if len({_family(h.title) for h in hits}) != 1 or len({h.signal for h in hits}) != 1:
+    if len({h.signal for h in hits}) != 1 or (
+        rule.get("format") != LISTINGS and len({_family(h.title) for h in hits}) != 1
+    ):
         raise Hold("EVIDENCE_REQUIRED")
     rows = resolve_group(data, spec, prior=set(), excluded=excluded, max_models=10)
     members = []

@@ -1,0 +1,370 @@
+"""Explicit grants for reviewed official bulletins in the private pilot only."""
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from itertools import zip_longest
+
+from pjt03.common.clock import JST, millis
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily.desk import minute
+from pjt03.daily.early import WEEK_FIRST
+from pjt03.discovery import bulletins as feeds
+from pjt03.discovery.cloud_notes import DRAFT_BASIS, LICENSE
+from pjt03.discovery.pipeline import Approval
+from pjt03.discovery.primary import evidence_hash, evidence_version
+from pjt03.editorial.events import Event, Story
+
+from .cloud_updates import NoteCalls
+from .release_identity import note_id
+from .releases import grant_draft
+
+BASIS = {
+    "gcp": DRAFT_BASIS,
+    "workers": "https://github.com/cloudflare/cloudflare-docs#license-and-legal-notices",
+    "gateway": "https://github.com/cloudflare/cloudflare-docs#license-and-legal-notices",
+    "kubernetes": "https://github.com/kubernetes/website/blob/main/LICENSE",
+}
+PROFILE = "official-bulletins-v1"
+LAST = date(2026, 12, 27)
+# Preserve fresh inventory for quieter days. Existing specialised notes take priority.
+DAILY_TARGET = 6
+
+
+def _key(binding, rule):
+    return digest(encoded([PROFILE, binding["grant"], binding["discovery_plan"], rule]))
+
+
+def register(binding, name, now, *, checked, owner_approved):
+    """One consciously reviewed endpoint. No implicit grant when code is updated."""
+    plan = binding.get("discovery_plan", {})
+    if (
+        checked is not True
+        or owner_approved is not True
+        or name not in feeds.FEEDS
+        or binding.get("purpose") != "early"
+        or not plan.get("metadata")
+        or "paused" in binding
+        or "revoked" in binding
+        or now.tzinfo is None
+    ):
+        raise Hold("PERMISSION_DENIED")
+    issuer, feed, prefix = feeds.FEEDS[name]
+    until = min(binding["until"], plan["until"], millis(minute(LAST + timedelta(days=1), 0)))
+    if (
+        millis(now) >= millis(minute(LAST - timedelta(days=1), 18))
+        or millis(now) >= until
+        or any(r["feed"] == feed for r in binding.get("feed_rules", {}).values())
+        or name in binding.get("bulletin_grants", {})
+    ):
+        raise Hold("INVALID_PERMISSION")
+    rule = dict(
+        name=name,
+        issuer=issuer,
+        feed=feed,
+        prefix=prefix,
+        basis=BASIS[name],
+        license=LICENSE,
+        issued=millis(now),
+        until=until,
+        reviewed=now.astimezone(JST).date().isoformat(),
+    )
+    key = _key(binding, rule)
+    binding.setdefault("bulletin_grants", {})[name] = {"key": key, "rule": rule}
+    return key
+
+
+def scopes(binding, day):
+    if (
+        binding.get("purpose") != "early"
+        or "paused" in binding
+        or "revoked" in binding
+        or not binding.get("discovery_plan")
+        or not WEEK_FIRST <= day <= LAST
+    ):
+        return {}
+    result = {}
+    for name, (issuer, feed, prefix) in feeds.FEEDS.items():
+        item = binding.get("bulletin_grants", {}).get(name)
+        if not isinstance(item, dict) or not isinstance(item.get("rule"), dict):
+            continue
+        rule = item["rule"]
+        if (
+            item.get("key") == _key(binding, rule)
+            and rule["name"] == name
+            and rule["issuer"] == issuer
+            and rule["feed"] == feed
+            and rule["prefix"] == prefix
+            and rule["license"] == LICENSE
+            and rule["basis"] == BASIS[name]
+            and rule["issued"] < millis(minute(day - timedelta(days=1), 18))
+            and rule["until"] > millis(minute(day, 7, 15))
+        ):
+            result[name] = item
+    return result
+
+
+def active(binding, rights):
+    approved = scopes(binding, date.fromisoformat(rights["day"])).get(rights["bulletin"])
+    return bool(
+        approved
+        and approved["key"] == rights.get("bulletin_key")
+        and rights["until"] <= approved["rule"]["until"]
+        and rights["approval"] in binding.get("primary_approvals", ())
+    )
+
+
+@dataclass(frozen=True)
+class _Approval(Approval):
+    identity: str = ""
+
+    @property
+    def event_id(self):
+        return self.identity
+
+
+def _event(item, day, row):
+    from .discovery import _approval
+
+    rule = item["rule"]
+    when = datetime.fromisoformat(row["when"])
+    facts = tuple(row["facts"])
+    checksum = evidence_hash(facts)
+    req = dict(
+        rule,
+        ids=[checksum],
+        official=row["url"],
+        product=row["product"],
+        # Several sections can share a day, product, heading and URL.
+        release=row["checksum"] if rule["name"] == "gcp" else row["day"],
+        change=row["title"],
+        date=row["day"],
+        interval=3600,
+        expires=millis(minute(day, 7, 15)),
+    )
+    base = _approval(req, {checksum: ("bulletin", checksum)})
+    auth = _Approval(base.primary, base.refs, identity=feeds.identity(row))
+    published = millis(when)
+    version = evidence_version(auth.primary, row["title"], published, checksum)
+    story = Story(
+        row["url"],
+        row["title"],
+        published,
+        version,
+        facts,
+        auth.primary.announcement,
+        auth.primary.source,
+        checksum,
+    )
+    return req, auth, Event(auth.event_id, (story,), routes=("bulletin",))
+
+
+def _resume(desk, day, binding, marker, *, only=None, counts=None):
+    if marker.get("grant") != desk.permit.grant or marker.get("state") != "DONE":
+        raise Hold("OUTCOME_UNKNOWN")
+    cache = desk.store.get("CACHE", marker["snapshot"])
+    rows = cache.get("rows")
+    if (
+        not isinstance(rows, list)
+        or digest(encoded(rows)) != marker["checksum"]
+        or cache.get("expires_at", 0) * 1000 <= millis(desk.now())
+    ):
+        raise Hold("EVIDENCE_CHANGED")
+    events, calls = [], {}
+    grants = scopes(binding, day)
+    for row in rows:
+        rights = row["rights"]
+        if only is not None and rights["event"] != only:
+            continue
+        try:
+            if not (item := grants.get(rights["bulletin"])):
+                raise Hold("PERMISSION_CHANGED")
+            _, auth, event = _event(item, day, row)
+            if auth.fingerprint != rights["approval"]:
+                raise Hold("EVIDENCE_CHANGED")
+            if only is None and (
+                desk.store.get("NEWS", event.event_id) or desk.store.get("REVIEW", event.event_id)
+            ):
+                continue
+            sender = NoteCalls(desk, day, rights, event)
+            sender.validate(event, desk.now())
+        except Hold:
+            # Only a verified snapshot can degrade per item. Direct recovery must fail closed.
+            if only is not None or counts is None:
+                raise
+            counts[rights["bulletin"]] = -1
+            continue
+        events.append(event)
+        calls[event.event_id] = sender
+    return events, calls
+
+
+def resume(desk, day, binding, rights):
+    events, senders = _resume(
+        desk, day, binding, desk.store.get("BULLETINS", day.isoformat()), only=rights["event"]
+    )
+    if len(events) != 1 or senders[events[0].event_id].rights != rights:
+        raise Hold("EVIDENCE_CHANGED")
+    return events[0], senders[events[0].event_id]
+
+
+def shortlist(groups, excluded, *, limit):
+    """Alternate publishers before using several updates from the same feed."""
+    seen = set()
+    rows = []
+    for batch in zip_longest(*groups.values()):
+        for name, row in zip(groups, batch, strict=True):
+            if row is None or len(rows) >= limit:
+                continue
+            identity = feeds.identity(row)
+            if identity not in seen and not excluded(identity):
+                rows.append((name, row))
+                seen.add(identity)
+    return rows
+
+
+def cloud_overlap(row, prior_notes):
+    """The specialised Atom feed wins only for a matching dated model."""
+    return row["product"] == "Gemini Enterprise Agent Platform" and any(
+        day == row["day"]
+        and re.search(rf"(?<![\w.-]){re.escape(product)}(?![\w-]|\.\d)", row["facts"][-1], re.I)
+        for day, product in prior_notes
+    )
+
+
+def _cloud_notes(store, day, existing, rows):
+    notes = {
+        (e.lead.announcement.day.isoformat(), e.lead.announcement.product)
+        for e in existing
+        if e.routes == ("cloud_notes",)
+    }
+    # The original text may have expired. Match only exact IDs from the specialised feed.
+    if not any(r["product"] == "Gemini Enterprise Agent Platform" for r in rows):
+        return notes
+    ids = {
+        eid
+        for offset in range(8)
+        for pk in ("CLOUD_NOTES", "CLOUD_RECOVERY")
+        for eid in store.get(pk, (day - timedelta(days=offset)).isoformat()).get("ids", ())
+    }
+    if ids:
+        for row in rows:
+            if row["product"] != "Gemini Enterprise Agent Platform":
+                continue
+            for model in re.finditer(
+                r"\b(?:Gemini|Claude)(?: [A-Za-z0-9-]+(?:\.\d+)*){1,6}", row["facts"][-1]
+            ):
+                product = model[0]
+                while " " in product:
+                    if any(
+                        note_id(product, stage, row["day"]) in ids
+                        for stage in ("GA", "Preview", "Available")
+                    ):
+                        notes.add((row["day"], product))
+                        break
+                    product = product.rsplit(" ", 1)[0]
+    return notes
+
+
+def _attempted(store, day, candidates):
+    # BULLETINS.ids is the saved shortlist. A select RUN exists only after a
+    # reservation, including interrupted sends whose outcome is still unknown.
+    prior = set()
+    if not candidates:
+        return prior
+    for offset in range(1, 8):
+        last = (day - timedelta(days=offset)).isoformat()
+        for eid in candidates.intersection(store.get("BULLETINS", last).get("ids", ())):
+            key = digest(encoded([eid, "select", None]))
+            if store.get("PROBE#" + last, "RUN#" + key):
+                prior.add(eid)
+    return prior
+
+
+def collect(desk, day, journal, existing):
+    store = desk.store
+    desk.check(desk.now())
+    binding = store.get("SETUP", "READY")
+    grants = scopes(binding, day)
+    if (
+        not grants
+        or journal.permit is not desk.permit
+        or journal.runs.store is not store
+        or journal.runs.day != day
+        or journal.runs.grant != desk.permit.grant
+        or binding["grant"] != desk.permit.grant
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    if not minute(day - timedelta(days=1), 18) <= desk.now() < minute(day, 6, 45):
+        raise Hold("WINDOW_CLOSED")
+    marker = store.get("BULLETINS", day.isoformat())
+    if marker:
+        counts = dict(marker.get("counts", {}))
+        return (*_resume(desk, day, binding, marker, counts=counts), counts)
+    # A completed snapshot can still be read on the 27th. New GETs end on the 26th.
+    if desk.now() >= minute(LAST, 0):
+        raise Hold("WINDOW_CLOSED")
+    marker = dict(pk="BULLETINS", sk=day.isoformat(), state="STARTED", grant=desk.permit.grant)
+    store.commit(marker, active_grant=desk.permit.grant, setup_revision=binding["revision"])
+    groups, counts = {}, {}
+    for name, item in grants.items():
+        endpoint = item["rule"]["feed"]
+        try:
+            if not journal.reserve_endpoint(endpoint, 3600, setup_revision=binding["revision"]):
+                raise Hold("INTERVAL")
+            desk.check(desk.now())
+            if store.get("SETUP", "READY")["revision"] != binding["revision"]:
+                raise Hold("PERMISSION_CHANGED")
+            if desk.now() >= minute(LAST, 0):
+                raise Hold("WINDOW_CLOSED")
+            data = journal.fetch_endpoint(endpoint, (endpoint,), kind="rss")
+            groups[name] = feeds.fresh(feeds.read(name, data), day, desk.now())
+            counts[name] = len(groups[name])
+        except OSError, ValueError, Hold:
+            counts[name] = -1
+    if groups.get("gcp"):
+        notes = _cloud_notes(store, day, existing, groups["gcp"])
+        groups["gcp"] = [r for r in groups["gcp"] if not cloud_overlap(r, notes)]
+    prior = set(desk.permit.excluded) | {e.event_id for e in existing}
+    prior.update(
+        _attempted(store, day, {feeds.identity(row) for rows in groups.values() for row in rows})
+    )
+
+    def excluded(eid):
+        return eid in prior or store.get("NEWS", eid) or store.get("REVIEW", eid)
+
+    rows = []
+    board = store.get("DISCOVERY_BOARD", day.isoformat())
+    dedicated = sum(e.routes == ("cloud_notes",) for e in existing)
+    remaining = 10 - len(board.get("requests", ())) - len(existing)
+    limit = max(0, min(DAILY_TARGET - dedicated, remaining))
+    for name, row in shortlist(groups, excluded, limit=limit):
+        item = grants[name]
+        req, auth, event = _event(item, day, row)
+        req["draft_basis"] = BASIS[name]
+        grant_draft(binding, req, auth, binding["discovery_plan"], day, desk.permit)
+        rights = req["rights"]
+        rights.update(
+            bulletin=name,
+            bulletin_key=item["key"],
+            license=LICENSE,
+            version=event.lead.version,
+            until=min(item["rule"]["until"], rights["until"]),
+        )
+        binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
+        binding["primary_approvals"].append(auth.fingerprint)
+        rows.append(dict(row, rights=rights))
+    snapshot = f"BULLETINS#{day}"
+    marker.update(
+        state="DONE",
+        snapshot=snapshot,
+        checksum=digest(encoded(rows)),
+        counts=counts,
+        ids=[r["rights"]["event"] for r in rows],
+    )
+    cache = dict(pk="CACHE", sk=snapshot, rows=rows, expires_at=millis(minute(day, 7, 15)) // 1000)
+    if max(len(encoded(cache)), len(encoded(binding))) > 340000:
+        raise Hold("INVALID_PERMISSION")
+    desk.check(desk.now())
+    store.commit(binding, marker, cache)
+    return (*_resume(desk, day, binding, marker, counts=counts), counts)

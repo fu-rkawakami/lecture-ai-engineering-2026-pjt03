@@ -55,9 +55,11 @@ def entries(data: bytes) -> list[tuple[datetime, str, str]]:
     return _entries(data, IDENTITY, FEED, PAGE)
 
 
-def _entries(data: bytes, identity: str, feed: str, page: str) -> list[tuple[datetime, str, str]]:
+def _entries(
+    data: bytes, identity: str, feed: str, page: str, *, limit=LIMIT
+) -> list[tuple[datetime, str, str]]:
     """Validate every entry before returning any date, anchor and section HTML."""
-    if len(data) > LIMIT:
+    if len(data) > limit:
         raise ValueError
     root = ElementTree.fromstring(data, forbid_dtd=True)
     if root.tag != ATOM + "feed" or _text(root, "id") != identity or _link(root, "self") != feed:

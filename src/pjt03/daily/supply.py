@@ -12,7 +12,9 @@ def origin(release):
     if release is None:
         return "papers"
     rights = release["rights"]
-    if not rights.get("replay_id") and (rights.get("rule_id") or rights.get("record_grant")):
+    if not rights.get("replay_id") and (
+        rights.get("rule_id") or rights.get("record_grant") or rights.get("bulletin_key")
+    ):
         return "products"
     return "assisted"
 

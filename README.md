@@ -121,24 +121,33 @@ make daily-reader
 
 ### 情報源・ライセンスと利用条件
 
-Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/detailed-design/04-collection.md#publisher-hints)の新しいモデル発表を運営画面で優先して表示する。同じ発表の日本語版と他言語版が見つかったときは、優先枠を一つにまとめる。ほかの企業の発表も候補に残す。
+12月24〜27日配信分の本人限定テストでは、[原稿の根拠に使う情報源](docs/detailed-design/04-collection.md#bulletins)を次の5媒体に広げる。同じ媒体の複数のフィードはまとめて数える。[固定セットと7日分での検証結果](docs/evaluation/bulletin-supply.md)を公開している。
 
-製品の公式発表のほかに、[利用条件を確認した報道記事・モデルカード・公開記録](docs/requirements.md#source-policy)も原稿の根拠にできる。たとえば報道だけを出典にする場合、誰が何を報じたのかを明記する。検索結果の説明やリンクだけで記事は作らない。
+| 情報源 | 記事で扱う内容 | 利用条件 |
+| --- | --- | --- |
+| [arXiv](https://info.arxiv.org/help/rss.html) | 情報検索分野の[新着論文](https://rss.arxiv.org/rss/cs.IR) | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱う。論文本文・PDFは対象外。 |
+| [Google Cloud](https://docs.cloud.google.com/release-notes) | [製品別](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)のGeminiやClaudeの提供情報と、総合リリースノートのAI関連の更新 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)でCC BY 4.0の対象となる説明文に限る。 |
+| [Cloudflare](https://developers.cloudflare.com/fundamentals/new-features/available-rss-feeds/) | [Workers AI](https://developers.cloudflare.com/changelog/rss/workers-ai.xml)と[AI Gateway](https://developers.cloudflare.com/changelog/rss/ai-gateway.xml)の新機能や変更 | [公式文書の利用条件](https://github.com/cloudflare/cloudflare-docs#license-and-legal-notices)に従い、CC BY 4.0の対象となる文章のみを使う。コード例は除く。 |
+| [Kubernetes](https://kubernetes.io/blog/) | [公式ブログのRSS](https://kubernetes.io/feed.xml)から、GPUやモデルの推論などAIに関わる話題 | [公式サイトのライセンス](https://github.com/kubernetes/website/blob/main/LICENSE)に基づき、CC BY 4.0の対象となる文章に限る。 |
+| [The Durability Curve](https://durabilitycurve.com/chart/) | 新しいモデルの公開や更新を伝える[短報](docs/requirements.md#release-brief) | [公開記録](https://durabilitycurve.com/chart/releases.json)のCC BY 4.0に従い、データの基準日も示す。リンク先の資料は別に確認する。 |
 
-[モデルの更新を伝える短報](docs/detailed-design/04-collection.md#release-record)では、公開記録から確認できる変更点に絞って、講義とのつながりや議論の問いを添える。複数のモデルに同じ機能が加わった場合は、対象のモデル名と共通の変更点を1本にまとめる。日次の取得から承認後の掲載までは架空データで検証した。現在、実環境ではこの経路を有効にしていない。
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の出典には提供元と原文へのリンクを添え、ライセンスと日本語に要約・編集した旨を表示する。たとえば、あるサービスで新しいモデルが使えるようになった場合は、どのサービスでの発表かを明記する。
 
-運営者が信頼性と利用条件を確認した[報道RSS](docs/detailed-design/04-collection.md#media-intake)からは、検索で見つからなかった発表も拾える。複数の提供元と製品をまとめて登録でき、主要18社以外も対象にできる。12月24日配信分から、初回掲載は出典の公開から7日以内、翌日への繰り越しは72時間以内とする。[検証では候補のある日が増えた](docs/evaluation/release-replay.md#age-comparison)。同じ発表は重ねて掲載しない。
+12月24日配信分から、新規記事の初回掲載は出典の公開から7日以内とする。翌日に繰り越せるのは出典の公開から72時間以内の記事に限る。[過去の発表を使った検証](docs/evaluation/release-replay.md#age-comparison)では、初回の期間を広げると候補のある日が増えた。確認できる根拠が足りないときは掲載を見送る。
 
-[実際のRSSでは読み取りと候補の照合](docs/detailed-design/11-testing.md#report-replay)を確認した。複数社の直接収集は[架空の報道RSSで承認・掲載・許可撤回まで](tests/test_media_feed.py)を確認した。実際の媒体の自動登録は行わない。Hubの一覧や検索結果をそのまま生成AIに送る仕組みはない。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は[過去の3発表で試験](docs/detailed-design/11-testing.md#record-replay)した。2本を原稿化し、どちらも数値の確認が必要なため保留した。日次配信にはまだ使っていない。
+#### ほかの話題を見つける方法
+
+Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/detailed-design/04-collection.md#publisher-hints)の新しいモデル発表を運営画面で優先して表示する。同じ発表の日本語版と他言語版は優先枠を一つにまとめる。ほかの企業の発表も候補に残す。
+
+製品の公式発表のほかに、[利用条件を確認した報道記事・モデルカード・公開記録](docs/requirements.md#source-policy)も原稿の根拠にできる。運営者が確認した[報道RSS](docs/detailed-design/04-collection.md#media-intake)からは複数社の発表を拾い、誰が何を報じたかを明記する。検索結果の説明やHubの一覧だけで記事は作らない。
 
 | 情報源 | 用途と確認状況 | 利用条件 |
 | --- | --- | --- |
 | [OpenAI Web Search](https://developers.openai.com/api/docs/guides/tools-web-search) | 製品発表や導入事例を探す。製品発表で単発の実検索を確認 | 検索情報の表示には該当箇所に明瞭な引用リンクが必要。[運営画面](docs/detailed-design/09-web-admin.md#search-citations)では引用元を開ける候補だけに検索由来の見出しを表示する。リンク先の利用条件は個別に確認する。 |
-| [The Durability Curve](https://durabilitycurve.com/chart/) | モデルの公開日や更新を追う。公開記録を取得済み | [公開記録](https://durabilitycurve.com/chart/releases.json)の利用時は[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)に従い、提供元・基準日・リンク・変更内容を示す。 |
 | [Hugging Face Hub](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) | 新着・注目モデルを探す。利用を許可した[モデルカード](docs/detailed-design/04-collection.md#hub-card)からは、公開日と仕様を確認して記事を作れる | [Hubの利用条件](https://huggingface.co/terms-of-service)と各リポジトリのライセンスを確認する。 |
 | [BigQuery 公式フィード](https://docs.cloud.google.com/bigquery/docs/release-notes) | [日付別の候補調査](docs/evaluation/requirements-audit.md#official-probe)のみ。本文は保存せず、AI送信・掲載には使わない。 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)と個別の例外を確認する。 |
-| [Google Cloud リリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes) | Geminiの新機能と、Model GardenでのClaudeの提供状況を確認 | [Googleのサイトポリシー](https://developers.google.com/terms/site-policies)に従い、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)の対象段落に限って日本語に要約・編集し、記事に出典とライセンスを表示する。 |
-| [arXiv RSS](https://info.arxiv.org/help/rss.html) | 新着論文を探す。12月は [cs.IR](https://rss.arxiv.org/rss/cs.IR) のみ | [API利用条件と脚注1](https://info.arxiv.org/help/api/tou.html)に基づき、要旨を含む記述メタデータをCC0 1.0として扱う。論文本文・PDFは対象外。 |
+
+[実際の報道RSSでの照合](docs/detailed-design/11-testing.md#report-replay)・[架空の報道RSSでの承認と撤回](tests/test_media_feed.py)・[モデル公開記録の短報の試験](docs/detailed-design/11-testing.md#record-replay)は、日々の掲載実績と分けて記録している。
 
 自作コードには [Apache License 2.0](LICENSE) を適用する。実際の論文、配布教材、非公開の評価データ、APIキー、依存パッケージを含むLambda用ZIPは配布しない。
 

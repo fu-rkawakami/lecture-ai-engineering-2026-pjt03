@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { geminiNotes, sourceCredits } from "../src/source-credits.ts";
 import { filterCards } from "../src/filter-cards.ts";
 import { clearPending, discardOnFailure, operationFor, rememberOperation } from "../src/pending-answer.ts";
 
@@ -57,4 +58,25 @@ test("review queue prioritizes actionable drafts and keeps source-specific versi
   assert.equal(rows[1].batchVersion, 7);
   assert.equal(reviewRows([], batch)[0].item, product);
   assert.equal(reviewRows([draft], null)[0].item, draft);
+});
+
+test("credits match licensed article paths only and group repeated publishers", () => {
+  const gcp = "https://docs.cloud.google.com/release-notes";
+  const cf = "https://developers.cloudflare.com/changelog/post/";
+  const k8s = "https://kubernetes.io/blog/";
+  const tdc = "https://durabilitycurve.com/chart/";
+  assert.deepEqual(sourceCredits([
+    geminiNotes, gcp + "#December_21_2026", gcp, cf + "workers-ai-1.1/", cf + "gateway/",
+    k8s + "2026/12/20/ai-gpu/", tdc,
+  ]), [
+    "Google Cloud「Gemini platform release notes」を日本語で要約・編集",
+    "Google Cloud「Google Cloud release notes」を日本語で要約・編集",
+    "Cloudflare「Changelog」を日本語で要約・編集",
+    "Kubernetes「Kubernetes Blog」を日本語で要約・編集",
+    "The Durability Curve の利用条件",
+  ]);
+  assert.deepEqual(sourceCredits([
+    geminiNotes + "/other", gcp + "?other", cf + "../", k8s + "other/", tdc + "other",
+    "https://kubernetes.io.example.org/blog/2026/12/20/ai-gpu/",
+  ]), []);
 });

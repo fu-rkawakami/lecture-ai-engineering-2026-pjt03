@@ -159,6 +159,32 @@ def test_operator_can_verify_facts_quiz_and_submit_decision_on_exact_version():
         assert "<form" not in pages.admin([sample(state=state)], "test")
 
 
+@pytest.mark.parametrize(
+    ("url", "credit"),
+    [
+        (
+            "https://docs.cloud.google.com/release-notes#December_21_2026",
+            "Google Cloud release notes",
+        ),
+        ("https://developers.cloudflare.com/changelog/post/workers-1.1/", "Cloudflare"),
+        ("https://kubernetes.io/blog/2026/12/20/ai-gpu/", "Kubernetes Blog"),
+        ("https://durabilitycurve.com/chart/", "The Durability Curve の利用条件"),
+        ("https://kubernetes.io.example.org/blog/2026/12/20/ai-gpu/", None),
+        ("https://developers.cloudflare.com/changelog/post/../", None),
+    ],
+)
+def test_operator_and_reader_show_licensed_credits_on_article_urls_only(url, credit):
+    source = "架空の公開記録を日本語で要約・編集。" if "durabilitycurve" in url else "架空の出典"
+    item = sample(url=url, source=source)
+    for html in (pages.admin([item], "test"), pages.detail(item)):
+        assert source in html
+        if credit:
+            assert credit in html and "日本語で要約・編集" in html
+            assert html.count('href="https://creativecommons.org/licenses/by/4.0/"') == 1
+        else:
+            assert "CC BY 4.0" not in html
+
+
 def test_operator_and_reader_cannot_inject_markup():
     x = '"><script>alert(1)</script>'
     item = sample(state="READY", version=x, id=x, facts=[x], title=x)

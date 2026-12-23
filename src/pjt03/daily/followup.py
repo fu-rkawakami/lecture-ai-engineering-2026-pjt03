@@ -108,6 +108,10 @@ def _source(desk, day, row):
         from pjt03.operations.record_updates import resume
 
         event, sender = resume(desk, day, binding, rights)
+    elif "bulletin" in rights:
+        from pjt03.operations.bulletin_updates import resume as restore_bulletin
+
+        event, sender = restore_bulletin(desk, day, binding, rights)
     elif rights["routes"] == ["cloud_notes"]:
         scope = cloud_updates.scope(binding, day)
         if not scope:

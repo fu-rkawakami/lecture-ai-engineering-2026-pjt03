@@ -108,6 +108,7 @@ def capture(run, board, tally=None):
         counts["fetched"] = (
             sum(hits.values())
             + run.get("cloud_matched", 0)
+            + run.get("bulletin_matched", 0)
             + run.get("feed_attempt", {}).get("count", 0)
             + sum(a.get("count", 0) for a in run.get("media_attempts", ()))
         )

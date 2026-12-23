@@ -164,6 +164,7 @@ def overflow(journal, board, day):
 
 
 def discover(desk, day, papers):
+    from .bulletin_updates import scopes as bulletin_scopes
     from .cloud_updates import scope as cloud_scope
 
     store = desk.store
@@ -274,6 +275,7 @@ def discover(desk, day, papers):
             "overflow" in row
             or any(i["reviewable"] for i in view["items"])
             or cloud_scope(binding, day) is not None
+            or bool(bulletin_scopes(binding, day))
             or (
                 binding.get("purpose") == "early"
                 and any(

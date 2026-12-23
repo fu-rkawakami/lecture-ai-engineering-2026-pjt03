@@ -136,7 +136,10 @@ class Desk:
             and rights["day"] == row["due"]
             and rights["review_until"] == row["review_until"]
             and release["version"] == row["evidence"]["source_version"]
-            and ("record_grant" not in rights or rights["version"] == release["version"])
+            and (
+                not ("record_grant" in rights or "bulletin" in rights)
+                or rights["version"] == release["version"]
+            )
             and rights["grant"] == self.permit.grant
             and allowed(
                 binding if binding is not None else self.store.get("SETUP", "READY"),
