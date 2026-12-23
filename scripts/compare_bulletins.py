@@ -39,7 +39,7 @@ def judge_once(sel, draft, grant, edition, send, name, new):
         return dict(reason=exc.reason, invalid=True)
 
 
-def _trial(sel, grant, banned, edition, send, name, policy, cache):
+def _trial(sel, grant, banned, edition, send, name, policy, cache, *, on_check=None):
     row = {"status": "HELD", "reason": "UNAVAILABLE"}
     affected = ()
     previous = None
@@ -58,6 +58,8 @@ def _trial(sel, grant, banned, edition, send, name, policy, cache):
             affected = targets(repair)
             previous = repair["previous"]
         if stage == "check":
+            if on_check is not None:
+                on_check(repair_phase, fields["sentences"])
             measured[repair_phase + "_chars"] = sum(
                 len(s["text"]) for s in fields["sentences"] if s["field"] != "title"
             )
@@ -79,6 +81,8 @@ def _trial(sel, grant, banned, edition, send, name, policy, cache):
         treatment=policy,
     )
     final = row.get("article") or row.get("held_article")
+    if on_check is not None:
+        measured["revised"] = previous is not None
     measured["final"] = row["reason"]
     measured["initial"] = row.get("auto_repair", row)["reason"]
     measured["targeted"] = bool(affected)

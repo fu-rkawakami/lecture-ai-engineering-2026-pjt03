@@ -190,7 +190,7 @@ def _verified_rows(record):
     metadata = {k: v for k, v in record.items() if k != "sha256"}
     if digest(encoded(metadata)) != record["sha256"]:
         raise ValueError("record changed")
-    if record["kind"] == "bulletin-stages-20261223":
+    if record["kind"] in ("bulletin-stages-20261223", "bulletin-fidelity-20261223"):
         start = 12
         samples = [(s, d) for _, _, s, d in controls()]
     elif record["kind"] == "bulletin-revision-20261223":
