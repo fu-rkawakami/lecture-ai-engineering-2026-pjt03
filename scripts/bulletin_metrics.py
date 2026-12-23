@@ -194,6 +194,7 @@ def _verified_rows(record):
         "bulletin-stages-20261223",
         "bulletin-fidelity-20261223",
         "bulletin-roles-20261223",
+        "bulletin-caps-20261223",
     ):
         start = 12
         samples = [(s, d) for _, _, s, d in controls()]

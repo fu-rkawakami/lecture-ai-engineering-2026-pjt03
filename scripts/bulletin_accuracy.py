@@ -80,6 +80,11 @@ def audit(facts, lines, send, label):
 
 def compare(sel, grant, banned, edition, send, trial, *, compare_roles=False):
     """Apply the daily checks unchanged and audit each distinct, checkable draft once."""
+    arms = ("current", "swapped") if compare_roles else ("base", "basis")
+    return paired_trials(sel, grant, banned, edition, send, trial, arms)
+
+
+def paired_trials(sel, grant, banned, edition, send, trial, arms):
     if sel.event.routes != ("bulletin",) or not sel.included:
         raise Hold("PURPOSE_DENIED")
 
@@ -93,7 +98,6 @@ def compare(sel, grant, banned, edition, send, trial, *, compare_roles=False):
         metrics, _ = trial(sel, grant, banned, edition, send, arm, policy, {}, on_check=capture)
         return metrics, stages
 
-    arms = ("current", "swapped") if compare_roles else ("base", "basis")
     with ThreadPoolExecutor(max_workers=2) as pool:
         pairs = list(pool.map(run, arms))
     result = {}
