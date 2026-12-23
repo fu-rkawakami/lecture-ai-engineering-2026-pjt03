@@ -392,3 +392,16 @@ Hub 40件は既出などの対象外17件、登録企業の新着1件、その�
 12月23日04時14分（日本時間）、固定50件中のGitHub候補を対象に、[公式RSS](https://blog.github.com/changelog/feed/) と[GitHub Docsの対応モデル一覧](https://docs.github.com/en/copilot/reference/ai-models/supported-models)を[検証用の処理](../detailed-design/04-collection.md#copilot-pair)に入力した。RSSの直近10件から元の引用先と同じURLが1件見つかった。[12月21日の発表](https://blog.github.com/changelog/2026-12-21-claude-opus-5-6-and-claude-sonnet-5-6-in-github-copilot/)の2モデルがいずれも一般提供と確認でき、うち1モデルに利用条件の脚注を検出した。共同発表なので1件と数える。
 
 この比較が示すのは同じ発表元の別資料から発表日と提供状況を照合できたことまで。Docsは観測時点の情報で、発表当時の版の復元には使えない。利用条件の該当性を機械だけで判断することもできない。Docsの[ライセンス](https://github.com/github/docs/blob/main/LICENSE)をChangelogの本文に流用しない。元の候補表のハッシュは検証前後で一致した。比較のためのAI送信・追加モデル費用・新規原稿・掲載はすべてゼロ。同じ発表はすでに個別調査済みで、自動供給実績には含めない。
+
+<a name="age-comparison"></a>
+
+## 初回掲載を7日以内にすると候補は増えるか
+
+2026年12月23日9時30分（日本時間）に取得した[Google Cloudの公式フィード](https://docs.cloud.google.com/feeds/gemini-enterprise-agent-platform-release-notes.xml)を使い、12月1〜22日の22日分を再計算した。[集計処理](../../scripts/replay_cloud.py)の `coverage` で、各日18時03分の選定と翌朝7時の掲載を想定した。GeminiとClaudeを含め、同一の取得結果に対して `cloud.intake_age` だけを切り替えた。両条件とも集計不能日は0日だった。
+
+| 初回の鮮度上限 | 候補がある日 | 日別件数の合計（重複込み） | 期間内の異なる発表 |
+| --- | ---: | ---: | ---: |
+| 72時間 | 11日 | 19件 | 7件 |
+| 168時間 | 15日 | 35件 | 7件 |
+
+両条件で初めて候補に入ったのは8日に2件、15日に1件、18日と21日に各2件。7日化で選定できる日は4日増えたが、新しい発表の種類は増えなかった。未処理の発表を拾う機会が増える一方、掲載済みの発表は重複除外される。過去の各日に実際に取得できた件数や承認待ちへの到達数はこの比較からは分からない。AIへの送信、原稿作成、掲載は行っていない。

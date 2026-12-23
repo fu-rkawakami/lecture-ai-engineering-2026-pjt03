@@ -258,6 +258,12 @@ class Desk:
             ready_at=millis(self.now()),
             with_question=False,
         )
+        if (
+            day >= early.WEEK_FIRST
+            and self.permit.purpose in ("early", "daily")
+            and not early.is_fact_replay(row)
+        ):
+            row["freshness_version"] = early.WEEK_VERSION
         if record.get("manual_history"):
             row["operator_log"] = record["manual_history"]
             row["product_corrected"] = record.get("product_corrected", False)

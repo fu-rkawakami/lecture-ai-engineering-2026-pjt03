@@ -10,9 +10,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pjt03.common.clock import millis, utc
+from pjt03.common.clock import EPOCH, JST, millis, utc
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.daily.early import MAX_AGE
+from pjt03.daily.early import MAX_AGE, intake_age
 
 from .parsers import durability
 from .runs import CURVE, Policy
@@ -178,9 +178,12 @@ def _authorize(binding, decision, observed, now, scheduled):
     return rule
 
 
-def _fresh(day, zone, at):
+def _fresh(day, zone, at, scheduled):
+    due = (EPOCH + timedelta(milliseconds=scheduled)).astimezone(JST).date()
+    actual = (EPOCH + timedelta(milliseconds=at)).astimezone(JST).date()
+    max_age = intake_age(due) if due == actual else MAX_AGE
     start, end = release_window(date.fromisoformat(day), zone)
-    if not millis(end) <= at <= millis(start) + MAX_AGE:
+    if not millis(end) <= at <= millis(start) + max_age:
         raise Hold("OUTSIDE_WINDOW")
 
 
@@ -223,7 +226,7 @@ def prepare_brief(
             raise Hold("PERMISSION_CHANGED")
         if not hit.day or hit.day > through:
             raise Hold("INVALID_RELEASE_DAY")
-        _fresh(hit.day, rule.get("zone"), scheduled)
+        _fresh(hit.day, rule.get("zone"), scheduled, scheduled)
         note = row["note"]
         span = decision.change_span
         if not (
@@ -277,4 +280,4 @@ def check_publication(brief: Brief, decision: RecordDecision, binding, *, approv
     if at < brief.scheduled_at:
         raise Hold("OUTSIDE_WINDOW")
     for instant in (brief.scheduled_at, at):
-        _fresh(brief.day, rule.get("zone"), instant)
+        _fresh(brief.day, rule.get("zone"), instant, brief.scheduled_at)

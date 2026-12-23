@@ -81,7 +81,7 @@ def test_direct_opt_in_and_scope_guards(monkeypatch, rule, opt_in):
         ),
         (XML.replace(b"</channel>", DUP + b"</channel>"), set()),
         (XML.replace(b"05:00:00 GMT", b"12:00:00 GMT"), set()),
-        (XML.replace(b"Sun, 07 Feb 2027 05:00:00", b"Thu, 04 Feb 2027 21:59:59"), set()),
+        (XML.replace(b"Sun, 07 Feb 2027 05:00:00", b"Sun, 31 Jan 2027 21:59:59"), set()),
     ],
 )
 def test_direct_negative_cases(data, expected_existing):
@@ -91,5 +91,5 @@ def test_direct_negative_cases(data, expected_existing):
 
 def test_direct_invalid_xml_and_exact_freshness_boundary():
     assert _direct(RULE, b"<rss>", opt_in=True) == set()
-    boundary = XML.replace(b"Sun, 07 Feb 2027 05:00:00", b"Thu, 04 Feb 2027 22:00:00")
+    boundary = XML.replace(b"Sun, 07 Feb 2027 05:00:00", b"Sun, 31 Jan 2027 22:00:00")
     assert _direct(RULE, boundary, opt_in=True) == {URL}

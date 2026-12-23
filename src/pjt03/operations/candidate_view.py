@@ -1,9 +1,9 @@
 """Read-only presentation for source review. Never follow links or grant permissions."""
 
 from collections import Counter
-from datetime import timedelta
 
 from pjt03.common.config import digest, encoded
+from pjt03.daily.early import discovery_start
 from pjt03.discovery.board import token
 from pjt03.discovery.matching import eligible
 from pjt03.discovery.pipeline import reference
@@ -38,7 +38,7 @@ def mark_candidates(items, batch, desk, *, day):
     # snapshot, a future release or an unrelated model with a similar name.
     metadata = {}
     candidates = []
-    start = (day - timedelta(days=3)).isoformat()
+    start = discovery_start(day).isoformat()
     for result in batch.results:
         if result.status != "DONE" or result.route not in ("web_search", "hf_hub", "durability"):
             continue

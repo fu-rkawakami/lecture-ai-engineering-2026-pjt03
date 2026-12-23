@@ -11,7 +11,8 @@ from xml.etree.ElementTree import ParseError
 from defusedxml.common import DefusedXmlException
 
 from pjt03.common.clock import millis
-from pjt03.daily.desk import MAX_AGE, minute
+from pjt03.daily.desk import minute
+from pjt03.daily.early import intake_age
 from pjt03.discovery import cloud_notes
 from pjt03.discovery.cloud_notes import ATOM as ATOM
 from pjt03.discovery.cloud_notes import FEED as FEED
@@ -105,7 +106,7 @@ def inspect(data: bytes, day: date):
     recent = []
     at = millis(minute(day, 7))
     for local, anchor, html in groups:
-        if not 0 <= at - millis(local) <= MAX_AGE:
+        if not 0 <= at - millis(local) <= intake_age(day):
             continue
         entries = sections(html)
         count = sum(kind in {"Feature", "Announcement"} for kind, _ in entries)

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { PrimaryRegistration, type Register } from "./discovery-primary";
+import { freshnessDays, freshnessLabel } from "./freshness";
 import { DiscoveryRules, type FeedRule } from "./discovery-rules";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
@@ -81,6 +82,8 @@ export const names = new Map([
   ["durability", "The Durability Curve"],
   ["hf_hub", "Hugging Face Hub"],
   ["arxiv", "arXiv"],
+  ["official_rss", "公式RSS"],
+  ["report_rss", "報道RSS"],
 ]);
 
 export const states = new Map([
@@ -252,7 +255,7 @@ function Progress({ report }: { report: DiscoveryReport }) {
       <details className={styles.muted}>
         <summary>件数の読み方</summary>
         <p>取得は各経路の合計です。The Durability Curveの全期間の記録から対象期間を絞り、同じ発表を統合します。Hubで新着を検出しても、資料が未確認なら根拠確認には進みません。</p>
-        <p>根拠確認は資料を確保した件数です。原稿化の許可は別に確認します。鮮度は配信日朝7時で公開から72時間以内かを判定します。</p>
+        <p>根拠確認は資料を確保した件数です。原稿化の許可は別に確認します。配信日朝7時の時点で、12月23日分までは公開から72時間以内、24日分からは新規7日以内、繰り越し72時間以内が対象です。</p>
         <p>生成済みは照合に進んだ原稿、照合済みは不通過も含む判定件数です。承認待ち到達には承認・却下済みも含みます。未計測は件数が記録されていない項目です。</p>
       </details>
     </section>
@@ -323,7 +326,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
         })}
       </dl>
       {curve && (curve.dated_count !== undefined || curve.last_outcome?.dated_count !== undefined) && (
-        <p className={styles.muted}>The Durability Curveの「直近」は配信日とその前3日間の公開記録です。掲載時には別途、公開から72時間以内かを確認します。</p>
+        <p className={styles.muted}>The Durability Curveの「直近」は配信日とその前{freshnessDays(report.day)}日間の公開記録です。新規掲載は公開から{freshnessLabel(report.day)}以内、繰り越しは72時間以内です。</p>
       )}
       <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
       {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}
@@ -345,6 +348,8 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             >
               <option value="">すべての経路</option>
               {report.routes.map(({ id }) => <option key={id} value={id}>{names.get(id) ?? id}</option>)}
+              {["official_rss", "report_rss"].filter(id => report.items.some(i => i.routes.includes(id))).map(id =>
+                <option key={id} value={id}>{names.get(id)}</option>)}
             </select>
           </div>
           <div className={styles.search}>

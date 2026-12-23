@@ -91,6 +91,13 @@ def capture(run, board, tally=None):
         run["feed_attempt"] = {"state": "OUTCOME_UNKNOWN" if state == "STARTED" else state}
         if state == "DONE":
             run["feed_attempt"]["count"] = attempt["count"]
+    if media := board.get("media_attempts"):
+        run["media_attempts"] = [
+            {"state": "DONE", "count": a["count"]}
+            if a["state"] == "DONE"
+            else {"state": "OUTCOME_UNKNOWN" if a["state"] == "STARTED" else a["state"]}
+            for a in media.values()
+        ]
     # Per-route hits already have repeated IDs within that route collapsed.
     if routes and all(type(r.get("count")) is int and r["count"] >= 0 for r in routes):
         hits = {r.get("id"): r["count"] for r in routes}
@@ -102,6 +109,7 @@ def capture(run, board, tally=None):
             sum(hits.values())
             + run.get("cloud_matched", 0)
             + run.get("feed_attempt", {}).get("count", 0)
+            + sum(a.get("count", 0) for a in run.get("media_attempts", ()))
         )
         curve = hits.get("durability", 0)
         dated = run.get("durability_dated_count") if curve else 0

@@ -2,10 +2,11 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from pjt03.common.clock import JST, millis, morning_times
 from pjt03.common.config import ConfigError, Source, digest, encoded
+from pjt03.daily.early import MAX_AGE, intake_age
 from pjt03.editorial.review import Review
 from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, priority
 
@@ -81,7 +82,7 @@ class Book:
     editions: dict[date, tuple[Listing, ...]] = field(default_factory=dict)
 
     aliases: dict[str, str] = field(default_factory=dict)
-    freshness_hours: int = 72
+    freshness_hours: int | None = None
     deferred: dict[date, dict[str, str]] = field(default_factory=dict)
     # The rehearsal has immutable fixture sources. Bind Registry.current for a mutable catalog.
     source_current: Callable[[Source], bool] | None = None
@@ -164,7 +165,12 @@ class Book:
         for r in valid:
             if self.canonical(r.report.event.event_id) in published:
                 continue
-            if millis(now) - r.report.event.lead.published_at > self.freshness_hours * 3600_000:
+            age_limit = (
+                intake_age(day) if r.article_ok > millis(close - timedelta(days=1)) else MAX_AGE
+            )
+            if self.freshness_hours is not None:
+                age_limit = self.freshness_hours * 3600_000
+            if not 0 <= millis(now) - r.report.event.lead.published_at <= age_limit:
                 self.deferred.setdefault(day, {})[r.article_id] = "FRESHNESS_REVIEW"
                 continue
             try:

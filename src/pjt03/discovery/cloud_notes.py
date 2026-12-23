@@ -14,8 +14,9 @@ from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from pjt03.collection.feed import normalize
-from pjt03.common.clock import millis
-from pjt03.daily.desk import MAX_AGE, minute
+from pjt03.common.clock import JST, millis
+from pjt03.daily.desk import minute
+from pjt03.daily.early import intake_age
 from pjt03.discovery.types import Invalid
 
 ATOM = "{http://www.w3.org/2005/Atom}"
@@ -292,11 +293,12 @@ def _notes(
 ) -> tuple[tuple[Note, ...], int]:
     try:
         at, observed = millis(target), millis(now)
+        age_limit = intake_age(target.astimezone(JST).date())
         candidates: dict[tuple[str, str], Note | None] = {}
         count = 0
         for when, anchor, html in entries(data):
             start = millis(when)
-            if min(at, observed) < start or max(at, observed) - start > MAX_AGE:
+            if min(at, observed) < start or max(at, observed) - start > age_limit:
                 continue
             for title, product, release, facts in _sections(
                 html, include_heading=include_heading, include_claude=include_claude

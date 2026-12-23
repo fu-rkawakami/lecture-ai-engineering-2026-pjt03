@@ -6,7 +6,7 @@ from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute
 
-from .release_identity import announcement_key
+from .release_identity import announcement_key, coverage_key
 
 
 def grant_draft(binding, req, approval, plan, day, permit):
@@ -32,6 +32,8 @@ def grant_draft(binding, req, approval, plan, day, permit):
         if not (identity := announcement_key(req)):
             raise Hold("INVALID_PERMISSION")
         rights["announcement_key"] = identity
+        if comparison := coverage_key(req):
+            rights["coverage_key"] = comparison
     if permit.purpose == "early":
         rights["check_cap"] = 8192
     if approval.rule_id is not None:

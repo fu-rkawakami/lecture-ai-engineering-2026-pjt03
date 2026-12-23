@@ -7,7 +7,8 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily.calls import check_input
-from pjt03.daily.desk import MAX_AGE, minute
+from pjt03.daily.desk import minute
+from pjt03.daily.early import intake_age
 from pjt03.daily.inbox import collect
 from pjt03.daily.policy import Permit
 from pjt03.daily.scope import source_event
@@ -85,7 +86,7 @@ class Journal:
 
     def _eligible(self, event):
         age = millis(minute(self.runs.day, 7)) - event.lead.published_at
-        return 0 <= age <= MAX_AGE and event.event_id not in self.permit.excluded
+        return 0 <= age <= intake_age(self.runs.day) and event.event_id not in self.permit.excluded
 
     def _allow(self, approval):
         setup = self._check()
@@ -116,7 +117,7 @@ class Journal:
             post = validate_scope(scope)
         if post and (not post.accepts(approval.primary) or len(approval.refs) != 1):
             raise Hold("PERMISSION_CHANGED")
-        if any(route == "official_rss" for route, _ in approval.refs):
+        if any(route in ("official_rss", "report_rss") for route, _ in approval.refs):
             from pjt03.operations.direct_feed import verify
 
             verify(self.runs, approval, setup)
@@ -203,7 +204,9 @@ class Journal:
 
         def authorize(_):
             self._allow(approval)
-            if key not in cache and any(route == "official_rss" for route, _ in approval.refs):
+            if key not in cache and any(
+                route in ("official_rss", "report_rss") for route, _ in approval.refs
+            ):
                 # A cold restart must never repeat the one pre-authorized feed GET.
                 raise Hold("EVIDENCE_REQUIRED")
             if key not in cache and not self._reserve(approval):

@@ -1,5 +1,7 @@
 "use client";
 
+import { freshnessDays, freshnessLabel } from "./freshness";
+
 import { useState } from "react";
 import styles from "./discovery.module.css";
 
@@ -19,9 +21,9 @@ function checkTime(day: string, announced: string, timestamp: string) {
   if (announced && parts[1] !== announced) return "資料に記載された日付と公開日が違います。";
   const age = Date.parse(day + "T07:00:00+09:00") - at;
   if (age < 0) return "掲載予定時刻より後の発表です。";
-  if (age > 72 * 3600_000) return "掲載時点で公開から72時間を超えます。";
+  if (age > freshnessDays(day) * 86400_000) return `掲載時点で公開から${freshnessLabel(day)}を超えます。`;
   if (at > Date.now()) return "現時点では発表前です。";
-  return "掲載時点で公開から72時間以内です。";
+  return `掲載時点で公開から${freshnessLabel(day)}以内です。`;
 }
 
 export function SourcePreview({ day, product, release, announced }: Preview) {

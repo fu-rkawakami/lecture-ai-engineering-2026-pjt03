@@ -1,10 +1,10 @@
 # PJT03 詳細設計書
 
-**v2.59.0**　2026年12月23日 更新　｜　[版管理](../../README.md#versioning)
+**v2.60.0**　2026年12月23日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
-[GitHubの発表日と提供状況の突合（検証限定）](04-collection.md#copilot-pair)・[モデルカードの照合](04-collection.md#hub-card)・[定期運転と検証の予算](03-run-control.md#allocation)・[配信ごとの進捗](09-web-admin.md#funnel)
+[報道RSSの直接収集](04-collection.md#media-intake)・[掲載時の鮮度](06-delivery.md#age-policy)・[GitHubの発表日と提供状況の突合（検証限定）](04-collection.md#copilot-pair)・[モデルカードの照合](04-collection.md#hub-card)・[定期運転と検証の予算](03-run-control.md#allocation)・[配信ごとの進捗](09-web-admin.md#funnel)
 
 [改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
 

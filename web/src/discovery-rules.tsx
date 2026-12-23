@@ -25,6 +25,9 @@ export type FeedRule = {
   page?: boolean;
   unversioned?: boolean;
   report_headlines?: boolean;
+  discover_from_feed?: boolean;
+  outlet_reviewed?: boolean;
+  additional_products?: { issuer: string; product: string }[];
 };
 
 export function DiscoveryRules({ rules, until, manage }: {
@@ -33,6 +36,7 @@ export function DiscoveryRules({ rules, until, manage }: {
   manage: Register;
 }) {
   const id = useId();
+  const [discover, setDiscover] = useState(false);
   const [kind, setKind] = useState<ProductKind>("official");
   const [error, setError] = useState("");
   const [page, setPage] = useState(false);
@@ -45,6 +49,7 @@ export function DiscoveryRules({ rules, until, manage }: {
   const reportFeed = kind === "report" && !page && !isAtom;
   const lockHubOrg = page || unversioned || isAtom || (reportFeed && hasSpaces);
   const reportHeadlines = reportFeed && !unversioned && (lockHubOrg || !hubOrg.trim());
+  const direct = discover && reportHeadlines;
   const allowSpaces = unversioned || reportFeed;
   const sourceType = sourceKinds[kind] + "の" + (isAtom ? "Atom" : page ? "ページ" : "RSS");
   function add(event: FormEvent<HTMLFormElement>) {
@@ -74,6 +79,17 @@ export function DiscoveryRules({ rules, until, manage }: {
       setError("バージョンなしの製品名は半角英数字・スペース・ハイフンで60文字以内にしてください。");
       return;
     }
+    const extra = direct ? read("extra").split(/\r?\n/).filter(row => row.trim()).map(row => {
+      const [issuer, product, other] = row.split("|").map(part => part.trim());
+      return { issuer, product: other === undefined ? product : "" };
+    }) : [];
+    const targets = [{ issuer: read("issuer"), product }, ...extra];
+    if (direct && (targets.length > 18 || targets.some(t => !t.issuer || t.issuer.length > 120 ||
+      !t.product || t.product.length > 60 || !/^[A-Za-z0-9][A-Za-z0-9-]*(?: [A-Za-z0-9][A-Za-z0-9-]*)*$/.test(t.product))
+      || new Set(targets.map(t => JSON.stringify(t).toLowerCase())).size !== targets.length)) {
+      setError("対象は重複のない18製品までです。追加分は1行ずつ「提供元 | 製品名」の形式で入力してください。");
+      return;
+    }
     setError("");
     const productLabel = unversioned ? product + "（バージョンなし）" : product;
     void manage({
@@ -84,7 +100,9 @@ export function DiscoveryRules({ rules, until, manage }: {
       ...(page ? { page: true } : {}),
       ...(unversioned ? { unversioned: true } : {}),
       ...(reportHeadlines ? { report_headlines: true } : {}),
-    }, productLabel + " の" + sourceType + (reportHeadlines ? "（説明付きの見出しを含む）" : "") + "を " + read("until") + " まで自動照合し、一致した発表の原稿作成を許可しますか？");
+      ...(direct ? { discover_from_feed: true, outlet_reviewed: form.has("outlet_reviewed"), additional_products: extra } : {}),
+    }, direct ? read("source_name") + " の報道RSSから「" + targets.map(t => t.issuer + " " + t.product).join("、") +
+      "」を " + read("until") + " まで直接収集し、原稿作成を許可しますか？ 掲載には承認が必要です。" : productLabel + " の" + sourceType + (reportHeadlines ? "（説明付きの見出しを含む）" : "") + "を " + read("until") + " まで自動照合し、一致した発表の原稿作成を許可しますか？");
   }
   const url = { type: "url", required: true, pattern: "https://.+", maxLength: 1024 };
   const ruleGuide = reportHeadlines
@@ -106,6 +124,8 @@ export function DiscoveryRules({ rules, until, manage }: {
           <p>出典　<bdi>{rule.source_name ?? rule.issuer}</bdi>（{sourceKinds[rule.source_kind ?? "official"]}）{rule.report_headlines && " · 説明付き見出しも照合"}</p>
           <p>{rule.feed === cloudNotes.feed ? "公式Atom" : rule.page ? "ページ" : "RSS"}　{rule.feed}（最短 {rule.interval} 秒間隔）</p>
           <p>対象範囲　{rule.prefix}</p>
+          {rule.discover_from_feed && <p>このRSSから直接、新着を収集</p>}
+          {rule.additional_products?.map(pair => <p key={JSON.stringify(pair)}>追加対象　{pair.issuer} · {pair.product}</p>)}
           {rule.hub_org && <p>Hugging Face 組織名　{rule.hub_org}</p>}
           <p>取得の根拠　{rule.basis}</p><p>原稿作成の根拠　{rule.draft_basis}</p>
           <Button type="button" variant="outline" onClick={() => void manage(
@@ -115,7 +135,7 @@ export function DiscoveryRules({ rules, until, manage }: {
         </div>
       ))}
       {rules.length < 18 && <form onSubmit={add} aria-label="出典の継続許可を登録" autoComplete="off">
-        <SourceType kind={kind} change={setKind} />
+        <SourceType kind={kind} change={value => { setKind(value); setDiscover(false); }} />
         <p className={styles.muted}>{isAtom ? "この公式Atomでは、対象のGeminiの一般提供・プレビュー発表を確認します。" : ruleGuide + " 末尾の「 | 出典名」は登録名と一致する場合のみ照合します。"}</p>
         {kind === "model_card" && <details>
           <summary>Hugging Faceのモデルカードを直接指定する場合</summary>
@@ -141,7 +161,7 @@ export function DiscoveryRules({ rules, until, manage }: {
           <input id={`${id}-unversioned`} type="checkbox" name="unversioned" checked={unversioned} onChange={e => setUnversioned(e.target.checked)} />
           数値バージョンなしの製品として照合する
         </label>
-        <label>{isAtom ? "公式AtomのURL" : page ? "ページのURL" : "RSSのURL（RSS 2.0）または上記の公式Atom"}<input name="feed" {...url} value={feedUrl} onChange={e => setFeedUrl(e.target.value)} /></label>
+        <label>{isAtom ? "公式AtomのURL" : page ? "ページのURL" : "RSSのURL（RSS 2.0）または上記の公式Atom"}<input name="feed" {...url} value={feedUrl} onChange={e => { setFeedUrl(e.target.value); setDiscover(false); }} /></label>
         <label>対象ディレクトリ<input name="prefix" {...url} placeholder="https://lab.example.org/news/" /></label>
         <div className={styles.pair}>
           <label>製品の提供元<input name="issuer" required maxLength={120} /></label>
@@ -154,6 +174,22 @@ export function DiscoveryRules({ rules, until, manage }: {
         </div>
         <label>取得・AI入力の根拠URL<input name="basis" {...url} /></label>
         <label>原稿作成・保管・掲載の根拠URL<input name="draft_basis" {...url} /></label>
+        {reportHeadlines && <>
+          <label className={styles.confirm}>
+            <input type="checkbox" checked={discover} onChange={e => setDiscover(e.target.checked)} />
+            検索結果になくても、この報道RSSから新着を収集する
+          </label>
+          {direct && <>
+            <p>RSSの見出しから提供元・製品名・数値の版を確認します。記事の出典には媒体名を表示します。</p>
+            <label>追加の提供元と製品名（任意・1行に1組、上の製品を含め18組まで）
+              <textarea name="extra" rows={3} maxLength={3200} placeholder="Example Labs | Rain Cloud" />
+            </label>
+            <label className={styles.confirm}>
+              <input type="checkbox" name="outlet_reviewed" required />
+              媒体の発行元と編集責任を確認し、SNS・匿名投稿を対象から除きました。
+            </label>
+          </>}
+        </>}
         <label>有効期限（日本時間、最長 {until}）<input name="until" type="date" max={until} required /></label>
         <label className={styles.confirm} htmlFor={id}>
           <input id={id} type="checkbox" name="confirmed" required />

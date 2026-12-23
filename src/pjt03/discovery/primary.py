@@ -415,7 +415,25 @@ def early_window(now: datetime) -> bool:
 def protected_domain(url):
     host = (urlsplit(url or "").hostname or "").lower().rstrip(".")
     return any(
-        host == site or host.endswith("." + site) for site in ("arxiv.org", "x.com", "twitter.com")
+        host == site or host.endswith("." + site)
+        for site in (
+            "arxiv.org",
+            "x.com",
+            "twitter.com",
+            "t.co",
+            "facebook.com",
+            "instagram.com",
+            "threads.net",
+            "threads.com",
+            "bsky.app",
+            "reddit.com",
+            "tiktok.com",
+            "linkedin.com",
+            "mastodon.social",
+            "weibo.com",
+            "discord.com",
+            "t.me",
+        )
     )
 
 

@@ -112,18 +112,18 @@ def test_reject_wrong_input_scope(change):
         check(dict(hit, **change), sources(), day, now)
 
 
-def test_exact_72_hours_is_valid_but_one_second_older_is_not():
+def test_exact_168_hours_is_valid_but_one_second_older_is_not():
     at_limit = entry.replace("08:00:00", "22:00:00")
-    assert check(hit, sources(at_limit), day + timedelta(days=2), now)["models"] == 2
+    assert check(hit, sources(at_limit), day + timedelta(days=6), now)["models"] == 2
     with pytest.raises(Invalid):
-        check(hit, sources(at_limit.replace("22:00:00", "21:59:59")), day + timedelta(days=2), now)
+        check(hit, sources(at_limit.replace("22:00:00", "21:59:59")), day + timedelta(days=6), now)
 
 
 def test_wrong_source_or_timestamp():
     for d, t in [
         (day, now - timedelta(days=2)),
         (day, now + timedelta(days=3)),
-        (day + timedelta(days=2), now),
+        (day + timedelta(days=6), now),
     ]:
         with pytest.raises(Invalid):
             check(hit, sources(), d, t)

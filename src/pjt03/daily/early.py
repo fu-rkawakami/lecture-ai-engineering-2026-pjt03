@@ -20,7 +20,34 @@ POLICY_ID = "arxiv-cs-ir-early-v1"
 
 # Only newly granted owner drafts. The original due date and morning log stay immutable.
 CARRY_FIRST = date(2026, 12, 20)
+# Legacy grants and every later edition retain the original 72-hour limit.
 MAX_AGE = 72 * 3600 * 1000
+WEEK_FIRST = date(2026, 12, 24)
+WEEK_VERSION = "week-v1"
+
+
+def freshness_hours(day: date) -> int:
+    """Age budget for new material only, selected by scheduled issue in Japan."""
+    return 168 if day >= WEEK_FIRST else 72
+
+
+def intake_age(day: date) -> int:
+    return freshness_hours(day) * 3600_000
+
+
+def discovery_start(day: date, *, timezone_margin=False) -> date:
+    # A feed can express its publication date one day behind Japan.
+    return day - timedelta(days=freshness_hours(day) // 24 + int(timezone_margin))
+
+
+def publication_age(row, day: date) -> int:
+    if (
+        row.get("freshness_version") == WEEK_VERSION
+        and row["due"] == day.isoformat()
+        and not is_fact_replay(row)
+    ):
+        return intake_age(day)
+    return MAX_AGE
 
 
 def is_fact_replay(row):

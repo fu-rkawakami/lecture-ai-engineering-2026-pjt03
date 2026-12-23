@@ -53,7 +53,8 @@ def test_report_requires_exact_url_scope_and_freshness(title):
     ):
         assert not matches(rule, [ITEM], data, DAY, NOW)
     assert not matches(REPORT, [dict(ITEM, url=URL + "a")], data, DAY, NOW)
-    assert not matches(REPORT, [ITEM], data, DAY.replace(day=12), NOW)
+    assert matches(REPORT, [ITEM], data, DAY.replace(day=12), NOW)
+    assert not matches(REPORT, [ITEM], data, DAY.replace(day=15), NOW)
 
 
 @pytest.mark.parametrize(

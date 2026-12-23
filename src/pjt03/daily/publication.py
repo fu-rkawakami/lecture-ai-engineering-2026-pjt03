@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 
 from pjt03.common.clock import millis, morning_times
 from pjt03.daily.approval import approved_attachment, is_approved, question_approval
-from pjt03.daily.early import MAX_AGE, is_fact_replay
+from pjt03.daily.early import MAX_AGE, is_fact_replay, publication_age
 from pjt03.editorial.selection import ISSUE_LIMIT, publication_rank
 
 ISSUE = "ISSUE"
@@ -24,9 +24,9 @@ def _rank(row, scheduled_at):
     )
 
 
-def _expires_at(row) -> int:
+def _expires_at(row, day) -> int:
     # The freshness limit is inclusive, the response deadline exclusive.
-    aged_out = row["published_at"] + MAX_AGE + 1
+    aged_out = row["published_at"] + publication_age(row, day) + 1
     return min(aged_out, row.get("deadline") or aged_out)
 
 
@@ -71,7 +71,7 @@ def prepare_issue(
             (row["due"] == key or row["due"] < key and row["state"] in ("APPROVED", "READY"))
             and row.get("ready_at", 0) <= cutoff
             and not row.get("listed")
-            and row["published_at"] <= cutoff < _expires_at(row)
+            and row["published_at"] <= cutoff < _expires_at(row, day)
         ):
             candidates += 1
         if row["due"] > key or row["state"] not in (
@@ -82,7 +82,7 @@ def prepare_issue(
             "HELD",
         ):
             continue
-        expires_at = _expires_at(row)
+        expires_at = _expires_at(row, day)
         if at < row["published_at"]:
             recheck_at = min(recheck_at, row["published_at"])
             stale += 1
@@ -99,6 +99,12 @@ def prepare_issue(
     ready.sort(key=lambda r: _rank(r, scheduled_at))
     selected = [r.copy() for r in ready[:limit]]
     replay_overflow = sum(is_fact_replay(r) for r in ready[limit:])
+    # New week-old first editions can compete today but not roll over tomorrow.
+    age_overflow = sum(
+        publication_age(r, day) > MAX_AGE
+        and r["published_at"] + MAX_AGE < millis(release + timedelta(days=1))
+        for r in ready[limit:]
+    )
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
     partial = night.get("state") != "DONE" or night.get("grant") != grant
@@ -114,9 +120,11 @@ def prepare_issue(
         candidates=candidates,
         cutoff=cutoff,
         stale=stale,
-        carry=len(ready) - len(selected) - replay_overflow,
+        carry=len(ready) - len(selected) - replay_overflow - age_overflow,
         partial=partial,
     )
+    if age_overflow:
+        issue["age_overflow"] = age_overflow
     if replay_overflow:
         issue["replay_overflow"] = replay_overflow
     if attachments:

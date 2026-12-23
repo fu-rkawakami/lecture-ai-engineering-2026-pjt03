@@ -10,7 +10,8 @@ from defusedxml.common import DefusedXmlException
 
 from pjt03.collection.feed import MAX_RSS_BYTES
 from pjt03.common.clock import millis
-from pjt03.daily.desk import MAX_AGE, minute
+from pjt03.daily.desk import minute
+from pjt03.daily.early import intake_age
 from pjt03.discovery.primary import _field
 from pjt03.discovery.types import Invalid
 from pjt03.operations.candidate_view import cited_web_issuer
@@ -46,8 +47,8 @@ def _models(url, data, day, observed):
         _field(entry, "link") != expected
         or url != expected
         or published > observed
-        or not 0 <= age <= MAX_AGE
-        or millis(observed) - millis(published) > MAX_AGE
+        or not 0 <= age <= intake_age(day)
+        or millis(observed) - millis(published) > intake_age(day)
     ):
         raise Invalid()
     names = tuple(name for name in named.groups() if name)

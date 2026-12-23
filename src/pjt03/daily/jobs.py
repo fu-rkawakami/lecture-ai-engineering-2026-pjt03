@@ -10,7 +10,7 @@ from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.daily import early, funnel, pipeline, quality, route_outcomes, supply
 from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
-from pjt03.daily.desk import MAX_AGE, Desk, minute, occupied
+from pjt03.daily.desk import Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
 from pjt03.daily.retention import expire
@@ -141,7 +141,8 @@ def _night(desk, day):
             if previous.get("grant") == permit.grant and previous.get("due") == key:
                 recovered.update(previous.get("event_ids", ()))
         received = (*events, *products)
-        within_age = [e for e in received if 0 <= millis(release) - e.lead.published_at <= MAX_AGE]
+        age = early.intake_age(day) if permit.purpose in ("daily", "early") else early.MAX_AGE
+        within_age = [e for e in received if 0 <= millis(release) - e.lead.published_at <= age]
         eligible = {
             e.event_id: e
             for e in within_age

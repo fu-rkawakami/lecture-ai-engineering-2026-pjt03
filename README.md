@@ -123,11 +123,13 @@ make daily-reader
 
 Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/detailed-design/04-collection.md#publisher-hints)の新しいモデル発表を運営画面で優先して表示する。同じ発表の日本語版と他言語版が見つかったときは、優先枠を一つにまとめる。ほかの企業の発表も候補に残す。
 
-公式発表が見つからないときは、[利用条件を確認した報道記事・モデルカード・公開記録](docs/requirements.md#source-policy)も原稿の根拠にできる。たとえば報道だけを出典にする場合、誰が何を報じたのかを明記する。検索結果の説明やリンクだけで記事は作らない。
+製品の公式発表のほかに、[利用条件を確認した報道記事・モデルカード・公開記録](docs/requirements.md#source-policy)も原稿の根拠にできる。たとえば報道だけを出典にする場合、誰が何を報じたのかを明記する。検索結果の説明やリンクだけで記事は作らない。
 
 [モデルの更新を伝える短報](docs/detailed-design/04-collection.md#release-record)では、公開記録から確認できる変更点に絞って、講義とのつながりや議論の問いを添える。複数のモデルに同じ機能が加わった場合は、対象のモデル名と共通の変更点を1本にまとめる。日次の取得から承認後の掲載までは架空データで検証した。現在、実環境ではこの経路を有効にしていない。
 
-説明付きの見出しを対象に含めた報道RSSでは、提供元・製品名・版を特定できる日本語と英語の見出しも照合する。[実際のRSSでは読み取りと候補の照合](docs/detailed-design/11-testing.md#report-replay)を確認した。[架空資料では承認後の掲載まで](tests/test_secondary_sources.py)を確認した。Hubの一覧や検索結果をそのまま生成AIに送る仕組みはない。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は[過去の3発表で試験](docs/detailed-design/11-testing.md#record-replay)した。2本を原稿化し、どちらも数値の確認が必要なため保留した。日次配信にはまだ使っていない。
+運営者が信頼性と利用条件を確認した[報道RSS](docs/detailed-design/04-collection.md#media-intake)からは、検索で見つからなかった発表も拾える。複数の提供元と製品をまとめて登録でき、主要18社以外も対象にできる。12月24日配信分から、初回掲載は出典の公開から7日以内、翌日への繰り越しは72時間以内とする。[検証では候補のある日が増えた](docs/evaluation/release-replay.md#age-comparison)。同じ発表は重ねて掲載しない。
+
+[実際のRSSでは読み取りと候補の照合](docs/detailed-design/11-testing.md#report-replay)を確認した。複数社の直接収集は[架空の報道RSSで承認・掲載・許可撤回まで](tests/test_media_feed.py)を確認した。実際の媒体の自動登録は行わない。Hubの一覧や検索結果をそのまま生成AIに送る仕組みはない。複数社のモデル公開記録を直接使う[短報](docs/requirements.md#release-brief)は[過去の3発表で試験](docs/detailed-design/11-testing.md#record-replay)した。2本を原稿化し、どちらも数値の確認が必要なため保留した。日次配信にはまだ使っていない。
 
 | 情報源 | 用途と確認状況 | 利用条件 |
 | --- | --- | --- |

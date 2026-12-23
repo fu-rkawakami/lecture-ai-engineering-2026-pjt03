@@ -281,7 +281,8 @@ def test_duplicate_or_invalid_entries_do_not_create_another_event():
     assert not extract(items=[{"url": "https://huggingface.co/Example/Rain-1.0"}])
     assert not extract(scopes=[("other", dict(rule))])
     assert not extract(XML.replace(b"Official fact.", b""))
-    assert not extract(XML.replace(b"07 Feb", b"01 Feb"))
+    assert extract(XML.replace(b"07 Feb", b"01 Feb"))
+    assert not extract(XML.replace(b"07 Feb", b"31 Jan"))
     first = XML[XML.index(b"<item>") : XML.index(b"</channel>")]
     assert not extract(
         XML.replace(first, first + first.replace(URL.encode(), URL.encode() + b"-other"))

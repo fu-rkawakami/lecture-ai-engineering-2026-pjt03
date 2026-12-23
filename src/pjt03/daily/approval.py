@@ -11,11 +11,19 @@ from pjt03.editorial.checks import (
 from pjt03.editorial.selection import Hold
 
 
+def _freshness(row):
+    # Preserve both historical digests byte-for-byte when the version is absent.
+    return [row["freshness_version"]] if "freshness_version" in row else []
+
+
 def proof_binding(row):
     """Bind the checked article to its evidence. A quiz can be edited separately."""
     article = {k: v for k, v in row["item"].items() if k != "question"}
     return digest(
-        encoded(["proof-v1", row["sk"], row["grant"], article, row["evidence"], row.get("release")])
+        encoded(
+            ["proof-v1", row["sk"], row["grant"], article, row["evidence"], row.get("release")]
+            + _freshness(row)
+        )
     )
 
 
@@ -24,6 +32,7 @@ def article_seal(row):
     return digest(
         encoded(
             [row[k] for k in ("sk", "grant", "item", "published_at", "due", "with_question")]
+            + _freshness(row)
             + ([row["release"]] if "release" in row else [])
             + [
                 row.get("approved_at"),

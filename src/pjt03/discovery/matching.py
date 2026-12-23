@@ -2,7 +2,6 @@
 
 import re
 from collections import Counter
-from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from xml.etree.ElementTree import ParseError
 
@@ -10,7 +9,8 @@ from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from pjt03.common.clock import millis
-from pjt03.daily.desk import MAX_AGE, minute
+from pjt03.daily.desk import minute
+from pjt03.daily.early import discovery_start, intake_age
 
 from .hub_card import card_for, extract, validate_scope
 from .primary import _field, _page
@@ -167,8 +167,8 @@ def _releases(rule, data, day, now):
             continue
         if (
             stamp > millis(now)
-            or not day - timedelta(days=4) <= at.date() <= day
-            or not 0 <= millis(minute(day, 7)) - stamp <= MAX_AGE
+            or not discovery_start(day, timezone_margin=True) <= at.date() <= day
+            or not 0 <= millis(minute(day, 7)) - stamp <= intake_age(day)
         ):
             continue
         releases.append(
@@ -182,7 +182,11 @@ def matches(rule, items, data, day, now):
         card = validate_scope(rule)
         title, at, _ = extract(card, data, now)
         ids = [item["id"] for item in items if eligible(rule, item)]
-        if len(ids) != 1 or at > now or not 0 <= millis(minute(day, 7)) - millis(at) <= MAX_AGE:
+        if (
+            len(ids) != 1
+            or at > now
+            or not 0 <= millis(minute(day, 7)) - millis(at) <= intake_age(day)
+        ):
             return []
         return [
             dict(

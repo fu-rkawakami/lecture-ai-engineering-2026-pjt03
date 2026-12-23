@@ -1,4 +1,4 @@
-"""Discover new first-party releases in one explicitly opted-in RSS response only."""
+"""Discover new official or attributed media releases in one explicitly opted-in RSS response only."""
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
@@ -9,11 +9,13 @@ from pjt03.discovery.primary import _rss
 from pjt03.discovery.publishers import RESEARCH_POSTS, publication_key
 from pjt03.discovery.types import Invalid
 
+from . import media_feed
+
 ROUTE = "official_rss"
 
 
 def eligible(rule):
-    return (
+    return media_feed.opted_in(rule) or (
         rule.get("discover_from_feed") is True
         and not any(
             rule.get(k)
@@ -24,17 +26,23 @@ def eligible(rule):
     )
 
 
-def reference(key, day, url):
-    return (ROUTE, digest(encoded([key, day.isoformat(), url])))
+def reference(key, day, url, *, route=ROUTE):
+    return (route, digest(encoded([key, day.isoformat(), url])))
 
 
-def additions(key, rule, body, day, now, items, scopes, prior):
+def additions(key, rule, body, day, now, items, scopes, prior, *, records=None):
     """Never synthesize a search citation or bypass an unresolved cross-route hit."""
     if not eligible(rule):
         raise Hold("PERMISSION_DENIED")
     urls = {publication_key(i["url"]).rstrip("/") for i in items if i.get("url")}
     urls.update(url.rstrip("/") for url in prior)
-    for release in _releases(rule, body, day, now):
+    report = media_feed.opted_in(rule)
+    if records is None:
+        records = (
+            media_feed.rows(rule, body, day, now) if report else _releases(rule, body, day, now)
+        )
+    route = media_feed.ROUTE if report else ROUTE
+    for release in records:
         url = release["official"]
         if publication_key(url).rstrip("/") in urls:
             continue
@@ -50,22 +58,22 @@ def additions(key, rule, body, day, now, items, scopes, prior):
         ):
             continue
         try:
-            _, _, facts = _rss(body, url)
+            _, _, facts = _rss(body, url, report=report)
         except ValueError, Invalid, OverflowError:
             continue
         if not any(f.strip() for f in facts):
             continue
-        ref = reference(key, day, url)
+        ref = reference(key, day, url, route=route)
         ident = token(ref)
         item = dict(
             id=ident,
-            routes=[ROUTE],
+            routes=[route],
             title=release["change"],
             url=url,
             reviewable=False,
             verified=False,
             reason="EVIDENCE_REQUIRED",
-            attribution=rule["issuer"],
+            attribution=rule.get("source_name", rule["issuer"]),
         )
         yield dict(ids=[ident], **release), item, list(ref)
 
@@ -77,16 +85,21 @@ def verify(runs, approval, binding):
     key = approval.rule_id
     rule = binding.get("feed_rules", {}).get(key, {})
     a = approval.primary.announcement
-    ref = reference(key, runs.day, a.official)
+    report = media_feed.opted_in(rule)
+    ref = reference(key, runs.day, a.official, route=media_feed.ROUTE if report else ROUTE)
     ident = token(ref)
     board = runs.store.get(BOARD, runs.day.isoformat())
-    receipt = board.get("feed_attempt", {})
+    receipt = (
+        board.get("media_attempts", {}).get(key, {}) if report else board.get("feed_attempt", {})
+    )
     if (
         binding.get("purpose") != "early"
         or not eligible(rule)
         or approval.primary.kind != "rss"
         or approval.primary.source.feed_url != rule["feed"]
-        or (a.issuer, a.product) != (rule["issuer"], rule["product"])
+        or (a.issuer, a.product) not in media_feed.targets(rule)
+        or approval.primary.source.source_id != rule.get("source_kind", "official")
+        or a.publisher != rule.get("source_name")
         or not inside(rule, a.official)
         or approval.refs != (ref,)
         or board.get("grant") != runs.grant

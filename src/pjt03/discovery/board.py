@@ -1,9 +1,10 @@
 """Metadata-only projection for the operator. Never serialize a Story or a search response."""
 
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date
 
 from pjt03.common.config import digest, encoded
+from pjt03.daily.early import discovery_start
 
 from .pipeline import Batch, reference
 
@@ -47,7 +48,7 @@ def project(batch: Batch, day: date, enabled: tuple[str, ...], *, limit: int | N
                 attribution=" / ".join(labels),
             )
         )
-    start = (day - timedelta(days=3)).isoformat()
+    start = discovery_start(day).isoformat()
     for ref, h in sorted(
         hits.items(), key=lambda pair: (pair[1].route == "arxiv", pair[1].rank or 0, pair[0])
     ):
@@ -74,7 +75,7 @@ def project(batch: Batch, day: date, enabled: tuple[str, ...], *, limit: int | N
         rows = [r for r in batch.results if r.route == route]
         recent = {}
         if route == "durability" and _status(rows) in ("DONE", "EMPTY", "PARTIAL"):
-            # A date-only discovery filter is not the 72-hour publication check.
+            # A date-only discovery filter is not the publication-time check.
             recent["dated_count"] = sum(
                 hit.route == route and start <= (hit.day or "") <= day.isoformat()
                 for hit in hits.values()

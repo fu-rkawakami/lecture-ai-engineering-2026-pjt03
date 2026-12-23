@@ -518,7 +518,10 @@ def _validate(data, day, refs):
             raise Hold("INVALID_PERMISSION")
     try:
         announced = date.fromisoformat(data["date"])
-        if not day - timedelta(days=4) <= announced <= day or announced.isoformat() != data["date"]:
+        if (
+            not early.discovery_start(day, timezone_margin=True) <= announced <= day
+            or announced.isoformat() != data["date"]
+        ):
             raise ValueError
         for k in ("official", "feed", "basis") + (("draft_basis",) if opt_in else ()):
             if k == "feed" and data[k] == "":
@@ -557,6 +560,8 @@ def _prior_publications(store, permit):
             rights = row["release"].get("rights", {})
             if key := rights.get("announcement_key"):
                 identities.add(key)
+            if comparison := rights.get("coverage_key"):
+                identities.add(comparison)
             if original := rights.get("original"):
                 urls.add(original)
     prior = {publication_key(url) for url in urls}

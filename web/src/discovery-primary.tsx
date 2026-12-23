@@ -4,6 +4,7 @@ import { useState } from "react";
 import { SourceType, type ProductKind } from "./source-type";
 import { sourceKinds } from "./source-footer";
 import { sourceUrl } from "./source-url";
+import { freshnessDays } from "./freshness";
 import { SourcePreview } from "./source-preview";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
@@ -24,7 +25,7 @@ export function PrimaryRegistration({ day, selected, register, canDraft }: {
   const [release, setRelease] = useState("");
   const [announced, setAnnounced] = useState("");
   const earliest = new Date(day);
-  earliest.setUTCDate(earliest.getUTCDate() - 4);
+  earliest.setUTCDate(earliest.getUTCDate() - freshnessDays(day) - 1);
   return (
     <form
       className={styles.registration}
