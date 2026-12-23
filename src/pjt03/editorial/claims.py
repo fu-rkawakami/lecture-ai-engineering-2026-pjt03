@@ -258,7 +258,14 @@ def heading_supports(title: str, text: str, *, sentence: str | None = None) -> b
     )
 
 
-def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict):
+def validated_claims(
+    draft: Article,
+    selection: Selection,
+    grants: tuple[str, ...],
+    reply: dict,
+    *,
+    detail_premises=False,
+):
     """Validate the response in order. Exhaust it before counting any evaluation verdict."""
     d = exact(reply, "reference claims")
     expected = reference(selection, draft, grants)
@@ -323,8 +330,12 @@ def validated_claims(draft: Article, selection: Selection, grants: tuple[str, ..
                     raise PremiseGap(part["field"], "MISSING_PREMISE")
                 if any(checked[i].kind != "fact" for i in premises):
                     raise PremiseGap(part["field"], "INFERENCE_REFERENCE")
-                if not any(checked[i].field == "summary" for i in premises):
-                    raise PremiseGap(part["field"], "NO_SUMMARY_REFERENCE")
+                # Only an evidenced fact in the article body can anchor an inference.
+                # The complete response still goes through _issues, including every premise.
+                anchors = ("summary", "detail") if detail_premises else ("summary",)
+                if not any(checked[i].field in anchors for i in premises):
+                    code = "NO_BODY_REFERENCE" if detail_premises else "NO_SUMMARY_REFERENCE"
+                    raise PremiseGap(part["field"], code)
         else:
             raise Hold()
         if part["field"] == "related_note" and c["kind"] != "inference":
@@ -378,9 +389,11 @@ def _issues(lead, claims):
             yield claim, NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
 
 
-def findings(draft, selection, grants, reply, *, anchors=False):
+def findings(draft, selection, grants, reply, *, anchors=False, detail_premises=False):
     """Private diagnostic data. Never put free text into feedback or durable metrics."""
-    claims = tuple(validated_claims(draft, selection, grants, reply))
+    claims = tuple(
+        validated_claims(draft, selection, grants, reply, detail_premises=detail_premises)
+    )
     first = {}
     for claim in claims:
         first.setdefault(claim.field, claim.sentence)
@@ -412,11 +425,18 @@ def compare_findings(before, after):
 
 
 def verify_claims(
-    draft: Article, selection: Selection, grants: tuple[str, ...], reply: dict
+    draft: Article,
+    selection: Selection,
+    grants: tuple[str, ...],
+    reply: dict,
+    *,
+    detail_premises=False,
 ) -> Proof:
     lead = selection.event.lead
     # A negative cannot be credited or trigger a rewrite until the entire reply is valid.
-    claims = tuple(validated_claims(draft, selection, grants, reply))
+    claims = tuple(
+        validated_claims(draft, selection, grants, reply, detail_premises=detail_premises)
+    )
     for _, issue in _issues(lead, claims):
         raise issue
     return Proof(reply["reference"], lead.source.source_id, lead.version, claims)

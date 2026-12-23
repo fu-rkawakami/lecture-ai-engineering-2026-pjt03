@@ -44,7 +44,7 @@ def targets(repair):
     return () if "summary" in names else names
 
 
-def apply_policy(prompt, stage, treatment, event, fields):
+def apply_policy(prompt, stage, treatment, event, fields, *, detail_premises=False):
     if event.routes != ("bulletin",):
         raise Hold("PURPOSE_DENIED")
     if stage == "check" and treatment.judge:
@@ -59,7 +59,12 @@ def apply_policy(prompt, stage, treatment, event, fields):
         else:
             length = "250〜400" if style == "standard" else "500〜800"
             prompt += f"上記5項目に detail（変更点の事実）、significance（判断への影響）、example（仮に〜なら、で始める仮想例）を加える。見出し以外は合計{length}字を目安とする。根拠不足時は3項目すべて省略し、水増ししない。"
-        for name in ("release-grounding", "release"):
+        grounding = (
+            "release-grounding-detail"
+            if detail_premises and style != "brief"
+            else "release-grounding"
+        )
+        for name in (grounding, "release"):
             prompt += "\n" + (PROMPTS / f"{name}.txt").read_text(encoding="utf-8")
         if "repair_request" in fields:
             prompt += "\n修正時は元の原稿と同じ項目構成を維持する。"

@@ -77,6 +77,7 @@ _PREMISE_CAUSES = {
     "MISSING_PREMISE": "根拠とする事実の指定なし",
     "INFERENCE_REFERENCE": "別の考察を根拠に指定",
     "NO_SUMMARY_REFERENCE": "要約中の事実を参照していない",
+    "NO_BODY_REFERENCE": "要約・詳細の事実を参照していない",
     "NOTE_AS_FACT": "考察を事実として分類",
 }
 _PREMISE_LABELS = {

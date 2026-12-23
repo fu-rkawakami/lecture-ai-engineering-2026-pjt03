@@ -3,7 +3,7 @@ import unittest
 from pjt03.daily.pipeline import premise_summary, validation_counts, validation_text
 
 ITEMS = ("explanation", "focus", "discussion", "significance", "example", "related_note")
-COMMON = ("MISSING_PREMISE", "INFERENCE_REFERENCE", "NO_SUMMARY_REFERENCE")
+COMMON = ("MISSING_PREMISE", "INFERENCE_REFERENCE", "NO_SUMMARY_REFERENCE", "NO_BODY_REFERENCE")
 CATEGORIES = (*COMMON, "NOTE_AS_FACT", "JUDGE_PREMISE")
 VALIDATION = {(f, c) for f in ITEMS for c in COMMON} | {("related_note", "NOTE_AS_FACT")}
 VALID = {("validation", f, c) for f, c in VALIDATION} | {

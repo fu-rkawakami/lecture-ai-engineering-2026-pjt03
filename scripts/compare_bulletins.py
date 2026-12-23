@@ -39,7 +39,9 @@ def judge_once(sel, draft, grant, edition, send, name, new):
         return dict(reason=exc.reason, invalid=True)
 
 
-def _trial(sel, grant, banned, edition, send, name, policy, cache, *, on_check=None):
+def _trial(
+    sel, grant, banned, edition, send, name, policy, cache, *, on_check=None, detail_premises=False
+):
     row = {"status": "HELD", "reason": "UNAVAILABLE"}
     affected = ()
     previous = None
@@ -79,6 +81,7 @@ def _trial(sel, grant, banned, edition, send, name, policy, cache, *, on_check=N
         with_question=False,
         product_review=True,
         treatment=policy,
+        detail_premises=detail_premises,
     )
     final = row.get("article") or row.get("held_article")
     if on_check is not None:
