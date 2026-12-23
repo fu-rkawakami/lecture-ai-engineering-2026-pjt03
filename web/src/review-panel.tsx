@@ -1,7 +1,9 @@
 import { ChevronDown } from "lucide-react";
 import ui from "./review-list.module.css";
 import type { ReactNode } from "react";
-import type { Question, ReviewArticle, Send } from "./review-model";
+import topics from "../../config/topics.json";
+import { lectures } from "./meta";
+import type { Draft, Question, ReviewArticle, Send } from "./review-model";
 import { bucketOfStatus, type FeatureRow } from "./review-queue";
 import { StorySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
@@ -56,9 +58,31 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
   );
 }
 
-export function ReviewContent({ article, question: q }: { article: ReviewArticle; question?: Question }) {
+const decisions = new Map(Object.entries(topics).map(([id, topic]) => [id, topic.decision]));
+
+export function ReviewContent({ article, question: q, primary, selection }: {
+  article: ReviewArticle;
+  question?: Question;
+  primary: number;
+  selection?: Pick<Draft, "topic" | "why" | "strength">;
+}) {
+  const decision = selection?.topic && decisions.get(selection.topic);
+  const others = [...new Set(article.related)].filter(n => n !== primary);
   return (
     <>
+      <div className={ui.lectures}>
+        <div className={ui.lectureHeading}>
+          <h3>関連する講義回</h3>
+          {selection?.strength && <span>関連度 {selection.strength}</span>}
+        </div>
+        <div className={ui.lectureList}>
+          <strong>{others.length > 0 && "主な講義　"}第{primary}回　{lectures[primary]}</strong>
+          {others.map(n => <span key={n}>第{n}回　{lectures[n]}</span>)}
+        </div>
+        {decision && <div><b>論点</b>{decision}</div>}
+        {selection?.why && <div><b>選定理由</b>{selection.why}</div>}
+      </div>
+      <h3>原稿</h3>
       <p>{article.summary}</p>
       <StorySections body={article} />
       <h4>解説</h4>
@@ -120,8 +144,7 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
         origin="製品ニュース · 特集" date={item.date} version={batchVersion} feature />
       <div className={styles.columns}>
         <section>
-          <h3>原稿</h3>
-          <ReviewContent article={item.article} question={item.q} />
+          <ReviewContent article={item.article} question={item.q} primary={item.primary} />
         </section>
         <section>
           <h3>出典と照合</h3>

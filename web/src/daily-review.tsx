@@ -238,11 +238,7 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
       ))}
       <div className={styles.columns}>
         <section>
-          <h3>原稿</h3>
-          <Explanation>
-            関連度 {item.strength}　{item.topic}　{item.why}
-          </Explanation>
-          <ReviewContent article={item} question={q} />
+          <ReviewContent article={item} question={q} primary={item.primary} selection={item} />
         </section>
         <section>
           <h3>出典と照合</h3>

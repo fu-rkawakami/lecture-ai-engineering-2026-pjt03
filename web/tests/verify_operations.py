@@ -44,6 +44,7 @@ DRAFT = dict(
     focus="着眼点",
     discussion="問い",
     primary=4,
+    related=[5],
     topic="K04",
     why="理由",
     strength="強",
@@ -1581,10 +1582,26 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 daily_row = rows.filter(has_text=DRAFT["title"])
                 member = rows.filter(has_text=feature["article"]["title"])
                 daily_row.locator("summary").first.click()
+                expect(daily_row.get_by_role("heading", name="関連する講義回")).to_be_visible()
+                for label in (
+                    "主な講義　第4回　評価",
+                    "第5回　検索とデータ",
+                    "関連度 強",
+                ):
+                    expect(daily_row.get_by_text(label, exact=True)).to_be_visible()
+                for label, value in (("論点", "比較条件をそろえる"), ("選定理由", DRAFT["why"])):
+                    block = daily_row.get_by_text(label, exact=True).locator("..")
+                    expect(block).to_be_visible()
+                    expect(block).to_contain_text(value)
+                expect(daily_row).not_to_contain_text("K04")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 daily_row.get_by_label("判断の理由").fill("作業中のメモ")
                 member.locator("summary").first.click()
                 expect(daily_row.get_by_label("判断の理由")).to_be_hidden()
                 expect(member.locator("summary").first).to_contain_text("承認後すぐ")
+                expect(member.get_by_role("heading", name="関連する講義回")).to_be_visible()
+                expect(member.get_by_text("第6回　外部連携", exact=True)).to_be_visible()
+                expect(member.get_by_text("選定理由", exact=True)).to_have_count(0)
                 member.get_by_text("設問と解答", exact=True).click()
                 expect(member.get_by_text(marks["rationale"])).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

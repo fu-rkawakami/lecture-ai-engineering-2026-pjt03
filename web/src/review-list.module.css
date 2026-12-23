@@ -107,3 +107,19 @@
 @media (max-width: 480px) {
   .list .dates { white-space: nowrap; padding-inline: 4px; gap: 5px; }
 }
+
+.lectures {
+  display: grid;
+  gap: 8px;
+  padding: 0 0 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+  color: #354760;
+  font-size: 14px;
+  line-height: 1.75;
+}
+.lectureHeading, .lectureList { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.lectureHeading h3 { color: var(--ink); margin: 0; }
+.lectureHeading span { padding: 1px 8px; color: #124fa3; background: #e7f1ff; border-radius: 4px; font-size: 13px; }
+.lectureList strong { font-size: 16px; color: #163f70; }
+.lectures b { display: block; font-size: 13px; color: var(--sub); }
