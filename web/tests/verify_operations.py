@@ -1594,6 +1594,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     expect(block).to_be_visible()
                     expect(block).to_contain_text(value)
                 expect(daily_row).not_to_contain_text("K04")
+                expect(daily_row.get_by_role("heading", name="要約", exact=True)).to_be_visible()
+                expect(daily_row.get_by_role("heading", name="詳しい内容")).to_have_count(0)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 daily_row.get_by_label("判断の理由").fill("作業中のメモ")
                 member.locator("summary").first.click()
@@ -1602,6 +1604,34 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(member.get_by_role("heading", name="関連する講義回")).to_be_visible()
                 expect(member.get_by_text("第6回　外部連携", exact=True)).to_be_visible()
                 expect(member.get_by_text("選定理由", exact=True)).to_have_count(0)
+                copy = member.get_by_role("heading", name="要約", exact=True).locator("..")
+                headings = copy.get_by_role("heading", level=3)
+                expect(headings).to_have_text(
+                    [
+                        "要約",
+                        "詳しい内容",
+                        "活用のイメージ架空の例",
+                        "注目する理由と注意点",
+                        "解説",
+                        "着眼点",
+                        "議論の問い",
+                    ]
+                )
+                expect(copy.locator("p")).to_have_text(
+                    [
+                        feature["article"]["summary"],
+                        *STORY.values(),
+                        lesson["explanation"],
+                        lesson["focus"],
+                        lesson["discussion"],
+                    ]
+                )
+                for heading in headings.all():
+                    expect(heading).to_have_css("font-size", "18px")
+                    expect(heading).to_have_css("font-weight", "700")
+                for paragraph in copy.locator("p").all():
+                    expect(paragraph).to_have_css("font-size", "16px")
+                    expect(paragraph).to_have_css("line-height", "28px")
                 member.get_by_text("設問と解答", exact=True).click()
                 expect(member.get_by_text(marks["rationale"])).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

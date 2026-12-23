@@ -1,11 +1,11 @@
 import { ChevronDown } from "lucide-react";
 import ui from "./review-list.module.css";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import topics from "../../config/topics.json";
 import { lectures } from "./meta";
 import type { Draft, Question, ReviewArticle, Send } from "./review-model";
 import { bucketOfStatus, type FeatureRow } from "./review-queue";
-import { StorySections } from "./story-sections";
+import { storySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
@@ -82,21 +82,28 @@ export function ReviewContent({ article, question: q, primary, selection }: {
         {decision && <div><b>論点</b>{decision}</div>}
         {selection?.why && <div><b>選定理由</b>{selection.why}</div>}
       </div>
-      <h3>原稿</h3>
-      <p>{article.summary}</p>
-      <StorySections body={article} />
-      <h4>解説</h4>
-      <p>{article.explanation}</p>
-      {article.related_note && (
-        <>
-          <h4>関連講義の視点{article.related?.length === 1 && `　第${article.related[0]}回`}</h4>
-          <p>{article.related_note}</p>
-        </>
-      )}
-      <h4>着眼点</h4>
-      <p>{article.focus}</p>
-      <h4>議論の問い</h4>
-      <p>{article.discussion}</p>
+      <div className={ui.copy}>
+        <h3>要約</h3>
+        <p>{article.summary}</p>
+        {storySections(article).map(({ key, heading, text }) => (
+          <Fragment key={key}>
+            <h3>{heading}{key === "example" && <span>架空の例</span>}</h3>
+            <p>{text}</p>
+          </Fragment>
+        ))}
+        <h3>解説</h3>
+        <p>{article.explanation}</p>
+        {article.related_note && (
+          <>
+            <h3>関連講義の視点{article.related?.length === 1 && `　第${article.related[0]}回`}</h3>
+            <p>{article.related_note}</p>
+          </>
+        )}
+        <h3>着眼点</h3>
+        <p>{article.focus}</p>
+        <h3>議論の問い</h3>
+        <p>{article.discussion}</p>
+      </div>
       {q && (
         <details>
           <summary>設問と解答</summary>
