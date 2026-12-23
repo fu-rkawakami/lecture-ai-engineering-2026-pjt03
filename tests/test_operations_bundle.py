@@ -30,6 +30,8 @@ def test_operations_zip_includes_runtime_instructions(tmp_path, monkeypatch):
     with ZipFile(out) as archive:
         paths = {p for p in archive.namelist() if p.startswith("prompts/")}
         assert {"prompts/record-article.txt", "prompts/record-brief.txt"} <= paths
+        assert {"prompts/bulletin-article.txt", "prompts/bulletin-basis.txt"} <= paths
+        assert "prompts/bulletin-judge.txt" not in paths
         assert not any("probe-" in p or "fixtures/" in p for p in archive.namelist())
         for path in paths:
             assert archive.read(path) == (pilot.ROOT / path).read_bytes()

@@ -249,7 +249,30 @@ def test_existing_event_never_generates_again(edition, prior):
     assert not desk.store.get("SETUP", "READY")["primary_approvals"]
 
 
-@pytest.mark.parametrize("outcome", ["approved", "withdrawn", "waiting"])
+def test_resume_uses_bound_policy_for_initial_and_repair_only(edition, monkeypatch):
+    desk, journal = edition
+    register(desk, "workers")
+    (event,), senders, _ = updates.collect(desk, DAY, journal, [])
+    binding = desk.store.get("SETUP", "READY")
+    rights = senders[event.event_id].rights
+    assert rights["draft_policy"] == updates.ARTICLE_POLICY
+    _, sender = updates.resume(desk, DAY, binding, rights)
+    monkeypatch.setattr(updates.NoteCalls, "__call__", lambda self, event, stage, **kw: kw)
+    for phase in (None, "initial", "repair"):
+        treatment = sender(event, "article", repair_phase=phase)["treatment"]
+        assert treatment == updates.Treatment(adaptive=True, basis=True)
+    for stage in ("select", "check", "question"):
+        assert "treatment" not in sender(event, stage)
+    assert "treatment" not in sender(event, "article", rewrite_version=1)
+    assert not updates.active(binding, dict(rights, draft_policy="unknown"))
+    legacy = dict(rights)
+    del legacy["draft_policy"]
+    assert updates.active(binding, legacy)
+    old = updates.BulletinCalls(desk, DAY, legacy, event)
+    assert "treatment" not in old(event, "article")
+
+
+@pytest.mark.parametrize("outcome", ["approved", "withdrawn", "waiting", "invalid"])
 def test_independent_end_to_end_without_papers(job, isolated, monkeypatch, outcome):
     desk, _ = job
     desk.clock.at = REGISTERED
@@ -265,13 +288,31 @@ def test_independent_end_to_end_without_papers(job, isolated, monkeypatch, outco
     monkeypatch.setattr(discovery, "safe_get", get)
     send = models.send_once
 
+    reads = []
+    cached = updates.BulletinCalls.cached
+
+    def record_read(sender, stage, phase, key, *args, **kwargs):
+        if stage == "article":
+            reads.append((sender, stage, phase, key, args, kwargs))
+        return cached(sender, stage, phase, key, *args, **kwargs)
+
+    monkeypatch.setattr(updates.BulletinCalls, "cached", record_read)
+
     def cite_source(*args, **kwargs):
         # The title precedes the two synthetic paragraphs in these RSS assertions.
         reply = send(*args, **kwargs)
         result = json.loads(reply.body["text"])
         if calls[-1] == "select":
             result.update(evidence=1, condition=2)
+        elif calls[-1] == "article":
+            assert "100〜200" in args[1] and "basis" in args[1]
+            result = dict(
+                basis=[dict(ref=1, quote="missing evidence" if outcome == "invalid" else FACTS[0])],
+                draft=result,
+            )
         elif calls[-1] == "check":
+            assert "照合順序を固定する" not in args[1]
+            assert "basis" not in json.loads(args[2])
             for claim in result["claims"]:
                 claim["evidence"] = [index + 1 for index in claim["evidence"]]
         reply.body["text"] = json.dumps(result, ensure_ascii=False)
@@ -282,6 +323,16 @@ def test_independent_end_to_end_without_papers(job, isolated, monkeypatch, outco
     assert [c.args[0] for c in get.call_args_list] == [CURVE]
     desk.clock.at = NOW
     assert wake(isolated) == "PARTIAL"
+    sender, stage, phase, key, args, kwargs = reads[0]
+    stored = desk.store.get("CACHE", key)
+    if outcome == "invalid":
+        assert not stored
+        assert calls == ["select", "article"]
+        assert not call(isolated, "admin/desk")["articles"]
+        return
+    draft_fields = json.loads(stored["text"])
+    assert "basis" not in draft_fields and "summary" in draft_fields
+    assert cached(sender, stage, phase, key, *args, **kwargs) == draft_fields
     assert calls == ["select", "article", "check", "question"]
     assert sorted(c.args[0] for c in get.call_args_list) == sorted([CURVE, WORKERS, GATEWAY])
     (draft,) = call(isolated, "admin/desk")["articles"]

@@ -46,6 +46,8 @@ def bundle(deps, out, web, *, operations=False, order_pdf=None):
             "release-article",
             "release-check",
             "release-grounding",
+            "bulletin-article",
+            "bulletin-basis",
             "release-example",
             "release-evidence",
             "rewrite",

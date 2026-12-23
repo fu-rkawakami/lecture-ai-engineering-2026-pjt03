@@ -1,6 +1,6 @@
 # PJT03 AIE受講生向けニュース共有ツール 基本設計書
 
-**v2.50.0**　2026年12月23日 更新　｜　[版管理](../README.md#versioning)
+**v2.51.0**　2026年12月23日 更新　｜　[版管理](../README.md#versioning)
 
 **設計の基準**　[要件定義書](./requirements.md)・PJT03 発注書 第1.0版
 
@@ -447,6 +447,8 @@ RSSの説明文と本文は別々に扱い、利用が認められた範囲だ�
 資料の自動照合は1日5か所が上限。Google Cloudの製品別・総合、Cloudflareの2製品、Kubernetesのうち、許可が有効な取得先の枠を先に確保する。ほかの自動照合は残り枠を使う。arXivとThe Durability Curveは従来の探索で得た応答を使う。
 
 追加の公式フィードでは重複する資料を除き、各フィードから1件ずつ順番に候補を選ぶ。一つのフィードで新着が多くても、ほかのフィードの候補を選べるようにする。製品別のGoogle Cloudと合わせて1日6件を目安に補う。既存の発表や登録済みの依頼があるときは、残り枠に収める。未着手分は鮮度の範囲内で翌日も候補にできる。[7配信日の再生結果](evaluation/bulletin-supply.md)に基づく暫定値とする。候補がない場合と取得失敗を区別する。講義との関連の選定、原稿生成、内容の照合、本人承認の手順は共通とする。[改修前後の比較](requirements.md#product-intake-proposal)では、根拠の抽出と実際の原稿の到達を別に測る。
+
+本人限定の12月24〜27日配信分では、Google Cloud総合・Cloudflare・Kubernetesの[公式フィード](detailed-design/05-editorial.md#bulletin-stages)から新たに取り込む更新に限り、資料量で原稿の長さを変え、生成時に抜き出した根拠が原文にあるかを検査する。収集時に方式を記録し、再開時も同じ方式を使う。原文との照合、設問作成、本人承認は従来どおり行う。[開発試験](evaluation/bulletin-stages.md)の自動集計で採否を判断できる。原稿の新旧比較のために運転を止めない。
 
 **[汎用の公式RSS登録](requirements.md#product-intake-proposal)での試験**　通常の公式RSSは、検索・Hub・The Durability Curveに対応する手掛かりがあるときだけ取得する。発表一覧には[収録の遅れ](evaluation/release-replay.md)があり、検索も失敗し得る。そこで、掲載対象と利用範囲を確認でき、過去の未対応候補に最も多く対応するRSSを1本選び、別経路に先行して発見できるかを試す。対象がなければ取得しない。専用のGoogle Cloud処理は現行のまま比較の両側に含める。
 

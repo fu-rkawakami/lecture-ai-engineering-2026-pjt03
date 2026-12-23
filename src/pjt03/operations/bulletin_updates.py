@@ -13,6 +13,7 @@ from pjt03.discovery import bulletins as feeds
 from pjt03.discovery.cloud_notes import DRAFT_BASIS, LICENSE
 from pjt03.discovery.pipeline import Approval
 from pjt03.discovery.primary import evidence_hash, evidence_version
+from pjt03.editorial.bulletin_policy import Treatment
 from pjt03.editorial.events import Event, Story
 
 from .cloud_updates import NoteCalls
@@ -27,6 +28,8 @@ BASIS = {
 }
 PROFILE = "official-bulletins-v1"
 LAST = date(2026, 12, 27)
+ADAPTIVE_FROM = date(2026, 12, 24)
+ARTICLE_POLICY = "bulletin-adaptive-basis-v1"
 # Preserve fresh inventory for quieter days. Existing specialised notes take priority.
 DAILY_TARGET = 6
 
@@ -109,6 +112,7 @@ def active(binding, rights):
     return bool(
         approved
         and approved["key"] == rights.get("bulletin_key")
+        and ("draft_policy" not in rights or rights["draft_policy"] == ARTICLE_POLICY)
         and rights["until"] <= approved["rule"]["until"]
         and rights["approval"] in binding.get("primary_approvals", ())
     )
@@ -159,6 +163,24 @@ def _event(item, day, row):
     return req, auth, Event(auth.event_id, (story,), routes=("bulletin",))
 
 
+class BulletinCalls(NoteCalls):
+    """Apply the generation policy bound to this receipt, including resumed drafts."""
+
+    def __call__(self, event, stage, **fields):
+        if (
+            stage == "article"
+            and self.rights.get("draft_policy") == ARTICLE_POLICY
+            and ADAPTIVE_FROM <= self.day <= LAST
+            and fields.get("repair_phase") in (None, "initial", "repair")
+            and fields.get("rewrite_version") is None
+            and "revision_request" not in fields
+            and not getattr(self, "comparison", False)
+            and getattr(self, "recovery_day", None) is None
+        ):
+            fields["treatment"] = Treatment(adaptive=True, basis=True)
+        return super().__call__(event, stage, **fields)
+
+
 def _resume(desk, day, binding, marker, *, only=None, counts=None):
     if marker.get("grant") != desk.permit.grant or marker.get("state") != "DONE":
         raise Hold("OUTCOME_UNKNOWN")
@@ -186,7 +208,7 @@ def _resume(desk, day, binding, marker, *, only=None, counts=None):
                 desk.store.get("NEWS", event.event_id) or desk.store.get("REVIEW", event.event_id)
             ):
                 continue
-            sender = NoteCalls(desk, day, rights, event)
+            sender = BulletinCalls(desk, day, rights, event)
             sender.validate(event, desk.now())
         except Hold:
             # Only a verified snapshot can degrade per item. Direct recovery must fail closed.
@@ -351,6 +373,8 @@ def collect(desk, day, journal, existing):
             version=event.lead.version,
             until=min(item["rule"]["until"], rights["until"]),
         )
+        if ADAPTIVE_FROM <= day <= LAST:
+            rights["draft_policy"] = ARTICLE_POLICY
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
         binding["primary_approvals"].append(auth.fingerprint)
         rows.append(dict(row, rights=rights))

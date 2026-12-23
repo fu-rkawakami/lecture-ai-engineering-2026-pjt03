@@ -452,12 +452,21 @@ class Calls:
             if paper
             else parse_response(text, stage)
         )
+        if stage == "article" and fields.get("treatment") is not None:
+            from pjt03.editorial.bulletin_policy import article_output
+
+            # The attempt hashes the provider response. Cache only the validated draft,
+            # with its own checksum. Never propagate verbatim evidence to the next stage.
+            result = article_output(
+                result, fields["treatment"], event, fields.get("repair_request")
+            )
+            text = encoded(result).decode("utf-8")
         if millis(at) < millis(minute(self.day, 7, 15)):
             store.commit(
                 dict(
                     pk="CACHE",
                     sk=fingerprint,
-                    hash=out,
+                    hash=digest(text.encode()),
                     text=text,
                     expires_at=min(permit.until, millis(minute(self.day, 7, 15))) // 1000,
                 ),

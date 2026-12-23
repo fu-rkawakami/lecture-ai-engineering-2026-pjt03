@@ -67,6 +67,7 @@ def summarize(rows):
             if (k.endswith("_article")) == (provider == "google")
         )
     previous = None
+    passes = {}
     for arm in ARMS:
         initial, final = Counter(), Counter()
         sizes = []
@@ -101,6 +102,7 @@ def summarize(rows):
             report["changes"][arm] = dict(
                 gained=len(passed - previous), lost=len(previous - passed)
             )
+        passes[arm] = passed
         previous = passed
     selected = [r["result"] for r in real if isinstance(r["result"], dict)]
     target = [case for case in selected if case["basis"]["targeted"]]
@@ -126,6 +128,30 @@ def summarize(rows):
             for i, (wrong, change) in enumerate(truth)
         )
         report["controls"][variant] = dict(grades)
+    # The generation-only change retains the old judge. Compare directly with
+    # the deployed baseline, not with the intermediate length-only experiment.
+    baseline, candidate = report["arms"]["base"], report["arms"]["basis"]
+    kept_judge = report["controls"]["old"]
+    gained = len(passes["basis"] - passes["base"])
+    lost = len(passes["base"] - passes["basis"])
+    controls_ok = (
+        kept_judge.get("detected", 0) == 6
+        and kept_judge.get("accepted", 0) >= 5
+        and not kept_judge.get("invalid")
+    )
+    initial_ok = candidate["initial"].get(PASS, 0) >= baseline["initial"].get(PASS, 0)
+    cost_ok = bool(passes["basis"]) and (
+        not passes["base"]
+        or candidate["micros"] * len(passes["base"]) <= baseline["micros"] * len(passes["basis"])
+    )
+    report["recommendation"] = dict(
+        gained=gained,
+        lost=lost,
+        controls_ok=controls_ok,
+        initial_ok=initial_ok,
+        cost_ok=cost_ok,
+        promote=gained > 0 and not lost and controls_ok and initial_ok and cost_ok,
+    )
     return report
 
 

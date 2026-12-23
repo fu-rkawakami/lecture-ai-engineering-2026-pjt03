@@ -112,3 +112,31 @@ def test_scoring_rejects_changed_records_and_reordered_controls():
         _verified_rows({**data, "sha256": digest(encoded(data))})
     with pytest.raises(ValueError, match="record changed"):
         _verified_rows({**data, "sha256": "wrong"})
+
+
+@pytest.mark.parametrize("fault", [None, "miss", "initial", "cost", "lost", "unchanged", "invalid"])
+def test_generation_recommendation_compares_to_base_with_unchanged_judge(fault):
+    rows = trial()
+    if fault != "miss":
+        for row in rows[12:]:
+            row["result"]["old"] = row["result"]["new"]
+    if fault == "invalid":
+        rows[12]["result"]["old"] = {"invalid": True}
+    for i in range(3):
+        held = dict(initial="NUMBER_MISMATCH", final="NUMBER_MISMATCH", targeted=False)
+        passed = dict(initial=PASS, final=PASS, targeted=False)
+        candidate = (
+            held if (fault == "lost" and i == 0) or (fault == "unchanged" and i > 0) else passed
+        )
+        if fault == "initial":
+            candidate = dict(candidate, initial="NUMBER_MISMATCH")
+        rows[i]["result"] = dict(
+            base=passed if not i else held, length=passed, basis=candidate, partial=candidate
+        )
+        rows[i]["steps"].update(
+            base_article={"micros": 2}, basis_article={"micros": 100 if fault == "cost" else 2}
+        )
+    decision = summarize(rows[::-1])["recommendation"]
+    assert decision["promote"] is (fault is None)
+    assert decision["gained"] == (0 if fault == "unchanged" else 2)
+    assert decision["lost"] == int(fault == "lost")
