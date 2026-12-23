@@ -54,6 +54,7 @@ def bundle(deps, out, web, *, operations=False, order_pdf=None):
             "record-article",
             "record-brief",
             "daily-check",
+            "number-check",
             "daily-article",
             "daily-article-v1",
             "daily-select",

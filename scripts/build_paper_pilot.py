@@ -16,6 +16,7 @@ MODULES = (
     "adapters/models",
     "editorial/events",
     "editorial/calendar_dates",
+    "editorial/numeric_notation",
     "editorial/checks",
     "editorial/claims",
     "editorial/response",

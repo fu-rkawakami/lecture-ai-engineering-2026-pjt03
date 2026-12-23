@@ -14,6 +14,7 @@ from pjt03.editorial.checks import (
     quantities,
     unmatched_facts,
 )
+from pjt03.editorial.numeric_notation import INTERVAL_SPAN, SIGNED_AMOUNT, interval_mismatches
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
 
 
@@ -289,7 +290,7 @@ def validated_claims(
             boundary = len(fold(whole[:end]))
             if any(
                 m.start() < boundary < m.end()
-                for pattern in (DATE, NUMBER)
+                for pattern in (DATE, NUMBER, SIGNED_AMOUNT, INTERVAL_SPAN)
                 for m in pattern.finditer(fold(whole))
             ):
                 raise Hold("UNCHECKED_TEXT")
@@ -380,6 +381,7 @@ def _issues(lead, claims):
         else:
             missing = quantities(claim.text, measured_only=True) - basis_values
             missing |= conflicting_prices(claim.text, basis)
+            missing |= interval_mismatches(fold(claim.text), fold(basis))
         for unit in ("日付", "ドル"):
             roles = {pair for pair in missing & basis_values if pair[1] == unit}
             if roles:

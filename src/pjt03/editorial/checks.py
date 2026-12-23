@@ -5,6 +5,11 @@ import re
 from dataclasses import asdict, dataclass
 
 from pjt03.editorial.calendar_dates import conflicting_dates, separate_dates
+from pjt03.editorial.numeric_notation import (
+    interval_mismatches,
+    measurement,
+    normalize_measurements,
+)
 from pjt03.editorial.selection import (
     TOPICS,
     Hold,
@@ -91,7 +96,7 @@ def _ungroup(text: str) -> str:
 
 def quantities(text: str, *, measured_only: bool = False) -> set:
     remainder, values = separate_dates(fold(text))
-    normalized = _ungroup(remainder)
+    normalized = normalize_measurements(_ungroup(remainder))
     # A complete numeric TeX expression in a paper is not a price.
     normalized = re.sub(r"(?<![a-z0-9$])\$([+-]?\d+(?:\.\d+)?)\$(?![$\d])", r" \1 ", normalized)
     for match in NUMBER.finditer(normalized):
@@ -103,6 +108,8 @@ def quantities(text: str, *, measured_only: bool = False) -> set:
             unit = "米ドル"
         if unit in ("ドル", "米ドル", "円", "ユーロ"):
             n = _price(n)
+        else:
+            n = measurement(match, unit)
         if unit or not measured_only:
             values.add((n, "ポイント" if POINT_UNIT.fullmatch(unit) else UNITS.get(unit, unit)))
     return values
@@ -222,6 +229,9 @@ _COUNT_NOUNS = {
     "手法": ("method", "methods"),
     "検索戦略": ("retrieval strategy", "retrieval strategies"),
     "大規模言語モデル": (r"(?:llm|large language model)", r"(?:llms|large language models)"),
+    "保持方針": ("retention policy", "retention policies"),
+    "成功条件": (r"(?:empirical )?success criterion", r"(?:empirical )?success criteria"),
+    "成功要因": (r"(?:empirical )?success factor", r"(?:empirical )?success factors"),
     "システム": (r"(?:evaluated )?system", r"(?:evaluated )?systems"),
 }
 _COUNT_PHRASE = re.compile(
@@ -239,7 +249,7 @@ _QUALIFIED_COUNT = re.compile(
 # range, an approximation, a rate, or a compound such as 'dataset splits'.
 _COUNT_LEAD = (
     r"(?:^|\b(?:across|using|compares?|compared|with|on|tested|in|evaluate[ds]?|"
-    r"answered|contains?|included|includes|lifted|a) |"
+    r"answered|contains?|included|includes|lifted|identified|found|a) |"
     r"\b(?:datasets|architectures|models|methods|llms) and )"
 )
 _COUNT_END = r"(?=$|[.,;:!?)]| (?:and|across|in our|on|were|was|show|showed|spanning|using)\b)"
@@ -390,6 +400,51 @@ def _record_counts(claim: str, source: str) -> set:
     return translated
 
 
+# Translated classifiers are scoped to an explicit subject in the cited fact.
+# For example, profile counts never supply a number of distinct researchers.
+_OBJECTS = {
+    "研究者プロフィール": ("件", r"(?:openalex )?researcher profiles?"),
+    "研究者": ("人", "researchers?"),
+    "参加者": ("人", "participants?"),
+    "回答者": ("人", "respondents?"),
+    "索引の項目": ("件", "index entr(?:y|ies)"),
+    "pdf": ("件", "pdfs?"),
+    "事例": ("件", "cases?"),
+    "応答": ("回", "responses?"),
+}
+_NOUN = "|".join(_OBJECTS)
+_OBJECT_COUNT = re.compile(
+    rf"(?<![一-龯々ァ-ヿーa-z])({_NOUN})(?:を|は|が)? *([1-9][0-9]*) *(件|人|回)"
+    r"(?!ずつ|ごと|毎|/|あたり|当たり|以上|以下|未満|超|程度|前後|弱|強|のうち)"
+    rf"|(?<![a-z0-9.,])([1-9][0-9]*) *(件|人|回)の({_NOUN})(?![一-龯々ァ-ヿーa-z0-9]|ごと|あたり|ずつ)"
+)
+_OBJECT_LEAD = (
+    r"(?:^|\b(?:with|using|on|across|in|included|ran|examined|analyzed|checked|"
+    r"retrieved|evaluated|sent|returned|recruited|enrolled|surveyed) )"
+)
+
+
+def _named_counts(claim, source):
+    translated = set()
+    claim, source = _ungroup(claim), _ungroup(source)
+    for match in _OBJECT_COUNT.finditer(claim):
+        noun, n, counter, leading, other, tail = match.groups()
+        if leading:
+            noun, n, counter = tail, leading, other
+        expected, english = _OBJECTS[noun]
+        if counter != expected or not _unique_count(claim, n):
+            continue
+        if _QUALIFIED_COUNT.search(claim[: match.start()]):
+            continue
+        number = n
+        if len(n) <= 2 and int(n) < len(_COUNT_WORDS):
+            word = "one|a single" if n == "1" else _COUNT_WORDS[int(n)]
+            number = rf"(?:{n}|{word})"
+        if re.search(rf"{_OBJECT_LEAD}{number} {english}{_COUNT_END}", source):
+            translated.add((n, "" if counter == "回" else counter))
+    return translated
+
+
 _STUDY_COUNTS = re.compile(
     r"(?<![a-z0-9.,+/-])([1-9][0-9]*)(?:つ|種類?)?の(手法|データセット)(?![一-龯々ァ-ヿーa-z0-9])"
 )
@@ -404,7 +459,8 @@ def _swapped_counts(claim: str, source: str) -> set:
     methods, datasets = counts["手法"], counts["データセット"]
     if methods == datasets:
         return set()
-    actual = re.findall(rf"{_COUNT_LEAD}([1-9][0-9]*) (methods?|datasets?){_COUNT_END}", source)
+    # "methods and" can be both the end of one match and the lead of the next.
+    actual = re.findall(rf"(?={_COUNT_LEAD}([1-9][0-9]*) (methods?|datasets?){_COUNT_END})", source)
     if len(actual) == 2 and {(n, noun.rstrip("s")) for n, noun in actual} == {
         (datasets, "method"),
         (methods, "dataset"),
@@ -421,6 +477,7 @@ def unmatched_facts(text: str, basis: str) -> set:
     claim = fold(text)
     swapped = (
         _swapped_counts(claim, source)
+        | interval_mismatches(claim, source)
         | conflicting_dates(claim, source)
         | conflicting_prices(claim, source)
     )
@@ -430,6 +487,7 @@ def unmatched_facts(text: str, basis: str) -> set:
         missing -= _record_counts(claim, source)
     missing = {(n, u) for n, u in missing if not _translated_measure(claim, source, n, u)}
     missing -= _specific_counts(claim, source)
+    missing -= _named_counts(claim, source)
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()
         if (n, "") not in missing or not _unique_count(claim, n):

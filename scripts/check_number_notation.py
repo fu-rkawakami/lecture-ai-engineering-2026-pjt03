@@ -1,6 +1,5 @@
 """Offline diagnostic for numeric holds, never an alternative publication check."""
 
-import re
 from collections import Counter
 from dataclasses import dataclass
 
@@ -50,32 +49,18 @@ PAIRS = (
     ),
 )
 
-# Test the sign / range hypothesis in isolation. Ambiguous dashes outside these
-# fixtures (subtraction, identifiers, negative endpoints) still require review.
-_DASH = re.compile(r"(?<=\d)--(?=\d)")
-_MINUS = re.compile(r"(?:\$-\$|−)(?=\d)")
 
-
-def probe(text):
-    return _MINUS.sub("-", _DASH.sub("〜", text))
-
-
-def measure(normalize=lambda s: s):
+def measure():
     counts = Counter()
     for p in PAIRS:
-        source = normalize(p.source)
         counts[p.kind, "pairs"] += 1
-        counts[p.kind, "false_hold"] += bool(unmatched_facts(normalize(p.faithful), source))
-        counts[p.kind, "miss"] += not unmatched_facts(normalize(p.changed), source)
+        counts[p.kind, "false_hold"] += bool(unmatched_facts(p.faithful, p.source))
+        counts[p.kind, "miss"] += not unmatched_facts(p.changed, p.source)
     return counts
 
 
 if __name__ == "__main__":
-    print("group pairs false_hold miss probe_false_hold probe_miss")
-    original, trial = measure(), measure(probe)
+    print("group pairs false_hold miss")
+    results = measure()
     for kind in sorted({p.kind for p in PAIRS}):
-        print(
-            kind,
-            original[kind, "pairs"],
-            *(c[kind, key] for c in (original, trial) for key in ("false_hold", "miss")),
-        )
+        print(kind, *(results[kind, key] for key in ("pairs", "false_hold", "miss")))

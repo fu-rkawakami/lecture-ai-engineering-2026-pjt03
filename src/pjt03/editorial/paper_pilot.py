@@ -123,6 +123,7 @@ EXAMPLE_EDITION = date(2026, 12, 22)
 SELECTION_EDITION = date(2026, 12, 23)
 PRODUCT_RELEVANCE_EDITION = date(2026, 12, 24)
 FOCUSED_CHECK_EDITION = date(2026, 12, 24)
+NUMBER_CHECK_EDITION = date(2026, 12, 25)
 
 
 def selection_limits(edition, *, early):
@@ -275,6 +276,11 @@ def inputs(
         prompt = apply_policy(
             prompt, stage, treatment, event, fields, detail_premises=detail_premises
         )
+    if daily and edition and edition >= NUMBER_CHECK_EDITION:
+        if stage == "check":
+            prompt += "\n" + (ROOT / "prompts/number-check.txt").read_text(encoding="utf-8")
+        elif stage == "article":
+            prompt += "\n数値には出典の対象と単位を添える。プロフィールの件数を人数に読み替えない。"
     basis = "要約または詳細" if detail_premises else "要約"
     base_prompt = prompt
     previous = fields.get("repair_request", {}).get("previous")

@@ -31,6 +31,8 @@ def test_operations_zip_includes_runtime_instructions(tmp_path, monkeypatch):
         paths = {p for p in archive.namelist() if p.startswith("prompts/")}
         assert {"prompts/record-article.txt", "prompts/record-brief.txt"} <= paths
         assert {"prompts/bulletin-article.txt", "prompts/bulletin-basis.txt"} <= paths
+        assert "prompts/number-check.txt" in paths
+        assert "src/pjt03/editorial/numeric_notation.py" in archive.namelist()
         assert "prompts/bulletin-judge.txt" not in paths
         assert not any("probe-" in p or "fixtures/" in p for p in archive.namelist())
         for path in paths:
