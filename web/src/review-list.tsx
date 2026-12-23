@@ -7,7 +7,7 @@ import ui from "./review-list.module.css";
 
 const tabs: Record<Bucket, string> = {
   ready: "確認待ち", held: "要修正", revising: "改稿中", approved: "掲載待ち",
-  published: "掲載中", history: "履歴", all: "すべて",
+  published: "掲載中", history: "非掲載", all: "すべて",
 };
 const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
 const pageSize = 10;
@@ -128,8 +128,8 @@ export function ReviewList({ rows, send, partial, children }: {
         上限を超えると掲載時の順位で決まり、枠外の補完稿は翌日に繰り越しません。
       </p>}
       {bucket === "approved" && !slots && <small>承認済みで、朝7時の掲載を待っている原稿です。</small>}
-      {bucket === "history" && <small>却下・取り下げ・期限切れ・修正受付終了・評価専用の原稿などを表示します。</small>}
-      {bucket === "all" && <small>確認待ちから履歴まで、6つの状態の原稿をまとめて表示します。</small>}
+      {bucket === "history" && <small>掲載見送り・却下・期限切れ・修正受付終了・取り下げ・評価専用の原稿などを表示します。</small>}
+      {bucket === "all" && <small>確認待ちから非掲載まで、すべての状態の原稿を表示します。</small>}
       {!invalid && !shown.length && (
         <div className={ui.empty}>
           {bucket === "ready" && !active && !partial ? <>

@@ -829,7 +829,7 @@ def check_menu(page):
     expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
     labels = queue.get_by_role("group", name="原稿の状態").locator("button span")
     expect(labels).to_have_text(
-        ["確認待ち", "要修正", "改稿中", "掲載待ち", "掲載中", "履歴", "すべて"]
+        ["確認待ち", "要修正", "改稿中", "掲載待ち", "掲載中", "非掲載", "すべて"]
     )
     expect(queue).not_to_contain_text("日次原稿は6時45分まで")
     expect(queue).not_to_contain_text("出典と照合して承認してください。")
@@ -1910,6 +1910,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page.get_by_role("button", name="更新", exact=True).click()
                 expect(state_button(inbox, "held")).to_contain_text("0")
                 state_button(inbox, "history").click()
+                expect(inbox).to_contain_text("掲載見送り・却下・期限切れ")
                 audit_row = page.locator("summary").filter(has_text="照合保留分")
                 expect(audit_row).to_contain_text("評価専用")
                 audit_row.click()
