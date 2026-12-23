@@ -7,11 +7,7 @@
 .heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:22px 0 10px}
 .heading h2 {margin:0}
 .heading select {border:1px solid #a6bace;background:white;padding:10px 12px;border-radius:6px;font-size:15px}
-.note,.matrix small,.flow dt,.matrix th {color:var(--muted);font:500 14px/1.65 sans-serif}
-.flow {display:grid;grid-template-columns:repeat(6,1fr);border-block:1px solid var(--color-line);background:var(--pale);padding:18px 0;row-gap:18px}
-.flow div {text-align:center;border-right:1px solid #c6d7ea}
-.flow div:last-child {border:0}
-.flow dd {font:600 36px/1.18 Newsreader,Georgia,serif;padding-top:8px;color:#123d69}
+.note,.matrix small,.matrix th {color:var(--muted);font:500 14px/1.65 sans-serif}
 .split {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5%;row-gap:22px;margin:24px 0}
 .pairs div {display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;border-bottom:1px solid #dce4ed;padding:9px 0;font-size:15px}
 .pairs dd {font-weight:600}
@@ -33,12 +29,9 @@
 .plot button[aria-pressed=true] i {background:var(--color-accent)}
 @media(max-width:700px){
  .split {grid-template-columns:1fr;row-gap:14px}
- .flow {grid-template-columns:repeat(3,1fr)}
- .flow div:nth-child(3) {border:0}
  .plot button {font-size:clamp(10px,3vw,14px);letter-spacing:-.04em}
  .switches button {font-size:13px}
 }
-.report .snapshot {font-size:14px;color:#244d75;border-left:3px solid #4977b3;background:#f5f8fc;padding:9px 12px}
 .steps {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5%}
 .steps > dl dd {color:#174f91}
 .steps > div dd {color:#925308}
@@ -46,7 +39,61 @@
 @media(max-width:700px){
  .steps {grid-template-columns:1fr}
  .steps .pairs div {font-size:14px;padding:7px 0}
- .flow dt {font-size:12px}
 }
 
-.report .stops {display:block;margin-top:5px;line-height:1.6;color:#334155}
+.report .heading {margin: 14px 0; gap: 8px}
+.report .heading h2 {font: 700 22px/1.4 sans-serif; margin: 0}
+.heading select {min-height: 44px; max-width: 100%; font-size: 16px}
+.result {
+  --mark: #1c5799; --wash: #f1f6fd;
+  background: var(--wash); border-left: 4px solid var(--mark);
+  padding: 17px 21px 14px; border-radius: 3px 8px 8px 3px;
+}
+.result[data-tone="success"] {--mark: #106349; --wash: #eef8f4}
+.result[data-tone="attention"] {--mark: #87450a; --wash: #fff7e9}
+.lead, .milestones, .milestones div, .totals, .totals div, .sequence div {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.lead, .sequence div {justify-content: space-between}
+.lead > div {flex: 1 1 310px}
+.lead h3 {color: var(--mark); font: 700 20px/1.5 sans-serif}
+.lead p {margin: 4px 0 0; font-size: 15px; line-height: 1.6}
+.lead button {
+  color: var(--mark); background: #fff; border: 1px solid; border-radius: 6px;
+  font-size: 14px; font-weight: 650; min-height: 44px; padding: 6px 14px;
+}
+.lead button:hover {text-decoration: underline}
+.milestones, .totals {font-size: 14px; gap: 5px 28px; line-height: 1.6}
+.milestones {padding-top: 11px; margin-top: 13px; border-top: 1px solid #ccd7e1}
+.milestones dt, .totals dt {color: #485b70}
+.milestones dd, .totals dd {font-weight: 650}
+.totals {padding: 14px 0}
+.intake {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 5%; margin-top: 12px}
+.intake > div:only-of-type, .intake > .note {grid-column: 1 / -1}
+.intake > .note {margin: 10px 0 16px}
+.intake h3 {font: 700 16px/1.55 sans-serif; border-bottom: 2px solid #425c76; padding: 0 0 9px}
+.sequence div, .intake .pairs div {
+  align-items: baseline; flex-wrap: nowrap; line-height: 1.55; padding: 10px 0;
+  font-size: 15px; border-bottom: 1px solid #dce4ed;
+}
+.intake dd {white-space: nowrap; font-weight: 650}
+.sequence dd {color: #174f91}
+.sequence div[data-stop=true] {color: #834409; font-weight: 600; background: #fff6e9; padding-inline: 9px}
+.sequence div[data-stop=true] dd {color: inherit}
+.diagnostics summary {cursor: pointer; padding: 12px 0; font-size: 15px; min-height: 44px}
+.intake details {border: none}
+.intake summary {color: #17589e; font-size: 14px; padding: 10px 0}
+.report :is(button,summary,select):focus-visible {outline: 2px solid #145da8; outline-offset: 2px}
+.diagnostics .split {margin: 0}
+.diagnostics > details[open] {padding-bottom: 10px}
+@media(max-width:700px) {
+  .report .heading h2 {font-size: 19px}
+  .heading select {padding-inline: 8px}
+  .result {padding: 12px 14px}
+  .lead h3 {font-size: 18px}
+  .milestones, .totals {display: grid; grid-template-columns: 1fr}
+  .milestones div, .totals div {justify-content: space-between}
+  .intake {grid-template-columns: 1fr; margin-top: 2px}
+  .intake > div + div {margin-top: 15px}
+  .sequence div, .intake .pairs div {font-size: 14px}
+}

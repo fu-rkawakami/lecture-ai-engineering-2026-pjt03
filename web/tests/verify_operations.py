@@ -786,8 +786,8 @@ def check_filters(page, early=False):
 
 def check_monitor_jump(page, *, early):
     headers = page.locator("#metrics dt")
-    expect(headers).to_have_count(3)
-    expect(headers).to_contain_text(["現在公開中", "日次処理", "本日のAPI費用"])
+    expect(headers).to_have_count(4)
+    expect(headers).to_contain_text(["現在公開中", "定期実行", "本日の日次処理", "本日のAPI費用"])
     jump = page.get_by_role("button", name="日次処理 一部失敗", exact=False)
     expect(jump).to_have_count(1)
     menu = page.get_by_role("group", name="運営メニュー")
@@ -849,7 +849,8 @@ def check_menu(page):
     expect(draft).to_have_attribute("aria-pressed", "true")
     page.keyboard.press("Enter")
     expect(perf).to_have_attribute("aria-pressed", "true")
-    expect(page.get_by_text("定期実行　有効", exact=True)).to_be_visible()
+    expect(page.locator("#metrics").get_by_text("定期実行", exact=True)).to_have_count(1)
+    expect(page.get_by_text("定期実行　有効", exact=True)).to_have_count(0)
 
 
 def state_button(inbox, key):
@@ -1231,6 +1232,28 @@ def check(browser, out, role, width, *, early=False, preview=False):
         if desk is early_desk:
             desk["metrics"].update(views=0, answers=0)
         days = [d.copy() for d in DESK["insights"]["days"]]
+        days[3].update(
+            drafts=0,
+            approved=0,
+            published=None,
+            visible=None,
+            monitor=None,
+            received=0,
+            eligible=0,
+            related=0,
+            held=0,
+            funnel=dict(
+                fetched=276, merged=50, evidence=0, fresh=0, generated=0, checked=0, drafted=0
+            ),
+            discovery_stops={
+                "Hub・その他の新着を確認": 22,
+                "Hub・既出または初検出の対象外": 15,
+                "利用許可・資料の確認待ち": 7,
+                "公式リンク候補・資料の確認待ち": 3,
+                "既出・対象外": 2,
+                "Hub・登録企業の新着を確認": 1,
+            },
+        )
         days[-3]["monitor"] = "CHECK_REQUIRED"
         days[-2].update(
             monitor="CHECK_REQUIRED",
@@ -1646,7 +1669,8 @@ def check(browser, out, role, width, *, early=False, preview=False):
             check_menu(page)
             check_monitor_jump(page, early=early)
             page.get_by_label("配信日", exact=True).select_option("2027-02-09")
-            expect(page.get_by_text("収集から掲載まで")).to_be_visible()
+            expect(page.get_by_text("配信実績", exact=True)).to_be_visible()
+            page.get_by_text("情報源別の取得結果と検索回数", exact=True).click()
             expect(page.get_by_text("一次資料の確認待ち")).to_be_visible()
             expect(
                 page.get_by_text("一部取得　2 件　一時的に取得できませんでした。")
@@ -1658,9 +1682,12 @@ def check(browser, out, role, width, *, early=False, preview=False):
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
+            page.get_by_text("確認時間・修正率・推論費用", exact=True).click()
             expect(page.get_by_text("$0.095000", exact=True)).to_be_visible()
-            expect(page.get_by_text("原稿に進まなかった理由", exact=False)).to_contain_text(
-                "利用許可・資料の確認待ち 38 件"
+            selection = page.get_by_text("論文・製品ニュースの選定と照合", exact=True)
+            selection.click()
+            expect(page.get_by_role("region", name="初回集計")).to_contain_text(
+                "利用許可・資料の確認待ち38 件"
             )
             stages = page.get_by_role("region", name="選定と照合の内訳")
             expect(stages).to_contain_text("日付の用途 1件")
@@ -1668,8 +1695,27 @@ def check(browser, out, role, width, *, early=False, preview=False):
             expect(stages).to_contain_text("照合AIが指摘")
             expect(stages).to_contain_text("プログラムの検査で保留")
             expect(stages).to_contain_text("原稿を生成して照合へ4 件")
-            expect(page.get_by_text("初回集計", exact=False)).to_contain_text("41 件")
+            intake = page.get_by_role("region", name="初回集計")
+            expect(intake).to_contain_text("41 件")
+            expect(intake).not_to_contain_text("出典資料を確認できた候補")
+            day = page.get_by_label("配信日", exact=True)
+            day.select_option("2027-02-06")
+            result = page.get_by_role("region", name="配信の状況")
+            expect(result).to_contain_text("初回の候補50件")
+            expect(intake.locator("dd:visible").first).to_have_text("276 件")
+            expect(intake.locator("[data-stop=true]")).to_contain_text(
+                "出典資料を確認できた候補0 件"
+            )
+            expect(intake.get_by_text("鮮度の条件を満たす候補")).to_be_hidden()
+            intake.get_by_text("以降の4工程はすべて0件").press("Enter")
+            expect(intake.get_by_text("鮮度の条件を満たす候補")).to_be_visible()
+            intake.get_by_text("ほかの理由を表示（3項目）").click()
+            expect(intake.get_by_text("既出・対象外", exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            day.select_option("2027-02-05")
+            expect(result).to_contain_text("朝に2件掲載しました")
             page.get_by_label("配信日", exact=True).select_option("2027-02-07")
+            selection.click()
             expect(stages).to_have_count(0)
             expect(page.get_by_text("この配信日には選定", exact=False)).to_be_visible()
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")

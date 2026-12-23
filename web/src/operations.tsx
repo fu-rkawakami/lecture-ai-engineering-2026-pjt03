@@ -52,6 +52,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 }
 
 type Desk = {
+  snapshot: number;
   insights?: Insights;
   articles: Draft[];
   preview?: boolean;
@@ -228,6 +229,10 @@ export function Operations({ privateFeatures, pilot, actions }: {
   const [expanded, setExpanded] = useState(false);
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
+  const loadDesk = async (): Promise<Desk> => {
+    const snapshot = Date.now();
+    return { ...await admin<Omit<Desk, "snapshot">>(endpoint), snapshot };
+  };
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
@@ -280,7 +285,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
       setReport("");
       setCosts(undefined);
       const [daily, features] = await Promise.allSettled([
-        admin<Desk>(endpoint),
+        loadDesk(),
         withFeatures ? admin<FeatureBatch>("products/desk") : undefined,
       ]);
       for (const result of [daily, features]) {
@@ -312,7 +317,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
         saved = true;
         if (feature) {
           setBatch(await admin<FeatureBatch>("products/desk"));
-          const updated = await admin<Desk>(endpoint).catch(error => {
+          const updated = await loadDesk().catch(error => {
             if (error === 401 || error === 403) throw error;
             return undefined;
           });
@@ -322,7 +327,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
           setResults(undefined);
           setReport("");
           setCosts(undefined);
-          setDesk(await admin<Desk>(endpoint));
+          setDesk(await loadDesk());
         }
         if (onSaved) {
           advanced = true;
@@ -375,7 +380,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
       }}>
       {statusLabel(monitor)}
     </button>
-  ) : statusLabel(monitor);
+  ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
   const sections = tabs.filter((t) => t==="運転実績" ? hasPerformance(desk) : t==="AI評価"
     ? Boolean(desk?.insights) : !limited || t === "原稿" ||
@@ -409,7 +414,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
           <div className={styles.workspace}>
             <div className={styles.compact} data-expanded={expanded}>
               <span>公開 {desk.metrics.published}件</span>
-              <span data-warning={monitor === "CHECK_REQUIRED"}>日次処理 {monitorStatus}</span>
+              <span data-warning={monitor === "CHECK_REQUIRED"}>本日の監視 {monitorStatus}</span>
               <button type="button" aria-expanded={expanded} aria-controls="metrics"
                 onClick={() => setExpanded(!expanded)}>
                 集計・費用 <ChevronDown size={15} aria-hidden />
@@ -422,8 +427,14 @@ export function Operations({ privateFeatures, pilot, actions }: {
                   <dt>現在公開中</dt>
                   <dd>{desk.metrics.published} 件</dd>
                 </div>
+                {control && !archive && !desk.preview && (
+                  <div>
+                    <dt>定期実行</dt>
+                    <dd>{control.enabled && control.live ? "有効" : "停止中"}</dd>
+                  </div>
+                )}
                 <div>
-                  <dt>日次処理</dt>
+                  <dt>本日の日次処理</dt>
                   <dd data-warning={monitor === "CHECK_REQUIRED"}>{monitorStatus}</dd>
                 </div>
                 <div>
@@ -512,8 +523,15 @@ export function Operations({ privateFeatures, pilot, actions }: {
               )}
               {section === "運転実績" && hasPerformance(desk) && (
                 <>
-                  {control?.enabled && control.live && <p>定期実行　有効</p>}
-                  {desk.insights && <Performance data={desk.insights} selection={reportDay} choose={day => setReportDay({day})} />}
+                  {desk.insights && <Performance data={desk.insights} snapshot={desk.snapshot}
+                    selection={reportDay} choose={day => setReportDay({day})}
+                    openTab={t => {
+                      setReportDay({day: ""});
+                      setSection(t);
+                      heading.current?.focus();
+                      window.scrollTo(0, 0);
+                    }}
+                    showSources={sections.includes("情報源")} />}
                   <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
                   {desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
                 </>

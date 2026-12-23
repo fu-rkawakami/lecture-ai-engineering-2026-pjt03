@@ -21,7 +21,7 @@ const shortCount = (v: number) => (v >= 1e4 ? `${Math.round(v / 1e3)}k` : `${v}`
 const METRICS: { key: Key; label: string; fmt: (v: number) => string; full: (v: number) => string }[] = [
   { key: "visible", label: "現在公開中", fmt: shortCount, full: count },
   { key: "published", label: "朝の掲載", fmt: shortCount, full: count },
-  { key: "received", label: "収集件数", fmt: shortCount, full: count },
+  { key: "received", label: "選定前の素材", fmt: shortCount, full: count },
   {
     key: "seconds",
     label: "確認時間",

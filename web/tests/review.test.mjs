@@ -261,3 +261,34 @@ test("all includes each matching daily or feature draft in exactly one of six gr
     assert.deepEqual(keys(parts), keys(filtered(rows, filters({kind}))));
   }
 });
+
+import { firstRunReason, morning, outcome } from "../src/edition.ts";
+
+const edition = {day: "2026-12-23", published: null, monitor: null, drafts: 0, approved: 0, state: "DONE"};
+const jst = clock => Date.parse("2026-12-23T" + clock + "+09:00");
+
+test("配信分の朝になるまで未記録の警告を出さず、掲載と動作確認を区別する", () => {
+  const before = morning(edition, jst("06:59:59"));
+  assert.equal(before.publication, "掲載前");
+  assert.equal(before.check, "確認前");
+  assert.equal(before.refresh, false);
+  assert.equal(morning(edition, jst("07:00:00")).publication, "結果待ち");
+  assert.equal(morning(edition, jst("07:15:59")).refresh, false);
+  assert.equal(morning(edition, jst("07:16:00")).refresh, true);
+  assert.equal(outcome(edition, jst("07:16:00")), "朝の掲載結果を確認できません");
+  const zero = {...edition, published: 0, monitor: "OK"};
+  assert.equal(morning(zero, jst("07:30:00")).publication, "0 件");
+  assert.equal(outcome(zero, jst("07:30:00")), "朝の掲載はありませんでした");
+  assert.equal(morning({...zero, monitor:null}, jst("07:30:00")).refresh, true);
+});
+
+test("初回の出典不足・鮮度・照合を分け、未計測や処理中から理由を推定しない", () => {
+  const first = {...edition, funnel:{merged:50, evidence:0}};
+  assert.match(firstRunReason(first), /候補50件.*出典資料/);
+  assert.equal(firstRunReason({...first,state:"RUNNING"}), undefined);
+  assert.equal(firstRunReason({...edition,funnel:{merged:50,evidence:null}}),undefined);
+  assert.match(firstRunReason({...edition,funnel:{evidence:2,fresh:0}}), /鮮度/);
+  assert.match(firstRunReason({...edition,funnel:{checked:2,drafted:0}}), /判定が出た2件/);
+  assert.match(outcome({...first, drafts:1, approved:1}, jst("06:00:00")), /承認済み/);
+  assert.match(outcome({...first, published:2, monitor:"CHECK_REQUIRED"}, jst("08:00:00")), /朝に2件掲載/);
+});
