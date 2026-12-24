@@ -52,7 +52,7 @@ def _same_version(collected, name, event, evidence):
     )
 
 
-def shortlist(collected, sources, excluded, permitted):
+def shortlist(collected, sources, excluded, permitted, *, denied=None):
     """Reconcile a frozen collection against fresh inputs without consulting past drafts."""
     groups = {name: [] for name in bulletins.FEEDS if name in sources}
     seen = set()
@@ -72,7 +72,9 @@ def shortlist(collected, sources, excluded, permitted):
             rows = versions[event]
             # Same section can occur twice at different positions in the feed.
             # Both must match the frozen version and pass the source policy.
-            if not rows or not all(_same_version(collected, name, event, r) for r in rows):
+            if event in (denied or {}).get(name, ()):
+                counts["restricted"] += 1
+            elif not rows or not all(_same_version(collected, name, event, r) for r in rows):
                 counts["version"] += 1
             elif event in seen or event in excluded:
                 counts["prior"] += 1
