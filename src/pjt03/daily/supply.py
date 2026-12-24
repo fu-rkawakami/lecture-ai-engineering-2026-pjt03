@@ -56,6 +56,9 @@ def report(start, end, nights):
     products = sum(v["products"] for v in known)
     total = products + sum(v["papers"] for v in known)
     complete = len(known) == length
+    # Keep the original mean for historical comparisons. A large day cannot
+    # make up for several empty days in the seven-day operational test.
+    fulfilled = sum(v["products"] >= 3 and v["papers"] + v["products"] >= 5 for v in known)
     return dict(
         days=days,
         measured_days=len(known),
@@ -63,6 +66,8 @@ def report(start, end, nights):
         products=products,
         mean=total / length if complete else None,
         product_mean=products / length if complete else None,
+        five_with_three_days=fulfilled,
+        week_met=(fulfilled >= 6) if complete and length == 7 else None,
         zero_days=sum(not (v["papers"] or v["products"]) for v in known),
         target_met=(total >= 3 * length and products >= 2 * length) if complete else None,
     )

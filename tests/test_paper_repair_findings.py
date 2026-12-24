@@ -530,3 +530,71 @@ def test_release_example_edition(stage, marker):
     assert marker in prompt(22)
     assert marker not in prompt(21)
     assert marker not in prompt(22, False)
+
+
+@pytest.mark.parametrize("case", ["pass", "core", "second_hold", "legacy", "broken", "partial"])
+def test_brief_requires_optional_findings_only_and_full_new_proof(case):
+    event = paper()
+    answers = SAMPLE["responses"]
+    sel = pilot.checked_selection(event, answers["select"])
+    row = {}
+    checks = []
+
+    def invoke(event, stage, *, repair_phase, **fields):
+        initial = repair_phase == "initial"
+        if stage == "article":
+            data = deepcopy(answers[stage])
+            if initial:
+                data.update(
+                    detail="結果を検討した。",
+                    significance="比較方法を考える。",
+                    example="仮に導入するとしよう。",
+                )
+            else:
+                allowed = case not in ("core", "legacy")
+                assert bool(fields["repair_request"].get("allow_brief")) == allowed
+                prompt, _ = pilot.inputs(event, stage, daily=True, **fields)
+                assert ("短報" in prompt) == allowed
+                if case == "partial":
+                    data["detail"] = "詳細のみ。"
+            return data
+        assert stage == "check"
+        checks.append(fields["reference"])
+        reply = deepcopy(answers[stage])
+        reply["reference"] = fields["reference"]
+        claims = reply["claims"]
+        if initial:
+            pos = next(x["sentence"] for x in fields["sentences"] if x["field"] == "detail")
+            i = next(i for i, x in enumerate(claims) if x["sentence"] == pos)
+            for x in claims[i:]:
+                x["sentence"] += 3
+            claims[i:i] = [
+                dict(claims[0], sentence=pos, verdict="不足"),
+                dict(claims[-1], sentence=pos + 1),
+                dict(claims[-1], sentence=pos + 2),
+            ]
+            if case == "core":
+                claims[-1]["verdict"] = "飛躍"
+            if case == "broken":
+                claims.pop()
+        elif case == "second_hold":
+            claims[0]["verdict"] = "矛盾"
+        return reply
+
+    pilot.generate_selected(
+        sel,
+        row,
+        "test",
+        invoke,
+        (),
+        auto_repair=True,
+        allow_brief=case != "legacy",
+        with_question=False,
+    )
+    assert len(set(checks)) == (2 if case in ("pass", "second_hold") else 1)
+    if case == "pass":
+        assert row["status"] == "DRAFT" and "detail" in row["previous"]
+        assert row["article"] == answers["article"]
+        assert row["proof"]["reference"] == checks[-1]
+    else:
+        assert row["status"] == "HELD" and "proof" not in row

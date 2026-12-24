@@ -18,7 +18,7 @@ from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
 from pjt03.editorial.paper_pilot import GROUNDED_EDITION, REWRITE_INPUT, edit_events
 from pjt03.editorial.selection import Hold
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, can_repair
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, budgeted_supply, can_repair
 from pjt03.run_control.policy import LEASE_MS
 
 TECHNICAL = {
@@ -53,7 +53,7 @@ def retryable(previous, day):
 
 
 def _product_preference(desk, day, run, calls):
-    """Choose at most two automatic releases once, after all selection checks."""
+    """Choose automatic releases once, after all selection checks."""
     if not (
         desk.store.settings == OperationsLedger("early")
         and date(2026, 12, 24) <= day <= early.LAST.date()
@@ -73,8 +73,9 @@ def _product_preference(desk, day, run, calls):
                 raise Pause("TIME_SLICE")
             desk.check(desk.now())
             # The NIGHT revision pins these choices across interruptions. A
-            # completed, withdrawn or held product never promotes a third one.
-            run["preferred_products"] = [i for i in ordered_ids if i in automatic][:2]
+            # completed, withdrawn or held product never promotes another one.
+            target = 3 if budgeted_supply(desk.store.settings, day) else 2
+            run["preferred_products"] = [i for i in ordered_ids if i in automatic][:target]
             desk.store.commit(run, active_grant=desk.permit.grant)
         return automatic.intersection(run["preferred_products"])
 
@@ -194,7 +195,9 @@ def _night(desk, day):
         started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
         elsewhere = len(set(started).difference(eligible))
         limit = desk.issue_limit(day)
-        attempts = min(count, max(0, MAX_DRAFT_EVENTS - elsewhere)) if saved < limit else 0
+        budgeted = budgeted_supply(store.settings, day)
+        capacity = count if budgeted else max(0, MAX_DRAFT_EVENTS - elsewhere)
+        attempts = min(count, capacity) if saved < limit else 0
         questions = min(attempts, max(0, limit - saved))
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
@@ -283,6 +286,7 @@ def _night(desk, day):
             draft_limit=limit,
             already=saved,
             started_elsewhere=elsewhere,
+            budgeted=budgeted,
             banned=permit.banned,
         )
         if calls and permit.purpose == "early":

@@ -66,7 +66,7 @@ def apply_policy(prompt, stage, treatment, event, fields, *, detail_premises=Fal
         )
         for name in (grounding, "release"):
             prompt += "\n" + (PROMPTS / f"{name}.txt").read_text(encoding="utf-8")
-        if "repair_request" in fields:
+        if "repair_request" in fields and not fields["repair_request"].get("allow_brief"):
             prompt += "\n修正時は元の原稿と同じ項目構成を維持する。"
     if treatment.basis:
         prompt += "\n" + (PROMPTS / "bulletin-basis.txt").read_text(encoding="utf-8")

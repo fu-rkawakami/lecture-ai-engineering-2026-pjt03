@@ -51,3 +51,15 @@ def test_count_partial_and_zero_days_and_never_count_manual_recoveries():
     assert missing["mean"] is None
     with pytest.raises(ValueError):
         supply.report(b, b, rows)
+
+
+def test_seven_day_supply_counts_consistent_days_not_manual_backfills():
+    start, end = date(2026, 12, 18), date(2026, 12, 24)
+    rows = {f"2026-12-{d}": night(2, 3) for d in range(18, 24)}
+    assert supply.report(start, end, rows)["week_met"] is None
+    rows[str(end)] = night(0, 0, 5)
+    assert supply.report(start, end, rows)["week_met"] is True
+    rows[str(start)] = night(3, 2)
+    result = supply.report(start, end, rows)
+    assert result["five_with_three_days"] == 5
+    assert result["week_met"] is False

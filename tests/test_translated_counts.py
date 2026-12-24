@@ -166,3 +166,55 @@ def test_qualifiers_on_the_object_are_not_silently_discarded():
     assert unmatched_facts(
         "40件の8桁分類課題", "We evaluated 40 classification tasks spanning 8-digit codes."
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "faithful", "changed"),
+    [
+        ("We audited six stages of training.", "6つの段階を調べた。", "7つの段階を調べた。"),
+        ("Applying three retention policies to logs.", "3つの保持方針。", "3つの手法。"),
+        ("Applying one retention policy to logs.", "1つの保持方針。", "2つの保持方針。"),
+        ("A test involving 42 PDFs.", "PDFは42件。", "PDFは24件。"),
+        ("A test involving a single PDF.", "PDFは1件。", "PDFは2件。"),
+        ("PDFは42件。", "PDFは42件。", "PDFは24件。"),
+        ("The panel shows 52 texts and 7 images.", "52件のテキスト。", "7件のテキスト。"),
+        ("Findings (27 flags and 8 warnings).", "フラグは27件。", "フラグは8件。"),
+        ("Across nine checks, all passed.", "チェックは9件。", "チェックは9回。"),
+    ],
+)
+def test_paper_counts_require_the_same_subject_and_counter(source, faithful, changed):
+    assert not unmatched_facts(faithful, source)
+    assert unmatched_facts(changed, source)
+
+
+@pytest.mark.parametrize(
+    ("claim", "source"),
+    [
+        ("3つの段階。", "We reviewed three stages per run."),
+        ("3つの段階。", "We reviewed three stages of training per run."),
+        ("3つの段階。", "We audited twenty three stages of training."),
+        ("約3つの段階。", "We audited three stages of training."),
+        ("3つの段階ごとに測定。", "We audited three stages of training."),
+        ("2つの保持方針。", "Applying two retention policy templates to logs."),
+        ("2つの保持方針。", "Applying at most two retention policies to logs."),
+        ("PDFは42件。", "A trial involving at least 42 PDFs."),
+        ("PDFは42件。", "A trial involving 42 PDFs per user."),
+        ("フラグは27件。", "Findings (27 flags per run)."),
+        ("フラグは27件。", "Findings (27 flags and 3 checks) per run."),
+        ("フラグは27件。", "Findings (27 flag types)."),
+        ("テキストは52件。", "The panel shows 52 texts per minute."),
+        ("テキストは52件。", "The panel shows 52 text files."),
+        ("テキストは52件。", "Throughput (52 texts) per second."),
+        ("毎時52件のテキスト。", "The panel shows 52 texts."),
+        ("テキストは52件ずつ。", "The panel shows 52 texts."),
+        ("チェックは9件。", "Across nine checks per file."),
+        ("チェックは9件。", "Across 9–12 checks."),
+        ("チェックは9件。", "Across 9 flags."),
+        ("チェックは9件。", "We ran 9 cases."),
+        ("テキストは9件。", "The panel shows 17 texts and 9 questions."),
+        ("9件のPDF。", "A trial involving 4 PDFs and 9 requests."),
+        ("4種類の文字体系。", "We found failures in four scripts."),
+    ],
+)
+def test_paper_counts_preserve_scope_and_ambiguous_terms(claim, source):
+    assert unmatched_facts(claim, source)

@@ -409,12 +409,14 @@ def test_issue_refills_only_until_three_ready_or_six_started(
     assert not call(isolated, "v1/news")["items"]
 
 
-@pytest.mark.parametrize("day,limit", [(21, 3), (22, 5)])
-def test_reject_after_done_fills_from_deferred_until_six_attempts(
-    isolated, monkeypatch, day, limit
+@pytest.mark.parametrize("day,limit,last", [(21, 3, 6), (22, 5, 6), (24, 5, 8)])
+def test_reject_after_done_fills_from_deferred_until_exhausted(
+    isolated, monkeypatch, day, limit, last
 ):
     _, clock = isolated
     clock.at = early.START.replace(day=day, hour=16)
+    if last == 8:
+        monkeypatch.setattr("pjt03.daily.followup.INLINE_SPARES_BYTES", 1)
     calls = _eight_papers(isolated, monkeypatch)
 
     assert wake(isolated) == "DONE"
@@ -425,8 +427,8 @@ def test_reject_after_done_fills_from_deferred_until_six_attempts(
     assert calls.count("article") == calls.count("check") == calls.count("question") == limit
     assert len(ready) == len(seen) == limit
 
-    for used in range(limit, 7):
-        attempts = min(used + 1, 6)
+    for used in range(limit, last + 1):
+        attempts = min(used + 1, last)
         new_count = attempts - used
         ready_count = limit - 1 + new_count
         row = ready[0]
@@ -456,7 +458,7 @@ def test_reject_after_done_fills_from_deferred_until_six_attempts(
         assert len(ready_ids - seen) == new_count
         seen |= ready_ids
 
-    assert len(seen) == 6
+    assert len(seen) == last
     # A rejected item can re-enter only after the last replacement is exhausted.
     call(
         isolated,
@@ -669,3 +671,98 @@ def test_selection_reserves_matching_limit_and_accepts_complete_answer(
     assert ticket["reserved_micro_usd"] == amount
     assert ticket["max_output"] == limit
     assert ticket["actual_micro_usd"] == ROUTES["select"].micros(500, limit)
+
+
+@pytest.mark.parametrize("failed,expected", [(2, 5), (6, 2), (8, 0)])
+def test_budgeted_night_uses_next_candidates_without_repeating_holds(
+    isolated, monkeypatch, failed, expected
+):
+    store, clock = isolated
+    clock.at = early.START.replace(day=24, hour=16)
+    calls = _eight_papers(isolated, monkeypatch)
+    decode = models.decode_reply
+    checked = 0
+
+    def reject(route, reply):
+        nonlocal checked
+        text, usage = decode(route, reply)
+        ob = json.loads(text)
+        if "claims" in ob and checked < failed:
+            ob["claims"][0]["verdict"] = "不足"
+            checked += 1
+        return json.dumps(ob, ensure_ascii=False), usage
+
+    monkeypatch.setattr(models, "decode_reply", reject)
+    assert wake(isolated) == "DONE"
+    clock.advance(900)
+    assert wake(isolated) == "DONE"
+    assert calls.count("select") == 8
+    assert calls.count("check") == min(8, failed + 5)
+    assert len(set(store.get("PROBE#2026-12-25", "DRAFTS")["events"])) == failed + expected
+    assert store.get("NIGHT", "2026-12-25")["initial_supply"]["papers"] == expected
+    assert not call(isolated, "v1/news")["items"]
+
+
+def test_spare_with_changed_evidence_is_skipped_before_any_generation(isolated, monkeypatch):
+    store, clock = isolated
+    clock.at = early.START.replace(day=24, hour=16)
+    monkeypatch.setattr("pjt03.daily.followup.INLINE_SPARES_BYTES", 1)
+    calls = _eight_papers(isolated, monkeypatch)
+    assert wake(isolated) == "DONE"
+    batch = store.get("CACHE", "SPARES#2026-12-25")
+    first, second, _ = batch["entries"]
+    snapshot = store.get("CACHE", first["ref"])
+    snapshot["entry"]["evidence"]["original_title"] += " altered"
+    store.commit(snapshot)
+    row = call(isolated, "admin/desk")["articles"][0]
+    call(
+        isolated,
+        "admin/decision",
+        dict(
+            id=row["id"],
+            version=row["version"],
+            action="reject",
+            reason="誤りあり",
+            confirmed=False,
+        ),
+    )
+    clock.advance(900)
+    assert wake(isolated) == "DONE"
+    assert calls.count("select") == 8 and calls.count("article") == 6
+    assert not store.get("NEWS", first["sk"])
+    assert store.get("NEWS", second["sk"])["state"] == "READY"
+
+
+def test_budget_stop_before_seventh_article_preserves_earlier_checks(isolated, monkeypatch):
+    store, clock = isolated
+    clock.at = early.START.replace(day=24, hour=16)
+    calls = _eight_papers(isolated, monkeypatch)
+    decode = models.decode_reply
+    invoke = Calls.__call__
+    seen = set()
+
+    def reject(route, reply):
+        text, usage = decode(route, reply)
+        ob = json.loads(text)
+        if "claims" in ob and len(seen) <= 6:
+            ob["claims"][0]["verdict"] = "不足"
+        return json.dumps(ob, ensure_ascii=False), usage
+
+    def stop(self, event, stage, **fields):
+        if stage == "article":
+            seen.add(event.event_id)
+            if len(seen) == 7:
+                raise Pause("BUDGET_BLOCKED")
+        return invoke(self, event, stage, **fields)
+
+    monkeypatch.setattr(models, "decode_reply", reject)
+    with monkeypatch.context() as patch:
+        patch.setattr(Calls, "__call__", stop)
+        assert wake(isolated) == "WAITING"
+    assert calls.count("check") == 6
+    assert store.get("NIGHT", "2026-12-25")["reason"] == "BUDGET_BLOCKED"
+    clock.advance(900)
+    assert wake(isolated) == "DONE"
+    assert calls.count("select") == 8
+    assert calls.count("check") == 8
+    assert store.get("NIGHT", "2026-12-25")["initial_supply"]["papers"] == 2

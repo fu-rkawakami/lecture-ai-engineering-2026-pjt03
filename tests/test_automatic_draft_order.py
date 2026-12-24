@@ -107,3 +107,15 @@ def test_priority_preserves_higher_groups_and_keeps_failed_checks_held(
         "multi": [0, 3, 4, 1, 2, 5],
     }
     assert run_once(_product_preference(desk, DUE, run, products)) == expected[override]
+
+
+def test_budgeted_supply_prioritizes_only_three_automatic_products(isolated):
+    desk, _ = edition(isolated)
+    day = DUE.replace(day=25)
+    run = dict(pk="NIGHT", sk=str(day), until=millis(desk.now()) + 60_000, grant=desk.permit.grant)
+    desk.store.commit(run)
+    calls = {key: handler(rule_id="allowed") for key in "abcd"}
+    prefer = _product_preference(desk, day, run, calls)
+    assert prefer(["paper", "b", "a", "d", "c"]) == {"b", "a", "d"}
+    del calls["d"]
+    assert _product_preference(desk, day, run, calls)(["c", "a", "b"]) == {"a", "b"}

@@ -20,7 +20,16 @@ from pjt03.run_control.model_policy import request_issue
 
 _OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT")
 REPAIR_POLICY = "owner-repair-v1"
-MAX_DRAFT_EVENTS = 6  # Distinct events per issue, including failed drafts.
+MAX_DRAFT_EVENTS = 6  # Legacy, development and simulated batches.
+SUPPLY_EDITION = date(2026, 12, 25)
+
+
+def budgeted_supply(settings, day):
+    """Only the scheduled operation may exhaust the ranked list. Preserve past editions."""
+    return day >= SUPPLY_EDITION and settings in (
+        OperationsLedger("early"),
+        OperationsLedger("daily"),
+    )
 
 
 def check_provider_totals(total):
@@ -545,7 +554,12 @@ class Budget:
             slot_key = "DEV_DRAFTS" if dev_stop is not None else "DRAFTS"
             slots = self.store.get(pk, slot_key) or dict(pk=pk, sk=slot_key, events=[])
             if event_id not in slots["events"]:
-                if len(slots["events"]) >= MAX_DRAFT_EVENTS:
+                if len(slots["events"]) >= MAX_DRAFT_EVENTS and (
+                    simulated
+                    or development
+                    or comparison
+                    or not budgeted_supply(self.store.settings, day)
+                ):
                     raise Hold("DRAFT_LIMIT")
                 slots["events"].append(event_id)
                 changes.append(slots)

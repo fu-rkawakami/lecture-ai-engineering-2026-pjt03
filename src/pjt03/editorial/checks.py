@@ -244,7 +244,7 @@ _COUNT_PHRASE = re.compile(
 _QUALIFIED_COUNT = re.compile(
     r"(?:約|およそ|ほぼ|少なくとも|(?:多く|少なく)て(?:も)?|おおむね|概ね|第|各|"
     r"(?:最大|最小|最低|最高|平均|上限|下限)(?:で|は|が|でも)?|"
-    r"あたり|当たり|につき|ごとに|毎に|から|[-+~〜～–—±<>≤≥≦≧]|[0-9]、)\s*$"
+    r"あたり|当たり|につき|ごとに|毎[に秒分時日週月年]|から|[-+~〜～–—±<>≤≥≦≧]|[0-9]、)\s*$"
 )
 # Require a complete count phrase, not the tail of 'twenty five', a
 # range, an approximation, a rate, or a compound such as 'dataset splits'.
@@ -285,6 +285,8 @@ def _translated_measure(claim: str, source: str, n: str, unit: str) -> bool:
 
 # Keep counters and scope words tied to their own noun. "One source"
 # alone does not support "only one source", nor a template count a family count.
+# A rate can qualify an entire list, as in "(two flags and three checks) per file".
+_NO_RATE = r"(?![^.,;:!?]*\bper\b)"
 _SPECIFIC_COUNTS = (
     (
         r"(?:つ|か所|箇所)のオープンアクセス先",
@@ -292,7 +294,15 @@ _SPECIFIC_COUNTS = (
     ),
     (
         r"種類?のテンプレート",
-        r"(?:^|\b(?:from|using|across|with) ){word} template famil{family}(?=$|[.,;:]| (?:are|were|is|was)\b)",
+        r"(?:^|\b(?:from|using|across|with) ){word} template famil{ies}(?=$|[.,;:]| (?:are|were|is|was)\b)",
+    ),
+    (
+        r"つの段階(?!ごと|あたり|ずつ)",
+        r"\b(?:audits?|audited|reviewed) {word} stage{suffix} of " + _NO_RATE,
+    ),
+    (
+        r"(?:つ|種類?)の保持方針(?!ごと|あたり|ずつ)",
+        r"\bapplying {word} retention polic{ies} to " + _NO_RATE,
     ),
 )
 
@@ -331,7 +341,7 @@ def _specific_counts(claim: str, source: str) -> set:
             match = pattern.format(
                 word=_COUNT_WORDS[int(n)],
                 suffix="" if n == "1" else "s",
-                family="y" if n == "1" else "ies",
+                ies="y" if n == "1" else "ies",
             )
             if re.search(match, source):
                 translated.add((n, ""))
@@ -405,13 +415,19 @@ def _record_counts(claim: str, source: str) -> set:
 
 # Translated classifiers are scoped to an explicit subject in the cited fact.
 # For example, profile counts never supply a number of distinct researchers.
+_PAPER_ITEMS = {
+    "pdf": ("件", "pdf"),
+    "テキスト": ("件", "text"),
+    "フラグ": ("件", "flag"),
+    "チェック": ("件", "check"),
+}
 _OBJECTS = {
     "研究者プロフィール": ("件", r"(?:openalex )?researcher profiles?"),
     "研究者": ("人", "researchers?"),
     "参加者": ("人", "participants?"),
     "回答者": ("人", "respondents?"),
     "索引の項目": ("件", "index entr(?:y|ies)"),
-    "pdf": ("件", "pdfs?"),
+    **_PAPER_ITEMS,
     "事例": ("件", "cases?"),
     "応答": ("回", "responses?"),
 }
@@ -425,16 +441,20 @@ _OBJECT_LEAD = (
     r"(?:^|\b(?:with|using|on|across|in|included|ran|examined|analyzed|checked|"
     r"retrieved|evaluated|sent|returned|recruited|enrolled|surveyed|study of|analysis of) )"
 )
+_PAPER_ITEM_LEAD = rf"(?:{_OBJECT_LEAD}|\b(?:involving|shows) |(?<!\S)\()"
 
 
 def _named_counts(claim, source):
-    translated = set()
+    translated, required = set(), set()
     claim, source = _ungroup(claim), _ungroup(source)
     for match in _OBJECT_COUNT.finditer(claim):
         noun, n, counter, leading, other, tail = match.groups()
         if leading:
             noun, n, counter = tail, leading, other
         expected, english = _OBJECTS[noun]
+        # "9 cases" and "9 questions" can supply a generic 9件, never 9 PDFs.
+        if noun in _PAPER_ITEMS and counter == "件" and not re.search(rf"(?<!\d){n} *件", source):
+            required.add((n, counter))
         if counter != expected or not _unique_count(claim, n):
             continue
         if _QUALIFIED_COUNT.search(claim[: match.start()]):
@@ -443,9 +463,13 @@ def _named_counts(claim, source):
         if len(n) <= 2 and int(n) < len(_COUNT_WORDS):
             word = "one|a single" if n == "1" else _COUNT_WORDS[int(n)]
             number = rf"(?:{n}|{word})"
-        if re.search(rf"{_OBJECT_LEAD}{number} {english}{_COUNT_END}", source):
+        lead, end = _OBJECT_LEAD, _COUNT_END
+        if noun in _PAPER_ITEMS:
+            lead, end = _PAPER_ITEM_LEAD, _COUNT_END + _NO_RATE
+            english += "" if n == "1" else "s"
+        if re.search(rf"{lead}{number} {english}{end}", source):
             translated.add((n, "" if counter == "回" else counter))
-    return translated
+    return translated, required
 
 
 _STUDY_COUNTS = re.compile(
@@ -484,13 +508,14 @@ def unmatched_facts(text: str, basis: str) -> set:
         | conflicting_dates(claim, source)
         | conflicting_prices(claim, source)
     )
-    if not missing:
+    if not missing and "件" not in claim:
         return swapped
+    translated, required = _named_counts(claim, source)
+    missing = (missing | required) - translated
     if any(u == "件" for _, u in missing):
         missing -= _record_counts(claim, source)
     missing = {(n, u) for n, u in missing if not _translated_measure(claim, source, n, u)}
     missing -= _specific_counts(claim, source)
-    missing -= _named_counts(claim, source)
     for match in _COUNT_PHRASE.finditer(claim):
         n, noun = match.groups()
         if (n, "") not in missing or not _unique_count(claim, n):

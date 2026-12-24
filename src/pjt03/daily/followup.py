@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import date
 
 from pjt03.common.clock import millis
-from pjt03.common.config import Hold
+from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import early, quality
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.calls import Calls, Pause
@@ -13,7 +13,7 @@ from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import GROUNDED_EDITION, generate_selected
 from pjt03.editorial.selection import Selection, check_exclusions
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, can_repair
+from pjt03.run_control.costs import MAX_DRAFT_EVENTS, budgeted_supply, can_repair
 
 
 def _capacity(desk, key, until):
@@ -45,13 +45,18 @@ def request_rewrite(desk, row, note, confirmed):
     return related
 
 
+INLINE_SPARES_BYTES = 240_000
+
+
 def save_spares(desk, day, rows, eligible, calls):
     """Freeze only the unattempted shortlist. Never rerun discovery or selection."""
     if desk.permit.purpose not in ("daily", "early"):
         return
     store = desk.store
     started = set(store.get("PROBE#" + day.isoformat(), "DRAFTS").get("events", ()))
-    remaining = max(0, MAX_DRAFT_EVENTS - len(started))
+    remaining = (
+        None if budgeted_supply(store.settings, day) else max(0, MAX_DRAFT_EVENTS - len(started))
+    )
     candidates = sorted(
         (r for r in rows if r["status"] == "DEFERRED" and r["event_id"] not in started),
         key=lambda r: r["rank"],
@@ -80,13 +85,33 @@ def save_spares(desk, day, rows, eligible, calls):
         key = f"SPARES#{day}"
         previous = store.get("CACHE", key)
         if not previous:
+            expires = min(desk.permit.until, millis(minute(day, 6, 45))) // 1000
+            # Do not put an entire day's source texts in one DynamoDB item.
+            # Publish the queue only after all immutable source rows exist.
+            if len(encoded(entries)) > INLINE_SPARES_BYTES:
+                refs = []
+                for entry in entries:
+                    ref = f"SPARE#{day}#" + digest(encoded(entry))
+                    if not store.get("CACHE", ref):
+                        store.commit(
+                            dict(
+                                pk="CACHE",
+                                sk=ref,
+                                grant=desk.permit.grant,
+                                expires_at=expires,
+                                entry=entry,
+                            ),
+                            active_grant=desk.permit.grant,
+                        )
+                    refs.append(dict(sk=entry["sk"], ref=ref))
+                entries = refs
             store.commit(
                 dict(
                     pk="CACHE",
                     sk=key,
                     entries=entries,
                     grant=desk.permit.grant,
-                    expires_at=min(desk.permit.until, millis(minute(day, 6, 45))) // 1000,
+                    expires_at=expires,
                 ),
                 active_grant=desk.permit.grant,
             )
@@ -205,6 +230,7 @@ def _generate(desk, day, row, *, rewrite):
             desk.permit.banned,
             on_hold=held,
             product_review=day >= GROUNDED_EDITION,
+            allow_brief=budgeted_supply(desk.store.settings, day),
             auto_repair=not rewrite and can_repair(desk.store, day, sel.event, sender),
         )
     except Pause:
@@ -284,21 +310,33 @@ def _refill(desk, day, rows):
     batch = store.get("CACHE", f"SPARES#{day}")
     if (
         batch.get("grant") != desk.permit.grant
+        or not batch.get("entries")
         or batch["expires_at"] * 1000 <= millis(desk.now())
         or batch.get("retry_at", 0) > millis(desk.now())
     ):
         return None
     while batch["entries"]:
-        row = batch["entries"].pop(0)
-        eid = row["sk"]
+        item = batch["entries"].pop(0)
+        eid = item["sk"]
         if store.get(NEWS, eid):
             continue
+        row = item
+        if "ref" in item:
+            snapshot = store.get("CACHE", item["ref"])
+            row = snapshot.get("entry", {})
+            if (
+                snapshot.get("grant") != desk.permit.grant
+                or snapshot.get("expires_at", 0) * 1000 <= millis(desk.now())
+                or row.get("sk") != eid
+                or item["ref"] != f"SPARE#{day}#" + digest(encoded(row))
+            ):
+                continue
         try:
             result, event = _generate(desk, day, row, rewrite=False)
         except Hold as exc:
             result = dict(status="HELD", reason=exc.reason)
         except Pause as exc:
-            batch["entries"].insert(0, row)
+            batch["entries"].insert(0, item)
             batch.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000))
             store.commit(batch, active_grant=desk.permit.grant)
             return dict(state="WAITING")
@@ -339,6 +377,9 @@ def _refill(desk, day, rows):
         else:
             desk._commit(*related)
         return dict(state="DONE")
+    if batch.get("revision"):
+        # Skip missing, stale and already-consumed entries permanently.
+        store.commit(batch, active_grant=desk.permit.grant)
     return None
 
 
