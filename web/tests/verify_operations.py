@@ -762,9 +762,9 @@ def check_replay_report(page, width):
         assert route.request.method == "GET"
         assert route.request.headers["authorization"] == "Bearer synthetic"
         requests.append(route.request.url)
-        if len(requests) == 2:
+        if width == 1180 and len(requests) == 2:
             return route.fulfill(status=503, json={"code": "UNAVAILABLE"})
-        seconds = {3: 2, 4: -5}.get(len(requests), 120)
+        seconds = {3: 2, 4: -5}.get(len(requests), 120) if width == 1180 else 120
         return route.fulfill(json=dict(until=int(time()) + seconds, rows=rows))
 
     page.route(endpoint, respond)
@@ -807,6 +807,63 @@ def check_replay_report(page, width):
         expect(panel.get_by_role("status")).to_contain_text("閲覧期限が過ぎました")
         expect(panel.locator("details")).to_have_count(0)
         assert len(requests) == 4
+
+    # The second pass includes the original trial. A previously skipped day may
+    # now have drafts, and a day with pending candidates is not a zero-result day.
+    def expanded(*drafts, excluded=0, held=0, pending=0, untried=0):
+        return dict(
+            tested=len(drafts) + excluded + held,
+            passed=len(drafts),
+            excluded=excluded,
+            held=held,
+            pending=pending,
+            untried=untried,
+            drafts=list(drafts),
+        )
+
+    rows[0]["expanded"] = expanded(draft, dict(draft, title="追加の検証用原稿"), held=1, untried=1)
+    rows[1]["expanded"] = expanded(pending=1)
+    rows[2]["expanded"] = expanded()
+    rows[3]["expanded"] = expanded(excluded=1)
+    rows[4]["expanded"] = expanded(held=1, pending=1)
+    rows.append(
+        dict(
+            issue="2026-12-07",
+            short=1,
+            week=2,
+            status="skipped",
+            expanded=expanded(dict(draft, title="別の日の検証用原稿"), excluded=1),
+        )
+    )
+    load.click()
+    status = panel.get_by_role("status")
+    for label in (
+        "検証合格 3件",
+        "検証済み 7件",
+        "合格なし 1日",
+        "結果待ち 2日",
+        "検証なし 1日",
+        "選定で除外 2件",
+        "保留 2件",
+        "未実施 1件",
+    ):
+        expect(status).to_contain_text(label)
+    expect(panel.locator("summary")).to_have_count(3)
+    expect(panel).not_to_contain_text("保留稿")
+    first = panel.get_by_role("group", name="2026-12-02 配信分")
+    expect(first).to_contain_text("合格 2件")
+    expect(first.locator("summary")).to_have_count(2)
+    first.locator("summary").nth(1).press("Enter")
+    active = first.locator("details[open]")
+    expect(active.get_by_text(draft["summary"], exact=True)).to_be_visible()
+    expect(first.get_by_role("link", name="公式資料を開く")).to_have_attribute("href", draft["url"])
+    expect(panel.get_by_role("group", name="2026-12-06 配信分")).to_contain_text("結果待ち 1件")
+    expect(panel.get_by_role("group", name="2026-12-07 配信分")).to_contain_text(
+        "別の日の検証用原稿"
+    )
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    toggle.click()
+    expect(panel.locator("details")).to_have_count(0)
     page.unroute(endpoint)
 
 

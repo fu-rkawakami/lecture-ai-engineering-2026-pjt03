@@ -118,3 +118,75 @@ def test_fail_closed(edition, case):
     store.commit(row)
     with pytest.raises(Hold):
         call(env, PATH)
+
+
+def test_multi_issue_merges_once_and_checks_identity(edition):
+    from copy import deepcopy
+
+    from pjt03.operations.replay_report import EXPANDED
+
+    desk, _ = edition
+    env = setup(desk)
+    store = desk.store
+    plan = store.get(PARTITION, "PLAN")
+    base = store.get("REPLAY#SUPPLY", plan["baseline"])
+    body = {k: base[k] for k in ("kind", "baseline", "since", "rows")}
+    body["rows"][-1]["168"] = {"workers": 6}
+    plan["baseline"] = digest(encoded(body))
+    store.commit(
+        dict(
+            pk="REPLAY#SUPPLY",
+            sk=plan["baseline"],
+            grant=desk.permit.grant,
+            expires_at=DEADLINE,
+            **body,
+        ),
+        plan,
+    )
+    day = ISSUES[-1]
+    candidate = deepcopy(store.get(PARTITION, "CANDIDATE#" + day))
+    candidate.pop("revision")
+    evidence = candidate["body"]["evidence"]
+    evidence["checksum"] = "a" * 64
+    evidence["url"] += "/second"
+    event = bulletins.identity(evidence)
+    candidate["checksum"] = digest(encoded(candidate["body"]))
+    pin = digest(encoded(dict(issue=day, name="workers", row=evidence)))
+    events = [event, "B", "C", "D", "E"]
+
+    def row(sk, **kw):
+        return dict(pk=EXPANDED, sk=sk, grant=desk.permit.grant, expires_at=DEADLINE, **kw)
+
+    store.commit(
+        row(
+            "PLAN",
+            previous=PARTITION,
+            baseline=plan["baseline"],
+            keys=plan["keys"],
+            issues=[day] * 5,
+            pins=[pin, "b", "c", "d", "e"],
+            events=events,
+        )
+    )
+    store.commit(dict(candidate, pk=EXPANDED, sk="CANDIDATE#000"))
+    for i, reason in enumerate(["REVIEW_REQUIRED", "EXCLUDED", "NUMBER_MISMATCH", "DRAFT_LIMIT"]):
+        store.commit(
+            row(
+                f"ITEM#{i:03d}",
+                issue=day,
+                event=events[i],
+                source="workers",
+                state="DONE",
+                result=reason,
+            )
+        )
+    last = call(env, PATH)["rows"][-1]
+    assert "draft" not in last
+    counts = last["expanded"]
+    assert len(counts.pop("drafts")) == 2
+    assert counts == dict(tested=4, passed=2, excluded=1, held=1, pending=1, untried=1)
+    more = store.get(EXPANDED, "PLAN")
+    more["events"][1] = store.get(PARTITION, "DAY#" + day)["event"]
+    store.commit(more)
+    with pytest.raises(Hold):
+        call(env, PATH)

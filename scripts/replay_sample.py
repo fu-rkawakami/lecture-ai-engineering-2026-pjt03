@@ -1,4 +1,4 @@
-"""Deterministic one-per-issue trial. No HTTP, database, publication or wall clock here."""
+"""Deterministic product trials with and without one-per-issue sampling. No HTTP, database, publication or wall clock here."""
 
 from datetime import date
 
@@ -11,11 +11,12 @@ from pjt03.editorial.paper_pilot import (
     checked_selection,
     generate_selected,
     inputs,
+    priority,
 )
 from pjt03.evaluation import require
 
 
-def choose(additions, allowed):
+def choose(additions, allowed, *, one_per_issue=True):
     """Keep the source rotation. Never borrow from a different day or send a second pick."""
     chosen = []
     seen = set()
@@ -28,7 +29,8 @@ def choose(additions, allowed):
             seen.add(key)
             if allowed(name, row):
                 chosen.append(dict(issue=day, name=name, row=row))
-                break
+                if one_per_issue:
+                    break
     return chosen
 
 
@@ -63,3 +65,60 @@ def evaluate(event, grant, banned, send, edition):
     if result.get("status") != "DRAFT":
         return result.get("reason", "NO_DRAFT"), None
     return "REVIEW_REQUIRED", {field: result[field] for field in ("article", "selection", "proof")}
+
+
+def remaining(additions, allowed, previous):
+    """Keep the original issue and source order. A past attempt counts even if it failed."""
+    cases = choose(additions, allowed, one_per_issue=False)
+    available = {bulletins.identity(x["row"]): x["issue"] for x in cases}
+    require(all(available.get(key) == issue for key, issue in previous.items()))
+    return [x for x in cases if bulletins.identity(x["row"]) not in previous]
+
+
+def selection_trial(event, send, edition, release):
+    """Score before drafting. The raw result only lives until the matching draft request."""
+    require(event.routes == ("bulletin",))
+    prompt, wire = inputs(
+        event, "select", daily=True, early=True, edition=edition, lectures=LECTURES, topics=TOPICS
+    )
+    output = send("select", "initial", prompt, wire)
+    selection = checked_selection(event, output)
+    if not selection.included:
+        return None
+    return priority(selection, release), output
+
+
+def draft_trial(event, output, grant, banned, send, edition, release):
+    """Use the daily bulletin policy, including a single eligible repair. No quiz or release."""
+    from pjt03.editorial.bulletin_policy import article_output
+
+    require(event.routes == ("bulletin",))
+    selection = checked_selection(event, output)
+    priority(selection, release)
+    treatment = Treatment(adaptive=True, basis=True)
+
+    def invoke(ev, stage, repair_phase="initial", **fields):
+        require(stage in ("article", "check"))
+        if stage == "article":
+            fields["treatment"] = treatment
+        prompt, wire = inputs(ev, stage, daily=True, early=True, edition=edition, **fields)
+        result = send(stage, repair_phase, prompt, wire)
+        if stage == "article":
+            return article_output(result, treatment, ev, fields.get("repair_request"))
+        return result
+
+    result = {}
+    generate_selected(
+        selection,
+        result,
+        grant,
+        invoke,
+        banned,
+        auto_repair=True,
+        product_review=True,
+        with_question=False,
+        allow_brief=True,
+    )
+    if result.get("status") != "DRAFT":
+        return result.get("reason", "NO_DRAFT"), None
+    return "REVIEW_REQUIRED", {k: result[k] for k in ("article", "selection", "proof")}

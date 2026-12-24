@@ -98,9 +98,87 @@ def report(store, clock):
             until, candidate["expires_at"], candidate["body"]["rights"]["rule"]["until"] // 1000
         )
         row.update(status="passed", draft=draft)
+    until = _expand(store, plan, slots, rows, scopes, until)
     permit.check(clock.now())
     _check(
         binding["revision"] == store.get("SETUP", "READY")["revision"]
         and clock.now().timestamp() < until
     )
     return dict(until=until, rows=rows)
+
+
+EXPANDED = "REPLAY#EXPANDED#20261224"
+
+
+def _expand(store, plan, first, rows, scopes, until):
+    """Merge only distinct attempts from the same frozen baseline, never the daily tables."""
+    more = store.get(EXPANDED, "PLAN")
+    if not more:
+        return until
+    grant = plan["grant"]
+    _check(
+        more["previous"] == PARTITION
+        and more["grant"] == grant
+        and more["baseline"] == plan["baseline"]
+        and more["keys"] == plan["keys"]
+    )
+    events, pins, issues = more["events"], more["pins"], more["issues"]
+    size = len(events)
+    _check(
+        0 < size <= 131
+        and len(set(events)) == len(set(pins)) == size
+        and len(pins) == len(issues) == size
+        and set(issues) <= set(ISSUES)
+        and not set(events).intersection(r.get("event") for r in first.values())
+        and not set(pins).intersection(plan["pins"])
+    )
+    until = min(until, more["expires_at"])
+    items = {r["sk"]: r for r in store.query(EXPANDED, "ITEM#")}
+    copies = {r["sk"]: r for r in store.query(EXPANDED, "CANDIDATE#")}
+    for row in rows:
+        issue = row["issue"]
+        status = row["status"]
+        counts = dict(
+            passed=int(status == "passed"),
+            excluded=int(status == "excluded"),
+            held=int(status == "held"),
+            pending=int(status == "pending"),
+            untried=0,
+            drafts=[row.pop("draft")] if "draft" in row else [],
+        )
+        for i, day in enumerate(issues):
+            if day != issue:
+                continue
+            item = items.get(f"ITEM#{i:03d}")
+            if item is None:
+                counts["pending"] += 1
+                continue
+            _check(item["grant"] == grant and item["event"] == events[i] and item["issue"] == day)
+            until = min(until, item["expires_at"])
+            if item["state"] != "DONE":
+                counts["pending"] += 1
+                continue
+            reason = item["result"]
+            if reason == "REVIEW_REQUIRED":
+                candidate = copies.get(f"CANDIDATE#{i:03d}")
+                _check(candidate and candidate["grant"] == grant)
+                counts["drafts"].append(_draft(candidate, item, more, scopes, i, day))
+                until = min(
+                    until,
+                    candidate["expires_at"],
+                    candidate["body"]["rights"]["rule"]["until"] // 1000,
+                )
+                counts["passed"] += 1
+            elif reason in ("DRAFT_LIMIT", "BUDGET"):
+                counts["untried"] += 1
+            elif reason == "EXCLUDED":
+                counts["excluded"] += 1
+            else:
+                counts["held"] += 1
+        counts["tested"] = counts["passed"] + counts["excluded"] + counts["held"]
+        _check(
+            counts["passed"] <= 5
+            and counts["tested"] + counts["pending"] + counts["untried"] <= row["week"]
+        )
+        row["expanded"] = counts
+    return until

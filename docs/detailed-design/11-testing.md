@@ -713,4 +713,4 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 
 ### 過去分の再検証（T11）
 
-[入力と日付](../../tests/test_replay_bulletins.py)で鮮度境界・後日の発表・期間前の在庫・重複を検査し、[日別抽出](../../tests/test_replay_sample.py)で1日1件と保留原稿の除外を確認する。[隔離保存](../../tests/test_replay_snapshot.py)では欠測、上書き、期限切れを拒否して実運転の行を変えない。[閲覧試験](../../tests/test_replay_report.py)で本人以外、書き込み、権限変更、資料の差し替え、期限切れを拒否する。
+[入力と日付](../../tests/test_replay_bulletins.py)で鮮度境界・後日の発表・期間前の在庫・重複を検査し、[日別抽出](../../tests/test_replay_sample.py)で初回の1日1件、追加検証での既送信分の除外と日付ずれの拒否、保留原稿の除外を確認する。[隔離保存](../../tests/test_replay_snapshot.py)では欠測、上書き、期限切れを拒否して実運転の行を変えない。[閲覧試験](../../tests/test_replay_report.py)で本人以外、書き込み、権限変更、資料の差し替え、期限切れを拒否する。同日複数の合格稿とその根拠を表示し、初回分の二重計上、未実施と結果待ちの混同を防ぐ。
