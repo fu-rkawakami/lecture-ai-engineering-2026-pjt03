@@ -19,6 +19,7 @@ from pjt03.editorial.checks import (
 )
 from pjt03.editorial.selection import TOPICS, Hold, exact, fold, plain
 from pjt03.learning.scoring import feedback
+from pjt03.operations import retrospective
 from pjt03.operations.runtime import active
 from pjt03.reader.contract import ApiError
 
@@ -110,10 +111,12 @@ class PublishedDesk(Desk):
     def _records(self):
         try:
             permit, row = _verified(self.store, self.clock, self.owner)
+            if row and permit.grant == self.permit.grant:
+                return row["records"] | retrospective.available(self.store, self.clock, row)[0]
         except ApiError, Hold, BotoCoreError, ClientError, KeyError, TypeError, ValueError:
             # Only the supplemental records fail closed. Daily approvals are independent.
             return {}
-        return row["records"] if row and permit.grant == self.permit.grant else {}
+        return {}
 
     def issue_order(self):
         groups = {day: ([], ids) for day, ids in super().issue_order().items()}
@@ -142,9 +145,9 @@ class PublishedDesk(Desk):
                 url=url,
                 sources=[dict(issuer=n, url=u) for n, u in item["sources"].items()],
                 primary=item["primary"],
-                related=[],
-                relation="応用",
-                topic=item["q"]["topic"],
+                related=item.get("related", []),
+                relation=item.get("relation", "応用"),
+                topic=item["q"]["topic"] if item["q"] else item["topic"],
                 question=item["q"],
             )
 
@@ -163,7 +166,11 @@ class PublishedDesk(Desk):
             if (
                 item["date"] >= since
                 and (not through or item["date"] <= through)
-                and (not lecture_no or int(lecture_no) == item["primary"])
+                and (
+                    not lecture_no
+                    or int(lecture_no) == item["primary"]
+                    or int(lecture_no) in item.get("related", [])
+                )
                 and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
             ):
                 groups.setdefault(item["date"], ([], []))[0].append(item)
@@ -177,7 +184,8 @@ def route(store, clock, owner, method, path, body):
     now = clock.now()
     if method == "GET" and path in ("desk", "read"):
         items = []
-        for key, rec in row["records"].items():
+        extra, _ = retrospective.available(store, clock, row)
+        for key, rec in (row["records"] | extra).items():
             item = rec["item"]
             if path == "desk":
                 items.append(dict(id=key, state=rec["state"], **item))
@@ -197,18 +205,25 @@ def route(store, clock, owner, method, path, body):
                             if (sections := story_body(read_article(item["article"])))
                             else {}
                         ),
-                        q={k: item["q"][k] for k in ("situation", "choices", "reasons")},
+                        q={k: item["q"][k] for k in ("situation", "choices", "reasons")}
+                        if item["q"]
+                        else None,
                     )
                 )
         return dict(items=items, version=row["revision"])
     if method != "POST" or path not in ("decision", "answer"):
         raise ApiError(404, "UNAVAILABLE")
     exact(body, "id version choice reason" if path == "answer" else "id version action confirmed")
-    rec = row["records"].get(body["id"])
+    key = body["id"]
+    rec = row["records"].get(key)
+    setup_revision = None
+    if rec is None and key in row.get("retrospective", {}):
+        records, setup_revision = retrospective.available(store, clock, row)
+        rec = records.get(key)
     if not rec or type(body["version"]) is not int or body["version"] != row["revision"]:
         raise Hold("REVISION_MISMATCH")
     if path == "answer":
-        if rec["state"] != "PUBLISHED":
+        if rec["state"] != "PUBLISHED" or not rec["item"]["q"]:
             raise ApiError(404, "UNAVAILABLE")
         item = rec["item"]
         grade = feedback(item["q"], body["choice"], body["reason"]).grade
@@ -228,11 +243,15 @@ def route(store, clock, owner, method, path, body):
     state = transition.get((rec["state"], body["action"]))
     if not state or body["confirmed"] is not True:
         raise Hold("REVIEW_REQUIRED")
-    if state == "PUBLISHED":
+    if setup_revision is not None:
+        if clock.now().timestamp() >= rec["item"]["until"]:
+            raise Hold("REVIEW_REQUIRED")
+        rec = row["retrospective"][key]
+    elif state == "PUBLISHED":
         validate(rec["item"], now.astimezone(JST).date())
     permit.check(clock.now())
     if state == "HIDDEN":
         rec["listed_at"] = rec["at"]
     rec.update(state=state, at=now.isoformat())
-    store.commit(row, active_grant=permit.grant)
+    store.commit(row, active_grant=permit.grant, setup_revision=setup_revision)
     return dict(ok=True)

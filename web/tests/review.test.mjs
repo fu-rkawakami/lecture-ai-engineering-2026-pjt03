@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus } from "../src/review-queue.ts";
+import { activeFeatures, draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   kind: "daily",
@@ -157,6 +157,19 @@ test("filtered treats feature or release_granted daily rows as product", () => {
   assert.deepEqual(keys(filtered(rows, filters({ kind: "product" }))), [granted.key, feat.key]);
   assert.deepEqual(keys(filtered(rows, filters({ kind: "paper" }))), [paper.key, unset.key]);
   assert.deepEqual(keys(filtered(rows, filters({ kind: "all" }))), keys(rows));
+});
+
+test("past announcements share product filters, use announcement dates and expire independently", () => {
+  const past = { ...feature("archive").item, retrospective: true, primary: null, q: null,
+    issue: "2026-12-12", date: "2026-12-09", until: 100 };
+  const normal = feature("normal").item;
+  const batch = { version: 7, items: [normal, past, { ...past, id: "expired", until: 99 }] };
+  const rows = reviewRows([daily("paper").item], activeFeatures(batch, 99_999));
+  assert.deepEqual(keys(filtered(rows, filters({ kind: "product" }))), ["feature:normal:7", "feature:archive:7"]);
+  assert.deepEqual(keys(filtered(rows, filters({ kind: "retrospective", query: "archive", to: past.date }))),
+    ["feature:archive:7"]);
+  assert.deepEqual(filtered(rows, filters({ kind: "retrospective", from: past.issue })), []);
+  assert.deepEqual(activeFeatures(batch, 100_000), { version: 7, items: [normal] });
 });
 
 test("filtered applies inclusive ISO date bounds using rowDate", () => {

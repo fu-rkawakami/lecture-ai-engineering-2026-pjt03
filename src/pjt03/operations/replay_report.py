@@ -1,4 +1,4 @@
-"""Read-only owner inspection. Trial candidates cannot enter the daily decision paths."""
+"""Internal development verification. Trial candidates cannot enter the daily decision paths."""
 
 from datetime import date, timedelta
 
@@ -20,7 +20,7 @@ def _check(ok):
         raise Hold("REVIEW_REQUIRED")
 
 
-def _draft(candidate, slot, plan, scopes, index, issue):
+def _draft(candidate, slot, plan, scopes, index, issue, review):
     body = candidate["body"]
     _check(candidate["state"] == "UNAPPROVED" and digest(encoded(body)) == candidate["checksum"])
     name = body["source"]
@@ -33,6 +33,21 @@ def _draft(candidate, slot, plan, scopes, index, issue):
     rule = scope["rule"]
     _check(evidence["url"].startswith(rule["prefix"]) and evidence["eligible"] is True)
     article = body["draft"]["article"]
+    if review:
+        selection = body["draft"]["selection"]
+        return dict(
+            bulletin=name,
+            key=scope["key"],
+            event=slot["event"],
+            issue=issue,
+            issuer=rule["issuer"],
+            url=evidence["url"],
+            date=evidence["day"],
+            facts=evidence["facts"],
+            license=rule["license"],
+            article=article,
+            **{k: selection[k] for k in ("primary", "related", "relation", "topic")},
+        )
     return dict(
         title=article["title"],
         summary=article["summary"],
@@ -46,7 +61,7 @@ def _draft(candidate, slot, plan, scopes, index, issue):
     )
 
 
-def report(store, clock):
+def report(store, clock, *, review=False):
     now = clock.now()
     if store.settings.purpose != "early" or now.timestamp() >= DEADLINE:
         raise ApiError(404, "UNAVAILABLE")
@@ -93,12 +108,12 @@ def report(store, clock):
             continue
         candidate = candidates.get(day)
         _check(candidate and candidate["grant"] == permit.grant)
-        draft = _draft(candidate, slot, plan, scopes, order.index(day), day)
+        draft = _draft(candidate, slot, plan, scopes, order.index(day), day, review)
         until = min(
             until, candidate["expires_at"], candidate["body"]["rights"]["rule"]["until"] // 1000
         )
         row.update(status="passed", draft=draft)
-    until = _expand(store, plan, slots, rows, scopes, until)
+    until = _expand(store, plan, slots, rows, scopes, until, review)
     permit.check(clock.now())
     _check(
         binding["revision"] == store.get("SETUP", "READY")["revision"]
@@ -110,7 +125,7 @@ def report(store, clock):
 EXPANDED = "REPLAY#EXPANDED#20261224"
 
 
-def _expand(store, plan, first, rows, scopes, until):
+def _expand(store, plan, first, rows, scopes, until, review):
     """Merge only distinct attempts from the same frozen baseline, never the daily tables."""
     more = store.get(EXPANDED, "PLAN")
     if not more:
@@ -162,7 +177,7 @@ def _expand(store, plan, first, rows, scopes, until):
             if reason == "REVIEW_REQUIRED":
                 candidate = copies.get(f"CANDIDATE#{i:03d}")
                 _check(candidate and candidate["grant"] == grant)
-                counts["drafts"].append(_draft(candidate, item, more, scopes, i, day))
+                counts["drafts"].append(_draft(candidate, item, more, scopes, i, day, review))
                 until = min(
                     until,
                     candidate["expires_at"],

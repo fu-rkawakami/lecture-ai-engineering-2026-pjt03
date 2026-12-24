@@ -103,6 +103,8 @@ export function ReviewList({ rows, send, partial, children }: {
         <select aria-label="原稿の種類" value={kind} onChange={e => update({kind:e.target.value as Filters["kind"]})}>
           <option value="all">すべての種類</option><option value="paper">論文</option>
           <option value="product">製品ニュース</option>
+          {(kind === "retrospective" || rows.some(row => row.kind === "feature" && row.item.retrospective)) &&
+            <option value="retrospective">過去の発表</option>}
         </select>
         <button type="button" className={ui.dates} aria-expanded={calendar} aria-controls="review-dates"
           onClick={() => setCalendar(!calendar)}>
@@ -112,7 +114,7 @@ export function ReviewList({ rows, send, partial, children }: {
       <div id="review-dates" hidden={!calendar} className={ui.calendar}>
         <label>開始日<input type="date" value={from} onChange={e => update({from:e.target.value})} /></label>
         <label>終了日<input type="date" value={to} onChange={e => update({to:e.target.value})} /></label>
-        <small>日次原稿は配信日、製品特集は発表日で絞り込みます。</small>
+        <small>日次原稿は配信日、製品特集と過去の発表は発表日で絞り込みます。</small>
       </div>
       {invalid && <p role="alert">終了日には開始日以降の日付を指定してください。</p>}
       <div className={ui.meta}>

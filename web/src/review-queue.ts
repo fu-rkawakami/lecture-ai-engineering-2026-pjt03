@@ -5,15 +5,31 @@ type FeatureDraft = {
   id: string;
   state: "READY" | "PUBLISHED" | "REJECTED" | "HIDDEN";
   date: string;
-  primary: number;
   route: string;
   sources: Record<string, string>;
   article: ReviewArticle;
-  q: Question;
-};
+} & (
+  | { retrospective?: false; primary: number; q: Question }
+  | {
+      retrospective: true;
+      issue: string;
+      until: number;
+      facts: string[];
+      license: string;
+      related: number[];
+      primary: number | null;
+      q: null;
+    }
+);
 export type FeatureBatch = { items: FeatureDraft[]; version: number };
 export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; batchVersion: number };
 export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
+
+export function activeFeatures(batch: FeatureBatch, now = Date.now()): FeatureBatch {
+  const items = batch.items.filter(item => !item.retrospective ||
+    (Number.isSafeInteger(item.until) && item.until * 1000 > now));
+  return items.length === batch.items.length ? batch : { ...batch, items };
+}
 
 const priority = { ready: 0, held: 1, revising: 2, approved: 3, published: 4, history: 5 };
 
@@ -36,7 +52,7 @@ export type Bucket = keyof typeof priority | "all";
 export type Filters = {
   bucket: Bucket;
   query: string;
-  kind: "all" | "paper" | "product";
+  kind: "all" | "paper" | "product" | "retrospective";
   from: string;
   to: string;
 };
@@ -109,7 +125,9 @@ export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {
     }
     // The daily desk sets release_granted for a NEWS row with a release.
     // Unmatched product holds are a separate log, never a reviewable paper.
-    if (filters.kind !== "all") {
+    if (filters.kind === "retrospective") {
+      if (row.kind !== "feature" || !row.item.retrospective) return false;
+    } else if (filters.kind !== "all") {
       const isProduct = row.kind === "feature" || Boolean(row.item.release_granted);
       if (filters.kind === "product" ? !isProduct : isProduct) {
         return false;

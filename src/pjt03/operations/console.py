@@ -188,12 +188,6 @@ def api_costs(store, clock):
 
 
 def route(store, clock, path, method, data):
-    if path == "replay-report":
-        if method != "GET" or store.settings.purpose != "early":
-            raise ApiError(403, "FORBIDDEN")
-        from pjt03.operations.replay_report import report as replay_report
-
-        return replay_report(store, clock)
     if path == "early-report":
         if method != "GET" or store.settings.purpose != "early" or not store.get("SETUP", "READY"):
             raise ApiError(403, "FORBIDDEN")

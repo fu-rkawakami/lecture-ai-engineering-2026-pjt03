@@ -1,4 +1,4 @@
-"""The owner may read verified copies but cannot alter their status via this endpoint."""
+"""Development results are verified internally and never exposed as an operations report."""
 
 import pytest
 from test_bulletin_updates import edition as edition
@@ -11,7 +11,7 @@ from test_operations import env as env
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.discovery import bulletins
-from pjt03.operations.replay_report import DEADLINE, EDITION, ISSUES, PARTITION
+from pjt03.operations.replay_report import DEADLINE, EDITION, ISSUES, PARTITION, report
 from pjt03.reader.contract import ApiError
 
 PATH = "admin/replay-report"
@@ -71,10 +71,10 @@ def setup(desk):
 def test_separate_owner_view_and_no_mutation(edition):
     desk, _ = edition
     env = setup(desk)
-    for args in [dict(user="reader"), dict(body={}), dict(query="day=2026-12-23")]:
+    for args in [{}, dict(user="reader"), dict(body={}), dict(query="day=2026-12-23")]:
         with pytest.raises(ApiError):
             call(env, PATH, **args)
-    result = call(env, PATH)
+    result = report(*env)
     assert result["until"] == DEADLINE and len(result["rows"]) == 23
     assert [r["status"] for r in result["rows"][-5:]] == [
         "skipped",
@@ -88,7 +88,7 @@ def test_separate_owner_view_and_no_mutation(edition):
     assert not list(desk.store.query("NEWS", ""))
     desk.clock.at = minute(EDITION.replace(day=27), 7, 15)
     with pytest.raises(ApiError):
-        call(env, PATH)
+        report(*env)
 
 
 @pytest.mark.parametrize(
@@ -117,7 +117,7 @@ def test_fail_closed(edition, case):
             row["checksum"] = digest(encoded(row["body"]))
     store.commit(row)
     with pytest.raises(Hold):
-        call(env, PATH)
+        report(*env)
 
 
 def test_multi_issue_merges_once_and_checks_identity(edition):
@@ -180,7 +180,7 @@ def test_multi_issue_merges_once_and_checks_identity(edition):
                 result=reason,
             )
         )
-    last = call(env, PATH)["rows"][-1]
+    last = report(*env)["rows"][-1]
     assert "draft" not in last
     counts = last["expanded"]
     assert len(counts.pop("drafts")) == 2
@@ -189,4 +189,111 @@ def test_multi_issue_merges_once_and_checks_identity(edition):
     more["events"][1] = store.get(PARTITION, "DAY#" + day)["event"]
     store.commit(more)
     with pytest.raises(Hold):
-        call(env, PATH)
+        report(*env)
+
+
+def prepare_review(desk):
+    from test_owner_products import seed
+
+    from pjt03.operations import products, retrospective
+
+    env = setup(desk)
+    store, clock = env
+    seed(env)
+    day = ISSUES[-1]
+    slot = store.get(PARTITION, "CANDIDATE#" + day)
+    draft = slot["body"]["draft"]
+    draft["selection"] = dict(primary=6, related=[5], relation="実践", topic=None)
+    draft["article"].update(focus="着眼点", discussion="議論")
+    slot["checksum"] = digest(encoded(slot["body"]))
+    store.commit(slot)
+    original = store.get(products.PK, products.SK)
+    with pytest.raises(Hold):
+        retrospective.prepare(store, clock, original)
+    store.commit(
+        dict(
+            pk=PARTITION,
+            sk="DAY#" + ISSUES[-4],
+            state="DONE",
+            grant=desk.permit.grant,
+            expires_at=DEADLINE,
+            report=dict(result="EXCLUDED"),
+        )
+    )
+    assert len(call(env, "admin/products/desk")["items"]) == 1
+    row, copy, revision = retrospective.prepare(store, clock, original)
+    store.commit(row, copy, active_grant=desk.permit.grant, setup_revision=revision)
+    with pytest.raises(Hold):
+        retrospective.prepare(store, clock, row)
+    batch = call(env, "admin/products/desk")
+    assert len(batch["items"]) == 2
+    item = next(i for i in batch["items"] if i.get("retrospective"))
+    assert item["q"] is None and item["facts"] and item["state"] == "READY"
+    assert item["issue"] == day and item["until"] == DEADLINE
+    assert "secret" not in str(item)
+    assert not list(store.query("NEWS", ""))
+    assert store.get(PARTITION, slot["sk"]) == slot
+    return env, dict(id=item["id"], version=batch["version"], confirmed=True)
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_optional_review_is_fresh_and_individual(edition, action):
+    from pjt03.operations import products
+
+    desk, _ = edition
+    env, ref = prepare_review(desk)
+    reader = products.PublishedDesk(*env, desk.permit, "owner")
+    assert not reader.listing()[0]
+    path = "admin/products/decision"
+    with pytest.raises(Hold):
+        call(env, path, dict(ref, action=action, confirmed=False))
+    with pytest.raises(ApiError):
+        call(env, path, dict(ref, action=action), user="reader")
+    call(env, path, dict(ref, action=action))
+    with pytest.raises(Hold):
+        call(env, path, dict(ref, action=action))
+    if action == "approve":
+        (card,) = call(env, "v1/news")["items"]
+        detail = call(env, "v1/news/" + ref["id"])
+        assert detail["kind"] == "article" and detail["article"] == card
+        assert "question" not in detail and "facts" not in detail
+        assert detail["sources"][0]["url"] and detail["commentary"]
+        assert not call(env, "probe/news", user="probe")["items"]
+        item = reader.detail(ref["id"])
+        assert item["date"] == EDITION.isoformat() and item["announced"] < item["date"]
+        assert item["question"] is None and "facts" not in item
+        assert reader.listing(lecture_no="5")[0] == [item]
+        assert call(env, "admin/products/read")["items"][0]["q"] is None
+        with pytest.raises(ApiError):
+            call(
+                env,
+                "admin/products/answer",
+                dict(id=ref["id"], version=ref["version"] + 1, choice=0, reason=0),
+            )
+        call(env, path, dict(ref, version=ref["version"] + 1, action="withdraw"))
+    assert not reader.listing()[0]
+    assert not list(desk.store.query("NEWS", ""))
+
+
+@pytest.mark.parametrize("case", ["expired", "revoked", "tampered", "owner"])
+def test_replay_invalidated_without_hiding_other_features(edition, case):
+    from test_bulletin_updates import remove
+
+    from pjt03.operations import products, retrospective
+
+    desk, _ = edition
+    env, ref = prepare_review(desk)
+    if case == "expired":
+        desk.clock.at = minute(EDITION.replace(day=27), 7, 15)
+    elif case == "revoked":
+        remove(desk, "workers")
+    else:
+        side = desk.store.get(products.PK, retrospective.SK)
+        if case == "tampered":
+            side["copies"][ref["id"]]["article"]["title"] = "改変"
+        else:
+            side["owner"] = "wrong"
+        desk.store.commit(side)
+    assert len(call(env, "admin/products/desk")["items"]) == 1
+    with pytest.raises(Hold):
+        call(env, "admin/products/decision", dict(ref, action="approve"))

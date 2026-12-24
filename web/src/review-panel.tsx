@@ -7,6 +7,7 @@ import type { Draft, Question, ReviewArticle, Send } from "./review-model";
 import { bucketOfStatus, type FeatureRow } from "./review-queue";
 import { storySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
+import { sourceCredits } from "./source-credits";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -35,7 +36,7 @@ export function Explanation({ children }: { children: ReactNode }) {
 }
 
 export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, feature = false }: {
-  status: string; title: string; primary: number; origin: string;
+  status: string; title: string; primary: number | null; origin: string;
   date: string; version: number; position?: string; reserve?: string; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
@@ -46,7 +47,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
       <span className={ui.subject}>
         <strong>{title}</strong>
         <span className={ui.byline}>
-          <b>{origin}</b><span>第{primary}回</span>
+          <b>{origin}</b>{primary != null && <span>第{primary}回</span>}
           {!feature && <span>原稿 v{version}</span>}
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
@@ -63,26 +64,26 @@ const decisions = new Map(Object.entries(topics).map(([id, topic]) => [id, topic
 
 export function ReviewContent({ article, question: q, primary, selection }: {
   article: ReviewArticle;
-  question?: Question;
-  primary: number;
+  question?: Question | null;
+  primary: number | null;
   selection?: Pick<Draft, "topic" | "why" | "strength">;
 }) {
   const decision = selection?.topic && decisions.get(selection.topic);
   const others = [...new Set(article.related)].filter(n => n !== primary);
   return (
     <>
-      <div className={ui.lectures}>
+      {(primary != null || others.length > 0) && <div className={ui.lectures}>
         <div className={ui.lectureHeading}>
           <h3>関連する講義回</h3>
           {selection?.strength && <span>関連度 {selection.strength}</span>}
         </div>
         <div className={ui.lectureList}>
-          <strong>{others.length > 0 && "主な講義　"}第{primary}回　{lectures[primary]}</strong>
+          {primary != null && <strong>{others.length > 0 && "主な講義　"}第{primary}回　{lectures[primary]}</strong>}
           {others.map(n => <span key={n}>第{n}回　{lectures[n]}</span>)}
         </div>
         {decision && <div><b>論点</b>{decision}</div>}
         {selection?.why && <div><b>選定理由</b>{selection.why}</div>}
-      </div>
+      </div>}
       <div className={ui.copy}>
         <h3>要約</h3>
         <p>{article.summary}</p>
@@ -100,10 +101,8 @@ export function ReviewContent({ article, question: q, primary, selection }: {
             <p>{article.related_note}</p>
           </>
         )}
-        <h3>着眼点</h3>
-        <p>{article.focus}</p>
-        <h3>議論の問い</h3>
-        <p>{article.discussion}</p>
+        {article.focus && <><h3>着眼点</h3><p>{article.focus}</p></>}
+        {article.discussion && <><h3>議論の問い</h3><p>{article.discussion}</p></>}
       </div>
       {q && (
         <details>
@@ -136,26 +135,40 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
   const { item, batchVersion } = row;
   const ready = item.state === "READY";
   const published = item.state === "PUBLISHED";
+  const urls = Object.values(item.sources);
+  if (item.retrospective && (item.license !== "https://creativecommons.org/licenses/by/4.0/" ||
+      !sourceCredits(urls).length || !urls.every(sourceUrl))) {
+    return <p role="alert">公式出典と利用条件を確認できないため、過去の発表を表示できません。</p>;
+  }
+  const article = item.retrospective ? { ...item.article, related: item.related } : item.article;
   function decide(action: "approve" | "reject" | "withdraw") {
     const message = {
-      approve: "記事と設問を承認し、本人用の記事一覧にすぐ掲載しますか？",
-      reject: "記事と設問を却下しますか？",
-      withdraw: "記事と設問を本人用の記事一覧から取り下げますか？",
+      approve: "承認し、本人用の記事一覧にすぐ掲載しますか？",
+      reject: "却下しますか？",
+      withdraw: "本人用の記事一覧から取り下げますか？",
     }[action];
     void send("products/decision", {
       id: item.id, version: batchVersion, action, confirmed: true,
-    }, `「${item.article.title}」の${message}`);
+    }, `「${article.title}」の${item.q ? "記事と設問" : "記事"}を${message}`);
   }
   return (
     <details className={styles.story} name="active-draft">
       <ReviewSummary status={item.state} title={item.article.title} primary={item.primary}
-        origin="製品ニュース · 特集" date={item.date} version={batchVersion} feature />
+        origin={item.retrospective ? "製品ニュース · 過去の発表 · 設問なし" : "製品ニュース · 特集"}
+        date={item.date} version={batchVersion} feature />
       <div className={styles.columns}>
         <section>
-          <ReviewContent article={item.article} question={item.q} primary={item.primary} />
+          <ReviewContent article={article} question={item.q} primary={item.primary} />
         </section>
         <section>
           <h3>出典と照合</h3>
+          {item.retrospective && (
+            <p>利用期限　<time dateTime={new Date(item.until * 1000).toISOString()}>
+              {new Date(item.until * 1000).toLocaleString("ja-JP", {
+                timeZone: "Asia/Tokyo", dateStyle: "long", timeStyle: "short",
+              })}
+            </time>（日本時間）</p>
+          )}
           <p>見つけた経路　{item.route}</p>
           {Object.entries(item.sources).map(([name, url]) => {
             const link = sourceUrl(url);
@@ -164,13 +177,21 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
                 target="_blank" rel="noopener noreferrer">{name} ↗</a></p>
             );
           })}
-          <CloudAttribution urls={Object.values(item.sources)} />
+          <CloudAttribution urls={urls} />
+          {item.retrospective && <>
+            <h4>元の根拠</h4>
+            <ul className="list-disc pl-5">
+              {item.facts.map((fact, i) => <li key={i}><bdi>{fact}</bdi></li>)}
+            </ul>
+          </>}
         </section>
       </div>
       {(ready || published) && (
         <div className={styles.decision}>
           {ready ? <>
-            <p>出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。</p>
+            <p>{item.q
+              ? "出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。"
+              : "出典と根拠を確認してください。承認すると、記事が本人用の記事一覧にすぐ掲載されます。設問はありません。"}</p>
             <div className="flex gap-2 flex-wrap">
               <Button onClick={() => decide("approve")}>承認してすぐ掲載</Button>
               <Button variant="outline" onClick={() => decide("reject")}>却下</Button>

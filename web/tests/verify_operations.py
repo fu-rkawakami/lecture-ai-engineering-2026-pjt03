@@ -733,138 +733,93 @@ def check_filters(page):
     expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
 
 
-def check_replay_report(page, width):
-    panel = page.get_by_role("region", name="過去分の再検証")
-    toggle = panel.get_by_role("button", name="過去分の再検証")
-    load = panel.get_by_role("button", name="検証結果を取得")
-    endpoint = HOME + "api/admin/replay-report"
-    requests = []
-    draft = dict(
-        **STORY,
-        title="検証用の原稿例",
-        summary="検証用の要約",
-        explanation="検証用の解説",
-        issuer="Cloudflare",
-        day="2026-12-01",
-        url="https://developers.cloudflare.com/changelog/post/synthetic-ai/",
-        license=LICENSE,
-        facts=["Example source", "x" * 300],
-    )
-    rows = [
-        dict(issue="2026-12-02", short=2, week=4, status="passed", draft=draft),
-        dict(issue="2026-12-03", short=0, week=1, status="pending"),
-        dict(issue="2026-12-04", short=0, week=0, status="skipped"),
-        dict(issue="2026-12-05", short=1, week=1, status="excluded"),
-        dict(issue="2026-12-06", short=0, week=2, status="held", draft=dict(draft, title="保留稿")),
-    ]
-
-    def respond(route):
-        assert route.request.method == "GET"
-        assert route.request.headers["authorization"] == "Bearer synthetic"
-        requests.append(route.request.url)
-        if width == 1180 and len(requests) == 2:
-            return route.fulfill(status=503, json={"code": "UNAVAILABLE"})
-        seconds = {3: 2, 4: -5}.get(len(requests), 120) if width == 1180 else 120
-        return route.fulfill(json=dict(until=int(time()) + seconds, rows=rows))
-
-    page.route(endpoint, respond)
-    expect(toggle).to_have_attribute("aria-expanded", "false")
-    toggle.press("Enter")
-    expect(load).to_be_visible()
-    assert not requests
-    load.click()
-    expect(panel.get_by_role("status")).to_contain_text("検証合格 1件")
-    expect(panel).to_contain_text("72時間 2件　168時間 4件")
-    for label in ("検証対象外", "検証待ち", "選定で除外", "保留", "合格"):
-        expect(panel.get_by_text(label, exact=True)).to_be_visible()
-    expect(panel).not_to_contain_text("保留稿")
-    expect(panel.locator("summary")).to_have_count(1)
-    panel.locator("summary").press("Enter")
-    expect(panel).to_contain_text("本人承認前・非掲載")
-    expect(panel).to_contain_text("架空の例")
-    for key in ("summary", "detail", "example", "significance", "explanation"):
-        expect(panel.get_by_text(draft[key], exact=True)).to_be_visible()
-    expect(panel.locator("li")).to_have_text(draft["facts"])
-    expect(panel.get_by_role("link", name="公式資料を開く")).to_have_attribute("href", draft["url"])
-    expect(panel.get_by_role("link", name="CC BY 4.0")).to_have_attribute("href", LICENSE)
-    expect(panel).to_contain_text("日本語で要約・編集")
-    assert draft["title"] not in page.evaluate("JSON.stringify([sessionStorage,localStorage])")
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    assert len(requests) == 1
-    toggle.click()
-    expect(panel.locator("details")).to_have_count(0)
-    toggle.click()
-    expect(panel).not_to_contain_text(draft["title"])
-    assert len(requests) == 1
-    if width == 1180:
-        load.click()
-        expect(panel.get_by_role("alert")).to_contain_text("取得できません")
-        load.click()
-        expect(panel.locator("summary")).to_have_count(1)
-        expect(panel.get_by_role("status")).to_contain_text("閲覧期限が過ぎました")
-        expect(panel.locator("details")).to_have_count(0)
-        load.click()
-        expect(panel.get_by_role("status")).to_contain_text("閲覧期限が過ぎました")
-        expect(panel.locator("details")).to_have_count(0)
-        assert len(requests) == 4
-
-    # The second pass includes the original trial. A previously skipped day may
-    # now have drafts, and a day with pending candidates is not a zero-result day.
-    def expanded(*drafts, excluded=0, held=0, pending=0, untried=0):
-        return dict(
-            tested=len(drafts) + excluded + held,
-            passed=len(drafts),
-            excluded=excluded,
-            held=held,
-            pending=pending,
-            untried=untried,
-            drafts=list(drafts),
-        )
-
-    rows[0]["expanded"] = expanded(draft, dict(draft, title="追加の検証用原稿"), held=1, untried=1)
-    rows[1]["expanded"] = expanded(pending=1)
-    rows[2]["expanded"] = expanded()
-    rows[3]["expanded"] = expanded(excluded=1)
-    rows[4]["expanded"] = expanded(held=1, pending=1)
-    rows.append(
+def check_past_announcements(page, inbox, confirmations):
+    desk = "**/api/admin/products/desk"
+    submit = "**/api/admin/products/decision"
+    items = [
         dict(
-            issue="2026-12-07",
-            short=1,
-            week=2,
-            status="skipped",
-            expanded=expanded(dict(draft, title="別の日の検証用原稿"), excluded=1),
+            id=f"{i:064x}",
+            state="READY",
+            retrospective=True,
+            issue="2026-12-02",
+            date="2026-12-01",
+            until=int(time()) + 120,
+            primary=None,
+            related=[5] if i == 10 else [],
+            route="公式発表",
+            sources={"Google Cloud": CLOUD_PAGE},
+            license=LICENSE,
+            facts=["Original evidence", "x" * 300],
+            article=dict(
+                **STORY, title=f"発表の例 {i:02d}", summary="製品の概要", explanation="背景"
+            ),
+            q=None,
         )
-    )
-    load.click()
-    status = panel.get_by_role("status")
-    for label in (
-        "検証合格 3件",
-        "検証済み 7件",
-        "合格なし 1日",
-        "結果待ち 2日",
-        "検証なし 1日",
-        "選定で除外 2件",
-        "保留 2件",
-        "未実施 1件",
-    ):
-        expect(status).to_contain_text(label)
-    expect(panel.locator("summary")).to_have_count(3)
-    expect(panel).not_to_contain_text("保留稿")
-    first = panel.get_by_role("group", name="2026-12-02 配信分")
-    expect(first).to_contain_text("合格 2件")
-    expect(first.locator("summary")).to_have_count(2)
-    first.locator("summary").nth(1).press("Enter")
-    active = first.locator("details[open]")
-    expect(active.get_by_text(draft["summary"], exact=True)).to_be_visible()
-    expect(first.get_by_role("link", name="公式資料を開く")).to_have_attribute("href", draft["url"])
-    expect(panel.get_by_role("group", name="2026-12-06 配信分")).to_contain_text("結果待ち 1件")
-    expect(panel.get_by_role("group", name="2026-12-07 配信分")).to_contain_text(
-        "別の日の検証用原稿"
-    )
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    toggle.click()
-    expect(panel.locator("details")).to_have_count(0)
-    page.unroute(endpoint)
+        for i in range(12)
+    ]
+    actions = []
+
+    def decide(route):
+        data = route.request.post_data_json
+        action = data["action"]
+        item = items[11 if action == "reject" else 10]
+        assert data == dict(id=item["id"], action=action, version=10 + len(actions), confirmed=True)
+        item["state"] = {"approve": "PUBLISHED", "withdraw": "HIDDEN", "reject": "REJECTED"}[action]
+        actions.append(action)
+        route.fulfill(json=dict(ok=True))
+
+    page.route(desk, lambda r: r.fulfill(json=dict(items=items, version=10 + len(actions))))
+    page.route(submit, decide)
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    refresh.click()
+    kind = inbox.get_by_role("combobox", name="原稿の種類")
+    kind.select_option("retrospective")
+    expect(inbox).to_contain_text("1–10 / 12件")
+    inbox.get_by_role("navigation", name="原稿のページ送り").get_by_role(
+        "button", name="次へ"
+    ).click()
+    # The daily draft retains an unsaved note off the filtered page.
+    rows = inbox.locator('details[name="active-draft"]:visible')
+    expect(rows).to_have_count(2)
+    row = rows.filter(has_text="発表の例 10")
+    summary = row.locator("summary").first
+    for label in ("過去の発表", "発表日 2026-12-01", "設問なし", "承認後すぐ"):
+        expect(summary).to_contain_text(label)
+    summary.click()
+    expect(row).not_to_contain_text("設問と解答")
+    expect(row).not_to_contain_text("第回")
+    for label in ("第5回　検索とデータ", "元の根拠", "Original evidence", "利用期限", "日本時間"):
+        expect(row.get_by_text(label)).to_be_visible()
+    check_attribution(row, CLOUD_PAGE)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    row.get_by_role("button", name="承認してすぐ掲載").click()
+    expect(rows).to_have_count(1)
+    expect(rows.first.locator("summary").first).to_be_focused()
+    assert "本人用" in confirmations[-1] and "設問" not in confirmations[-1]
+    expect(rows.first.get_by_text("関連する講義回")).to_have_count(0)
+    rows.first.get_by_role("button", name="却下").click()
+    expect(rows).to_have_count(10)
+    assert "設問" not in confirmations[-1]
+    state_button(inbox, "published").click()
+    summary.click()
+    row.get_by_role("button", name="取り下げ").click()
+    expect(rows).to_have_count(0)
+    assert "設問" not in confirmations[-1]
+    state_button(inbox, "history").click()
+    expect(rows).to_have_count(2)
+    assert actions == ["approve", "reject", "withdraw"]
+    state_button(inbox, "ready").click()
+    items[0].update(until=int(time()) + 2)
+    items[1].update(license="unknown")
+    refresh.click()
+    expect(inbox.get_by_role("alert")).to_contain_text("利用条件")
+    expect(inbox).not_to_contain_text("発表の例 01")
+    expect(inbox).not_to_contain_text("発表の例 00")
+    page.unroute(submit)
+    page.unroute(desk)
+    kind.select_option("all")
+    refresh.click()
+    expect(rows).to_have_count(1)
 
 
 def check_monitor_jump(page, *, early):
@@ -1724,6 +1679,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 expect(daily_row.locator("summary").first).to_be_focused()
                 expect(daily_row.get_by_label("判断の理由")).to_have_value("作業中のメモ")
                 assert "すぐ掲載" in confirmations[-1]
+                check_past_announcements(page, inbox, confirmations)
                 if width == 1180:
                     check_review_failures(page, feature, lesson, marks)
                 page.get_by_role("button", name="← 記事一覧へ").click()
@@ -1866,12 +1822,11 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     assert file.suggested_filename == "early-report." + ext
                     assert file.path().read_text().startswith(marker)
                     file.delete()
-                check_replay_report(page, width)
                 assert reads.count("/api/admin/early-report") == 1
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             else:
                 expect(create).to_have_count(0)
-                expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
+            expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
             page.get_by_role("button", name="AI評価", exact=True).click()
             expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
             if early:

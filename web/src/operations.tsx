@@ -1,7 +1,7 @@
 "use client";
 
 import { ReviewList } from "./review-list";
-import { reviewRows, type FeatureBatch } from "./review-queue";
+import { activeFeatures, reviewRows, type FeatureBatch } from "./review-queue";
 import { Explanation, FeatureReview } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import { repairLabel, type Draft, type ReviewRecord, type Send } from "./review-model";
@@ -9,7 +9,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
-import { ReplayReport } from "./replay-report";
 import { Performance, Quality, ReaderUsage, statusLabel, type Insights } from "./insights";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
@@ -82,15 +81,14 @@ const hasPerformance = (desk?: Desk) =>
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
-async function admin<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const timeout = AbortSignal.timeout(30000);
+async function admin<T>(path: string, body?: object): Promise<T> {
   const r = await fetch("/api/admin/" + path, {
     method: body ? "POST" : "GET",
     headers: { ...ownerHeaders(), ...(body && { "Content-Type": "application/json" }) },
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    signal: AbortSignal.timeout(30000),
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!r.ok) throw r.status;
@@ -230,6 +228,25 @@ export function Operations({ privateFeatures, pilot, actions }: {
   const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [batch, setBatch] = useState<FeatureBatch | null>();
+  // A past announcement may expire while the operator is reading another tab.
+  useEffect(() => {
+    if (!batch) return;
+    const until = Math.min(...batch.items.flatMap(item => item.retrospective ? [item.until] : []));
+    if (!Number.isFinite(until)) return;
+    let timer: number;
+    function check() {
+      window.clearTimeout(timer);
+      const remaining = until * 1000 - Date.now();
+      if (remaining > 0) timer = window.setTimeout(check, Math.min(remaining, 30_000));
+      else setBatch(current => current && activeFeatures(current));
+    }
+    check();
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [batch]);
   const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
     const snapshot = Date.now();
@@ -300,7 +317,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
       }
       setStale(false);
       setDesk(latest);
-      setBatch(special);
+      setBatch(special && activeFeatures(special));
       if (!latest || (section === "運転実績" && !hasPerformance(latest)) ||
           (section === "AI評価" && !latest.insights)) setSection("原稿");
       if (!latest && !special) return "原稿を取得できませんでした。「更新」で再確認してください。";
@@ -318,7 +335,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
         if (!r.ok) throw Error();
         saved = true;
         if (feature) {
-          setBatch(await admin<FeatureBatch>("products/desk"));
+          setBatch(activeFeatures(await admin<FeatureBatch>("products/desk")));
           const updated = await loadDesk().catch(error => {
             if (error === 401 || error === 403) throw error;
             return undefined;
@@ -537,8 +554,6 @@ export function Operations({ privateFeatures, pilot, actions }: {
                     showSources={sections.includes("情報源")} />}
                   <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
                   {desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
-                  {withFeatures && desk.early && desk.insights && !desk.preview &&
-                    <ReplayReport key={desk.snapshot} load={signal => admin("replay-report", undefined, signal)} />}
                 </>
               )}
               {section === "AI評価" && desk.insights && (
