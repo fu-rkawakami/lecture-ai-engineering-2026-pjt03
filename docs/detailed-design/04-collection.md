@@ -428,9 +428,26 @@ T01の模擬取得元を有効にし、空のローカルDBで `candidate` の20
 
 <a name="media-probe"></a>
 
-## 国内媒体のリンク取得試験（M-1・N01）
+## 追加媒体のリンク取得試験（M-1・N01）
 
-[単発の取得処理](../../scripts/probe_media_links.py)は引数に `codezine` または `publickey` を取る。固定先を1回だけ取得する。転送なし、タイムアウト10秒、上限1 MiB、DTD禁止。RSSは記事のlinkとpubDate、Atomはalternateリンクとpublishedを読む。形式、ホスト、パス、タイムゾーン、同一URLの公開日時の整合性を確認する。出力はUTCの公開日時とURLだけとし、記事へのアクセス、見出し・本文の保存、AI送信、日次の登録は行わない。
+[単発の取得処理](../../scripts/probe_media_links.py)は、指定した一覧だけを1回取得する。[接続先と記事URLの検査](../../src/pjt03/discovery/press.py)は媒体ごとに固定する。転送・圧縮なし、応答上限4 MiB。国内2媒体は解析前に1 MiBも検査する。XMLはDTD禁止。記事のリンクはたどらない。見出しや本文の保存、AI送信、日次処理への登録を行わない。
+
+| 引数 | 一覧 | 公開日の取り方 |
+| --- | --- | --- |
+| `openai` | [OpenAI News](https://openai.com/news/rss.xml) | RSSのlinkとpubDate。自社の `/index/` のみ。同じURLの日時が食い違う場合は、そのURLを全件除外する。 |
+| `anthropic` | [Anthropicのニュース一覧](https://www.anthropic.com/news) | 同じまとまりに見出しリンクと日付が1つずつある場合だけ採用。時刻は補わない。 |
+| `deepmind` | [Google DeepMind](https://deepmind.google/blog/rss.xml) | RSSのlinkとpubDate |
+| `github` | [GitHub Changelog](https://blog.github.com/changelog/feed/) | RSSのlinkとpubDate |
+| `codezine` | [CodeZine](https://codezine.jp/rss/new/20/index.xml) | RSSのlinkとpubDate |
+| `publickey` | [Publickey](https://www.publickey1.jp/atom.xml) | Atomのalternateリンクとpublished |
+
+```sh
+PYTHONPATH=src python scripts/probe_media_links.py openai --product-only --counts 2026-12-01 2026-12-23
+```
+
+通常の出力は公開日時（UTC、日付のみの場合は現地の記載日）とURL。`--product-only` はOpenAIでカテゴリが一意に Product または Release のURLだけを残す。`--counts` は一覧の項目数、期間指定前の採用URL数、期間内の公開日別件数と配信日別件数だけを返す。公開日の両端を含む。日本時間18時03分までの公開は翌朝、それを過ぎたら翌々朝とし、最終日の翌朝までを集計する。公開時刻のないリンクは配信日を付けない。過去の試算用の区切りで、実際の検出時刻は保証しない。
+
+[日別照合](../../scripts/replay_coverage.py)では `compare` の `base` が0の配信日に対し、`gap_matches` で正のリンク数がある日のみを取り出す。`tested` で既存の製品に試行対象があったかを区別する。収録期間外や未確認の日を新着0件にしない。照合結果は[検証記録](../evaluation/release-replay.md#media-gaps)に残す。
 
 [CodeZineの利用案内](https://codezine.jp/help/aboutlink)と[Publickeyの配信案内](https://www.publickey1.jp/)を参照する。フィードを取得できても、要約や再配信の許可は推定しない。報道日と製品の発表日、記事URLの重複と出来事の重複も別に扱う。
 

@@ -138,3 +138,10 @@
 .list .copy p { margin: 0; font-size: 16px; line-height: 1.75; white-space: pre-line; }
 .list .copy p + h3 { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .copy h3 span { padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #19559b; background: #edf5ff; }
+
+.byline .reserve {
+  color: #175776;
+  background: #e6f5fc;
+  padding: 0 6px;
+  border-radius: 4px;
+}

@@ -65,3 +65,17 @@ def compare(days, *, mixed=False, include_paper_reserve=False, reserve=1, floor=
         )
         incoming = saved
     return rows
+
+
+def gap_matches(rows, issues):
+    """Match observed links to gap dates. Missing feed history is never a zero."""
+    for day, n in issues.items():
+        if date.fromisoformat(day).isoformat() != day:
+            raise ValueError("expected ISO issue date")
+        _count(n)
+    matches = {}
+    for row in rows:
+        key = row["issue"]
+        if not _count(row["base"]) and issues.get(key):
+            matches[key] = dict(links=issues[key], tested=row["tested"] > 0)
+    return matches

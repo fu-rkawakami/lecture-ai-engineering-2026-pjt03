@@ -346,7 +346,8 @@ export function Operations({ privateFeatures, pilot, actions }: {
         // Remove the affected row and block writes until the next successful refresh.
         if (saved && (feature || path === "decision") && "id" in payload) {
           if (feature) setBatch(null);
-          else setDesk(d => d && { ...d, articles: d.articles.filter(a => a.id !== payload.id) });
+          else setDesk(d => d && { ...d, articles: d.articles.filter(a => a.id !== payload.id).map(a =>
+            a.reserve_suggestion ? { ...a, reserve_suggestion: false } : a) });
           setStale(true);
           return "保存しましたが、表示は更新前です。「更新」で最新の原稿を取得してください。";
         }

@@ -36,6 +36,7 @@ export type Draft = Partial<StoryBody> & {
   approval_last?: string;
   approval_closed?: boolean;
   carried?: boolean;
+  reserve_suggestion?: boolean;
   expired?: boolean;
   title: string;
   summary: string;

@@ -55,6 +55,13 @@ export function draftStatus(item: Draft): string {
   return item.state;
 }
 
+// The server rechecks source rights, review expiry and the separate approved slot.
+export function reserveLabel(item: Draft): string {
+  if (draftStatus(item) !== "READY" || item.fact_replay || item.reserve_suggestion !== true ||
+      !item.approval_day || !item.approval_last || item.approval_last <= item.approval_day) return "";
+  return "翌日への繰越候補";
+}
+
 export function slotStatus(item: Draft): string {
   if (item.publication_closed) return "当日の掲載は見送りました。翌日には繰り越しません。";
   const slots = item.slots;

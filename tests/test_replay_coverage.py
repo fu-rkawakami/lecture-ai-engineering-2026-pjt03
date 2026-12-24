@@ -61,3 +61,22 @@ def test_use_yesterdays_reserve_before_moving_a_different_paper():
     window["2026-12-02"]["paper_carryable"] = 2
     with pytest.raises(ValueError):
         compare(window, mixed=True, include_paper_reserve=True)
+
+
+def test_gap_matches_distinguish_observed_gaps_from_unsampled_dates():
+    from scripts.replay_coverage import gap_matches
+
+    days = {
+        f"2026-12-0{i}": dict(products=n, carryable=0, tested=t, papers=p)
+        for i, (n, t, p) in enumerate([(0, 1, None), (0, 0, 0), (1, 1, 0), (0, 2, 0)], 1)
+    }
+    observed = {"2026-12-01": 1, "2026-12-02": 2, "2026-12-03": 1}
+    assert gap_matches(compare(days), observed) == {
+        "2026-12-01": {"links": 1, "tested": True},
+        "2026-12-02": {"links": 2, "tested": False},
+    }
+    assert gap_matches(compare(days, mixed=True), observed) == {
+        "2026-12-02": {"links": 2, "tested": False},
+    }
+    with pytest.raises(ValueError):
+        gap_matches(compare(days), {"2026-12-01": True})

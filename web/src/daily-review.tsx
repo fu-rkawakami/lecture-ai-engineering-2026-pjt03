@@ -1,4 +1,4 @@
-import { draftStatus, slotStatus } from "./review-queue";
+import { draftStatus, reserveLabel, slotStatus } from "./review-queue";
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
@@ -190,6 +190,7 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
   if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
   const timed = !!item.judge && (actions.length > 0 || canEdit);
   const timer = useReviewClock(timed);
+  const reserve = reserveLabel(item);
   const submit: Send = (path, payload, prompt) => send(
     path,
     timed ? { ...payload, review: { seconds: timer.read(), human: evaluate ? human : "unknown" } } : payload,
@@ -199,7 +200,7 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <ReviewSummary
         status={draftStatus(item)} title={item.title} primary={item.primary}
-        origin={origin} position={position}
+        origin={origin} position={position} reserve={reserve}
         date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />
       {position && (item.state === "READY" || item.publication_closed) && <p className={styles.note}>{position}</p>}
@@ -214,10 +215,13 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
       )}
       {item.approval_day && !item.approval_closed && (
         <p className={styles.note}>
+          {reserve && <><strong>{item.approval_day}分には別の承認済み原稿があります。</strong><br /></>}
           {item.carried && "前回の締切を過ぎた原稿です。"}
           {item.approval_day} 6時45分までに承認すると、当日朝の掲載候補になります。
           {item.fact_replay ? "補完稿はこの配信日限りです。承認後も枠外なら翌日に繰り越しません。" :
-            item.approval_day !== item.approval_last ? "未承認の場合は翌日に一度だけ繰り越します。" : "これ以降の繰り越しはありません。"}
+            item.approval_last && item.approval_day < item.approval_last
+              ? `確認待ちのまま残すと、出典の利用条件を満たす限り、${item.approval_last} 6時45分まで確認できます。`
+              : "これ以降の繰り越しはありません。"}
         </p>
       )}
       {timed && (

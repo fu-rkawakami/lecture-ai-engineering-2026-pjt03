@@ -34,9 +34,9 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, position, feature = false }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, feature = false }: {
   status: string; title: string; primary: number; origin: string;
-  date: string; version: number; position?: string; feature?: boolean;
+  date: string; version: number; position?: string; reserve?: string; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
   const tone = status === "REJECTED" ? "rejected" : bucketOfStatus(status);
@@ -49,7 +49,8 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
           <b>{origin}</b><span>第{primary}回</span>
           {!feature && <span>原稿 v{version}</span>}
           {status === "APPROVED" && position && <span>{position}</span>}
-          {ready && <span>{feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補"}</span>}
+          {reserve && <b className={ui.reserve}>{reserve}</b>}
+          {ready && !reserve && <span>{feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補"}</span>}
         </span>
       </span>
       <time dateTime={date}>{feature && "発表日 "}{date}</time>

@@ -469,7 +469,10 @@ class Desk:
             if self._usable(r) and ("supplement" not in r or is_approved(r))
         ]
         if self.permit.purpose == "early":
+            from pjt03.daily.reserve import suggest_reserve
+
             self._replay_slots(rows, items)
+            suggest_reserve(self, rows, items)
         return items
 
     def reviews(self):

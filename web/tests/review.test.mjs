@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { draftStatus, filtered, groupOf, reviewRows, rowDate, slotStatus } from "../src/review-queue.ts";
+import { draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   kind: "daily",
@@ -291,4 +291,15 @@ test("初回の出典不足・鮮度・照合を分け、未計測や処理中�
   assert.match(firstRunReason({...edition,funnel:{checked:2,drafted:0}}), /判定が出た2件/);
   assert.match(outcome({...first, drafts:1, approved:1}, jst("06:00:00")), /承認済み/);
   assert.match(outcome({...first, published:2, monitor:"CHECK_REQUIRED"}, jst("08:00:00")), /朝に2件掲載/);
+});
+
+test("reserve hint belongs only to a new, eligible, still open daily draft", () => {
+  const item = daily("candidate", { state: "READY", approval_day: "2026-12-25",
+    approval_last: "2026-12-26", reserve_suggestion: true }).item;
+  assert.equal(reserveLabel(item), "翌日への繰越候補");
+  for (const excluded of [{ state: "APPROVED" }, { carried: true }, { fact_replay: true },
+    { approval_closed: true }, { expired: true }, { reserve_suggestion: false },
+    { approval_last: "2026-12-25" }, { approval_day: undefined }]) {
+    assert.equal(reserveLabel({ ...item, ...excluded }), "");
+  }
 });
