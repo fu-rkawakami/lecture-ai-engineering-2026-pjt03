@@ -297,3 +297,29 @@ def test_replay_invalidated_without_hiding_other_features(edition, case):
     assert len(call(env, "admin/products/desk")["items"]) == 1
     with pytest.raises(Hold):
         call(env, "admin/products/decision", dict(ref, action="approve"))
+
+
+def test_archive_does_not_erase_features_or_affect_review_copies(edition):
+    from pjt03.operations import products
+
+    desk, _ = edition
+    env, ref = prepare_review(desk)
+    row = desk.store.get(products.PK, products.SK)
+    key = next(iter(row["records"]))
+    row["records"][key].update(state="PUBLISHED", at=desk.now().isoformat(), archived_at=1)
+    desk.store.commit(row)
+    review = call(env, "admin/products/desk")
+    assert [i["id"] for i in review["items"]] == [ref["id"]]
+    assert not call(env, "admin/products/read")["items"]
+    assert not call(env, "v1/news")["items"]
+    with pytest.raises(ApiError):
+        call(env, "v1/news/" + key)
+    with pytest.raises(Hold):
+        call(
+            env,
+            "admin/products/decision",
+            dict(id=key, action="withdraw", version=row["revision"], confirmed=True),
+        )
+    call(env, "admin/products/decision", dict(ref, version=review["version"], action="approve"))
+    assert [i["entry_id"] for i in call(env, "v1/news")["items"]] == [ref["id"]]
+    assert desk.store.get(products.PK, products.SK)["records"] == row["records"]

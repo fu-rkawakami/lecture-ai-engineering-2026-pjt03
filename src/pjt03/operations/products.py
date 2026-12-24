@@ -91,6 +91,11 @@ def _verified(store, clock, owner):
     return permit, row
 
 
+def _current(row):
+    # Keep the complete ledger for CAS writes and prior-publication checks.
+    return {k: rec for k, rec in row["records"].items() if "archived_at" not in rec}
+
+
 def _merge(groups):
     """Preserve the daily rank, alternating owner features and daily items per day."""
     for day in sorted(groups, reverse=True):
@@ -112,7 +117,7 @@ class PublishedDesk(Desk):
         try:
             permit, row = _verified(self.store, self.clock, self.owner)
             if row and permit.grant == self.permit.grant:
-                return row["records"] | retrospective.available(self.store, self.clock, row)[0]
+                return _current(row) | retrospective.available(self.store, self.clock, row)[0]
         except ApiError, Hold, BotoCoreError, ClientError, KeyError, TypeError, ValueError:
             # Only the supplemental records fail closed. Daily approvals are independent.
             return {}
@@ -185,7 +190,7 @@ def route(store, clock, owner, method, path, body):
     if method == "GET" and path in ("desk", "read"):
         items = []
         extra, _ = retrospective.available(store, clock, row)
-        for key, rec in (row["records"] | extra).items():
+        for key, rec in (_current(row) | extra).items():
             item = rec["item"]
             if path == "desk":
                 items.append(dict(id=key, state=rec["state"], **item))
@@ -215,7 +220,7 @@ def route(store, clock, owner, method, path, body):
         raise ApiError(404, "UNAVAILABLE")
     exact(body, "id version choice reason" if path == "answer" else "id version action confirmed")
     key = body["id"]
-    rec = row["records"].get(key)
+    rec = _current(row).get(key)
     setup_revision = None
     if rec is None and key in row.get("retrospective", {}):
         records, setup_revision = retrospective.available(store, clock, row)

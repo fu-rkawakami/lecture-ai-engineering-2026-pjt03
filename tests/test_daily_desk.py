@@ -358,3 +358,36 @@ def test_unselected_and_pending_expire_before_issue_commit(
     assert (issue["carry"], issue["pending"], issue["stale"]) == counts
     assert issue["at"] == millis(MORNING) + 2000
     assert not any(key.startswith("_") for key in desk.store.get("ISSUE", DAY.isoformat()))
+
+
+def test_archive_preserves_daily_history_but_blocks_direct_access_and_actions(desk):
+    restored, item = _check_demo(desk.store)
+    key = item["id"]
+    row = restored.store.get("NEWS", key)
+    issue = restored.store.get("ISSUE", row["due"])
+    row["archived_at"] = millis(restored.now())
+    restored.store.commit(row)
+    assert restored.store.get("NEWS", key)["state"] == "PUBLISHED"
+    assert restored.store.get("ISSUE", row["due"]) == issue
+    assert key not in {r["id"] for r in restored.admin()}
+    assert key not in {r["id"] for r in restored.listing()[0]}
+    with pytest.raises(Hold):
+        restored.detail(key)
+    with pytest.raises(Hold):
+        restored.answer(key, item["version"], 0, 0)
+    with pytest.raises(Hold):
+        restored.decide(key, row["revision"], "hide", "退避後の操作")
+
+
+def test_archived_pending_item_cannot_be_approved_or_edited(desk):
+    from pjt03.daily.revision import edit
+
+    queue(desk, "archived")
+    row = desk.store.get("NEWS", "archived")
+    row["archived_at"] = millis(desk.now())
+    desk.store.commit(row)
+    assert not desk.admin()
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        desk.decide("archived", row["revision"], "approve", "退避済み")
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        edit(desk, "archived", row["revision"], "replace", {}, "退避済み")

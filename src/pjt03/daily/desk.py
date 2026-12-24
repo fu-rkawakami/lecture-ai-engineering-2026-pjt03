@@ -293,7 +293,12 @@ class Desk:
 
     def rows(self):
         self.check(self.now())
-        rows = [r for r in self.store.query(NEWS, "") if r["grant"] == self.permit.grant]
+        # Retain the original NEWS for historical metrics, duplicate checks and expiry.
+        rows = [
+            r
+            for r in self.store.query(NEWS, "")
+            if r["grant"] == self.permit.grant and "archived_at" not in r
+        ]
         self.check(self.now())
         return rows
 
@@ -487,7 +492,7 @@ class Desk:
 
     def decide(self, id, version, action, reason, *, confirmed=False, review=None):
         row = self.store.get(NEWS, id)
-        if not row or row["revision"] != version:
+        if not row or "archived_at" in row or row["revision"] != version:
             raise Hold("REVISION_MISMATCH")
         now = self.now()
         self.check(now, row["grant"])
@@ -606,7 +611,13 @@ class Desk:
 
     def detail(self, id):
         row = self.store.get(NEWS, id)
-        if not row or row["state"] != "PUBLISHED" or not is_approved(row) or not self._usable(row):
+        if (
+            not row
+            or "archived_at" in row
+            or row["state"] != "PUBLISHED"
+            or not is_approved(row)
+            or not self._usable(row)
+        ):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
         return _view(row)
