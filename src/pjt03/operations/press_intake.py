@@ -11,8 +11,10 @@ from pjt03.daily.desk import minute, occupied
 from pjt03.discovery import press
 from pjt03.discovery.bulletins import _safe
 from pjt03.discovery.publishers import publication_key
-from pjt03.editorial.paper_pilot import edit_events
-from pjt03.editorial.selection import exact, plain
+from pjt03.editorial.checks import generated_article
+from pjt03.editorial.claims import selection_data
+from pjt03.editorial.paper_pilot import checked_selection, edit_events
+from pjt03.editorial.selection import LECTURES, TOPICS, exact, plain
 from pjt03.run_control.costs import can_repair
 
 from . import bulletin_updates as bulletins
@@ -238,6 +240,79 @@ def resume(desk, day, rights):
     raise Hold("EVIDENCE_CHANGED")
 
 
+def _corrected(event, handler, summary):
+    """Reuse exactly the paid selection and initial draft. Never reissue a cache miss."""
+    desk, day = handler.desk, handler.day
+    key = digest(encoded([event.event_id, "check", None]))
+    if (
+        desk.store.get("NEWS", event.event_id)
+        or desk.store.get("PROBE#" + str(day), "RUN#" + key)
+        or not can_repair(desk.store, day, event, handler)
+    ):
+        raise Hold("DUPLICATE")
+    handler.cache_only = True
+    try:
+        choice = handler(event, "select", lectures=LECTURES, topics=TOPICS)
+        selection = checked_selection(event, choice)
+        original = handler(
+            event, "article", selection=selection_data(selection), repair_phase="initial"
+        )
+    finally:
+        handler.cache_only = False
+    try:
+        generated_article(original, selection, desk.permit.banned)
+    except Hold as exc:
+        if exc.reason != "COPY_REVIEW":
+            raise
+    else:
+        raise Hold("REVISION_MISMATCH")
+    # Only the summary is editable. Run all the same checks on the combined draft.
+    revised = dict(original, summary=plain(summary))
+    generated_article(revised, selection, desk.permit.banned)
+    return {"select": choice, "article": revised}
+
+
+def _edits(desk, day, marker, summaries):
+    held = {
+        r["event_id"]
+        for r in marker["outcomes"]
+        if r["status"] == "HELD" and r.get("reason") == "COPY_REVIEW"
+    }
+    if type(summaries) is not dict or not summaries or not summaries.keys() <= held:
+        raise Hold("REVISION_MISMATCH")
+    entries = {
+        e.event_id: _corrected(e, h, summaries[e.event_id])
+        for e, h in _events(desk, day, marker)
+        if e.event_id in summaries
+    }
+    if entries.keys() != summaries.keys():
+        raise Hold("EVIDENCE_CHANGED")
+    return entries
+
+
+def stage_summaries(desk, day, summaries, *, checked):
+    """One operator correction after a copy hold, never a new selection or generation."""
+    now = _check(desk, day)
+    marker = desk.store.get("PRESS", str(day))
+    if (
+        checked is not True
+        or marker.get("state") != "DONE"
+        or "edit_hash" in marker
+        or now >= minute(day - timedelta(days=1), early.OPEN.hour) - timedelta(minutes=10)
+        or desk.store.get("NIGHT", str(day))
+    ):
+        raise Hold("WINDOW_CLOSED")
+    entries = _edits(desk, day, marker, summaries)
+    marker.update(state="EDIT_PENDING", edit_hash=digest(encoded(entries)))
+    cache = dict(
+        pk="CACHE",
+        sk="PRESS_EDIT#" + str(day),
+        summaries=summaries,
+        expires_at=millis(minute(day - timedelta(days=1), early.OPEN.hour)) // 1000,
+    )
+    desk.store.commit(marker, cache, active_grant=desk.permit.grant)
+
+
 def run(desk, day, *, existing=None):
     """Consume one matching batch once. A crash never authorizes an automatic retry."""
     now = _check(desk, day)
@@ -247,7 +322,8 @@ def run(desk, day, *, existing=None):
         return dict(state="EMPTY")
     if marker["state"] in {"STARTED", "PARTIAL"}:
         return dict(state="PARTIAL", reason=marker.get("reason", "OUTCOME_UNKNOWN"))
-    if marker["state"] != "PENDING":
+    editing = marker["state"] == "EDIT_PENDING" and existing is None
+    if not editing and marker["state"] != "PENDING":
         return dict(state="DUPLICATE")
     manual = existing is None
     previous = day - timedelta(days=1)
@@ -261,23 +337,44 @@ def run(desk, day, *, existing=None):
     binding = store.get("SETUP", "READY")
     prior = discovery._prior_publications(store, desk.permit)
     prior.update(publication_key(e.lead.url) for e in existing or ())
+    corrections = {}
+    if editing:
+        patch = store.get("CACHE", "PRESS_EDIT#" + str(day))
+        if patch.get("expires_at", 0) * 1000 <= millis(now):
+            raise Hold("EVIDENCE_CHANGED")
+        corrections = _edits(desk, day, marker, patch["summaries"])
+        if digest(encoded(corrections)) != marker["edit_hash"]:
+            raise Hold("EVIDENCE_CHANGED")
+        marker["initial_outcomes"] = marker.pop("outcomes")
     handlers = {}
     events = {}
     started = []
     for event, handler in _events(desk, day, marker):
-        if handler.rights["announcement_key"] in prior or _seen(desk, day, event.lead.url, prior):
+        if editing and event.event_id not in corrections:
+            continue
+        if handler.rights["announcement_key"] in prior or publication_key(event.lead.url) in prior:
+            continue
+        if not editing and _seen(desk, day, event.lead.url, prior):
             continue
         eid = event.event_id
         events[eid] = event
         handlers[eid] = handler
         handler.advance = manual
-        started.append(dict(pk="PRESS_TRIED", sk=eid, day=str(day)))
+        if not editing:
+            started.append(dict(pk="PRESS_TRIED", sk=eid, day=str(day)))
+    if editing:
+        if events.keys() != corrections.keys():
+            raise Hold("DUPLICATE")
+        patch.pop("summaries")
+        started.append(patch)
     marker.update(state="STARTED", mode="manual" if manual else "scheduled")
     store.commit(
         marker, *started, active_grant=desk.permit.grant, setup_revision=binding["revision"]
     )
 
     def invoke(event, stage, **fields):
+        if editing and stage in ("select", "article"):
+            return corrections[event.event_id][stage]
         return handlers[event.event_id](event, stage, **fields)
 
     def enqueue(row):
@@ -304,7 +401,9 @@ def run(desk, day, *, existing=None):
                 product_review=True,
                 draft_limit=limit,
                 already=saved,
-                can_repair=lambda e: can_repair(store, day, e, handlers[e.event_id]),
+                can_repair=None
+                if editing
+                else lambda e: can_repair(store, day, e, handlers[e.event_id]),
                 banned=desk.permit.banned,
                 budgeted=True,
             )

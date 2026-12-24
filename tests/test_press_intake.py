@@ -250,3 +250,90 @@ def test_job_does_not_accept_a_redispatched_or_supplied_source(press, isolated):
         press_intake.run(desk, DAY)
     assert not calls
     assert desk.store.get("PRESS", str(DAY))["state"] == "PENDING"
+
+
+@pytest.mark.parametrize("scenario", ["ok", "unchanged", "tamper", "missing", "withdrawn"])
+def test_copy_hold_can_only_resume_from_validated_summary(press, isolated, monkeypatch, scenario):
+    desk, calls = press
+    send = models.send_once
+    long_text = "今回の変更では検索結果の順位を決める仕組みを詳しく説明し、比較の前提となる条件を具体的に示しています。"
+    saved = []
+
+    def copied(*args, **kwargs):
+        reply = send(*args, **kwargs)
+        if calls[-1] == "article":
+            payload = json.loads(reply.body["text"])
+            saved.append(payload["draft"]["summary"])
+            payload["draft"]["summary"] = long_text
+            reply.body["text"] = json.dumps(payload, ensure_ascii=False)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", copied)
+    install(desk, facts=[*FACTS, long_text])
+    (row,) = press_intake.run(desk, DAY)["outcomes"]
+    assert row["reason"] == "COPY_REVIEW"
+    eid = row["event_id"]
+    assert calls == ["select", "article"]
+    if scenario == "unchanged":
+        with pytest.raises(Hold, match="COPY_REVIEW"):
+            press_intake.stage_summaries(desk, DAY, {eid: long_text}, checked=True)
+        return
+    if scenario == "missing":
+        monkeypatch.setattr(press_intake.PressCalls, "cached", lambda *a, **k: None)
+        with pytest.raises(Hold, match="RECOVERY_UNAVAILABLE"):
+            press_intake.stage_summaries(desk, DAY, {eid: saved[0]}, checked=True)
+        assert calls == ["select", "article"]
+        return
+    press_intake.stage_summaries(desk, DAY, {eid: saved[0]}, checked=True)
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        press_intake.stage_summaries(desk, DAY, {eid: saved[0]}, checked=True)
+    cache = "PRESS_EDIT#" + str(DAY)
+    if scenario == "tamper":
+        item = desk.store.get("CACHE", cache)
+        item["summaries"][eid] += "変更しました。"
+        desk.store.commit(item)
+    elif scenario == "withdrawn":
+        binding = desk.store.get("SETUP", "READY")
+        binding["press_grants"] = {}
+        desk.store.commit(binding)
+    if scenario != "ok":
+        with pytest.raises(Hold):
+            press_intake.run(desk, DAY)
+        assert calls == ["select", "article"]
+        return
+    result = press_intake.run(desk, DAY)
+    assert result["outcomes"][0]["status"] == "DRAFT"
+    assert calls == ["select", "article", "check", "question"]
+    assert "summaries" not in desk.store.get("CACHE", cache)
+    assert desk.store.get("NEWS", eid)["state"] == "READY"
+    assert desk.store.get("PRESS", str(DAY))["initial_outcomes"] == [row]
+    assert press_intake.run(desk, DAY) == {"state": "DUPLICATE"}
+    assert not call(isolated, "v1/news")["items"]
+
+
+@pytest.mark.parametrize(
+    "name,url",
+    [
+        ("github", "https://blog.github.com/changelog/2026-12-23-example/"),
+        ("deepmind", "https://deepmind.google/blog/example/"),
+        ("anthropic", "https://www.anthropic.com/news/fiction"),
+        ("codezine", "https://codezine.jp/article/detail/12345"),
+        ("publickey", "https://www.publickey1.jp/blog/26/fake.html"),
+    ],
+)
+def test_synthetic_other_outlets_preserve_attribution(press, isolated, name, url):
+    desk, calls = press
+    feed = FEED.replace(URL.encode(), url.encode())
+    if name == "anthropic":
+        feed = b'<article><header><time>Dec 21, 2026</time></header><a href="/news/fiction"><h2>test</h2></a></article>'
+    if name == "publickey":
+        feed = f'<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="{url}"/><published>2026-12-23T00:00:00Z</published></entry></feed>'.encode()
+    note = dict(url=url, product="Example AI", title=TITLE, facts=list(FACTS))
+    if name in press_intake.REPORTS:
+        note["issuer"] = "OpenAI"
+    press_intake.install(desk, DAY, name, feed, [note], checked=True, owner_approved=True)
+    result = press_intake.run(desk, DAY)
+    assert result["state"] == "DONE"
+    (a,) = call(isolated, "admin/desk")["articles"]
+    assert a["state"] == "READY" and a["url"].rstrip("/") == url.rstrip("/")
+    assert a["source_kind"] == ("report" if name in press_intake.REPORTS else "official")
