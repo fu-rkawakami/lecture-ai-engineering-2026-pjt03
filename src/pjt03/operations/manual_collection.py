@@ -98,5 +98,9 @@ def reports(run):
                     archive=key in ARCHIVE,
                 )
             )
-        result.append(dict(day=day, feeds=feeds))
+        summary = dict(day=day, feeds=feeds)
+        review = run.marker.get("reviews", {}).get(day)
+        if review:
+            summary["review"] = review["stats"]
+        result.append(summary)
     return result

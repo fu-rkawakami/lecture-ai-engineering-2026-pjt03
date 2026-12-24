@@ -323,3 +323,104 @@ def test_archive_does_not_erase_features_or_affect_review_copies(edition):
     call(env, "admin/products/decision", dict(ref, version=review["version"], action="approve"))
     assert [i["entry_id"] for i in call(env, "v1/news")["items"]] == [ref["id"]]
     assert desk.store.get(products.PK, products.SK)["records"] == row["records"]
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "revoked", "expired"])
+def test_manual_review_bound_to_one_session(edition, action):
+    from datetime import timedelta
+
+    from pjt03.operations import manual, manual_collection, manual_review
+
+    desk, _ = edition
+    env, old = prepare_review(desk)
+    store, clock = env
+    manual.start(store, clock, "owner")
+    day = manual.START
+    while day < EDITION - timedelta(days=2):
+        day += timedelta(days=1)
+        manual.advance(store, clock, "owner", day)
+
+    def current():
+        return manual.current(store, clock, "owner")
+
+    raw = bulletins.read("workers", rss())[0]
+    item = dict(
+        ref=bulletins.identity(raw),
+        version=digest(encoded(raw["facts"])),
+        **{k: raw[k] for k in ("day", "when", "url", "title")},
+    )
+    groups = {k: [] for k in manual_collection.ARCHIVE | manual_collection.BULLETINS}
+    groups["workers"] = [item]
+    manual_collection.freeze(
+        current(),
+        day,
+        groups,
+        setup_revision=store.get("SETUP", "READY")["revision"],
+        expires_at=DEADLINE,
+    )
+    stats = manual_review.stage(current(), day)
+    assert stats == dict(matched=1, staged=1)
+    with pytest.raises(Hold):
+        manual_review.stage(current(), day)
+
+    def load():
+        return call(env, "admin/products/desk")
+
+    batch = load()
+    (draft,) = batch["items"]
+    assert draft["manual"] and draft["state"] == "READY" and draft["id"] != old["id"]
+    assert draft["issue"] == "2026-12-24"
+    path = "admin/products/decision"
+    data = dict(id=draft["id"], version=batch["version"], action="approve", confirmed=True)
+    for changed in (
+        dict(version=1),
+        dict(id=old["id"]),
+        dict(confirmed=False),
+        dict(action="publish"),
+    ):
+        with pytest.raises(Hold):
+            call(env, path, dict(data, **changed))
+    with pytest.raises(ApiError):
+        call(env, path, data, user="reader")
+    if action == "revoked":
+        store.commit(dict(store.get("SETUP", "READY"), bulletin_grants={}))
+    elif action == "expired":
+        clock.at = minute(EDITION + timedelta(days=2), 7, 15)
+    else:
+        assert call(env, path, dict(data, action=action))["ok"]
+        expected = "APPROVED" if action == "approve" else "REJECTED"
+        assert load()["items"][0]["state"] == expected
+    with pytest.raises(Hold):
+        call(env, path, data)
+    assert call(env, "v1/news")["total"] == 0
+    assert not list(store.query("NEWS", ""))
+    assert current().day == day
+    if action in ("expired", "revoked"):
+        assert not load()["items"]
+    manual.advance(store, clock, "owner", day + timedelta(days=1))
+    assert not load()["items"]
+
+
+def test_manual_match_requires_same_source_version():
+    from pjt03.operations.manual_review import _match
+
+    evidence = dict(
+        when="2026-12-18T12:00:00+09:00",
+        day="2026-12-18",
+        url="https://example.org",
+        ref="evt",
+        version=digest(encoded(["approved"])),
+    )
+    draft = dict(
+        event="evt", bulletin="gcp", date=evidence["day"], url=evidence["url"], facts=["approved"]
+    )
+    groups = dict(groups=dict(gcp=dict(items=[evidence])))
+    assert _match(groups, {"k": draft}, set()) == ["k"]
+    assert not _match(groups, {"k": draft}, {"evt"})
+    for pair in (
+        dict(url="https://other.example"),
+        dict(date="2026-12-19"),
+        dict(bulletin="workers"),
+        dict(facts=["changed"]),
+    ):
+        assert not _match(groups, {"k": dict(draft, **pair)}, set())

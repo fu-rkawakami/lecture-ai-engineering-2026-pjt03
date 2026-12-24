@@ -3,7 +3,8 @@ import type { Draft, Question, ReviewArticle } from "./review-model";
 // Only the operator endpoint returns the full article, answer and rationale.
 type FeatureDraft = {
   id: string;
-  state: "READY" | "PUBLISHED" | "REJECTED" | "HIDDEN";
+  manual?: boolean;
+  state: "READY" | "APPROVED" | "PUBLISHED" | "REJECTED" | "HIDDEN";
   date: string;
   route: string;
   sources: Record<string, string>;
@@ -107,6 +108,7 @@ export function rowDate(row: ReviewRow): string {
   if (row.kind === "daily" && !row.item.approval_closed && row.item.approval_day) {
     return row.item.approval_day;
   }
+  if (row.kind === "feature" && row.item.retrospective && row.item.manual) return row.item.issue;
   return row.item.date;
 }
 
@@ -126,7 +128,7 @@ export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {
     // The daily desk sets release_granted for a NEWS row with a release.
     // Unmatched product holds are a separate log, never a reviewable paper.
     if (filters.kind === "retrospective") {
-      if (row.kind !== "feature" || !row.item.retrospective) return false;
+      if (row.kind !== "feature" || !row.item.retrospective || row.item.manual) return false;
     } else if (filters.kind !== "all") {
       const isProduct = row.kind === "feature" || Boolean(row.item.release_granted);
       if (filters.kind === "product" ? !isProduct : isProduct) {

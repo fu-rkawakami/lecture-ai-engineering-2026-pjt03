@@ -183,13 +183,17 @@ def dispatch(store, clock, event, operator=False):
 
         run = current(store, clock, sid)
         if run:
+            from pjt03.operations import manual_review
+
+            if operator and not query and method == "POST" and path == "/api/admin/products/decision":
+                return manual_review.decide(run, request_body(event, 2048))
             if method != "GET":
                 deny()
             if operator and not query:
                 if path == "/api/admin/desk":
                     return run.dashboard()
                 if path == "/api/admin/products/desk":
-                    return dict(items=[], version=run.marker["revision"])
+                    return manual_review.batch(run)
             if not operator and path == "/api/v1/session" and not query:
                 return dict(role=role, private_features=True, manual_day=run.day.isoformat())
             if not operator and path == "/api/v1/news":

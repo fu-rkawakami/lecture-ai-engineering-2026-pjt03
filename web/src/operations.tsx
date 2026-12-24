@@ -52,6 +52,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 }
 
 type Collection = {
+  review?: { matched: number; staged: number };
   day: string;
   feeds: { name: string; count: number; kept: number; archive: boolean }[];
 };
@@ -59,6 +60,14 @@ type Collection = {
 function CollectionResults({ report }: { report: Collection }) {
   return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
     <h3>{report.day} の収集結果</h3>
+    {report.review && <>
+      <dl className={styles.stats}>
+        <div><dt>根拠が一致した合格稿</dt><dd>{report.review.matched}件</dd></div>
+        <div><dt>確認待ちに登録</dt><dd>{report.review.staged}件</dd></div>
+        <div><dt>当日の枠外</dt><dd>{report.review.matched - report.review.staged}件</dd></div>
+      </dl>
+      <p>出典と版を照合し、以前の検証で合格した原稿を新しい発表順に再利用しました。登録数は承認・却下後も変わりません。</p>
+    </>}
     <p>日本時間 18:03 時点を再現。件数は情報源ごとの記録で、同じ発表が複数の情報源に含まれる場合があります。</p>
     {[true, false].map(archive => (
       <table key={String(archive)}>
@@ -581,7 +590,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                     showSources={sections.includes("情報源")} />}
                   {desk.manual_day && desk.collections?.map(report =>
                     <CollectionResults key={report.day} report={report} />)}
-                  {desk.manual_day && !desk.insights && desk.collections?.[0]?.day === desk.manual_day &&
+                  {desk.manual_day && !desk.insights && desk.collections?.[0]?.day === desk.manual_day && !desk.collections[0].review &&
                     <p>収集済みです。まだ選定・原稿作成は行っていません。</p>}
                   {desk.manual_day && !desk.insights && !desk.collections?.length && <p>運転実績はありません。まだ収集を開始していません。</p>}
                   {!desk.manual_day && <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}

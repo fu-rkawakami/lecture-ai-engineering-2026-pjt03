@@ -127,7 +127,7 @@ export function OperationsGate() {
     </>
   );
   if (role === "operator" && manage) {
-    return <Operations privateFeatures={privateFeatures && !manualDay} pilot={pilot} actions={actions} />;
+    return <Operations privateFeatures={privateFeatures} pilot={pilot} actions={actions} />;
   }
   if (role === "trial") {
     return (

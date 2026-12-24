@@ -1176,6 +1176,7 @@ def check_review_failures(page, feature, lesson, marks):
 
 def check(browser, out, role, width, *, early=False, preview=False, manual=False):
     manual_reports = []
+    manual_decisions = []
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
     errors, posts, reads = [], [], []
@@ -1324,6 +1325,21 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             assert req.headers["authorization"] == "Bearer synthetic"
             assert "sample-" not in req.url
             if manual:
+                if path == "/api/admin/products/decision":
+                    assert req.method == "POST" and req.post_data_json == dict(
+                        id="f" * 64, action="approve", confirmed=True, version=3
+                    )
+                    manual_decisions.append("APPROVED")
+                    return r.fulfill(json=dict(ok=True))
+                if path == "/api/admin/products/desk":
+                    draft = dict(feature, manual=True, retrospective=True, q=None,
+                                 state="APPROVED" if manual_decisions else "READY",
+                                 article={**feature["article"], **lesson, **STORY},
+                                 until=4102444800, facts=["検証用の根拠"], related=[],
+                                 issue="2026-12-19", license="https://creativecommons.org/licenses/by/4.0/",
+                                 sources={"例": "https://docs.cloud.google.com/release-notes#December_14_2026"})
+                    return r.fulfill(json=dict(version=3+len(manual_decisions),
+                                              items=[draft] if manual_reports else []))
                 assert req.method == "GET"
                 day = "2026-12-18"
                 return r.fulfill(
@@ -1579,7 +1595,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         expect(page.get_by_role("region", name="原稿の確認")).to_be_visible()
         page.get_by_role("button", name="運転実績", exact=True).click()
         expect(page.get_by_text("運転実績はありません。", exact=False)).to_be_visible()
-        manual_reports.append(dict(day="2026-12-18", feeds=[
+        manual_reports.append(dict(day="2026-12-18", review=dict(matched=2, staged=1), feeds=[
             dict(name="Hub", count=5, kept=4, archive=True),
             dict(name="Cloudflare Workers AI", count=3, kept=2, archive=False),
         ]))
@@ -1589,6 +1605,14 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         expect(page.get_by_text("運転実績はありません。", exact=False)).to_have_count(0)
         expect(page.get_by_role("row", name="Hub 5 4")).to_be_visible()
         expect(page.get_by_role("row", name="Cloudflare Workers AI 3 2")).to_be_visible()
+        expect(page.get_by_text("確認待ちに登録")).to_be_visible()
+        page.get_by_role("button", name="原稿", exact=True).click()
+        page.get_by_text("製品の特集例", exact=True).first.click()
+        expect(page.get_by_text("承認してすぐ掲載")).to_have_count(0)
+        expect(page.get_by_text("検証用の根拠")).to_be_visible()
+        page.get_by_role("button", name="承認する", exact=True).click()
+        expect(page.get_by_text("更新しました。", exact=False)).to_be_visible()
+        assert manual_decisions == ["APPROVED"]
         for label in ("プレ本番を開く", "翌日へ", "7日間の結果を見る", "レポートを作成"):
             expect(page.get_by_text(label)).to_have_count(0)
         assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")

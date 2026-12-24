@@ -143,7 +143,7 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
   const article = item.retrospective ? { ...item.article, related: item.related } : item.article;
   function decide(action: "approve" | "reject" | "withdraw") {
     const message = {
-      approve: "承認し、本人用の記事一覧にすぐ掲載しますか？",
+      approve: item.manual ? "承認し、仮想日の翌朝の掲載候補にしますか？" : "承認し、本人用の記事一覧にすぐ掲載しますか？",
       reject: "却下しますか？",
       withdraw: "本人用の記事一覧から取り下げますか？",
     }[action];
@@ -154,14 +154,15 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
   return (
     <details className={styles.story} name="active-draft">
       <ReviewSummary status={item.state} title={item.article.title} primary={item.primary}
-        origin={item.retrospective ? "製品ニュース · 過去の発表 · 設問なし" : "製品ニュース · 特集"}
-        date={item.date} version={batchVersion} feature />
+        origin={item.manual ? "製品ニュース · 手動運転 · 設問なし" : item.retrospective ? "製品ニュース · 過去の発表 · 設問なし" : "製品ニュース · 特集"}
+        date={item.retrospective && item.manual ? item.issue : item.date} version={item.manual ? 1 : batchVersion} feature={!item.manual} />
       <div className={styles.columns}>
         <section>
           <ReviewContent article={article} question={item.q} primary={item.primary} />
         </section>
         <section>
           <h3>出典と照合</h3>
+          {item.manual && <p>発表日　{item.date}</p>}
           {item.retrospective && (
             <p>利用期限　<time dateTime={new Date(item.until * 1000).toISOString()}>
               {new Date(item.until * 1000).toLocaleString("ja-JP", {
@@ -189,11 +190,11 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
       {(ready || published) && (
         <div className={styles.decision}>
           {ready ? <>
-            <p>{item.q
+            <p>{item.manual ? "承認した原稿は仮想日の翌朝の掲載候補になります。日付は自動で進みません。" : item.q
               ? "出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。"
               : "出典と根拠を確認してください。承認すると、記事が本人用の記事一覧にすぐ掲載されます。設問はありません。"}</p>
             <div className="flex gap-2 flex-wrap">
-              <Button onClick={() => decide("approve")}>承認してすぐ掲載</Button>
+              <Button onClick={() => decide("approve")}>{item.manual ? "承認する" : "承認してすぐ掲載"}</Button>
               <Button variant="outline" onClick={() => decide("reject")}>却下</Button>
             </div>
           </> : <Button variant="outline" onClick={() => decide("withdraw")}>取り下げ</Button>}
