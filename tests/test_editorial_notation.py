@@ -1,7 +1,13 @@
 import pytest
 
 from pjt03.editorial.checks import unmatched_facts
-from pjt03.editorial.selection import Hold, plain, selection_reason
+from pjt03.editorial.selection import (
+    Hold,
+    UnsafeText,
+    plain,
+    selection_reason,
+    unsafe_text_diagnostic,
+)
 
 
 @pytest.mark.parametrize(
@@ -59,6 +65,64 @@ def test_plain_allows_normal_japanese_text() -> None:
 def test_plain_rejects_at_sign_including_metrics(text: str) -> None:
     with pytest.raises(Hold):
         plain(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Next.js の開発環境を更新。",
+        "「Node.js」を採用した。",
+        "実行環境（Node.js）と『Vue.js』の更新。",
+        "Vue.js、Next.js の事例を紹介する。",
+        "対象は Node.js",
+    ],
+)
+def test_plain_keeps_standalone_technical_terms_verbatim(text: str) -> None:
+    assert plain(text) == text
+    assert selection_reason(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("使い方は https://Node.js を参照", "LINK"),
+        ("使い方は //Node.js を参照", "LINK"),
+        ("「Node.js」の紹介 www.example.org", "LINK"),
+        ("「Node.js」&lt;em&gt;対応&lt;/em&gt;", "MARKUP"),
+        ("「Node.js」 @editor に連絡", "MENTION"),
+        ("「Node.js」の窓口 user@Node.js", "MENTION"),
+        ("「Node.js」\u200bで開発", "CONTROL"),
+        ("Next.js の例&#10;", "CONTROL"),
+        ("Next.js and Node.js", "NO_JAPANESE"),
+        ("対象は Foo.js", "DOMAIN"),
+        ("対象は node.js", "DOMAIN"),
+        ("対象は Node&#46;js", "DOMAIN"),
+        ("対象は Node.js.example", "DOMAIN"),
+        ("対象は Node.js。example", "DOMAIN"),
+        ("対象は example.Node.js", "DOMAIN"),
+        ("対象は Node.js:8080", "DOMAIN"),
+        ("対象は Node.js/guide", "DOMAIN"),
+        ("対象は Node.js?x", "DOMAIN"),
+        ("対象は [案内](Node.js)", "DOMAIN"),
+        ("「Next.js」と example.org", "DOMAIN"),
+        ("「Next.js」と Next.js/guide", "DOMAIN"),
+    ],
+)
+def test_unsafe_text_has_only_fixed_diagnostics(text: str, code: str) -> None:
+    with pytest.raises(Hold) as caught:
+        plain(text)
+    exc = caught.value
+    assert exc.reason == "UNSAFE_TEXT"
+    assert exc.args == ("UNSAFE_TEXT",)
+    assert unsafe_text_diagnostic(exc) == code
+    assert vars(exc) == {"reason": "UNSAFE_TEXT", "code": code}
+
+
+def test_unsafe_text_does_not_expose_other_exceptions_or_unknown_codes():
+    assert unsafe_text_diagnostic(Hold("UNSAFE_TEXT")) is None
+    assert unsafe_text_diagnostic(ValueError("本文")) is None
+    assert unsafe_text_diagnostic(UnsafeText("本文")) is None
+    assert plain("Next.js", jp=False) == "Next.js"
 
 
 def test_english_counts_require_the_correct_noun_in_the_same_evidence():

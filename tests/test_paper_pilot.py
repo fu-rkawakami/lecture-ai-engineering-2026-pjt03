@@ -343,3 +343,20 @@ def test_daily_copy_gate_precedes_draft_budget(refill):
     assert [stage for key, stage in calls if key == batch[0].event_id] == ["select"]
     assert sum(stage == "article" for _, stage in calls) == 3
     assert sum(row["status"] == "DRAFT" for row in rows) == 3
+
+
+@pytest.mark.parametrize(("stage", "field"), [("select", "reason"), ("article", "summary")])
+def test_text_hold_keeps_only_the_category(env, monkeypatch, stage, field):
+    def altered(*args, **kwargs):
+        reply = env.send(*args, **kwargs)
+        if env.sent[-1] == stage:
+            body = json.loads(reply.body["text"])
+            body[field] += "送信先は sample.invalid です。"
+            reply.body["text"] = json.dumps(body)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", altered)
+    row = env.invoke()["rows"][0]
+    assert row["reason"] == "UNSAFE_TEXT"
+    assert row["unsafe_text"] == "DOMAIN"
+    assert "sample.invalid" not in json.dumps(row)

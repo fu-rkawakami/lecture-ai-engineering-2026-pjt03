@@ -340,6 +340,7 @@ def _night(desk, day):
             if row["status"] != "DRAFT" and event.event_id not in calls:
                 review = store.get("REVIEW", event.event_id) or dict(pk="REVIEW", sk=event.event_id)
                 for key_name in (
+                    "unsafe_text",
                     "number_check",
                     "check_origin",
                     "auto_repair",
@@ -377,6 +378,7 @@ def _night(desk, day):
         )
         if permit.purpose == "early":
             run["initial_supply"] = supply.freeze(arrivals)
+            run["unsafe_counts"] = pipeline.unsafe_counts(rows, checked)
             run["check_error_counts"] = pipeline.check_error_counts(rows, checked)
             run["generation_counts"] = pipeline.generation_counts(rows, checked)
             run["validation_counts"] = pipeline.validation_counts(rows, checked)

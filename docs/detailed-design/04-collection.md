@@ -426,6 +426,14 @@ T01の模擬取得元を有効にし、空のローカルDBで `candidate` の20
 - **未取得の前後**　6時が未取得で0時と12時の正常な200に0時の最新記事を含む重なりがあれば未取得1枠、新規の疑い0件。重なりがなければ疑いを記録。12時の要求には条件を付けない。そこで304なら6時の区間は未確認のまま。
 - **停止と復帰**　無効な取得元は送信0回。部分保存は[02の試験](02-database.md#commit)、一時失敗と実行権切れは[03の試験](03-run-control.md#states)に従う。
 
+<a name="media-probe"></a>
+
+## 国内媒体のリンク取得試験（M-1・N01）
+
+[単発の取得処理](../../scripts/probe_media_links.py)は引数に `codezine` または `publickey` を取る。固定先を1回だけ取得する。転送なし、タイムアウト10秒、上限1 MiB、DTD禁止。RSSは記事のlinkとpubDate、Atomはalternateリンクとpublishedを読む。形式、ホスト、パス、タイムゾーン、同一URLの公開日時の整合性を確認する。出力はUTCの公開日時とURLだけとし、記事へのアクセス、見出し・本文の保存、AI送信、日次の登録は行わない。
+
+[CodeZineの利用案内](https://codezine.jp/help/aboutlink)と[Publickeyの配信案内](https://www.publickey1.jp/)を参照する。フィードを取得できても、要約や再配信の許可は推定しない。報道日と製品の発表日、記事URLの重複と出来事の重複も別に扱う。
+
 <a name="media-intake"></a>
 
 ## 運営者が確認した報道RSSからの直接収集

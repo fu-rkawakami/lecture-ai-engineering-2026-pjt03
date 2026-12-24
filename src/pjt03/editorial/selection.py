@@ -40,19 +40,49 @@ def check_exclusions(text: str, banned: tuple[str, ...]) -> None:
         raise Hold("EXCLUDED_TERM")
 
 
+# The subcode is for aggregate diagnostics only. Keep the existing hold reason.
+_UNSAFE_PATTERNS = {
+    "LINK": re.compile(r"[/\\]{2}|(?:https?|ftp|mailto|javascript|data):|\bwww\."),
+    "MARKUP": re.compile(r"<\s*(?:[!#@/?]|[a-z][^<>]*>)"),
+    "MENTION": re.compile(r"@[\w-]+"),
+    "DOMAIN": re.compile(r"[a-z0-9-]+\.[a-z]{2,}(?![a-z])"),
+}
+UNSAFE_TEXT_CODES = (*_UNSAFE_PATTERNS, "CONTROL", "NO_JAPANESE")
+
+
+class UnsafeText(Hold):
+    def __init__(self, code: str):
+        super().__init__("UNSAFE_TEXT")
+        self.code = code if code in UNSAFE_TEXT_CODES else None
+
+
+def unsafe_text_diagnostic(exc: Exception) -> str | None:
+    if isinstance(exc, UnsafeText) and exc.code in UNSAFE_TEXT_CODES:
+        return exc.code
+    return None
+
+
+# Match only standalone, spelled-out names before normalization. Never exempt a
+# host component, path, address, or another occurrence elsewhere in the field.
+_JS_TERM = re.compile(r"(?:^|(?<=[ 「『（、]))(?:Node|Next|Vue)\.js(?=$|[ 」』）、])")
+
+
 def plain(value: object, *, jp=True) -> str:
     if type(value) is not str or not value.strip() or len(value) > 2000:
         raise Hold()
     text = html.unescape(fold(value))
-    if (
-        re.search(
-            r"[/\\]{2}|<\s*(?:[!#@/?]|[a-z][^<>]*>)|(?:https?|ftp|mailto|javascript|data):|\bwww\.|@[\w-]+|[a-z0-9-]+\.[a-z]{2,}(?![a-z])",
-            text,
-        )
-        or any(unicodedata.category(c) in ("Cf", "Cc") for c in text)
-        or (jp and not re.search(r"[ぁ-んァ-ヶ一-龯]", text))
-    ):
-        raise Hold("UNSAFE_TEXT")
+    for code, pattern in _UNSAFE_PATTERNS.items():
+        if not pattern.search(text):
+            continue
+        if code == "DOMAIN":
+            checked = _JS_TERM.sub("js", value)
+            if checked != value and not pattern.search(html.unescape(fold(checked))):
+                continue
+        raise UnsafeText(code)
+    if any(unicodedata.category(c) in ("Cf", "Cc") for c in text):
+        raise UnsafeText("CONTROL")
+    if jp and not re.search(r"[ぁ-んァ-ヶ一-龯]", text):
+        raise UnsafeText("NO_JAPANESE")
     return value.strip()
 
 

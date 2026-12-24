@@ -1,5 +1,7 @@
 """Final selection pass, one outcome per event, separate from live operator actions."""
 
+from pjt03.editorial.selection import UNSAFE_TEXT_CODES
+
 OUTCOMES = (
     "excluded",
     "selection_hold",
@@ -113,7 +115,40 @@ def premise_view(row, reason):
     return {"premise_summary": label} if label else {}
 
 
+_TEXT_LABELS = {
+    "UNSAFE_TEXT": "使用できない文字やリンク",
+    "UNSAFE_TEXT:LINK": "リンク形式",
+    "UNSAFE_TEXT:MARKUP": "タグ形式",
+    "UNSAFE_TEXT:MENTION": "メンション形式",
+    "UNSAFE_TEXT:DOMAIN": "ドメイン形式",
+    "UNSAFE_TEXT:CONTROL": "制御文字",
+    "UNSAFE_TEXT:NO_JAPANESE": "日本語表記なし",
+}
+
+
+def _reason(row):
+    reason = row.get("reason")
+    code = row.get("unsafe_text")
+    if reason == "UNSAFE_TEXT" and code in UNSAFE_TEXT_CODES:
+        return f"UNSAFE_TEXT:{code}"
+    if not isinstance(reason, str) or ":" in reason:
+        return "OTHER"
+    return reason
+
+
+def unsafe_counts(rows, checked):
+    """Keep selection holds visible too. No raw text, identifiers or open-ended keys."""
+    counts = {}
+    for row in rows:
+        if row.get("status") == "HELD" and row.get("reason") == "UNSAFE_TEXT":
+            stage = counts.setdefault(_outcome(row, checked), {})
+            code = _reason(row).partition(":")[2] or "UNKNOWN"
+            stage[code] = stage.get(code, 0) + 1
+    return counts
+
+
 _VALIDATION_LABELS = {
+    **_TEXT_LABELS,
     "NUMBER_MISMATCH": "数値・単位",
     "DATE_ROLE_MISMATCH": "日付の用途",
     "UNCHECKED_TEXT": "照合範囲",
@@ -135,7 +170,7 @@ def validation_counts(rows, checked):
     for row in rows:
         if _outcome(row, checked) != "validation_hold":
             continue
-        reason = row.get("reason")
+        reason = _reason(row)
         gap = row.get("evidence_gap")
         if reason == "EVIDENCE_REQUIRED" and gap in ("MISSING_EVIDENCE_REF", "HEADING_ONLY"):
             reason = gap
@@ -150,7 +185,7 @@ def validation_counts(rows, checked):
             pair = _premise_pair(row.get("premise_check"))
             if pair in _PREMISE_LABELS:
                 reason = ":".join(pair)
-        elif not isinstance(reason, str) or ":" in reason or reason not in _VALIDATION_LABELS:
+        elif reason not in _VALIDATION_LABELS:
             reason = "OTHER"
         counts[reason] = counts.get(reason, 0) + 1
     return counts
@@ -173,7 +208,7 @@ _GENERATION_LABELS = {
     "USAGE_UNKNOWN": "利用量不明",
     "MODEL_ABSTAINED": "根拠不足で作成見送り",
     "INPUT_TOO_LARGE": "入力上限",
-    "UNSAFE_TEXT": "使用できない文字やリンク",
+    **_TEXT_LABELS,
     "COPY_REVIEW": "原文との長い一致",
     "HEADLINE_REVIEW": "見出しの形式",
     "OTHER": "その他",
@@ -204,8 +239,8 @@ def _hold_counts(rows, checked, outcome, labels):
     for row in rows:
         if _outcome(row, checked) != outcome:
             continue
-        reason = row.get("reason")
-        if not isinstance(reason, str) or reason not in labels:
+        reason = _reason(row)
+        if reason not in labels:
             reason = "OTHER"
         counts[reason] = counts.get(reason, 0) + 1
     return counts

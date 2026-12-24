@@ -242,3 +242,19 @@ def test_validation_text_rejects_invalid_or_incomplete_counts():
         ([], 0),
     ]
     assert all(validation_text(c, t) is None for c, t in invalid)
+
+
+def test_text_counts_are_closed_and_distinguish_stages():
+    from pjt03.daily import pipeline
+
+    entry = dict(status="HELD", reason="UNSAFE_TEXT", unsafe_text="LINK", event_id="abc")
+    gen = dict(entry, selection={"topic": "K01"})
+    check = dict(gen, check_origin="validation", unsafe_text="private.invalid")
+    assert pipeline.unsafe_counts([entry, gen, check], set()) == {
+        "selection_hold": {"LINK": 1},
+        "generation_hold": {"LINK": 1},
+        "validation_hold": {"UNKNOWN": 1},
+    }
+    assert pipeline.generation_text(pipeline.generation_counts([gen], set()), 1) == "リンク形式 1件"
+    assert pipeline.validation_counts([check], set()) == {"UNSAFE_TEXT": 1}
+    assert pipeline.generation_counts([dict(gen, reason="UNSAFE_TEXT:LINK")], set()) == {"OTHER": 1}

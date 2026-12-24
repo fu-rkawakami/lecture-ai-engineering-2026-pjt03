@@ -359,6 +359,7 @@ def _refill(desk, day, rows):
         if review and review["day"] == key and review["grant"] == desk.permit.grant:
             review.update(state=result["status"], reason=result["reason"])
             for name in (
+                "unsafe_text",
                 "number_check",
                 "check_origin",
                 "auto_repair",

@@ -34,7 +34,16 @@ from pjt03.editorial.claims import (
 )
 from pjt03.editorial.claims import findings as all_findings
 from pjt03.editorial.events import Announcement, Event, Story
-from pjt03.editorial.selection import LECTURES, ROOT, TOPICS, Hold, exact, priority, select
+from pjt03.editorial.selection import (
+    LECTURES,
+    ROOT,
+    TOPICS,
+    Hold,
+    exact,
+    priority,
+    select,
+    unsafe_text_diagnostic,
+)
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, SUPPLY_EDITION
 
 PURPOSE = "paper-pilot"
@@ -462,6 +471,8 @@ def edit_events(
             row.update(status="DEFERRED", reason="DRAFT_LIMIT")
         except Hold as exc:
             row["reason"] = exc.reason
+            if code := unsafe_text_diagnostic(exc):
+                row["unsafe_text"] = code
     # Completed drafts and attempted events are separate counts. An existing
     # manual draft need not have consumed a model reservation.
     limit = draft_limit - already
@@ -670,6 +681,8 @@ def generate_selected(
         if exc.reason == "DRAFT_LIMIT":
             return  # The ledger filled after selection. Keep DEFERRED.
         row.update(status="HELD", reason=exc.reason)
+        if code := unsafe_text_diagnostic(exc):
+            row["unsafe_text"] = code
         if detail := premise_diagnostic(exc):
             row["premise_check"] = detail
         if isinstance(exc, NumberMismatch):

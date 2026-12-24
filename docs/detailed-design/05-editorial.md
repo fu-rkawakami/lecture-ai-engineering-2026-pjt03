@@ -163,6 +163,14 @@
 
 [費用台帳](../../src/pjt03/run_control/costs.py)の `budgeted_supply` は配信日と台帳の種類を確認する。新方式では `DRAFTS.events` を着手済みIDの記録と補充候補の除外に使う。過去分の再開、開発、模擬試験、比較処理には従来の `MAX_DRAFT_EVENTS = 6` を適用する。初期の開発試験（10件選定・最大3件生成）には補充を適用しない。
 
+<a name="text-hold"></a>
+
+### 文字列検査の診断（F02・N03）
+
+[共通検査](../../src/pjt03/editorial/selection.py)は `UNSAFE_TEXT` のまま、リンク・タグ・メンション・ドメイン形式、制御文字、日本語文字なしを順に検査する。ドメイン検査に限り、原文で独立した `Node.js`、`Next.js`、`Vue.js` を除いて残りを再検査する。リンクやパスの一部、似た文字列は除外しない。承認や照合に渡す原稿の表記は変えない。
+
+本人用の初回処理は最終保留1件につき最初の1分類を `NIGHT.unsafe_counts[工程][分類]` に加算する。分類は `LINK / MARKUP / MENTION / DOMAIN / CONTROL / NO_JAPANESE`、詳細なしは `UNKNOWN`。工程は選定・生成・照合など[既存の判定](../../src/pjt03/daily/pipeline.py)を使う。論文の審査記録では `unsafe_text` を更新時に置換する。診断に一致文字列や応答本文を含めず、過去の内訳は推定しない。
+
 ## 4. 生成結果と原稿の検査
 
 <a name="angle"></a>
