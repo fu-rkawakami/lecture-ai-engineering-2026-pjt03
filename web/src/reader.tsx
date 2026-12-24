@@ -406,17 +406,19 @@ function Tools({
 }
 
 export function Reader({
+  manualDay,
   actions,
   pilot = false,
   operator = false,
 }: {
+  manualDay?: string;
   actions?: React.ReactNode;
   pilot?: boolean;
   operator?: boolean;
 }) {
   const [edition, setEdition] = useState<Edition | null>(null);
   const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
-  const today = useToday();
+  const realDay = useToday();
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, updateFilters] = useState<Filter>({});
   const [page, setPage] = useState(1);
@@ -431,6 +433,7 @@ export function Reader({
     updateFilters(change);
   }, []);
   const [view, setView] = useState<View>({});
+  const today = manualDay ? (view.data?.issue_day ?? manualDay) : realDay;
   const [stored, setStored] = useState<string[]>([]);
   const informed = useRef(false);
   const [saveNotice, setSaveNotice] = useState(false);
@@ -643,7 +646,7 @@ export function Reader({
               <span lang="en">AIE Journal</span>
             </button>
           </div>
-          {today && <time dateTime={today}>{dateLabel(today)}</time>}
+          {today && <time dateTime={today}>{manualDay && "仮想日　"}{dateLabel(today)}</time>}
         </div>
         <div className="toolbar">
           <nav aria-label="記事の表示">
@@ -676,7 +679,8 @@ export function Reader({
                   <>
                     {daily && !savedTab && !filtered && today && fresh !== undefined &&
                       (fresh > 0 || view.data.status === "PUBLISHED") && <span className="fresh">今日の新着 {fresh}件</span>}
-                    {daily && !savedTab && <IssueStatus data={view.data} today={today} />}
+                    {daily && !savedTab && (manualDay && view.data.status === "PENDING"
+                      ? <span>手動運転・掲載処理前</span> : <IssueStatus data={view.data} today={today} />)}
                     {!daily && rows.length > 0 && (
                       <time dateTime={rows[0].date}>{dateLabel(rows[0].date)} 作成</time>
                     )}

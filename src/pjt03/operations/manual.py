@@ -1,0 +1,141 @@
+"""Owner-only, manually dated run. No web or scheduled command advances the clock."""
+
+from datetime import date, timedelta
+from uuid import uuid4
+
+from pjt03.common.config import OperationsLedger, digest, encoded
+from pjt03.daily import early
+from pjt03.daily.desk import Desk, minute
+from pjt03.operations.insights import aggregate, attach_visibility
+from pjt03.operations.runtime import active
+from pjt03.reader.contract import ApiError
+
+START = date(2026, 12, 18)
+KEY = ("SETUP", "OWNER_RUN")
+
+
+def start(store, clock, owner):
+    """Offline only. Create once and never overwrite a run on retry."""
+    if store.settings != OperationsLedger("early") or not owner:
+        raise ApiError(403, "FORBIDDEN")
+    permit = active(store, clock.now())
+    store.commit(
+        dict(
+            pk=KEY[0],
+            sk=KEY[1],
+            owner=digest(encoded(owner)),
+            run_id=uuid4().hex,
+            grant=permit.grant,
+            day=START.isoformat(),
+            expires_at=min(permit.until // 1000, int(early.STOP.timestamp())),
+        ),
+        active_grant=permit.grant,
+    )
+
+
+def current(store, clock, owner):
+    if store.settings != OperationsLedger("early"):
+        return None
+    marker = store.get(*KEY)
+    if not marker:
+        return None
+    permit = active(store, clock.now())
+    if (
+        marker["owner"] != digest(encoded(owner))
+        or marker["grant"] != permit.grant
+        or clock.now().timestamp() >= marker["expires_at"]
+        or not START <= date.fromisoformat(marker["day"]) <= early.LAST.date()
+    ):
+        raise ApiError(403, "FORBIDDEN")
+    return Run(store, clock, permit, marker)
+
+
+class Run:
+    """Read each frozen partition by run ID. No fallback to the live ledger."""
+
+    def __init__(self, store, clock, permit, marker):
+        self.base = store
+        self.settings = store.settings
+        self.clock = clock
+        self.permit = permit
+        self.marker = marker
+        self.day = date.fromisoformat(marker["day"])
+        self.cache = {}
+
+    def check(self):
+        now = self.clock.now()
+        self.permit.check(now)
+        if now.timestamp() >= self.marker["expires_at"] or self.base.get(*KEY) != self.marker:
+            raise ApiError(409, "UNAVAILABLE")
+
+    def query(self, pk, prefix):
+        if pk not in self.cache:
+            key = f"RUN#{self.marker['run_id']}#{pk}"
+            part = self.base.get("OWNER_PRODUCTS", key)
+            if part and (
+                part["grant"] != self.permit.grant
+                or part["day"] != self.marker["day"]
+                or not self.clock.now().timestamp()
+                < part["expires_at"]
+                <= self.marker["expires_at"]
+            ):
+                raise ApiError(409, "UNAVAILABLE")
+            self.cache[pk] = part["rows"] if part else []
+        return (r for r in self.cache[pk] if r["sk"].startswith(prefix))
+
+    def get(self, pk, sk):
+        if (pk, sk) == ("SETUP", "READY"):
+            return self.base.get(pk, sk)
+        return next((r for r in self.query(pk, sk) if r["sk"] == sk), {})
+
+    def desk(self):
+        return ManualDesk(self, self.clock, self.permit)
+
+    def dashboard(self):
+        desk = self.desk()
+        articles = desk.admin()
+        listing, _ = desk.listing()
+        start = max(START, self.day - timedelta(days=6))
+        dates = [
+            (start + timedelta(days=i)).isoformat() for i in range((self.day - start).days + 1)
+        ]
+        dates = [d for d in dates if self.get("NIGHT", d) or self.get("ISSUE", d)]
+        result = dict(
+            manual_day=self.day.isoformat(),
+            early=True,
+            control=None,
+            sources=[],
+            articles=articles,
+            reviews=[],
+            metrics=dict(
+                published=len(listing),
+                answers=0,
+                views=0,
+                spent_micro_usd=0,
+                last_monitor="本日未確認",
+                monitor_day=self.day.isoformat(),
+            ),
+        )
+        if dates:
+            result["insights"] = aggregate(self, dates, self.permit.grant)
+            attach_visibility(result["insights"], listing)
+        self.check()
+        return result
+
+
+class ManualDesk(Desk):
+    def now(self):
+        return minute(self.store.day, 0)
+
+    def check(self, now, expected=None):
+        self.store.check()
+        super().check(self.clock.now(), expected)
+
+
+def advance(store, clock, owner, target: date):
+    """Offline only. Require an explicit target so a retry cannot skip a day."""
+    run = current(store, clock, owner)
+    if not run or not run.day + timedelta(days=1) == target <= early.LAST.date():
+        raise ApiError(409, "UNAVAILABLE")
+    run.check()
+    store.commit(dict(run.marker, day=target.isoformat()), active_grant=run.permit.grant)

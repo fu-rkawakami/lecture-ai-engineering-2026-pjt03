@@ -178,6 +178,24 @@ def dispatch(store, clock, event, operator=False):
             store, clock, "", "monitor", method, path.removeprefix("/api/probe/"), query, event
         )
     sid, role = identity(store, ctx)
+    if role == "operator" and store.settings.purpose == "early":
+        from pjt03.operations.manual import current
+
+        run = current(store, clock, sid)
+        if run:
+            if method != "GET":
+                deny()
+            if operator and not query:
+                if path == "/api/admin/desk":
+                    return run.dashboard()
+                if path == "/api/admin/products/desk":
+                    return dict(items=[], version=run.marker["revision"])
+            if not operator and path == "/api/v1/session" and not query:
+                return dict(role=role, private_features=True, manual_day=run.day.isoformat())
+            if not operator and path == "/api/v1/news":
+                reader = Reader(DailyShelf(run.desk()), clock, lambda: Role.MONITOR)
+                return reader.news(**list_query(query))
+            raise ApiError(404, "UNAVAILABLE")
     if operator:
         if sid != os.environ["OWNER_SUB"] or role != "operator":
             deny()

@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v2.80.0**　2026年12月24日 更新　｜　[版管理](../../README.md#versioning)
+**v2.81.0**　2026年12月24日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -8,7 +8,7 @@
 
 [改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
 
-[過去分の再検証](08-trial-evaluation.md#retrospective)は、日別の素材数を比較し、利用可能な候補から日ごとの合格稿数と合格がない日数を測る。[プレ本番](09-web-admin.md#rehearsal-week)で配信日ごとの仮の掲載判断を試す。
+[過去分の再検証](08-trial-evaluation.md#retrospective)は、日別の素材数を比較し、利用可能な候補から日ごとの合格稿数と合格がない日数を測る。[手動運転](09-web-admin.md#manual-day)ではこの過去集計や既存原稿を読み込まない。
 
 [日別合算と繰越の試算](08-trial-evaluation.md#combined-supply)・[文字列検査の診断](05-editorial.md#text-hold)・[6媒体のリンク取得試験](04-collection.md#media-probe)・[個別確認した発表の原稿化](04-collection.md#press-intake)・[翌日への繰越候補](09-web-admin.md#reserve-suggestion)
 

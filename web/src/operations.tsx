@@ -8,7 +8,6 @@ import { repairLabel, type Draft, type ReviewRecord, type Send } from "./review-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
-import { Rehearsal } from "./rehearsal";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, ReaderUsage, statusLabel, type Insights } from "./insights";
 import {
@@ -53,6 +52,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 }
 
 type Desk = {
+  manual_day?: string;
   snapshot: number;
   insights?: Insights;
   articles: Draft[];
@@ -78,7 +78,7 @@ type Desk = {
 
 // Paused deliveries can still have reader totals without a daily report.
 const hasPerformance = (desk?: Desk) =>
-  !!desk && (!!desk.insights || desk.metrics.views > 0 || desk.metrics.answers > 0);
+  !!desk && (!!desk.manual_day || !!desk.insights || desk.metrics.views > 0 || desk.metrics.answers > 0);
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
@@ -392,7 +392,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
   const target = monitor === "CHECK_REQUIRED" && desk?.insights?.days.find(
     row => row.day === desk.metrics.monitor_day && row.monitor === monitor
   );
-  const monitorStatus = target ? (
+  const monitorStatus = desk?.manual_day && !desk.insights ? "未実行" : target ? (
     <button type="button" className={styles.monitorLink}
       aria-label={`日次処理 一部失敗　${target.day} 配信分の運転実績を見る`}
       onClick={() => {
@@ -403,7 +403,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
     </button>
   ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
-  const sections = tabs.filter((t) => t==="運転実績" ? hasPerformance(desk) : t==="AI評価"
+  const sections = tabs.filter((t) => desk?.manual_day ? t === "原稿" || t === "運転実績" : t==="運転実績" ? hasPerformance(desk) : t==="AI評価"
     ? Boolean(desk?.insights) : !limited || t === "原稿" ||
       (t === "情報源" && desk?.discovery_enabled && !archive && !desk.preview) ||
       (t === "設定" && !archive));
@@ -432,6 +432,9 @@ export function Operations({ privateFeatures, pilot, actions }: {
       {desk && (
         <fieldset disabled={busy || stale}>
           <legend className="sr-only">記事と配信の管理</legend>
+          {desk.manual_day && <p className={styles.note}>
+            手動運転　仮想日 {desk.manual_day}（日本時間）
+          </p>}
           <div className={styles.workspace}>
             <div className={styles.compact} data-expanded={expanded}>
               <span>公開 {desk.metrics.published}件</span>
@@ -533,7 +536,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
             </div>
             <div className={styles.mainPanel}>
               <div id="api-costs" ref={costPanel} className={styles.costPanel}>{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
-              {desk.preview ? (
+              {desk.manual_day ? null : desk.preview ? (
                 <p className={styles.note}>過去の原稿のプレビューです。日次配信には反映されません。</p>
               ) : !control ? (
                 <p className={styles.note}>{limited ? "記事の準備中です。" : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}</p>
@@ -544,7 +547,6 @@ export function Operations({ privateFeatures, pilot, actions }: {
               )}
               {section === "運転実績" && hasPerformance(desk) && (
                 <>
-                  <Rehearsal enabled={!!desk.early && withFeatures} load={() => admin("products/rehearsal")}>
                   {desk.insights && <Performance data={desk.insights} snapshot={desk.snapshot}
                     selection={reportDay} choose={day => setReportDay({day})}
                     openTab={t => {
@@ -554,9 +556,9 @@ export function Operations({ privateFeatures, pilot, actions }: {
                       window.scrollTo(0, 0);
                     }}
                     showSources={sections.includes("情報源")} />}
-                  <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
-                  {desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
-                  </Rehearsal>
+                  {desk.manual_day && !desk.insights && <p>運転実績はありません。まだ収集を開始していません。</p>}
+                  {!desk.manual_day && <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
+                  {!desk.manual_day && desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
                 </>
               )}
               {section === "AI評価" && desk.insights && (
@@ -587,7 +589,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} daily={(!limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} batch={batch} send={send} daily={!desk.manual_day && (!limited || !!desk.discovery_enabled) && !desk.preview} />
                 </>
               )}
               {section === "情報源" && (
