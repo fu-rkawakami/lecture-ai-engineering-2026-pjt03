@@ -12,6 +12,20 @@ from pjt03.operations import replay_report as replay
 SK = "REVIEW#20261224"
 
 
+def validate_draft(draft, issue):
+    article = draft["article"]
+    if (
+        asdict(parse_article(article)) != article
+        or not draft["facts"]
+        or not date.fromisoformat(draft["date"]) <= date.fromisoformat(issue)
+        or draft["relation"] not in RELATIONS
+        or any(
+            type(k) is not int or not 1 <= k <= 13 for k in [draft["primary"], *draft["related"]]
+        )
+    ):
+        raise Hold("REVIEW_REQUIRED")
+
+
 def prepare(store, clock, row):
     """Offline only. Caller commits this sidecar and the desk revision atomically."""
     if (
@@ -35,18 +49,7 @@ def prepare(store, clock, row):
             if event in events:
                 raise Hold("DUPLICATE")
             events.add(event)
-            article = draft["article"]
-            if (
-                asdict(parse_article(article)) != article
-                or not draft["facts"]
-                or not date.fromisoformat(draft["date"]) <= date.fromisoformat(day["issue"])
-                or draft["relation"] not in RELATIONS
-                or any(
-                    type(k) is not int or not 1 <= k <= 13
-                    for k in [draft["primary"], *draft["related"]]
-                )
-            ):
-                raise Hold("REVIEW_REQUIRED")
+            validate_draft(draft, day["issue"])
             copies[digest(encoded(draft))] = draft
     if not copies or len(encoded(copies)) > 320000 or copies.keys() & row["records"].keys():
         raise Hold("REVIEW_REQUIRED")

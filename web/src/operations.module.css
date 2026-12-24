@@ -183,3 +183,8 @@
 .collection th:first-child { text-align: left; overflow-wrap: anywhere; }
 .collection th:not(:first-child), .collection td { width: 18%; white-space: nowrap; }
 .collection tbody th { font-weight: 400; }
+
+.collection details { background: #f6f8fb; padding: 10px 14px; font-size: 14px; }
+.collection summary { cursor: pointer; font-weight: 600; }
+.collection details dl > div { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.collection details dd { white-space: nowrap; font-variant-numeric: tabular-nums; }

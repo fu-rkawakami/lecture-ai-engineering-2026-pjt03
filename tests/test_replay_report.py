@@ -325,7 +325,10 @@ def test_archive_does_not_erase_features_or_affect_review_copies(edition):
     assert desk.store.get(products.PK, products.SK)["records"] == row["records"]
 
 
-@pytest.mark.parametrize("action", ["approve", "reject", "revoked", "expired"])
+@pytest.mark.parametrize(
+    "action",
+    ["approve", "reject", "revoked", "expired", "tampered", "unknown", "unsettled", "excluded"],
+)
 def test_manual_review_bound_to_one_session(edition, action):
     from datetime import timedelta
 
@@ -358,8 +361,82 @@ def test_manual_review_bound_to_one_session(edition, action):
         setup_revision=store.get("SETUP", "READY")["revision"],
         expires_at=DEADLINE,
     )
+    # Completed reports from another run cannot supply even a byte of a new draft.
+    with pytest.raises(Hold):
+        manual_review.stage(current(), day)
+    r = current()
+    pk = manual_review.partition(r)
+    issue = ISSUES[-1]
+    original = store.get(PARTITION, "CANDIDATE#" + issue)["body"]
+    original["draft"]["article"]["title"] = "新たに生成した原稿"
+    checksum = digest(encoded(original))
+    snap = store.get("OWNER_PRODUCTS", manual_collection._key(r, day))
+
+    def rec(sk, **fields):
+        return dict(pk=pk, sk=sk, grant=r.permit.grant, expires_at=DEADLINE, **fields)
+
+    steps = {k: dict(micros=10) for k in ("initial_select", "initial_article", "initial_check")}
+    if action == "excluded":
+        steps = {"initial_select": dict(micros=10)}
+    paid = len(steps) * 10
+    store.commit(
+        rec(
+            "PLAN",
+            run=r.marker["run_id"],
+            version=r.marker["revision"],
+            snapshot=digest(encoded(snap)),
+            events=[item["ref"]],
+            keys={"workers": original["rights"]["key"]},
+            pins=[digest(encoded(dict(issue=issue, name="workers", row=raw)))],
+            issues=[issue],
+            filters={},
+            limit=100,
+        ),
+        rec("COST", reserved=int(action == "unsettled"), spent=paid),
+        rec(
+            "ITEM#000",
+            source="workers",
+            issue=issue,
+            event=item["ref"],
+            reserved=0,
+            spent=paid,
+            decision=None if action == "excluded" else "fresh",
+            candidate=checksum,
+            state="DONE",
+            result="EXCLUDED" if action == "excluded" else "REVIEW_REQUIRED",
+            steps=steps,
+        ),
+        *(
+            rec(
+                "TRY#0#" + step,
+                state="IN_FLIGHT" if action == "unknown" else "SETTLED",
+                reserved=0,
+                usage=u,
+            )
+            for step, u in steps.items()
+        ),
+    )
+    if action != "excluded":
+        store.commit(
+            rec(
+                "CANDIDATE#000",
+                state="UNAPPROVED",
+                body=original,
+                checksum="tampered" if action == "tampered" else checksum,
+            )
+        )
+    if action in ("tampered", "unknown", "unsettled"):
+        with pytest.raises(Hold):
+            manual_review.stage(current(), day)
+        assert not manual_review.batch(current())["items"]
+        return
     stats = manual_review.stage(current(), day)
-    assert stats == dict(matched=1, staged=1)
+    if action == "excluded":
+        assert stats["staged"] == 0 and stats["reasons"] == [dict(label="選定で対象外", count=1)]
+        assert not manual_review.batch(current())["items"]
+        assert manual_collection.reports(current())[0]["review"] == stats
+        return
+    assert stats == dict(eligible=1, evaluated=1, selected=1, generated=1, staged=1, reasons=[])
     with pytest.raises(Hold):
         manual_review.stage(current(), day)
 
@@ -368,6 +445,7 @@ def test_manual_review_bound_to_one_session(edition, action):
 
     batch = load()
     (draft,) = batch["items"]
+    assert draft["name"] == "新たに生成した原稿"
     assert draft["manual"] and draft["state"] == "READY" and draft["id"] != old["id"]
     assert draft["issue"] == "2026-12-24"
     path = "admin/products/decision"
@@ -402,25 +480,52 @@ def test_manual_review_bound_to_one_session(edition, action):
 
 
 def test_manual_match_requires_same_source_version():
-    from pjt03.operations.manual_review import _match
+    from pjt03.operations.manual_review import _same_version
 
-    evidence = dict(
-        when="2026-12-18T12:00:00+09:00",
-        day="2026-12-18",
-        url="https://example.org",
-        ref="evt",
-        version=digest(encoded(["approved"])),
+    evidence = bulletins.read("workers", rss())[0]
+    event = bulletins.identity(evidence)
+    item = dict(
+        ref=event,
+        version=digest(encoded(evidence["facts"])),
+        **{k: evidence[k] for k in ("day", "when", "url", "title")},
     )
-    draft = dict(
-        event="evt", bulletin="gcp", date=evidence["day"], url=evidence["url"], facts=["approved"]
-    )
-    groups = dict(groups=dict(gcp=dict(items=[evidence])))
-    assert _match(groups, {"k": draft}, set()) == ["k"]
-    assert not _match(groups, {"k": draft}, {"evt"})
-    for pair in (
-        dict(url="https://other.example"),
-        dict(date="2026-12-19"),
-        dict(bulletin="workers"),
-        dict(facts=["changed"]),
-    ):
-        assert not _match(groups, {"k": dict(draft, **pair)}, set())
+    groups = dict(groups=dict(workers=dict(items=[item]), gcp=dict(items=[])))
+    assert _same_version(groups, "workers", event, evidence)
+    assert not _same_version(groups, "gcp", event, evidence)
+    assert not _same_version(groups, "workers", "different", evidence)
+    for k in ("day", "url", "when", "title", "facts"):
+        assert not _same_version(groups, "workers", event, dict(evidence, **{k: "changed"}))
+
+
+def test_frozen_shortlist_is_independent_of_past_outcomes():
+    from pjt03.operations.manual_review import shortlist
+
+    raw = bulletins.read("workers", rss())[0]
+    sources = {
+        name: [dict(raw, url=f"https://example.org/{name}/{i}") for i in range(10)]
+        for name in ("workers", "gateway")
+    }
+
+    def item(r):
+        return dict(
+            ref=bulletins.identity(r),
+            version=digest(encoded(r["facts"])),
+            **{k: r[k] for k in ("when", "day", "title", "url")},
+        )
+
+    groups = {name: dict(items=list(map(item, rows))) for name, rows in sources.items()}
+    groups.update(hf_hub=dict(items=[{}]), cloud=dict(items=[{}]))
+    frozen = dict(day="2026-12-18", groups=groups)
+    groups["workers"]["items"][0]["version"] = "older"
+    prior = {groups["workers"]["items"][1]["ref"]}
+    banned = groups["workers"]["items"][2]["url"]
+    # A feed item first seen after collection is outside the test.
+    sources["workers"].append(dict(raw, url="https://example.org/new"))
+    selected, reasons = shortlist(frozen, sources, prior, lambda n, r: r["url"] != banned)
+    assert [c["name"] for c in selected] == ["workers", "gateway"] * 3
+    assert {c["issue"] for c in selected} == {"2026-12-19"}
+    assert reasons == dict(version=1, prior=1, restricted=2, discovery=1, capacity=11)
+    assert all(c["row"]["url"] not in {banned, "https://example.org/new"} for c in selected)
+    for group in groups.values():
+        group["items"].reverse()
+    assert shortlist(frozen, sources, prior, lambda n, r: r["url"] != banned) == (selected, reasons)

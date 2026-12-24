@@ -52,33 +52,48 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 }
 
 type Collection = {
-  review?: { matched: number; staged: number };
+  review?: {
+    eligible: number;
+    evaluated: number;
+    selected: number;
+    generated: number;
+    staged: number;
+    reasons: { label: string; count: number }[];
+  };
   day: string;
   feeds: { name: string; count: number; kept: number; archive: boolean }[];
 };
 
 function CollectionResults({ report }: { report: Collection }) {
+  const review = report.review;
+  const total = report.feeds.reduce((sum, feed) => sum + feed.kept, 0);
   return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
     <h3>{report.day} の収集結果</h3>
-    {report.review && <>
+    {review && <>
       <dl className={styles.stats}>
-        <div><dt>根拠が一致した合格稿</dt><dd>{report.review.matched}件</dd></div>
-        <div><dt>確認待ちに登録</dt><dd>{report.review.staged}件</dd></div>
-        <div><dt>当日の枠外</dt><dd>{report.review.matched - report.review.staged}件</dd></div>
+        <div><dt>情報源別の候補（延べ）</dt><dd>{total}件</dd></div>
+        <div><dt>原稿に使える候補</dt><dd>{review.eligible}件</dd></div>
+        <div><dt>AIで選定</dt><dd>{review.evaluated}件</dd></div>
+        <div><dt>選定通過</dt><dd>{review.selected}件</dd></div>
+        <div><dt>原稿を生成</dt><dd>{review.generated}件</dd></div>
+        <div><dt>確認待ちに登録</dt><dd>{review.staged}件</dd></div>
       </dl>
-      <p>出典と版を照合し、以前の検証で合格した原稿を新しい発表順に再利用しました。登録数は承認・却下後も変わりません。</p>
+      {review.reasons.length > 0 && <details open={review.staged === 0}>
+        <summary>確認待ちに進まなかった理由（{total - review.staged}件）</summary>
+        <dl>{review.reasons.map(r =>
+          <div key={r.label}><dt>{r.label}</dt><dd>{r.count}件</dd></div>
+        )}</dl>
+      </details>}
     </>}
-    <p>日本時間 18:03 時点を再現。件数は情報源ごとの記録で、同じ発表が複数の情報源に含まれる場合があります。</p>
     {[true, false].map(archive => (
       <table key={String(archive)}>
-        <caption>{archive ? "当日の取得記録" : "公式フィードからの再現"}</caption>
+        <caption>{archive ? "論文・モデル一覧・検索" : "公式フィード"}</caption>
         <thead><tr><th scope="col">情報源</th><th scope="col">{archive ? "取得" : "期間内"}</th><th scope="col">候補</th></tr></thead>
         <tbody>{report.feeds.filter(f => f.archive === archive).map(f =>
           <tr key={f.name}><th scope="row">{f.name}</th><td>{f.count}</td><td>{f.kept}</td></tr>
         )}</tbody>
       </table>
     ))}
-    <p>公式更新と発表日付きのモデル一覧は翌朝7時から遡って7日以内。HubとWeb検索は当日の発見分です。候補には、原稿に利用できるか未確認のものも含みます。</p>
   </section>;
 }
 

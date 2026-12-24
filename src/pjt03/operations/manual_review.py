@@ -1,12 +1,22 @@
 """Owner-only review for a frozen day. Never copy an earlier decision or call a model."""
 
+from collections import Counter
 from datetime import date, datetime, timedelta
 
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.operations import retrospective
+from pjt03.discovery import bulletins
+from pjt03.operations import bulletin_updates, retrospective
+from pjt03.operations import replay_report as replay
 from pjt03.operations.manual_collection import BULLETINS, _key
 
 LIMIT = 5
+FILTERS = {
+    "discovery": "原稿に使える根拠が未確認",
+    "restricted": "利用条件・再送制限で除外",
+    "prior": "既出・重複",
+    "version": "収集時の版を確認できず",
+    "capacity": "選定対象の上限に到達",
+}
 
 
 def require(condition):
@@ -25,34 +35,148 @@ def _row(run):
 
 
 def _review_key(run, day):
-    return f"RUN#{run.marker['run_id']}#REVIEW#{day}"
+    return f"RUN#{run.marker['run_id']}#FRESH#{day}"
 
 
-def _match(collected, drafts, used):
-    """Only exact frozen versions, ordered by source timestamp and stable event ID."""
-    by_event = {d["event"]: (k, d) for k, d in drafts.items()}
-    selected = []
+def partition(run):
+    """One independent set of model requests for this frozen day only."""
+    return f"REPLAY#MANUAL#{run.marker['run_id']}#{run.day}"
+
+
+def _same_version(collected, name, event, evidence):
+    return name in BULLETINS and any(
+        item["ref"] == event
+        and item["version"] == digest(encoded(evidence["facts"]))
+        and all(item[k] == evidence[k] for k in ("url", "day", "when", "title"))
+        for item in collected["groups"][name]["items"]
+    )
+
+
+def shortlist(collected, sources, excluded, permitted):
+    """Reconcile a frozen collection against fresh inputs without consulting past drafts."""
+    groups = {name: [] for name in bulletins.FEEDS if name in sources}
+    seen = set()
+    counts = Counter()
     for name, group in collected["groups"].items():
-        if name not in BULLETINS:
+        if name not in groups:
+            counts["discovery" if name not in BULLETINS else "restricted"] += len(group["items"])
             continue
+        verified = {bulletins.identity(row): row for row in sources[name]}
+        require(len(verified) == len(sources[name]))
         for item in group["items"]:
             event = item["ref"]
-            if event not in by_event or event in used:
-                continue
-            key, d = by_event[event]
-            if (
-                d["bulletin"] == name
-                and d["url"] == item["url"]
-                and d["date"] == item["day"]
-                and digest(encoded(d["facts"])) == item["version"]
-            ):
-                selected.append((-datetime.fromisoformat(item["when"]).timestamp(), event, key))
-    require(len({event for _, event, _ in selected}) == len(selected))
-    return [k for _, _, k in sorted(selected)]
+            row = verified.get(event)
+            if not row or not _same_version(collected, name, event, row):
+                counts["version"] += 1
+            elif event in seen or event in excluded:
+                counts["prior"] += 1
+            elif not row["eligible"] or not permitted(name, row):
+                counts["restricted"] += 1
+            else:
+                seen.add(event)
+                groups[name].append(row)
+    for batch in groups.values():
+        batch.sort(
+            key=lambda r: (-datetime.fromisoformat(r["when"]).timestamp(), bulletins.identity(r))
+        )
+    picked = bulletin_updates.shortlist(
+        groups, excluded.__contains__, limit=bulletin_updates.DAILY_TARGET
+    )
+    counts["capacity"] = len(seen) - len(picked)
+    issue = str(date.fromisoformat(collected["day"]) + timedelta(days=1))
+    return [dict(name=k, row=row, issue=issue) for k, row in picked], dict(counts)
+
+
+def _reason(slot):
+    if slot["result"] == "EXCLUDED":
+        return "選定で対象外"
+    if slot["result"] == "DRAFT_LIMIT":
+        return "確認待ちの上限に到達"
+    if not slot.get("decision"):
+        return "選定結果を確定できず"
+    if "initial_check" not in slot["steps"]:
+        return "原稿の生成・形式確認で保留"
+    return "出典との照合・修正で保留"
+
+
+def _results(run, collected, binding):
+    """Validate the entire batch before staging, including failed and skipped slots."""
+    pk = partition(run)
+    now = run.clock.now().timestamp()
+
+    def read(sk):
+        record = run.base.get(pk, sk)
+        require(record and record["grant"] == run.permit.grant)
+        require(now < record["expires_at"] <= min(collected["expires_at"], replay.DEADLINE))
+        return record
+
+    plan = read("PLAN")
+    cost = read("COST")
+    issue = str(run.day + timedelta(days=1))
+    require(not run.base.get(pk, "STOP") and not cost["reserved"])
+    require(plan["snapshot"] == digest(encoded(collected)))
+    require(plan["version"] == run.marker["revision"] and plan["run"] == run.marker["run_id"])
+    events = plan["events"]
+    n = len(events)
+    require(n == len(set(events)) == len(plan["pins"]) <= bulletin_updates.DAILY_TARGET)
+    require(plan["issues"] == [issue] * n and 0 <= cost["spent"] <= plan["limit"])
+    previous = {e for r in run.marker.get("reviews", {}).values() for e in r["events"]}
+    require(not previous.intersection(events))
+    scopes = bulletin_updates.scopes(binding, replay.EDITION)
+    reasons = Counter()
+    for code, count in plan["filters"].items():
+        require(code in FILTERS)
+        require(type(count) is int and count >= 0)
+        reasons[FILTERS[code]] += count
+    eligible = n + plan["filters"].get("capacity", 0)
+    total = sum(len(g["items"]) for g in collected["groups"].values())
+    require(sum(reasons.values()) + n == total)
+    until = min(cost["expires_at"], plan["expires_at"], run.permit.until // 1000)
+    drafts = {}
+    spent = selected = generated = 0
+    for i, event in enumerate(events):
+        slot = read(f"ITEM#{i:03d}")
+        require(slot["state"] == "DONE" and slot["event"] == event and slot["issue"] == issue)
+        require(not slot["reserved"] and slot["expires_at"] >= until)
+        steps = slot["steps"]
+        require("initial_select" in steps)
+        for step, usage in steps.items():
+            ticket = read(f"TRY#{i}#{step}")
+            require(
+                ticket["state"] == "SETTLED" and not ticket["reserved"] and ticket["usage"] == usage
+            )
+        require(slot["spent"] == sum(u["micros"] for u in steps.values()))
+        spent += slot["spent"]
+        # A check request means the generated article already passed structural validation.
+        selected += bool(slot.get("decision"))
+        generated += "initial_check" in steps
+        if slot["result"] != "REVIEW_REQUIRED":
+            reasons[_reason(slot)] += 1
+            continue
+        require(slot.get("decision") and {"initial_article", "initial_check"} <= steps.keys())
+        candidate = read(f"CANDIDATE#{i:03d}")
+        require(candidate["expires_at"] >= until and candidate["checksum"] == slot.get("candidate"))
+        draft = replay._draft(candidate, slot, plan, scopes, i, issue, True)
+        require(_same_version(collected, draft["bulletin"], event, candidate["body"]["evidence"]))
+        retrospective.validate_draft(draft, issue)
+        drafts[digest(encoded(draft))] = draft
+    require(spent == cost["spent"] and len(drafts) <= LIMIT)
+    require(
+        len(drafts) <= generated <= selected <= n and sum(reasons.values()) + len(drafts) == total
+    )
+    stats = dict(
+        eligible=eligible,
+        evaluated=n,
+        selected=selected,
+        generated=generated,
+        staged=len(drafts),
+        reasons=[dict(label=k, count=v) for k, v in reasons.most_common() if v],
+    )
+    return drafts, stats, until
 
 
 def stage(run, day: date):
-    """Offline, one transaction per collection. Verify original pins, grants and evidence."""
+    """No model calls on read. Never import a draft or decision from another run."""
     run.check()
     days = run.marker.get("reviews", {})
     require(
@@ -61,36 +185,38 @@ def stage(run, day: date):
     collected = run.base.get("OWNER_PRODUCTS", _key(run, day))
     require(collected and collected["grant"] == run.permit.grant and collected["day"] == str(day))
     require(run.clock.now().timestamp() < collected["expires_at"] <= run.marker["expires_at"])
-    original = _row(run)
-    _, verified, revision = retrospective.prepare(run.base, run.clock, original)
-    drafts = verified["copies"]
-    used = {event for entry in days.values() for event in entry["events"]}
-    ranked = _match(collected, drafts, used)
-    require(ranked)
-    keys = ranked[:LIMIT]
-    until = min(verified["expires_at"], collected["expires_at"])
+    binding = run.base.get("SETUP", "READY")
+    require(binding["grant"] == run.permit.grant)
+    drafts, stats, until = _results(run, collected, binding)
+    require(len(encoded(drafts)) <= 320000)
     sidecar = dict(
-        verified,
+        pk="OWNER_PRODUCTS",
         sk=_review_key(run, day),
         day=str(day),
+        owner=run.marker["owner"],
+        grant=run.permit.grant,
         expires_at=until,
-        copies={k: drafts[k] for k in keys},
+        copies=drafts,
     )
-    stats = dict(matched=len(ranked), staged=len(keys))
     entry = dict(
-        events=[drafts[k]["event"] for k in keys],
-        order=keys,
-        decisions={k: dict(state="READY") for k in keys},
+        events=[d["event"] for d in drafts.values()],
+        order=list(drafts),
+        decisions={k: dict(state="READY") for k in drafts},
         stats=stats,
         until=until,
     )
+    if drafts:
+        records, revision = retrospective.available(
+            run.base, run.clock, dict(_row(run), retrospective=entry["decisions"]), sidecar
+        )
+        require(records.keys() == drafts.keys() and revision == binding["revision"])
     run.check()
     require(run.clock.now().timestamp() < until)
     run.base.commit(
         dict(run.marker, reviews={**days, str(day): entry}),
         sidecar,
         active_grant=run.permit.grant,
-        setup_revision=revision,
+        setup_revision=binding["revision"],
     )
     return stats
 
@@ -121,7 +247,7 @@ def batch(run):
             state=rec["state"],
             issue=issue,
             manual=True,
-            route="公式フィード（照合済み原稿を再利用）",
+            route="公式フィード",
         )
         for key, rec in records.items()
     ]

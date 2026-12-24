@@ -1595,7 +1595,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         expect(page.get_by_role("region", name="原稿の確認")).to_be_visible()
         page.get_by_role("button", name="運転実績", exact=True).click()
         expect(page.get_by_text("運転実績はありません。", exact=False)).to_be_visible()
-        manual_reports.append(dict(day="2026-12-18", review=dict(matched=2, staged=1), feeds=[
+        manual_reports.append(dict(day="2026-12-18", review=dict(
+            eligible=3, evaluated=2, selected=1, generated=1, staged=1,
+            reasons=[dict(label="根拠未確認", count=3), dict(label="選定枠外", count=1),
+                     dict(label="選定で対象外", count=1)],
+        ), feeds=[
             dict(name="Hub", count=5, kept=4, archive=True),
             dict(name="Cloudflare Workers AI", count=3, kept=2, archive=False),
         ]))
@@ -1606,6 +1610,12 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         expect(page.get_by_role("row", name="Hub 5 4")).to_be_visible()
         expect(page.get_by_role("row", name="Cloudflare Workers AI 3 2")).to_be_visible()
         expect(page.get_by_text("確認待ちに登録")).to_be_visible()
+        section = page.get_by_role("region", name="2026-12-18 の収集結果")
+        for text in ("再利用", "再現", "承認・却下後", "検証で合格"):
+            expect(section).not_to_contain_text(text)
+        expect(section.get_by_text("6件", exact=True)).to_be_visible()
+        section.get_by_text("確認待ちに進まなかった理由（5件）").click()
+        expect(section.get_by_text("根拠未確認")).to_be_visible()
         page.get_by_role("button", name="原稿", exact=True).click()
         page.get_by_text("製品の特集例", exact=True).first.click()
         expect(page.get_by_text("承認してすぐ掲載")).to_have_count(0)
