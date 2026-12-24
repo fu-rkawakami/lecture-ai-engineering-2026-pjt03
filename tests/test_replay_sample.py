@@ -91,3 +91,55 @@ def test_expansion_prioritizes_at_issue_and_reuses_decision(monkeypatch):
         None,
     )
     assert calls == [("select", "initial"), ("check", "initial")]
+
+
+def test_checkpoint_roundtrip_rejects_replay_and_changed_scope():
+    import pytest
+
+    from pjt03.adapters.dynamo import pack, unpack
+
+    scope = dict(pk="trial", grant="permit", expires_at=20, reserved=0)
+    usage = dict(micros=5)
+    slot = dict(
+        scope,
+        sk="ITEM#009",
+        state="SELECTED",
+        result="SELECTED",
+        event="event",
+        issue="issue",
+        pin="pin",
+        steps=dict(initial_select=usage),
+        spent=5,
+    )
+    decision = {"topic": "sample", "related": [1, 2]}
+    saved = unpack(pack(sample.checkpoint(slot, decision)))
+    ticket = dict(scope, sk="TRY#9#initial_select", state="SETTLED", usage=usage)
+    args = dict(partition="trial", grant="permit", now=19, issue="issue", event="event", pin="pin")
+    assert sample.recover_selection(saved, ticket, **args) == decision
+    for field, value in (
+        ("state", "STARTED"),
+        ("state", "DONE"),
+        ("pending", {}),
+        ("pending", None),
+        ("pin", "changed"),
+        ("issue", "other"),
+        ("event", "other"),
+        ("pk", "another"),
+        ("grant", "revoked"),
+        ("expires_at", 19),
+        ("reserved", 1),
+        ("spent", 0),
+        ("steps", dict(initial_select=usage, initial_article=usage)),
+    ):
+        with pytest.raises(ValueError):
+            sample.recover_selection(dict(saved, **{field: value}), ticket, **args)
+    for field, value in (
+        ("sk", "TRY#8#initial_select"),
+        ("state", "IN_FLIGHT"),
+        ("reserved", 5),
+        ("pk", "other"),
+        ("usage", dict(micros=6)),
+        ("expires_at", 19),
+    ):
+        with pytest.raises(ValueError):
+            sample.recover_selection(saved, dict(ticket, **{field: value}), **args)

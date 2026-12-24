@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from pjt03.common.config import Hold
+from pjt03.common.config import Hold, digest, encoded
 from pjt03.discovery import bulletins
 from pjt03.editorial.bulletin_policy import Treatment
 from pjt03.editorial.paper_pilot import (
@@ -76,7 +76,7 @@ def remaining(additions, allowed, previous):
 
 
 def selection_trial(event, send, edition, release):
-    """Score before drafting. The raw result only lives until the matching draft request."""
+    """Score before drafting. Checkpoint only validated decisions for this run until drafting."""
     require(event.routes == ("bulletin",))
     prompt, wire = inputs(
         event, "select", daily=True, early=True, edition=edition, lectures=LECTURES, topics=TOPICS
@@ -86,6 +86,27 @@ def selection_trial(event, send, edition, release):
     if not selection.included:
         return None
     return priority(selection, release), output
+
+
+def checkpoint(slot, decision):
+    """Include this in the atomic selection commit. Keep the payload off the client."""
+    return dict(slot, decision=digest(encoded(decision)), pending=decision)
+
+
+def recover_selection(slot, ticket, *, partition, grant, now, issue, event, pin):
+    """Recover only a settled, unused selection in the same frozen trial."""
+    require(slot["state"] == slot["result"] == "SELECTED" and not slot["reserved"])
+    require(ticket["state"] == "SETTLED" and not ticket["reserved"])
+    for row in (slot, ticket):
+        require(row["pk"] == partition and row["grant"] == grant and now < row["expires_at"])
+    require(slot["sk"].startswith("ITEM#") and slot["sk"][5:].isdigit())
+    require(ticket["sk"] == f"TRY#{int(slot['sk'][5:])}#initial_select")
+    require(slot["issue"] == issue and slot["event"] == event and slot["pin"] == pin)
+    require(slot["steps"] == {"initial_select": ticket["usage"]})
+    require(slot["spent"] == ticket["usage"]["micros"])
+    decision = slot.get("pending")
+    require(isinstance(decision, dict) and slot["decision"] == digest(encoded(decision)))
+    return decision
 
 
 def draft_trial(event, output, grant, banned, send, edition, release):
