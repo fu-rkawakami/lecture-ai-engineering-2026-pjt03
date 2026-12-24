@@ -51,7 +51,30 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
   );
 }
 
+type Collection = {
+  day: string;
+  feeds: { name: string; count: number; kept: number; archive: boolean }[];
+};
+
+function CollectionResults({ report }: { report: Collection }) {
+  return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
+    <h3>{report.day} の収集結果</h3>
+    <p>日本時間 18:03 時点を再現。件数は情報源ごとの記録で、同じ発表が複数の情報源に含まれる場合があります。</p>
+    {[true, false].map(archive => (
+      <table key={String(archive)}>
+        <caption>{archive ? "当日の取得記録" : "公式フィードからの再現"}</caption>
+        <thead><tr><th scope="col">情報源</th><th scope="col">{archive ? "取得" : "期間内"}</th><th scope="col">候補</th></tr></thead>
+        <tbody>{report.feeds.filter(f => f.archive === archive).map(f =>
+          <tr key={f.name}><th scope="row">{f.name}</th><td>{f.count}</td><td>{f.kept}</td></tr>
+        )}</tbody>
+      </table>
+    ))}
+    <p>公式更新と発表日付きのモデル一覧は翌朝7時から遡って7日以内。HubとWeb検索は当日の発見分です。候補には、原稿に利用できるか未確認のものも含みます。</p>
+  </section>;
+}
+
 type Desk = {
+  collections?: Collection[];
   manual_day?: string;
   snapshot: number;
   insights?: Insights;
@@ -556,7 +579,11 @@ export function Operations({ privateFeatures, pilot, actions }: {
                       window.scrollTo(0, 0);
                     }}
                     showSources={sections.includes("情報源")} />}
-                  {desk.manual_day && !desk.insights && <p>運転実績はありません。まだ収集を開始していません。</p>}
+                  {desk.manual_day && desk.collections?.map(report =>
+                    <CollectionResults key={report.day} report={report} />)}
+                  {desk.manual_day && !desk.insights && desk.collections?.[0]?.day === desk.manual_day &&
+                    <p>収集済みです。まだ選定・原稿作成は行っていません。</p>}
+                  {desk.manual_day && !desk.insights && !desk.collections?.length && <p>運転実績はありません。まだ収集を開始していません。</p>}
                   {!desk.manual_day && <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
                   {!desk.manual_day && desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
                 </>

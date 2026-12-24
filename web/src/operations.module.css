@@ -172,3 +172,14 @@
 .inspectionFilters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .inspectionFilters button { min-height: 44px; font-variant-numeric: tabular-nums; }
 .inspectionFilters button[aria-pressed=true] { background: #124d89; color: white; border-color: #124d89; }
+
+.collection { margin-block: 16px; }
+.collection h3 { font-size: 18px; font-weight: 700; }
+.collection p { margin-block: 6px; font-size: 14px; color: var(--muted); }
+.collection table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+.collection caption { font-weight: 700; text-align: left; padding-block: 6px; }
+.collection th, .collection td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--color-line); font-variant-numeric: tabular-nums; }
+.collection thead { background: #f1f6fc; }
+.collection th:first-child { text-align: left; overflow-wrap: anywhere; }
+.collection th:not(:first-child), .collection td { width: 18%; white-space: nowrap; }
+.collection tbody th { font-weight: 400; }

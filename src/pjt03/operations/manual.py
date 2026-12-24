@@ -7,6 +7,7 @@ from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import Desk, minute
 from pjt03.operations.insights import aggregate, attach_visibility
+from pjt03.operations.manual_collection import reports
 from pjt03.operations.runtime import active
 from pjt03.reader.contract import ApiError
 
@@ -102,6 +103,7 @@ class Run:
         dates = [d for d in dates if self.get("NIGHT", d) or self.get("ISSUE", d)]
         result = dict(
             manual_day=self.day.isoformat(),
+            collections=reports(self),
             early=True,
             control=None,
             sources=[],
@@ -125,6 +127,8 @@ class Run:
 
 class ManualDesk(Desk):
     def now(self):
+        if str(self.store.day) in self.store.marker.get("collected_days", []):
+            return minute(self.store.day, 18, 3)
         return minute(self.store.day, 0)
 
     def check(self, now, expected=None):

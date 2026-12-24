@@ -1175,6 +1175,7 @@ def check_review_failures(page, feature, lesson, marks):
 
 
 def check(browser, out, role, width, *, early=False, preview=False, manual=False):
+    manual_reports = []
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
     errors, posts, reads = [], [], []
@@ -1341,6 +1342,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                         ),
                         "/api/admin/desk": dict(
                             manual_day=day,
+                            collections=manual_reports,
                             early=True,
                             articles=[],
                             reviews=[],
@@ -1577,8 +1579,16 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         expect(page.get_by_role("region", name="原稿の確認")).to_be_visible()
         page.get_by_role("button", name="運転実績", exact=True).click()
         expect(page.get_by_text("運転実績はありません。", exact=False)).to_be_visible()
+        manual_reports.append(dict(day="2026-12-18", feeds=[
+            dict(name="Hub", count=5, kept=4, archive=True),
+            dict(name="Cloudflare Workers AI", count=3, kept=2, archive=False),
+        ]))
         page.get_by_role("button", name="更新", exact=True).click()
         expect(page.get_by_text("手動運転　仮想日 2026-12-18", exact=False)).to_be_visible()
+        expect(page.get_by_text("2026-12-18 の収集結果")).to_be_visible()
+        expect(page.get_by_text("運転実績はありません。", exact=False)).to_have_count(0)
+        expect(page.get_by_role("row", name="Hub 5 4")).to_be_visible()
+        expect(page.get_by_role("row", name="Cloudflare Workers AI 3 2")).to_be_visible()
         for label in ("プレ本番を開く", "翌日へ", "7日間の結果を見る", "レポートを作成"):
             expect(page.get_by_text(label)).to_have_count(0)
         assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")

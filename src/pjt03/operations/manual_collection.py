@@ -1,0 +1,102 @@
+"""Freeze one owner-requested collection. No model calls, publication or date changes."""
+
+from datetime import date, datetime, timedelta
+
+from pjt03.common.config import encoded
+from pjt03.daily.desk import minute
+from pjt03.reader.contract import ApiError
+
+ARCHIVE = {
+    "arxiv": "arXiv cs.IR",
+    "durability": "The Durability Curve",
+    "hf_hub": "Hugging Face Hub",
+    "web_search": "OpenAI Web Search",
+}
+BULLETINS = {
+    "cloud": "Google Cloud（Gemini・Claude）",
+    "gcp": "Google Cloud 総合",
+    "workers": "Cloudflare Workers AI",
+    "gateway": "Cloudflare AI Gateway",
+    "kubernetes": "Kubernetes",
+}
+
+
+def _key(run, day):
+    return f"RUN#{run.marker['run_id']}#COLLECTION#{day}"
+
+
+def _require(ok):
+    if not ok:
+        raise ApiError(409, "UNAVAILABLE")
+
+
+def _batch(day, name, entries):
+    cutoff = minute(day, 18, 3)
+    start = minute(day + timedelta(days=1), 7) - timedelta(days=7)
+    kept = {}
+    for item in entries:
+        ref = item["ref"]
+        _require(type(ref) is str and 0 < len(ref) <= 256)
+        if name in ARCHIVE:
+            _require(set(item) == {"ref", "day"})
+            if name == "durability" and not start.date().isoformat() <= (item["day"] or "") <= str(
+                day
+            ):
+                continue
+        else:
+            _require(set(item) == {"ref", "day", "when", "title", "url", "version"})
+            published = datetime.fromisoformat(item["when"])
+            _require(published.tzinfo and item["day"] == str(published.date()))
+            if not start <= published <= cutoff:
+                continue
+        _require(ref not in kept or kept[ref] == item)
+        kept[ref] = item
+    return {"count": len(entries), "items": list(kept.values())}
+
+
+def freeze(run, day: date, groups, *, setup_revision, expires_at):
+    """One conditional write with the marker. Archived inputs are versioned pointers only."""
+    run.check()
+    _require(day == run.day and set(groups) == set(ARCHIVE) | set(BULLETINS))
+    days = run.marker.get("collected_days", [])
+    _require(str(day) not in days)
+    _require(run.clock.now().timestamp() < expires_at <= run.marker["expires_at"])
+    snapshot = dict(
+        pk="OWNER_PRODUCTS",
+        sk=_key(run, day),
+        day=str(day),
+        grant=run.permit.grant,
+        expires_at=expires_at,
+        groups={name: _batch(day, name, entries) for name, entries in groups.items()},
+    )
+    _require(len(encoded(snapshot)) <= 245000)
+    run.base.commit(
+        dict(run.marker, collected_days=[*days, str(day)]),
+        snapshot,
+        active_grant=run.permit.grant,
+        setup_revision=setup_revision,
+    )
+
+
+def reports(run):
+    result = []
+    for day in reversed(run.marker.get("collected_days", [])):
+        _require(day <= str(run.day))
+        row = run.base.get("OWNER_PRODUCTS", _key(run, day))
+        if not row or row["expires_at"] <= run.clock.now().timestamp():
+            continue
+        _require(row["grant"] == run.permit.grant and row["day"] == day)
+        _require(row["expires_at"] <= run.marker["expires_at"])
+        feeds = []
+        for key, name in (ARCHIVE | BULLETINS).items():
+            group = row["groups"][key]
+            feeds.append(
+                dict(
+                    name=name,
+                    count=group["count"],
+                    kept=len(group["items"]),
+                    archive=key in ARCHIVE,
+                )
+            )
+        result.append(dict(day=day, feeds=feeds))
+    return result
