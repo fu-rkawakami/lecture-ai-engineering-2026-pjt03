@@ -327,7 +327,18 @@ def test_archive_does_not_erase_features_or_affect_review_copies(edition):
 
 @pytest.mark.parametrize(
     "action",
-    ["approve", "reject", "revoked", "expired", "tampered", "unknown", "unsettled", "excluded"],
+    [
+        "approve",
+        "reject",
+        "revoked",
+        "expired",
+        "tampered",
+        "unknown",
+        "unsettled",
+        "excluded",
+        "restart",
+        "orphan",
+    ],
 )
 def test_manual_review_bound_to_one_session(edition, action):
     from datetime import timedelta
@@ -425,7 +436,9 @@ def test_manual_review_bound_to_one_session(edition, action):
                 checksum="tampered" if action == "tampered" else checksum,
             )
         )
-    if action in ("tampered", "unknown", "unsettled"):
+    if action == "orphan":
+        store.commit(rec("TRY#0#repair_check", state="IN_FLIGHT", reserved=5))
+    if action in ("tampered", "unknown", "unsettled", "orphan"):
         with pytest.raises(Hold):
             manual_review.stage(current(), day)
         assert not manual_review.batch(current())["items"]
@@ -460,12 +473,69 @@ def test_manual_review_bound_to_one_session(edition, action):
             call(env, path, dict(data, **changed))
     with pytest.raises(ApiError):
         call(env, path, data, user="reader")
+    if action == "restart":
+        manual_review.restart(current())
+        fresh = current()
+        assert fresh.day == day and not load()["items"]
+        assert store.get("OWNER_PRODUCTS", manual_collection._key(fresh, day)) == snap
+        assert manual_review.partition(fresh) != pk
+        assert store.get(pk, "PLAN") and not store.get(manual_review.partition(fresh), "PLAN")
+        assert "review" not in manual_collection.reports(fresh)[0]
+        with pytest.raises(Hold):
+            manual_review.stage(fresh, day)
+        with pytest.raises(Hold):
+            call(env, path, data)
+        with pytest.raises(Hold):
+            manual_review.restart(fresh)
+        assert store.get("OWNER_PRODUCTS", manual_review._review_key(fresh, day))["copies"] == {}
+        replacement_pk = manual_review.partition(fresh)
+        # A new selection that excludes the same event cannot inherit the old draft.
+        selected_only = dict(initial_select=dict(micros=10))
+        store.commit(
+            dict(
+                rec("PLAN"),
+                pk=replacement_pk,
+                run=fresh.marker["run_id"],
+                version=fresh.marker["revision"],
+                snapshot=digest(encoded(snap)),
+                events=[item["ref"]],
+                pins=["other"],
+                issues=[issue],
+                filters={},
+                limit=100,
+            ),
+            dict(rec("COST"), pk=replacement_pk, spent=10, reserved=0, passed=0),
+            dict(
+                rec("ITEM#000"),
+                pk=replacement_pk,
+                event=item["ref"],
+                issue=issue,
+                state="DONE",
+                result="EXCLUDED",
+                spent=10,
+                reserved=0,
+                steps=selected_only,
+            ),
+            dict(
+                rec("TRY#0#initial_select"),
+                pk=replacement_pk,
+                state="SETTLED",
+                reserved=0,
+                usage=dict(micros=10),
+            ),
+        )
+        assert manual_review.stage(fresh, day)["staged"] == 0
+        assert not load()["items"]
+        assert store.get(pk, "CANDIDATE#000")["checksum"] == checksum
+        return
     if action == "revoked":
         store.commit(dict(store.get("SETUP", "READY"), bulletin_grants={}))
     elif action == "expired":
         clock.at = minute(EDITION + timedelta(days=2), 7, 15)
     else:
         assert call(env, path, dict(data, action=action))["ok"]
+        with pytest.raises(Hold):
+            manual_review.restart(current())
         expected = "APPROVED" if action == "approve" else "REJECTED"
         assert load()["items"][0]["state"] == expected
     with pytest.raises(Hold):
@@ -565,3 +635,107 @@ def test_unrelated_or_repeated_feed_rows_cannot_stop_other_candidates(case):
         assert len(picks) == (2 if case in {"outside", "same"} else 1)
         assert reasons.get("version", 0) == int(case == "conflict")
         assert reasons.get("restricted", 0) == int(case == "denied")
+
+
+@pytest.mark.parametrize("count", [20, 21])
+def test_manual_review_limit_is_for_the_whole_day(edition, count):
+    from datetime import timedelta
+
+    from test_bulletin_updates import URL
+
+    from pjt03.operations import manual, manual_collection, manual_review
+
+    desk, _ = edition
+    (store, clock), _ = prepare_review(desk)
+    manual.start(store, clock, "owner")
+    day = manual.START
+    while day < EDITION - timedelta(days=2):
+        day += timedelta(days=1)
+        manual.advance(store, clock, "owner", day)
+
+    def current():
+        return manual.current(store, clock, "owner")
+
+    issue = ISSUES[-1]
+    original = store.get(PARTITION, "CANDIDATE#" + issue)["body"]
+    groups = {k: [] for k in manual_collection.ARCHIVE | manual_collection.BULLETINS}
+    pk = manual_review.partition(current())
+    meta = dict(pk=pk, grant=desk.permit.grant, expires_at=DEADLINE)
+    pins, events = [], []
+    for i in range(count):
+        raw = bulletins.read("workers", rss(URL.replace("orchid", f"orchid-{i}")))[0]
+        event = bulletins.identity(raw)
+        events.append(event)
+        pins.append(digest(encoded(dict(issue=issue, name="workers", row=raw))))
+        groups["workers"].append(
+            dict(
+                ref=event,
+                version=digest(encoded(raw["facts"])),
+                **{k: raw[k] for k in ("day", "when", "url", "title")},
+            )
+        )
+        steps = {k: dict(micros=1) for k in ("initial_select", "initial_article", "initial_check")}
+        body = dict(original, evidence=raw)
+        checksum = digest(encoded(body))
+        store.commit(
+            dict(
+                meta,
+                sk=f"ITEM#{i:03d}",
+                state="DONE",
+                result="REVIEW_REQUIRED",
+                event=event,
+                source="workers",
+                issue=issue,
+                steps=steps,
+                decision="selected",
+                candidate=checksum,
+                reserved=0,
+                spent=3,
+            ),
+            dict(meta, sk=f"CANDIDATE#{i:03d}", body=body, checksum=checksum, state="UNAPPROVED"),
+            *(
+                dict(meta, sk=f"TRY#{i}#{step}", state="SETTLED", reserved=0, usage=value)
+                for step, value in steps.items()
+            ),
+        )
+    manual_collection.freeze(
+        current(),
+        day,
+        groups,
+        setup_revision=store.get("SETUP", "READY")["revision"],
+        expires_at=DEADLINE,
+    )
+    run = current()
+    snap = store.get("OWNER_PRODUCTS", manual_collection._key(run, day))
+    store.commit(
+        dict(
+            meta,
+            sk="PLAN",
+            run=run.marker["run_id"],
+            version=run.marker["revision"],
+            snapshot=digest(encoded(snap)),
+            events=events,
+            keys={"workers": original["rights"]["key"]},
+            pins=pins,
+            issues=[issue] * count,
+            filters={},
+            limit=100,
+        ),
+        dict(meta, sk="COST", passed=count, reserved=0, spent=3 * count),
+    )
+    if count == 21:
+        with pytest.raises(Hold):
+            manual_review.stage(run, day)
+        assert not manual_review.batch(current())["items"]
+        return
+    assert manual_review.stage(run, day)["staged"] == 20
+    batch = manual_review.batch(current())
+    assert len(batch["items"]) == 20
+    for item in batch["items"][:6]:
+        r = current()
+        manual_review.decide(
+            r, dict(id=item["id"], version=r.marker["revision"], confirmed=True, action="approve")
+        )
+    batch = manual_review.batch(current())
+    assert sum(i["state"] == "APPROVED" for i in batch["items"]) == 6
+    assert call((store, clock), "v1/news")["total"] == 0

@@ -9,7 +9,7 @@ from pjt03.operations import bulletin_updates, retrospective
 from pjt03.operations import replay_report as replay
 from pjt03.operations.manual_collection import BULLETINS, _key
 
-LIMIT = 5
+LIMIT = 20
 FILTERS = {
     "discovery": "原稿に使える根拠が未確認",
     "restricted": "利用条件・再送制限で除外",
@@ -40,7 +40,48 @@ def _review_key(run, day):
 
 def partition(run):
     """One independent set of model requests for this frozen day only."""
-    return f"REPLAY#MANUAL#{run.marker['run_id']}#{run.day}"
+    prefix = f"REPLAY#MANUAL#{run.marker['run_id']}#{run.day}"
+    attempt = run.marker.get("review_attempts", {}).get(str(run.day))
+    if attempt is None:
+        return prefix
+    require(type(attempt) is int and 0 < attempt <= run.marker["revision"])
+    return f"{prefix}#RESTART#{attempt}"
+
+
+def restart(run):
+    """Explicit owner operation. Keep the frozen inputs and isolate all prior results."""
+    run.check()
+    day = str(run.day)
+    entry = run.marker.get("reviews", {}).get(day)
+    require(entry and day in run.marker["collected_days"])
+    require(all(d["state"] == "READY" for d in entry["decisions"].values()))
+    source = run.base.get("OWNER_PRODUCTS", _review_key(run, run.day))
+    require(source and source["owner"] == run.marker["owner"] and source["day"] == day)
+    require(source["grant"] == run.permit.grant and source["expires_at"] == entry["until"])
+    require(run.clock.now().timestamp() < entry["until"] <= run.marker["expires_at"])
+    require(set(entry["decisions"]) == set(source["copies"]) == set(entry["order"]))
+    version = run.marker["revision"] + 1
+    archive = dict(
+        source,
+        sk=f"{source['sk']}#ARCHIVE#{version}",
+        review=entry,
+        ledger=partition(run),
+    )
+    archive.pop("revision")
+    require(len(encoded(archive)) <= 360000)
+    binding = run.base.get("SETUP", "READY")
+    require(binding["grant"] == run.permit.grant)
+    reviews = dict(run.marker["reviews"])
+    del reviews[day]
+    attempts = {**run.marker.get("review_attempts", {}), day: version}
+    run.check()
+    run.base.commit(
+        dict(run.marker, reviews=reviews, review_attempts=attempts),
+        archive,
+        dict(source, copies={}, restart=version),
+        active_grant=run.permit.grant,
+        setup_revision=binding["revision"],
+    )
 
 
 def _same_version(collected, name, event, evidence):
@@ -98,6 +139,10 @@ def shortlist(collected, sources, excluded, permitted, *, denied=None):
 def _reason(slot):
     if slot["result"] == "EXCLUDED":
         return "選定で対象外"
+    if slot["result"] == "INTERRUPTED":
+        return "処理中断で保留"
+    if slot["result"] == "BUDGET":
+        return "予算枠の不足で未生成"
     if slot["result"] == "DRAFT_LIMIT":
         return "確認待ちの上限に到達"
     if not slot.get("decision"):
@@ -111,9 +156,12 @@ def _results(run, collected, binding):
     """Validate the entire batch before staging, including failed and skipped slots."""
     pk = partition(run)
     now = run.clock.now().timestamp()
+    # A closed trial has no further writers. Load its paginated ledger once, then
+    # reject any orphan ticket, slot or candidate before committing a review.
+    records = {r["sk"]: r for r in run.base.query(pk, "") if not r["sk"].startswith("INPUT#")}
 
     def read(sk):
-        record = run.base.get(pk, sk)
+        record = records.pop(sk, None)
         require(record and record["grant"] == run.permit.grant)
         require(now < record["expires_at"] <= min(collected["expires_at"], replay.DEADLINE))
         return record
@@ -121,7 +169,7 @@ def _results(run, collected, binding):
     plan = read("PLAN")
     cost = read("COST")
     issue = str(run.day + timedelta(days=1))
-    require(not run.base.get(pk, "STOP") and not cost["reserved"])
+    require("STOP" not in records and not cost["reserved"] and not cost.get("pending_drafts"))
     require(plan["snapshot"] == digest(encoded(collected)))
     require(plan["version"] == run.marker["revision"] and plan["run"] == run.marker["run_id"])
     events = plan["events"]
@@ -168,7 +216,9 @@ def _results(run, collected, binding):
         require(_same_version(collected, draft["bulletin"], event, candidate["body"]["evidence"]))
         retrospective.validate_draft(draft, issue)
         drafts[digest(encoded(draft))] = draft
-    require(spent == cost["spent"] and len(drafts) <= LIMIT)
+    require(not records and spent == cost["spent"] and len(drafts) <= LIMIT)
+    require(cost.get("passed", len(drafts)) == len(drafts))
+    require(run.base.get(pk, "COST") == cost and not run.base.get(pk, "STOP"))
     require(
         len(drafts) <= generated <= selected <= n and sum(reasons.values()) + len(drafts) == total
     )
@@ -206,6 +256,13 @@ def stage(run, day: date):
         expires_at=until,
         copies=drafts,
     )
+    attempt = run.marker.get("review_attempts", {}).get(str(day))
+    if attempt is not None:
+        empty = run.base.get(sidecar["pk"], sidecar["sk"])
+        require(empty and empty.get("restart") == attempt and empty["copies"] == {})
+        require(empty["owner"] == sidecar["owner"] and empty["grant"] == sidecar["grant"])
+        require(empty["day"] == str(day) and until <= empty["expires_at"])
+        sidecar["revision"] = empty["revision"]
     entry = dict(
         events=[d["event"] for d in drafts.values()],
         order=list(drafts),
