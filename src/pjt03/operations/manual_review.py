@@ -16,6 +16,7 @@ FILTERS = {
     "prior": "既出・重複",
     "version": "収集時の版を確認できず",
     "capacity": "選定対象の上限に到達",
+    "outside_sample": "今回の比較対象外",
 }
 
 
@@ -143,6 +144,8 @@ def _reason(slot):
         return "処理中断で保留"
     if slot["result"] == "BUDGET":
         return "予算枠の不足で未生成"
+    if slot["result"] == "DETAIL_NOT_DISTINCT":
+        return "詳細が要約以下の長さ・要約の繰り返し"
     if slot["result"] == "DRAFT_LIMIT":
         return "確認待ちの上限に到達"
     if not slot.get("decision"):

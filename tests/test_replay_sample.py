@@ -72,6 +72,7 @@ def test_expansion_prioritizes_at_issue_and_reuses_decision(monkeypatch):
 
     def generate(sel, row, grant, invoke, banned, **kwargs):
         assert sel is selected and kwargs["auto_repair"] and kwargs["allow_brief"]
+        assert kwargs["detail_premises"]
         assert kwargs["product_review"] and not kwargs["with_question"]
         invoke(event, "check")
         row.update(status="HELD", reason="EVIDENCE_REQUIRED", held_article="not for display")

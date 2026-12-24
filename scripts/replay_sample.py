@@ -110,13 +110,13 @@ def recover_selection(slot, ticket, *, partition, grant, now, issue, event, pin)
 
 
 def draft_trial(event, output, grant, banned, send, edition, release):
-    """Use the daily bulletin policy, including a single eligible repair. No quiz or release."""
+    """Manual replay with separate summary and detail. No quiz or release."""
     from pjt03.editorial.bulletin_policy import article_output
 
     require(event.routes == ("bulletin",))
     selection = checked_selection(event, output)
     priority(selection, release)
-    treatment = Treatment(adaptive=True, basis=True)
+    treatment = Treatment(adaptive=True, basis=True, split_detail=True)
 
     def invoke(ev, stage, repair_phase="initial", **fields):
         require(stage in ("article", "check"))
@@ -139,6 +139,7 @@ def draft_trial(event, output, grant, banned, send, edition, release):
         product_review=True,
         with_question=False,
         allow_brief=True,
+        detail_premises=True,
     )
     if result.get("status") != "DRAFT":
         return result.get("reason", "NO_DRAFT"), None

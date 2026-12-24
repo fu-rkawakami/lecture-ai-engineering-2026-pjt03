@@ -739,3 +739,12 @@ def test_manual_review_limit_is_for_the_whole_day(edition, count):
     batch = manual_review.batch(current())
     assert sum(i["state"] == "APPROVED" for i in batch["items"]) == 6
     assert call((store, clock), "v1/news")["total"] == 0
+
+
+def test_manual_detail_holds_do_not_count_as_evidence_failures():
+    from pjt03.operations.manual_review import FILTERS, _reason
+
+    assert FILTERS["outside_sample"] != FILTERS["restricted"]
+    for steps in ({"initial_article": {}}, {"initial_check": {}, "repair_article": {}}):
+        slot = dict(result="DETAIL_NOT_DISTINCT", decision="selected", steps=steps)
+        assert _reason(slot) == "詳細が要約以下の長さ・要約の繰り返し"
