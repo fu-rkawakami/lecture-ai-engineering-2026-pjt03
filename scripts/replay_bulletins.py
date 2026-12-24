@@ -99,7 +99,7 @@ def replay(
         and type(hours) is int
         and hours in (72, 168)
         and type(target) is int
-        and 1 <= target <= DEDICATED_LIMIT
+        and 1 <= target <= updates.DAILY_TARGET
         and type(cloud) is bytes
         and type(data) is dict
         and set(data) == set(feeds.FEEDS)

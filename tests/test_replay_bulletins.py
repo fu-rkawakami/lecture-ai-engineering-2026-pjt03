@@ -59,7 +59,7 @@ def test_capacity_carries_new_only_and_rotates_sources():
     raw = b"<rss><channel>" + b"".join(rows) + b"</channel></rss>"
     k = rss(feeds.K8S + "2026/12/18/fixture/").replace(STAMP, stamp)
     summary, extras = replay(
-        cloud=feed(), data=bundle(workers=raw.replace(STAMP, stamp), kubernetes=k)
+        cloud=feed(), data=bundle(workers=raw.replace(STAMP, stamp), kubernetes=k), target=6
     )
     first = summary["days"][2]
     assert first["after"] == 6 and first["before"] == 1

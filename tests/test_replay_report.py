@@ -522,9 +522,9 @@ def test_frozen_shortlist_is_independent_of_past_outcomes():
     # A feed item first seen after collection is outside the test.
     sources["workers"].append(dict(raw, url="https://example.org/new"))
     selected, reasons = shortlist(frozen, sources, prior, lambda n, r: r["url"] != banned)
-    assert [c["name"] for c in selected] == ["workers", "gateway"] * 3
+    assert [c["name"] for c in selected] == ["workers", "gateway"] * 7 + ["gateway"] * 3
     assert {c["issue"] for c in selected} == {"2026-12-19"}
-    assert reasons == dict(version=1, prior=1, restricted=2, discovery=1, capacity=11)
+    assert reasons == dict(version=1, prior=1, restricted=2, discovery=1, capacity=0)
     assert all(c["row"]["url"] not in {banned, "https://example.org/new"} for c in selected)
     for group in groups.values():
         group["items"].reverse()

@@ -417,7 +417,7 @@ def test_shared_url_from_two_feeds_counts_once(edition):
     assert len(desk.store.get("SETUP", "READY")["primary_approvals"]) == 1
 
 
-def test_respects_existing_request_slots(edition):
+def test_discovery_requests_do_not_consume_official_selection_slots(edition):
     desk, journal = edition
     register(desk, "workers", "gcp")
     desk.store.commit(
@@ -426,7 +426,8 @@ def test_respects_existing_request_slots(edition):
     journal.runs.get.side_effect = lambda url, *a, **kw: rss() if url == WORKERS else atom()
     events, senders, counts = updates.collect(desk, DAY, journal, [])
     assert counts == {"gcp": 1, "workers": 1}
-    assert len(events) == len(senders) == 1
+    assert len(events) == len(senders) == 2
+    assert len(desk.store.get("DISCOVERY_BOARD", str(DAY))["requests"]) == 9
 
 
 def test_previously_shortlisted_but_never_selected_can_enter_the_next_edition(edition):
@@ -496,17 +497,21 @@ def test_versioned_slug_and_inline_model_name():
     assert not feeds.read("workers", rss(prefix + "orchid-1.2/", html=raw.replace(code, "run()")))
 
 
-def test_daily_new_feed_target_preserves_backlog(edition):
+@pytest.mark.parametrize("count, expected", [(41, 41), (100, 100), (101, 100)])
+def test_daily_official_feed_target(edition, count, expected):
     desk, journal = edition
     register(desk, "workers")
     items = [
         rss(URL.replace("orchid", f"fixture-{i}")).split(b"<channel>")[1].split(b"</channel>")[0]
-        for i in range(9)
+        for i in range(count)
     ]
     journal.runs.get.return_value = b"<rss><channel>" + b"".join(items) + b"</channel></rss>"
     events, senders, counts = updates.collect(desk, DAY, journal, [])
-    assert counts == {"workers": 9}
-    assert len(events) == len(senders) == 6
+    assert counts == {"workers": count}
+    assert len(events) == len(senders) == expected
+    resumed, _, _ = updates.collect(desk, DAY, journal, [])
+    assert [e.event_id for e in resumed] == [e.event_id for e in events]
+    assert journal.runs.get.call_count == 1
 
 
 def test_same_dated_product_and_heading_preserves_distinct_changes(edition):
@@ -530,3 +535,21 @@ def test_no_new_get_after_last_observation_day(edition):
     with pytest.raises(Hold, match="WINDOW_CLOSED"):
         updates.collect(desk, updates.LAST, journal, [])
     journal.runs.get.assert_not_called()
+
+
+def test_split_cache_is_verified_before_returning_any_candidate(edition, monkeypatch):
+    desk, journal = edition
+    register(desk, "workers", "gateway")
+    monkeypatch.setattr(updates, "CACHE_BYTES", 1)
+    second = rss(URL.replace("orchid", "second"), product="AI Gateway")
+    journal.runs.get.side_effect = lambda url, *a, **kw: rss() if url == WORKERS else second
+    events, _, _ = updates.collect(desk, DAY, journal, [])
+    assert len(events) == 2
+    marker = desk.store.get("BULLETINS", str(DAY))
+    assert marker["parts"] == 2
+    part = desk.store.get("CACHE", f"BULLETINS#{DAY}#1")
+    part["rows"].clear()
+    desk.store.commit(part)
+    with pytest.raises(Hold, match="EVIDENCE_CHANGED"):
+        updates.collect(desk, DAY, journal, [])
+    assert journal.runs.get.call_count == 2

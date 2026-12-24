@@ -30,8 +30,9 @@ PROFILE = "official-bulletins-v1"
 LAST = date(2026, 12, 27)
 ADAPTIVE_FROM = date(2026, 12, 24)
 ARTICLE_POLICY = "bulletin-adaptive-basis-v1"
-# Preserve fresh inventory for quieter days. Existing specialised notes take priority.
-DAILY_TARGET = 6
+# Limit official inputs before selection. Specialised notes take priority.
+DAILY_TARGET = 100
+CACHE_BYTES = 300_000
 
 
 def _key(binding, rule):
@@ -181,16 +182,50 @@ class BulletinCalls(NoteCalls):
         return super().__call__(event, stage, **fields)
 
 
+def _part_key(snapshot, index):
+    return snapshot if not index else f"{snapshot}#{index}"
+
+
+def _cache_parts(snapshot, rows, expiry):
+    """Keep each DynamoDB item small and commit all parts with the day marker."""
+    parts = []
+    size = 0
+    for row in rows:
+        length = len(encoded(row)) + 1
+        if not parts or size + length > CACHE_BYTES:
+            parts.append(
+                dict(pk="CACHE", sk=_part_key(snapshot, len(parts)), rows=[], expires_at=expiry)
+            )
+            size = 0
+        parts[-1]["rows"].append(row)
+        size += length
+    if not parts:
+        parts.append(dict(pk="CACHE", sk=snapshot, rows=[], expires_at=expiry))
+    if (
+        len(parts) > 90
+        or sum(len(encoded(part)) for part in parts) > 3_000_000
+        or any(len(encoded(part)) > 340000 for part in parts)
+    ):
+        raise Hold("INVALID_PERMISSION")
+    return parts
+
+
 def _resume(desk, day, binding, marker, *, only=None, counts=None):
     if marker.get("grant") != desk.permit.grant or marker.get("state") != "DONE":
         raise Hold("OUTCOME_UNKNOWN")
-    cache = desk.store.get("CACHE", marker["snapshot"])
-    rows = cache.get("rows")
-    if (
-        not isinstance(rows, list)
-        or digest(encoded(rows)) != marker["checksum"]
-        or cache.get("expires_at", 0) * 1000 <= millis(desk.now())
-    ):
+    parts = marker.get("parts", 1)
+    if type(parts) is not int or not 1 <= parts <= 90:
+        raise Hold("EVIDENCE_CHANGED")
+    rows = []
+    for i in range(parts):
+        key = _part_key(marker["snapshot"], i)
+        cache = desk.store.get("CACHE", key)
+        if not isinstance(cache.get("rows"), list) or cache.get("expires_at", 0) * 1000 <= millis(
+            desk.now()
+        ):
+            raise Hold("EVIDENCE_CHANGED")
+        rows.extend(cache["rows"])
+    if digest(encoded(rows)) != marker["checksum"]:
         raise Hold("EVIDENCE_CHANGED")
     events, calls = [], {}
     grants = scopes(binding, day)
@@ -356,10 +391,9 @@ def collect(desk, day, journal, existing):
         return eid in prior or store.get("NEWS", eid) or store.get("REVIEW", eid)
 
     rows = []
-    board = store.get("DISCOVERY_BOARD", day.isoformat())
+    # Discovery requests have their own limit. They are not official feed candidates.
     dedicated = sum(e.routes == ("cloud_notes",) for e in existing)
-    remaining = 10 - len(board.get("requests", ())) - len(existing)
-    limit = max(0, min(DAILY_TARGET - dedicated, remaining))
+    limit = max(0, DAILY_TARGET - dedicated)
     for name, row in shortlist(groups, excluded, limit=limit):
         item = grants[name]
         req, auth, event = _event(item, day, row)
@@ -386,9 +420,10 @@ def collect(desk, day, journal, existing):
         counts=counts,
         ids=[r["rights"]["event"] for r in rows],
     )
-    cache = dict(pk="CACHE", sk=snapshot, rows=rows, expires_at=millis(minute(day, 7, 15)) // 1000)
-    if max(len(encoded(cache)), len(encoded(binding))) > 340000:
+    parts = _cache_parts(snapshot, rows, millis(minute(day, 7, 15)) // 1000)
+    marker["parts"] = len(parts)
+    if len(encoded(binding)) > 340000:
         raise Hold("INVALID_PERMISSION")
     desk.check(desk.now())
-    store.commit(binding, marker, cache)
+    store.commit(binding, marker, *parts)
     return (*_resume(desk, day, binding, marker, counts=counts), counts)
