@@ -60,6 +60,7 @@ type CollectionFeed = {
 };
 
 type Collection = {
+  published?: number;
   review?: {
     eligible: number;
     evaluated: number;
@@ -114,13 +115,14 @@ function CollectionResults({ report }: { report: Collection }) {
     <CollectionTable feeds={report.feeds.filter(f => !f.archive)} archive={false} />
     <div className={styles.candidateTotal}>候補合計（延べ）<strong>{total}件</strong></div>
     {review && <>
-      <h4>候補から確認待ちまで</h4>
+      <h4>{report.published === undefined ? "候補から確認待ちまで" : "候補から翌朝の掲載まで"}</h4>
       <dl className={styles.stats}>
         <div><dt>今回の選定対象</dt><dd>{review.eligible}件</dd></div>
         <div><dt>AIで選定</dt><dd>{review.evaluated}件</dd></div>
         <div><dt>選定通過</dt><dd>{review.selected}件</dd></div>
         <div><dt>原稿を生成</dt><dd>{review.generated}件</dd></div>
         <div><dt>確認待ちに登録</dt><dd>{review.staged}件</dd></div>
+        {report.published !== undefined && <div><dt>翌朝に掲載</dt><dd>{report.published}件</dd></div>}
       </dl>
       {review.reasons.length > 0 && <details open={review.staged === 0}>
         <summary>確認待ちに進まなかった理由（{total - review.staged}件）</summary>

@@ -546,7 +546,32 @@ def test_manual_review_bound_to_one_session(edition, action):
     if action in ("expired", "revoked"):
         assert not load()["items"]
     manual.advance(store, clock, "owner", day + timedelta(days=1))
-    assert not load()["items"]
+    news = call(env, "v1/news")
+    if action != "approve":
+        assert not load()["items"] and news["total"] == 0
+        return
+    assert news["today_count"] == news["total"] == 1 and news["status"] == "PUBLISHED"
+    assert news["issue_day"] == "2026-12-24"
+    assert news["items"][0]["entry_id"] == draft["id"]
+    assert load()["items"][0]["state"] == "PUBLISHED"
+    assert call(env, "admin/desk")["collections"][0]["published"] == 1
+    detail = "v1/news/" + draft["id"]
+    story = call(env, detail)
+    assert story["article"]["title"] == draft["name"] and "facts" not in story
+    with pytest.raises(ApiError):
+        call(env, detail, user="reader")
+    with pytest.raises(ApiError):
+        manual.advance(store, clock, "owner", day + timedelta(days=1))
+    manual.advance(store, clock, "owner", day + timedelta(days=2))
+    assert call(env, "v1/news")["total"] == 1
+    assert call(env, "v1/news", query="since=2026-12-25")["total"] == 0
+    with pytest.raises(Hold):
+        call(env, path, dict(data, action="withdraw"))
+    assert call(env, path, dict(data, version=load()["version"], action="withdraw"))["ok"]
+    assert not call(env, "v1/news")["items"]
+    with pytest.raises(ApiError):
+        call(env, detail)
+    assert not list(store.query("NEWS", "")) and not list(store.query("ISSUE", ""))
 
 
 def test_manual_match_requires_same_source_version():
@@ -738,7 +763,15 @@ def test_manual_review_limit_is_for_the_whole_day(edition, count):
         )
     batch = manual_review.batch(current())
     assert sum(i["state"] == "APPROVED" for i in batch["items"]) == 6
-    assert call((store, clock), "v1/news")["total"] == 0
+    env = (store, clock)
+    assert call(env, "v1/news")["total"] == 0
+    manual.advance(store, clock, "owner", day + timedelta(days=1))
+    assert [r["entry_id"] for r in call(env, "v1/news")["items"]] == [
+        i["id"] for i in batch["items"][:6]
+    ]
+    store.commit(dict(store.get("SETUP", "READY"), bulletin_grants={}))
+    assert call(env, "v1/news")["total"] == 0
+    assert not manual_review.batch(current())["items"]
 
 
 def test_manual_detail_holds_do_not_count_as_evidence_failures():

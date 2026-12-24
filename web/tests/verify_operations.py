@@ -1629,6 +1629,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
         section.get_by_text("確認待ちに進まなかった理由（5件）").click()
         expect(section.get_by_text("根拠未確認")).to_be_visible()
+        expect(section.get_by_text("翌朝に掲載")).to_have_count(0)
+        manual_reports[0]["published"] = 0
+        page.get_by_role("button", name="更新", exact=True).click()
+        expect(section.get_by_text("翌朝に掲載")).to_be_visible()
+        expect(section.get_by_text("0件", exact=True)).to_be_visible()
         page.get_by_role("button", name="原稿", exact=True).click()
         page.get_by_text("製品の特集例", exact=True).first.click()
         expect(page.get_by_text("承認してすぐ掲載")).to_have_count(0)

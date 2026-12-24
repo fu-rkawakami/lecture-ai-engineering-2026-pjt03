@@ -3,11 +3,14 @@
 from datetime import date, timedelta
 from uuid import uuid4
 
+from pjt03.common.clock import millis
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
-from pjt03.daily.desk import Desk, minute
+from pjt03.daily.desk import minute
+from pjt03.operations import manual_review
 from pjt03.operations.insights import aggregate, attach_visibility
 from pjt03.operations.manual_collection import reports
+from pjt03.operations.products import PublishedDesk
 from pjt03.operations.runtime import active
 from pjt03.reader.contract import ApiError
 
@@ -87,10 +90,22 @@ class Run:
     def get(self, pk, sk):
         if (pk, sk) == ("SETUP", "READY"):
             return self.base.get(pk, sk)
+        if pk == "ISSUE":
+            target = date.fromisoformat(sk)
+            day = target - timedelta(days=1)
+            review = self.marker.get("reviews", {}).get(str(day), {})
+            if target <= self.day and "issued" in review:
+                return dict(
+                    grant=self.permit.grant,
+                    at=millis(minute(target, 7)),
+                    partial=False,
+                    pending=False,
+                    ids=[manual_review._id(self, k, day) for k in review["issued"]],
+                )
         return next((r for r in self.query(pk, sk) if r["sk"] == sk), {})
 
     def desk(self):
-        return ManualDesk(self, self.clock, self.permit)
+        return ManualDesk(self, self.clock, self.permit, self.marker["owner"])
 
     def dashboard(self):
         desk = self.desk()
@@ -100,7 +115,8 @@ class Run:
         dates = [
             (start + timedelta(days=i)).isoformat() for i in range((self.day - start).days + 1)
         ]
-        dates = [d for d in dates if self.get("NIGHT", d) or self.get("ISSUE", d)]
+        # Manual morning counts belong to their original collection, never to daily metrics.
+        dates = [d for d in dates if self.get("NIGHT", d) or any(self.query("ISSUE", d))]
         result = dict(
             manual_day=self.day.isoformat(),
             collections=reports(self),
@@ -125,10 +141,19 @@ class Run:
         return result
 
 
-class ManualDesk(Desk):
+class ManualDesk(PublishedDesk):
+    def _records(self):
+        return manual_review.published(self.store)
+
+    def _features(self):
+        for row in super()._features():
+            yield dict(row, private_feature=False)
+
     def now(self):
         if str(self.store.day) in self.store.marker.get("collected_days", []):
             return minute(self.store.day, 18, 3)
+        if self.store.get("ISSUE", str(self.store.day)):
+            return minute(self.store.day, 7)
         return minute(self.store.day, 0)
 
     def check(self, now, expected=None):
@@ -142,4 +167,9 @@ def advance(store, clock, owner, target: date):
     if not run or not run.day + timedelta(days=1) == target <= early.LAST.date():
         raise ApiError(409, "UNAVAILABLE")
     run.check()
-    store.commit(dict(run.marker, day=target.isoformat()), active_grant=run.permit.grant)
+    reviews, revision = manual_review.close_day(run, target)
+    updated = dict(run.marker, day=target.isoformat())
+    if reviews:
+        updated["reviews"] = reviews
+    run.check()
+    store.commit(updated, active_grant=run.permit.grant, setup_revision=revision)

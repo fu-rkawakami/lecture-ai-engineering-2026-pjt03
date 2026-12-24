@@ -289,20 +289,63 @@ def stage(run, day: date):
     return stats
 
 
-def _load(run):
-    entry = run.marker.get("reviews", {}).get(str(run.day))
+def _load(run, day=None):
+    day = day or run.day
+    entry = run.marker.get("reviews", {}).get(str(day))
     if not entry or run.clock.now().timestamp() >= entry["until"]:
         return {}, None
-    copy = run.base.get("OWNER_PRODUCTS", _review_key(run, run.day))
-    require(copy and copy["day"] == str(run.day) and copy["expires_at"] == entry["until"])
+    copy = run.base.get("OWNER_PRODUCTS", _review_key(run, day))
+    require(copy and copy["day"] == str(day) and copy["expires_at"] == entry["until"])
     row = dict(_row(run), retrospective=entry["decisions"])
     records, revision = retrospective.available(run.base, run.clock, row, copy)
     run.check()
     return {k: records[k] for k in entry["order"] if k in records}, revision
 
 
-def _id(run, key):
-    return digest(encoded([run.marker["run_id"], str(run.day), key]))
+def _id(run, key, day=None):
+    return digest(encoded([run.marker["run_id"], str(day or run.day), key]))
+
+
+def close_day(run, target):
+    """Bind the next private edition to immutable approved copies, without copying text."""
+    reviews = run.marker.get("reviews", {})
+    entry = reviews.get(str(run.day))
+    if not entry:
+        return {}, None
+    require("issued" not in entry and target == run.day + timedelta(days=1))
+    records, revision = _load(run)
+    issued = [
+        key
+        for key, rec in records.items()
+        if rec["state"] == "APPROVED" and rec["issue"] == str(target)
+    ]
+    require(len(set(issued)) == len(issued) <= LIMIT)
+    return {**reviews, str(run.day): dict(entry, issued=issued)}, revision
+
+
+def _previous(run):
+    for label, entry in sorted(run.marker.get("reviews", {}).items(), reverse=True):
+        day = date.fromisoformat(label)
+        if day >= run.day or not entry.get("issued"):
+            continue
+        records, revision = _load(run, day)
+        issue = str(day + timedelta(days=1))
+        for key in entry["issued"]:
+            rec = records.get(key)
+            if rec and rec.get("issue") == issue and rec["state"] in ("APPROVED", "HIDDEN"):
+                yield day, key, rec, revision
+
+
+def published(run):
+    from pjt03.daily.desk import minute
+
+    records = {}
+    for day, key, rec, _ in _previous(run):
+        if rec["state"] == "APPROVED":
+            at = minute(day + timedelta(days=1), 7).isoformat()
+            records[_id(run, key, day)] = dict(rec, state="PUBLISHED", at=at)
+    run.check()
+    return records
 
 
 def batch(run):
@@ -319,14 +362,47 @@ def batch(run):
         )
         for key, rec in records.items()
     ]
+    for day, key, rec, _ in _previous(run):
+        items.append(
+            dict(
+                rec["item"],
+                id=_id(run, key, day),
+                state="PUBLISHED" if rec["state"] == "APPROVED" else "HIDDEN",
+                issue=rec["issue"],
+                manual=True,
+                route="公式フィード",
+            )
+        )
     run.check()
     return dict(version=run.marker["revision"], items=items)
+
+
+def _withdraw(run, article_id):
+    for day, key, rec, revision in _previous(run):
+        if rec["state"] != "APPROVED" or _id(run, key, day) != article_id:
+            continue
+        reviews = run.marker["reviews"]
+        entry = reviews[str(day)]
+        decision = dict(
+            entry["decisions"][key], state="HIDDEN", hidden_at=run.clock.now().isoformat()
+        )
+        updated = dict(entry, decisions={**entry["decisions"], key: decision})
+        run.check()
+        run.base.commit(
+            dict(run.marker, reviews={**reviews, str(day): updated}),
+            active_grant=run.permit.grant,
+            setup_revision=revision,
+        )
+        return dict(ok=True)
+    raise Hold("REVIEW_REQUIRED")
 
 
 def decide(run, body):
     """Only reserve for the next virtual morning. No publish or advance path here."""
     require(set(body) == {"id", "action", "confirmed", "version"} and body["confirmed"] is True)
     require(type(body["version"]) is int and body["version"] == run.marker["revision"])
+    if body["action"] == "withdraw":
+        return _withdraw(run, body["id"])
     require(body["action"] in ("approve", "reject"))
     records, revision = _load(run)
     key = next((k for k in records if _id(run, k) == body["id"]), None)

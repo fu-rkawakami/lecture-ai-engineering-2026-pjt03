@@ -137,5 +137,7 @@ def reports(run):
         review = run.marker.get("reviews", {}).get(day)
         if review:
             summary["review"] = review["stats"]
+            if "issued" in review:
+                summary["published"] = len(review["issued"])
         result.append(summary)
     return result
