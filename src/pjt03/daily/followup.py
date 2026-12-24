@@ -133,6 +133,10 @@ def _source(desk, day, row):
         from pjt03.operations.record_updates import resume
 
         event, sender = resume(desk, day, binding, rights)
+    elif "press" in rights:
+        from pjt03.operations.press_intake import resume as restore_press
+
+        event, sender = restore_press(desk, day, rights)
     elif "bulletin" in rights:
         from pjt03.operations.bulletin_updates import resume as restore_bulletin
 

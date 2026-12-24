@@ -48,6 +48,11 @@ def grant_draft(binding, req, approval, plan, day, permit):
 
 
 def _registered(binding, rights):
+    if "press" in rights:
+        return (
+            rights["approval"] in binding.get("primary_approvals", ())
+            and binding.get("press_grants", {}).get(rights["approval"]) == rights["basis"]
+        )
     if "bulletin" in rights:
         from .bulletin_updates import active
 
@@ -124,6 +129,17 @@ def revoke(desk, identifier, version):
         raise Hold("REVISION_MISMATCH")
     fingerprint = row["release"]["rights"]["approval"]
     del binding["release_grants"][fingerprint]
+    changes = []
+    if "press" in row["release"]["rights"]:
+        del binding["press_grants"][fingerprint]
+        binding["primary_approvals"].remove(fingerprint)
+        edition = row["release"]["rights"]["day"]
+        cache = desk.store.get("CACHE", "PRESS#" + edition)
+        marker = desk.store.get("PRESS", edition)
+        if cache and marker and digest(encoded(cache["rows"])) == marker["checksum"]:
+            cache["rows"] = [r for r in cache["rows"] if r["rights"]["approval"] != fingerprint]
+            marker["checksum"] = digest(encoded(cache["rows"]))
+            changes.extend((cache, marker))
     row.pop("rewrite_note", None)
     row.pop("previous", None)
     row.update(state="HIDDEN", hidden_at=millis(now))
@@ -135,4 +151,4 @@ def revoke(desk, identifier, version):
         action="revoke_release",
     )
     # SETUP's own CAS protects both the grant and the row from concurrent approval.
-    desk.store.commit(binding, row, log)
+    desk.store.commit(binding, row, log, *changes)

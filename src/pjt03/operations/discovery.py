@@ -278,6 +278,11 @@ def discover(desk, day, papers):
             or bool(bulletin_scopes(binding, day))
             or (
                 binding.get("purpose") == "early"
+                and binding.get("press_grants")
+                and store.get("PRESS", day.isoformat()).get("grant") == desk.permit.grant
+            )
+            or (
+                binding.get("purpose") == "early"
                 and any(
                     rule.get("discover_from_feed") is True
                     for rule in binding.get("feed_rules", {}).values()

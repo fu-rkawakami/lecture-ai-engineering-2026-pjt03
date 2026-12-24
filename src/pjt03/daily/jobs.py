@@ -149,6 +149,15 @@ def _night(desk, day):
                             run["bulletin_failure"] = True
                     except Hold, ValueError, OSError:
                         run["bulletin_failure"] = True
+                if binding.get("press_grants"):
+                    from pjt03.operations import press_intake
+
+                    try:
+                        outcome = press_intake.run(desk, day, existing=products)
+                        if outcome["state"] == "PARTIAL":
+                            run["press_failure"] = True
+                    except Hold:
+                        run["press_failure"] = True
         else:
             events, products, calls = papers(), [], {}
         release = minute(day, 7)
@@ -324,6 +333,7 @@ def _night(desk, day):
             int(bool(events.source_failure))
             + int(bool(run.get("cloud_failure")))
             + int(bool(run.get("bulletin_failure")))
+            + int(bool(run.get("press_failure")))
         )
         for row in rows:
             if millis(desk.now()) >= run["until"]:

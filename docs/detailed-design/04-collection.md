@@ -451,6 +451,18 @@ PYTHONPATH=src python scripts/probe_media_links.py openai --product-only --count
 
 [CodeZineの利用案内](https://codezine.jp/help/aboutlink)と[Publickeyの配信案内](https://www.publickey1.jp/)を参照する。フィードを取得できても、要約や再配信の許可は推定しない。報道日と製品の発表日、記事URLの重複と出来事の重複も別に扱う。
 
+<a name="press-intake"></a>
+
+### 公開一覧から確認待ちまで（本人限定）
+
+[登録と実行](../../src/pjt03/operations/press_intake.py)の単位は配信日ごとに1媒体、1〜4件をまとめた1回。12月26日取得分まで。媒体全体に利用許可を付けない。
+
+1. 運営者は利用条件と記事ごとの許可を確認し、発表のURL、製品名、自作の見出し、出典にある事実を自分の言葉で2〜8項目用意する。報道の場合は発表主体も指定する。認証済みの作業環境で `install(desk, day, name, None, notes, checked=True, owner_approved=True)` を呼ぶ。公開APIからの登録は受け付けない。
+2. 固定の一覧でURLと日時を検証する。OpenAIは Product / Release のみ。日時不明、未来、翌朝7時に鮮度を外れるもの、既出や選定履歴のあるURLを含む一括登録は拒否する。日付しかない場合は公開し得る時間帯全体で判定する。RSSの説明文や本文を根拠に含めない。
+3. 事実・版・許可を結び付け、`SETUP/READY`、`PRESS/配信日`、`CACHE/PRESS#配信日` を同時に書き込む。根拠の再利用は翌朝の審査期限まで。キャッシュは7時15分に失効し、撤回時は該当メモを除く。発表元の資料と報道で出典を区別する。
+4. 前日15時50分より前は本人用ジョブに `{"action":"prepare_press","edition":"YYYY-MM-DD"}` を渡して翌日分を起動できる。16時の収集を消費しない。前倒ししなかった場合は定時の編集段階で処理する。`PENDING` から一度だけ開始し、`PRESS_TRIED` で別日の再送も防ぐ。中断・結果不明は再送しない。
+5. 選定・生成・照合を経た合格稿を共通の確認待ちに入れ、日次初回の自動供給数から除く。掲載時には許可と承認済みの版を再確認する。[統合試験](../../tests/test_press_intake.py)で前倒し後の定時実行、重複防止、原文の混入防止、撤回、改稿、承認前の非掲載を確認する。
+
 <a name="media-intake"></a>
 
 ## 運営者が確認した報道RSSからの直接収集

@@ -44,6 +44,18 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         if lane != "morning":
             expire(store, now)
         return dict(state="DISABLED")
+    if event.get("action") == "prepare_press":
+        if (
+            lane != "job"
+            or store.settings.purpose != "early"
+            or event != {"action": "prepare_press", "edition": str(now.date() + timedelta(days=1))}
+        ):
+            return dict(state="INVALID_REQUEST")
+        from pjt03.daily.desk import Desk
+
+        from .press_intake import run as prepare_press
+
+        return prepare_press(Desk(store, clock, active(store, now)), now.date() + timedelta(days=1))
     if (
         lane == "job"
         and store.settings.purpose == "early"
