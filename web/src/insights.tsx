@@ -238,6 +238,22 @@ function EditionResult({d, snapshot, openTab, showSources}: {
   </section>;
 }
 
+export function ReportHeading({kind, days, date, choose}: {
+  kind: "配信" | "収集";
+  days: string[];
+  date: string;
+  choose: (day: string) => void;
+}) {
+  return <header className={ui.report}>
+    <div className={ui.heading}>
+      <h2>{kind}実績</h2>
+      <select aria-label={kind + "日"} value={date} onChange={e => choose(e.target.value)}>
+        {days.map(day => <option key={day} value={day}>{day} {kind}分</option>)}
+      </select>
+    </div>
+  </header>;
+}
+
 export function Performance({data, selection, choose, snapshot, openTab, showSources}:{
   snapshot: number;
   openTab: (tab: "原稿" | "情報源") => void;
@@ -258,12 +274,7 @@ export function Performance({data, selection, choose, snapshot, openTab, showSou
   const checks=days.filter(row=>row.monitor!==null);
   if (!d) return <p>配信日の記録はまだありません。</p>;
   return <section className={ui.report}>
-    <div className={ui.heading}>
-      <h2>配信実績</h2>
-      <select aria-label="配信日" value={d.day} onChange={e=>choose(e.target.value)}>
-        {[...days].reverse().map(row=><option key={row.day} value={row.day}>{row.day} 配信分</option>)}
-      </select>
-    </div>
+    <ReportHeading kind="配信" days={days.map(row => row.day).reverse()} date={d.day} choose={choose} />
     {date && date !== d.day && <p role="status">指定した配信日は表示期間外のため、最新の配信分を表示しています。</p>}
     <EditionResult d={d} snapshot={snapshot} openTab={openTab} showSources={showSources}/>
     {d.monitor === "CHECK_REQUIRED" && (

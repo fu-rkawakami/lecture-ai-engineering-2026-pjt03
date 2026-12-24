@@ -144,3 +144,81 @@ def test_collection_counts_only_first_exclusion_and_validates_legacy(isolated):
     store.commit(extra, active_grant=run.permit.grant)
     assert mc._legacy_counts(run, row) == extra["counts"]
     assert mc._legacy_counts(run, dict(row, revision=2)) == {}
+
+
+def test_search_refresh_isolated_once_before_selection(isolated):
+    from pjt03.common.config import digest, encoded
+    from pjt03.discovery.types import Hit
+    from pjt03.operations import manual_collection as mc
+    from pjt03.operations import manual_search as search
+
+    store, clock = isolated
+    manual.start(store, clock, "owner")
+    run = manual.current(store, clock, "owner")
+    day = run.day
+    revision = store.get("SETUP", "READY")["revision"]
+    groups = {k: [] for k in mc.ARCHIVE | mc.BULLETINS}
+    groups["hf_hub"] = [dict(ref="ok", day=str(day))]
+    mc.freeze(run, day, groups, setup_revision=revision, expires_at=run.marker["expires_at"] - 60)
+    run = manual.current(store, clock, "owner")
+    key = ("OWNER_PRODUCTS", mc._key(run, day))
+    original = store.get(*key)
+    hits = [Hit("web_search", "https://example.org/a", "Test", "https://example.org/a")]
+    batches = {}
+    for language in ["ja", "en"]:
+        q = search.query(day, language)
+        assert "2026-12-17T16:00:00+09:00" in q and "2026-12-18T16:00:00+09:00" in q
+        batches[language] = dict(status="DONE", query_hash=digest(q.encode()), hits=hits)
+
+    def apply(r, data):
+        search.complete(
+            r, day, results=data, snapshot=digest(encoded(store.get(*key))), setup_revision=revision
+        )
+
+    for wrong in (
+        {"ja": batches["ja"]},
+        dict(batches, en=dict(batches["en"], status="HELD")),
+        dict(batches, en=batches["ja"]),
+    ):
+        with pytest.raises(ApiError):
+            apply(run, wrong)
+    assert original == store.get(*key)
+    apply(run, batches)
+    fresh = manual.current(store, clock, "owner")
+    assert fresh.day == day
+    record = store.get(*key)
+    assert record["groups"]["web_search"]["count"] == 1
+    assert record["groups"]["hf_hub"] == original["groups"]["hf_hub"]
+    assert "example.org" not in str(record)
+    with pytest.raises(ApiError):
+        apply(fresh, batches)
+
+
+def test_search_output_limit_is_visible_and_independent_of_feeds(isolated):
+    from pjt03.common.config import digest, encoded
+    from pjt03.operations import manual_collection as mc
+    from pjt03.operations import manual_search as search
+
+    store, clock = isolated
+    manual.start(store, clock, "owner")
+    run = manual.current(store, clock, "owner")
+    day = run.day
+    revision = store.get("SETUP", "READY")["revision"]
+    groups = {k: [] for k in mc.ARCHIVE | mc.BULLETINS}
+    groups["hf_hub"] = [dict(ref="ok", day=str(day))]
+    mc.freeze(run, day, groups, setup_revision=revision, expires_at=run.marker["expires_at"] - 60)
+    run = manual.current(store, clock, "owner")
+    snapshot = digest(encoded(store.get("OWNER_PRODUCTS", mc._key(run, day))))
+    results = {}
+    for lang in ("en", "ja"):
+        q = search.query(day, lang, focused=True)
+        assert q != search.query(day, lang)
+        results[lang] = dict(
+            status="INCOMPLETE_MAX_OUTPUT_TOKENS", query_hash=digest(q.encode()), hits=[]
+        )
+    search.complete(
+        run, day, focused=True, results=results, snapshot=snapshot, setup_revision=revision
+    )
+    report = call(isolated, "admin/desk")["collections"][0]
+    assert report["search_incomplete"] == ["ja", "en"]
+    assert sum(f["kept"] for f in report["feeds"]) == 1

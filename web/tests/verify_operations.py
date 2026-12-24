@@ -1341,7 +1341,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                     return r.fulfill(json=dict(version=3+len(manual_decisions),
                                               items=[draft] if manual_reports else []))
                 assert req.method == "GET"
-                day = "2026-12-18"
+                day = manual_reports[0]["day"] if manual_reports else "2026-12-18"
                 return r.fulfill(
                     json={
                         "/api/v1/session": dict(
@@ -1608,7 +1608,9 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         ]))
         page.get_by_role("button", name="更新", exact=True).click()
         expect(page.get_by_text("手動運転　仮想日 2026-12-18", exact=False)).to_be_visible()
-        expect(page.get_by_text("2026-12-18 の収集結果")).to_be_visible()
+        picker = page.get_by_label("収集日", exact=True)
+        expect(picker).to_have_value("2026-12-18")
+        expect(page.get_by_role("heading", name="収集実績")).to_be_visible()
         expect(page.get_by_text("運転実績はありません。", exact=False)).to_have_count(0)
         tables = page.get_by_role("table")
         sources = tables.filter(has_text="論文・モデル一覧・検索")
@@ -1634,6 +1636,32 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         page.get_by_role("button", name="更新", exact=True).click()
         expect(section.get_by_text("翌朝に掲載")).to_be_visible()
         expect(section.get_by_text("0件", exact=True)).to_be_visible()
+        expect(section.get_by_text("候補から翌朝の掲載まで（2026-12-19 掲載分）")).to_be_visible()
+        manual_reports.insert(0, dict(day="2026-12-19", search_incomplete=["ja"], feeds=[
+            dict(name="Web Search", count=3, kept=3, archive=True),
+            dict(name="Cloudflare Workers AI", count=1, kept=1, archive=False),
+        ]))
+        page.get_by_role("button", name="更新", exact=True).click()
+        expect(picker).to_have_value("2026-12-19")
+        expect(picker.locator("option")).to_have_text(["2026-12-19 収集分", "2026-12-18 収集分"])
+        latest = page.get_by_role("region", name="2026-12-19 の収集結果")
+        expect(latest.get_by_text("収集済みです。", exact=False)).to_be_visible()
+        expect(latest.get_by_text("Web検索（日本語）は出力上限", exact=False)).to_be_visible()
+        expect(latest.get_by_text("4件", exact=True)).to_be_visible()
+        expect(section).to_have_count(0)
+        expect(page.get_by_text("確認待ちに登録")).to_have_count(0)
+        picker.select_option("2026-12-18")
+        expect(section.get_by_text("翌朝に掲載")).to_be_visible()
+        expect(latest).to_have_count(0)
+        expect(page.get_by_text("収集済みです。", exact=False)).to_have_count(0)
+        page.get_by_role("button", name="更新", exact=True).click()
+        expect(picker).to_have_value("2026-12-18")
+        expect(page.get_by_text("手動運転　仮想日 2026-12-19", exact=False)).to_be_visible()
+        assert not manual_decisions and section.evaluate("el => el.scrollWidth <= el.clientWidth")
+        manual_reports.pop()
+        page.get_by_role("button", name="更新", exact=True).click()
+        expect(picker).to_have_value("2026-12-19")
+        expect(page.get_by_text("指定した収集日は表示期間外", exact=False)).to_be_visible()
         page.get_by_role("button", name="原稿", exact=True).click()
         page.get_by_text("製品の特集例", exact=True).first.click()
         expect(page.get_by_text("承認してすぐ掲載")).to_have_count(0)

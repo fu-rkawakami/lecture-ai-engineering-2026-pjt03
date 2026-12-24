@@ -174,7 +174,6 @@
 .inspectionFilters button[aria-pressed=true] { background: #124d89; color: white; border-color: #124d89; }
 
 .collection { margin-block: 16px; }
-.collection h3 { font-size: 18px; font-weight: 700; }
 .collection p { margin-block: 6px; font-size: 14px; color: var(--muted); }
 .collection table { border-collapse: collapse; width: 100%; margin: 16px 0; }
 .collection caption { font-weight: 700; text-align: left; padding-block: 6px; }
@@ -194,7 +193,7 @@
   font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums;
 }
 .candidateTotal strong { font-size: 21px; }
-.collection h4 { margin: 22px 0 12px; font-size: 17px; font-weight: 700; }
+.collection h3 { margin: 22px 0 12px; font-size: 17px; font-weight: 700; }
 @media (max-width: 700px) {
   .collection table, .collection :is(caption, thead, tbody, tfoot) { display: block; }
   .collection tr {

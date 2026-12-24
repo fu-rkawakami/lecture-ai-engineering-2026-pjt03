@@ -134,6 +134,9 @@ def reports(run):
                 )
             )
         summary = dict(day=day, feeds=feeds)
+        pending = row.get("search_run", {}).get("incomplete", [])
+        if pending:
+            summary["search_incomplete"] = [lang for lang in ("ja", "en") if lang in pending]
         review = run.marker.get("reviews", {}).get(day)
         if review:
             summary["review"] = review["stats"]

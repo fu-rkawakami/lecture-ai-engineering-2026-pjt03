@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
-import { Performance, Quality, ReaderUsage, statusLabel, type Insights } from "./insights";
+import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel, type Insights } from "./insights";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
   ClipboardCheck, Rss, BookOpenCheck, Settings2,
@@ -60,6 +60,7 @@ type CollectionFeed = {
 };
 
 type Collection = {
+  search_incomplete?: ("ja" | "en")[];
   published?: number;
   review?: {
     eligible: number;
@@ -106,16 +107,37 @@ function CollectionTable({ feeds, archive }: { feeds: CollectionFeed[]; archive:
   );
 }
 
+function CollectionHistory({reports}: {reports: Collection[]}) {
+  const [date, choose] = useState("");
+  // Collections arrive newest first. Expired days disappear on refresh.
+  const selected = reports.find(report => report.day === date) ?? reports[0];
+  if (!selected) return <p>運転実績はありません。まだ収集を開始していません。</p>;
+  return <>
+    <ReportHeading kind="収集" days={reports.map(report => report.day)} date={selected.day} choose={choose} />
+    {date && date !== selected.day && <p role="status">指定した収集日は表示期間外のため、最新の収集分を表示しています。</p>}
+    <CollectionResults key={selected.day} report={selected} />
+  </>;
+}
+
+function nextMorning(day: string) {
+  const date = new Date(day);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
 function CollectionResults({ report }: { report: Collection }) {
   const review = report.review;
   const total = report.feeds.reduce((sum, feed) => sum + feed.kept, 0);
   return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
-    <h3>{report.day} の収集結果</h3>
     <CollectionTable feeds={report.feeds.filter(f => f.archive)} archive />
+    {!!report.search_incomplete?.length && <p>
+      Web検索（{report.search_incomplete.map(lang => lang === "ja" ? "日本語" : "英語").join("・")}）は出力上限に達したため、候補数に含めていません。
+    </p>}
     <CollectionTable feeds={report.feeds.filter(f => !f.archive)} archive={false} />
     <div className={styles.candidateTotal}>候補合計（延べ）<strong>{total}件</strong></div>
+    {!review && <p>収集済みです。まだ選定・原稿作成は行っていません。</p>}
     {review && <>
-      <h4>{report.published === undefined ? "候補から確認待ちまで" : "候補から翌朝の掲載まで"}</h4>
+      <h3>{report.published === undefined ? "候補から確認待ちまで" : `候補から翌朝の掲載まで（${nextMorning(report.day)} 掲載分）`}</h3>
       <dl className={styles.stats}>
         <div><dt>今回の選定対象</dt><dd>{review.eligible}件</dd></div>
         <div><dt>AIで選定</dt><dd>{review.evaluated}件</dd></div>
@@ -640,11 +662,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                       window.scrollTo(0, 0);
                     }}
                     showSources={sections.includes("情報源")} />}
-                  {desk.manual_day && desk.collections?.map(report =>
-                    <CollectionResults key={report.day} report={report} />)}
-                  {desk.manual_day && !desk.insights && desk.collections?.[0]?.day === desk.manual_day && !desk.collections[0].review &&
-                    <p>収集済みです。まだ選定・原稿作成は行っていません。</p>}
-                  {desk.manual_day && !desk.insights && !desk.collections?.length && <p>運転実績はありません。まだ収集を開始していません。</p>}
+                  {desk.manual_day && <CollectionHistory reports={desk.collections ?? []} />}
                   {!desk.manual_day && <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
                   {!desk.manual_day && desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
                 </>
