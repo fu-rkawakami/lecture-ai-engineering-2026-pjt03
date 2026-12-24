@@ -1,0 +1,11 @@
+.box { background: #f4f8ff; border: 1px solid #bfd2eb; border-radius: 10px; margin-block: 16px; padding: clamp(10px, 2vw, 22px); font-size: 14px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.bar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.days { display: grid; grid-template-columns: repeat(auto-fit,minmax(58px,1fr)); gap: 4px; margin: 16px 0; }
+.days button { border-radius: 6px; color: #15477f; min-height: 44px; font-weight: 650; }
+.days button:hover { background: #dcecff; }
+.days button[aria-pressed=true] { background: #164f9d; color: white; }
+.card { background: white; padding: 16px; margin-block: 12px; border-radius: 8px; }
+.card strong, .box h3 { font-size: 17px; font-weight: 700; }
+.card .bar { margin-top: 12px; justify-content: flex-start; }
+.table { width: 100%; text-align: center; background: white; font-size: clamp(12px,2vw,14px); }
+.table th, .table td { border-bottom: 1px solid #d3dfef; padding-block: 4px; }

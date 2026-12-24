@@ -187,6 +187,10 @@ def route(store, clock, owner, method, path, body):
     if not row:
         raise ApiError(404, "UNAVAILABLE")
     now = clock.now()
+    if method == "GET" and path == "rehearsal":
+        from pjt03.operations.rehearsal import week
+
+        return week(store, clock, owner, permit, row)
     if method == "GET" and path in ("desk", "read"):
         items = []
         extra, _ = retrospective.available(store, clock, row)

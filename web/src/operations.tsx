@@ -8,6 +8,7 @@ import { repairLabel, type Draft, type ReviewRecord, type Send } from "./review-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
+import { Rehearsal } from "./rehearsal";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, ReaderUsage, statusLabel, type Insights } from "./insights";
 import {
@@ -543,6 +544,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
               )}
               {section === "運転実績" && hasPerformance(desk) && (
                 <>
+                  <Rehearsal enabled={!!desk.early && withFeatures} load={() => admin("products/rehearsal")}>
                   {desk.insights && <Performance data={desk.insights} snapshot={desk.snapshot}
                     selection={reportDay} choose={day => setReportDay({day})}
                     openTab={t => {
@@ -554,6 +556,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                     showSources={sections.includes("情報源")} />}
                   <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
                   {desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
+                  </Rehearsal>
                 </>
               )}
               {section === "AI評価" && desk.insights && (

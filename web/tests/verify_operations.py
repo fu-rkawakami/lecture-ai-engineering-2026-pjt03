@@ -1325,6 +1325,38 @@ def check(browser, out, role, width, *, early=False, preview=False):
             if path.startswith("/api/admin/products/"):
                 assert role == "operator" and early
                 action = path.split("/")[-1]
+                if action == "rehearsal":
+                    assert req.method == "GET"
+                    reads.append(path)
+                    return r.fulfill(
+                        json=dict(
+                            until=int(time()) + 600,
+                            days=[
+                                dict(
+                                    issue=f"2026-12-{i}",
+                                    papers=int(i == 18),
+                                    candidates=1,
+                                    tested=int(i == 20),
+                                    excluded=0,
+                                    held=0,
+                                    drafts=[
+                                        dict(
+                                            title="架空のニュース",
+                                            summary="概要",
+                                            explanation="解説",
+                                            primary=4,
+                                            date="2026-12-19",
+                                            issuer="架空の発表元",
+                                            url="https://example.org/story",
+                                        )
+                                    ]
+                                    if i == 20
+                                    else [],
+                                )
+                                for i in range(18, 25)
+                            ],
+                        )
+                    )
                 if action == "decision":
                     assert req.post_data_json == dict(
                         id="f" * 64, version=1, action="approve", confirmed=True
@@ -1809,6 +1841,25 @@ def check(browser, out, role, width, *, early=False, preview=False):
             assert "/api/admin/replay-report" not in reads
             create = page.get_by_role("button", name="レポートを作成", exact=True)
             if early:
+                panel = page.get_by_role("region", name="プレ本番")
+                panel.get_by_text("プレ本番を開く").click()
+                expect(panel).to_contain_text("12/18 配信分")
+                expect(create).to_have_count(0)
+                panel.get_by_text("翌日へ", exact=False).click()
+                expect(panel).to_contain_text("12/19 配信分")
+                panel.get_by_text("翌日へ", exact=False).click()
+                panel.get_by_role("button", name="仮承認", exact=True).click()
+                expect(panel).to_contain_text("朝7時の仮掲載 1件")
+                panel.get_by_role("button", name="仮却下", exact=True).click()
+                expect(panel).to_contain_text("朝7時の仮掲載 0件")
+                for _ in range(4):
+                    panel.get_by_text("翌日へ", exact=False).click()
+                panel.get_by_text("結果を確認").click()
+                expect(panel).to_contain_text("2 / 7日")
+                expect(panel.locator("tbody tr")).to_have_count(7)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                panel.get_by_text("仮の判断を消して閉じる").click()
+                assert reads.count("/api/admin/products/rehearsal") == 1
                 create.click()
                 expect(page.get_by_text("3日", exact=True)).to_be_visible()
                 expect(page.get_by_text("1日", exact=True)).to_be_visible()
