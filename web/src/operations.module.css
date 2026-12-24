@@ -181,7 +181,33 @@
 .collection th, .collection td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--color-line); font-variant-numeric: tabular-nums; }
 .collection thead { background: #f1f6fc; }
 .collection th:first-child { text-align: left; overflow-wrap: anywhere; }
-.collection th:not(:first-child), .collection td { width: 18%; white-space: nowrap; }
+@media (min-width: 701px) {
+  .collection :is(th, td):nth-child(n+2):nth-child(-n+4) { width: 10%; white-space: nowrap; }
+}
+.collection :is(th, td):nth-child(4) { color: #124d89; font-weight: 700; }
+.collection :is(th, td):nth-child(5) { text-align: left; width: 36%; padding-left: 20px; }
+.collection tbody td:last-child { color: #48566a; font-size: 14px; }
+.collection tfoot { background: #f7f9fc; font-weight: 650; }
+.candidateTotal {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px; color: #123f70; background: #eaf3ff;
+  font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+.candidateTotal strong { font-size: 21px; }
+.collection h4 { margin: 22px 0 12px; font-size: 17px; font-weight: 700; }
+@media (max-width: 700px) {
+  .collection table, .collection :is(caption, thead, tbody, tfoot) { display: block; }
+  .collection tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 3.7em);
+    font-size: 13px; border-bottom: 1px solid var(--color-line);
+  }
+  .collection tr :is(th, td):nth-child(n) { width: auto; padding: 7px 4px; border: 0; }
+  .collection tr :is(th, td):nth-child(5) { display: none; }
+  .collection tbody tr td[data-empty="false"]:last-child {
+    display: block; grid-column: 1 / -1; padding-top: 0; font-size: 12px;
+  }
+  .collection td[data-empty="false"]::before { content: "除外理由　"; font-weight: 600; }
+}
 .collection tbody th { font-weight: 400; }
 
 .collection details { background: #f6f8fb; padding: 10px 14px; font-size: 14px; }

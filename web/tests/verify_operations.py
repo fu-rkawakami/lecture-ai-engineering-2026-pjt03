@@ -1601,19 +1601,32 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                      dict(label="選定で対象外", count=1)],
         ), feeds=[
             dict(name="Hub", count=5, kept=4, archive=True),
-            dict(name="Cloudflare Workers AI", count=3, kept=2, archive=False),
+            dict(name="The Durability Curve", count=3, kept=0, archive=True,
+                 excluded=dict(outside=1, undated=2, duplicate=0)),
+            dict(name="Cloudflare Workers AI", count=3, kept=2, archive=False,
+                 excluded=dict(outside=0, undated=0, duplicate=1)),
         ]))
         page.get_by_role("button", name="更新", exact=True).click()
         expect(page.get_by_text("手動運転　仮想日 2026-12-18", exact=False)).to_be_visible()
         expect(page.get_by_text("2026-12-18 の収集結果")).to_be_visible()
         expect(page.get_by_text("運転実績はありません。", exact=False)).to_have_count(0)
-        expect(page.get_by_role("row", name="Hub 5 4")).to_be_visible()
-        expect(page.get_by_role("row", name="Cloudflare Workers AI 3 2")).to_be_visible()
+        tables = page.get_by_role("table")
+        sources = tables.filter(has_text="論文・モデル一覧・検索")
+        official = tables.filter(has_text="公式フィード")
+        expect(sources.get_by_role("row", name="Hub 5 1 4")).to_contain_text("内訳の記録なし")
+        expect(sources.get_by_text("期間外 1件、発表日不明 2件")).to_be_visible()
+        expect(sources.get_by_role("row", name="小計 8 4 4")).to_be_visible()
+        expect(official.get_by_role("row", name="Cloudflare Workers AI 3 1 2")).to_be_visible()
+        expect(official.get_by_text("重複 1件")).to_be_visible()
+        expect(official.get_by_role("row", name="小計 3 1 2")).to_be_visible()
         expect(page.get_by_text("確認待ちに登録")).to_be_visible()
         section = page.get_by_role("region", name="2026-12-18 の収集結果")
         for text in ("再利用", "再現", "承認・却下後", "検証で合格"):
             expect(section).not_to_contain_text(text)
         expect(section.get_by_text("6件", exact=True)).to_be_visible()
+        content = section.inner_text()
+        assert content.index("公式フィード") < content.index("候補合計") < content.index("確認待ちに登録")
+        assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
         section.get_by_text("確認待ちに進まなかった理由（5件）").click()
         expect(section.get_by_text("根拠未確認")).to_be_visible()
         page.get_by_role("button", name="原稿", exact=True).click()

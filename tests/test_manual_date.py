@@ -97,9 +97,50 @@ def test_collection_freezes_inputs_not_decisions(isolated):
     (report,) = desk["collections"]
     assert report["day"] == str(day) == desk["manual_day"]
     assert [(s["count"], s["kept"]) for s in report["feeds"] if s["count"]] == [(2, 1), (3, 1)]
+    counted = [s["excluded"] for s in report["feeds"] if s["count"]]
+    assert counted == [
+        dict(outside=1, undated=0, duplicate=0),
+        dict(outside=1, undated=0, duplicate=1),
+    ]
     assert "example.org" not in str(report)
     assert not desk["articles"] and "insights" not in desk
     assert call(isolated, "v1/news")["items"] == []
     assert manual.current(store, clock, "owner").desk().now() == minute(day, 18, 3)
     manual.advance(store, clock, "owner", day + timedelta(days=1))
     assert call(isolated, "admin/desk")["collections"] == [report]
+
+
+def test_collection_counts_only_first_exclusion_and_validates_legacy(isolated):
+    from pjt03.common.config import digest, encoded
+    from pjt03.operations import manual_collection as mc
+
+    store, clock = isolated
+    manual.start(store, clock, "owner")
+    run = manual.current(store, clock, "owner")
+    day = run.day
+    entry = dict(ref="kept", day=str(day - timedelta(days=6)))
+    entries = [entry, entry, dict(ref="unknown", day=None), dict(ref="old", day="2026-12-11")]
+    batch = mc._batch(day, "durability", entries)
+    counts = dict(outside=1, undated=1, duplicate=1)
+    assert batch.pop("excluded") == counts
+    assert batch == dict(count=4, items=[entry])
+    assert mc._breakdown(batch, dict(counts, outside=0)) is None
+    assert mc._breakdown(batch, dict(counts, outside=-1, duplicate=3)) is None
+    row = dict(
+        sk=mc._key(run, day),
+        grant=run.permit.grant,
+        groups={"durability": batch},
+        expires_at=run.marker["expires_at"] - 60,
+    )
+    assert mc._legacy_counts(run, row) == {}
+    extra = dict(
+        pk="OWNER_PRODUCTS",
+        sk=row["sk"] + "#EXCLUSIONS",
+        grant=row["grant"],
+        expires_at=row["expires_at"],
+        snapshot=digest(encoded(row)),
+        counts={"durability": counts},
+    )
+    store.commit(extra, active_grant=run.permit.grant)
+    assert mc._legacy_counts(run, row) == extra["counts"]
+    assert mc._legacy_counts(run, dict(row, revision=2)) == {}

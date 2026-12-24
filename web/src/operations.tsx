@@ -51,6 +51,14 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
   );
 }
 
+type CollectionFeed = {
+  name: string;
+  count: number;
+  kept: number;
+  archive: boolean;
+  excluded?: { outside: number; undated: number; duplicate: number } | null;
+};
+
 type Collection = {
   review?: {
     eligible: number;
@@ -61,18 +69,54 @@ type Collection = {
     reasons: { label: string; count: number }[];
   };
   day: string;
-  feeds: { name: string; count: number; kept: number; archive: boolean }[];
+  feeds: CollectionFeed[];
 };
+
+function exclusionReason({ count, kept, excluded }: CollectionFeed) {
+  if (count === kept) return "—";
+  if (!excluded) return "内訳の記録なし";
+  return [
+    excluded.outside && `期間外 ${excluded.outside}件`,
+    excluded.undated && `発表日不明 ${excluded.undated}件`,
+    excluded.duplicate && `重複 ${excluded.duplicate}件`,
+  ].filter(Boolean).join("、");
+}
+
+function CollectionTable({ feeds, archive }: { feeds: CollectionFeed[]; archive: boolean }) {
+  const count = feeds.reduce((sum, feed) => sum + feed.count, 0);
+  const kept = feeds.reduce((sum, feed) => sum + feed.kept, 0);
+  return (
+    <table>
+      <caption>{archive ? "論文・モデル一覧・検索" : "公式フィード"}</caption>
+      <thead><tr>
+        <th scope="col">情報源</th><th scope="col">{archive ? "取得" : "期間内"}</th>
+        <th scope="col">除外</th><th scope="col">候補</th><th scope="col">除外理由</th>
+      </tr></thead>
+      <tbody>{feeds.map(f => (
+        <tr key={f.name}>
+          <th scope="row">{f.name}</th><td>{f.count}</td><td>{f.count - f.kept}</td>
+          <td>{f.kept}</td><td data-empty={f.count === f.kept}>{exclusionReason(f)}</td>
+        </tr>
+      ))}</tbody>
+      <tfoot><tr>
+        <th scope="row">小計</th><td>{count}</td><td>{count - kept}</td><td>{kept}</td><td />
+      </tr></tfoot>
+    </table>
+  );
+}
 
 function CollectionResults({ report }: { report: Collection }) {
   const review = report.review;
   const total = report.feeds.reduce((sum, feed) => sum + feed.kept, 0);
   return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
     <h3>{report.day} の収集結果</h3>
+    <CollectionTable feeds={report.feeds.filter(f => f.archive)} archive />
+    <CollectionTable feeds={report.feeds.filter(f => !f.archive)} archive={false} />
+    <div className={styles.candidateTotal}>候補合計（延べ）<strong>{total}件</strong></div>
     {review && <>
+      <h4>候補から確認待ちまで</h4>
       <dl className={styles.stats}>
-        <div><dt>情報源別の候補（延べ）</dt><dd>{total}件</dd></div>
-        <div><dt>原稿に使える候補</dt><dd>{review.eligible}件</dd></div>
+        <div><dt>今回の選定対象</dt><dd>{review.eligible}件</dd></div>
         <div><dt>AIで選定</dt><dd>{review.evaluated}件</dd></div>
         <div><dt>選定通過</dt><dd>{review.selected}件</dd></div>
         <div><dt>原稿を生成</dt><dd>{review.generated}件</dd></div>
@@ -85,15 +129,6 @@ function CollectionResults({ report }: { report: Collection }) {
         )}</dl>
       </details>}
     </>}
-    {[true, false].map(archive => (
-      <table key={String(archive)}>
-        <caption>{archive ? "論文・モデル一覧・検索" : "公式フィード"}</caption>
-        <thead><tr><th scope="col">情報源</th><th scope="col">{archive ? "取得" : "期間内"}</th><th scope="col">候補</th></tr></thead>
-        <tbody>{report.feeds.filter(f => f.archive === archive).map(f =>
-          <tr key={f.name}><th scope="row">{f.name}</th><td>{f.count}</td><td>{f.kept}</td></tr>
-        )}</tbody>
-      </table>
-    ))}
   </section>;
 }
 

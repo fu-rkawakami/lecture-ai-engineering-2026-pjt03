@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 
-from pjt03.common.config import encoded
+from pjt03.common.config import digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.reader.contract import ApiError
 
@@ -34,24 +34,31 @@ def _batch(day, name, entries):
     cutoff = minute(day, 18, 3)
     start = minute(day + timedelta(days=1), 7) - timedelta(days=7)
     kept = {}
+    excluded = dict(outside=0, undated=0, duplicate=0)
     for item in entries:
         ref = item["ref"]
         _require(type(ref) is str and 0 < len(ref) <= 256)
         if name in ARCHIVE:
             _require(set(item) == {"ref", "day"})
-            if name == "durability" and not start.date().isoformat() <= (item["day"] or "") <= str(
-                day
-            ):
-                continue
+            if name == "durability":
+                if not item["day"]:
+                    excluded["undated"] += 1
+                    continue
+                if not start.date().isoformat() <= item["day"] <= str(day):
+                    excluded["outside"] += 1
+                    continue
         else:
             _require(set(item) == {"ref", "day", "when", "title", "url", "version"})
             published = datetime.fromisoformat(item["when"])
             _require(published.tzinfo and item["day"] == str(published.date()))
             if not start <= published <= cutoff:
+                excluded["outside"] += 1
                 continue
         _require(ref not in kept or kept[ref] == item)
+        if ref in kept:
+            excluded["duplicate"] += 1
         kept[ref] = item
-    return {"count": len(entries), "items": list(kept.values())}
+    return {"count": len(entries), "items": list(kept.values()), "excluded": excluded}
 
 
 def freeze(run, day: date, groups, *, setup_revision, expires_at):
@@ -78,6 +85,32 @@ def freeze(run, day: date, groups, *, setup_revision, expires_at):
     )
 
 
+def _legacy_counts(run, row):
+    # Older snapshots are bound to AI input records by digest. Never rewrite them.
+    if all("excluded" in group for group in row["groups"].values()):
+        return {}
+    extra = run.base.get("OWNER_PRODUCTS", row["sk"] + "#EXCLUSIONS")
+    if (
+        extra
+        and extra["grant"] == row["grant"]
+        and run.clock.now().timestamp() < extra["expires_at"] <= row["expires_at"]
+        and extra["snapshot"] == digest(encoded(row))
+    ):
+        return extra["counts"]
+    return {}
+
+
+def _breakdown(group, counts):
+    if (
+        isinstance(counts, dict)
+        and set(counts) == {"outside", "undated", "duplicate"}
+        and all(type(n) is int and n >= 0 for n in counts.values())
+        and sum(counts.values()) == group["count"] - len(group["items"])
+    ):
+        return counts
+    return None
+
+
 def reports(run):
     result = []
     for day in reversed(run.marker.get("collected_days", [])):
@@ -87,6 +120,7 @@ def reports(run):
             continue
         _require(row["grant"] == run.permit.grant and row["day"] == day)
         _require(row["expires_at"] <= run.marker["expires_at"])
+        legacy = _legacy_counts(run, row)
         feeds = []
         for key, name in (ARCHIVE | BULLETINS).items():
             group = row["groups"][key]
@@ -96,6 +130,7 @@ def reports(run):
                     count=group["count"],
                     kept=len(group["items"]),
                     archive=key in ARCHIVE,
+                    excluded=_breakdown(group, group.get("excluded", legacy.get(key))),
                 )
             )
         summary = dict(day=day, feeds=feeds)
