@@ -1,5 +1,6 @@
 """Freeze one owner-requested collection. No model calls, publication or date changes."""
 
+from collections import Counter
 from datetime import date, datetime, timedelta
 
 from pjt03.common.config import digest, encoded
@@ -111,6 +112,41 @@ def _breakdown(group, counts):
     return None
 
 
+def _supplement(run, row, summary):
+    # Extra links are discovery only. The AI plan and its checksum stay frozen.
+    extra = run.base.get("OWNER_PRODUCTS", row["sk"] + "#SEARCH")
+    if not extra or not (
+        extra["day"] == row["day"]
+        and extra["grant"] == row["grant"]
+        and run.clock.now().timestamp() < extra["expires_at"] <= row["expires_at"]
+        and extra["snapshot"] == digest(encoded(row))
+    ):
+        return
+    reasons = Counter(extra["excluded"].values())
+    size = reasons.total()
+    for f in summary["feeds"]:
+        if f["name"] == ARCHIVE["web_search"]:
+            f["name"] += "（初回）"
+    summary["feeds"].append(
+        dict(
+            name="OpenAI Web Search（追加検索）",
+            count=size,
+            kept=size,
+            archive=True,
+            excluded=dict(outside=0, undated=0, duplicate=0),
+        )
+    )
+    if "review" in summary:
+        labels = {
+            "not_release": "追加検索・個別発表以外",
+            "restricted": "追加検索・利用条件または再送制限",
+            "unverified": "追加検索・原稿に使える根拠が未確認",
+        }
+        added = [dict(label=labels[k], count=n) for k, n in reasons.most_common()]
+        review = summary["review"]
+        summary["review"] = dict(review, reasons=[*review["reasons"], *added])
+
+
 def reports(run):
     result = []
     for day in reversed(run.marker.get("collected_days", [])):
@@ -142,5 +178,7 @@ def reports(run):
             summary["review"] = review["stats"]
             if "issued" in review:
                 summary["published"] = len(review["issued"])
+        if pending:
+            _supplement(run, row, summary)
         result.append(summary)
     return result

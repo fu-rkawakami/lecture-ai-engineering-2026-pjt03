@@ -222,3 +222,65 @@ def test_search_output_limit_is_visible_and_independent_of_feeds(isolated):
     report = call(isolated, "admin/desk")["collections"][0]
     assert report["search_incomplete"] == ["ja", "en"]
     assert sum(f["kept"] for f in report["feeds"]) == 1
+
+
+def test_additional_search_does_not_change_selection_or_invent_an_article(isolated):
+    from pjt03.common.config import digest, encoded
+    from pjt03.discovery.runs import hit_key
+    from pjt03.discovery.types import Hit
+    from pjt03.operations import manual_collection as mc
+    from pjt03.operations import manual_search as search
+
+    store, clock = isolated
+    manual.start(store, clock, "owner")
+    run = manual.current(store, clock, "owner")
+    day = run.day
+    rev = store.get("SETUP", "READY")["revision"]
+    mc.freeze(
+        run,
+        day,
+        {name: [] for name in mc.ARCHIVE | mc.BULLETINS},
+        setup_revision=rev,
+        expires_at=run.marker["expires_at"] - 60,
+    )
+    run = manual.current(store, clock, "owner")
+    key = ("OWNER_PRODUCTS", mc._key(run, day))
+    results = {
+        lang: dict(
+            query_hash=digest(search.query(day, lang).encode()),
+            status="INCOMPLETE_MAX_OUTPUT_TOKENS",
+            hits=[],
+        )
+        for lang in ("ja", "en")
+    }
+    search.complete(
+        run, day, results=results, snapshot=digest(encoded(store.get(*key))), setup_revision=rev
+    )
+    run = manual.current(store, clock, "owner")
+    original = store.get(*key)
+    hit = Hit("web_search", "https://example.org/item", "Test", "https://example.org/item")
+    follow = {
+        lang: dict(
+            query_hash=digest(search.query(day, lang, focused=True).encode()),
+            status="DONE",
+            hits=[hit],
+        )
+        for lang in ("ja", "en")
+    }
+    options = dict(results=follow, snapshot=digest(encoded(original)), setup_revision=rev)
+    with pytest.raises(ApiError):
+        search.supplement(run, day, **options, excluded={})
+    search.supplement(run, day, **options, excluded={hit_key(hit): "unverified"})
+    with pytest.raises(Conflict):
+        search.supplement(run, day, **options, excluded={hit_key(hit): "unverified"})
+    assert original == store.get(*key)
+    report = mc.reports(run)[0]
+    assert sum(f["kept"] for f in report["feeds"]) == 1
+    assert "review" not in report and "example.org" not in str(report)
+    stats = dict(staged=0, reasons=[])
+    sample = dict(review=stats, feeds=[])
+    mc._supplement(run, original, sample)
+    assert sample["review"]["reasons"][0]["count"] == 1 and stats["reasons"] == []
+    stale = dict(review=stats, feeds=[])
+    mc._supplement(run, dict(original, revision=1234), stale)
+    assert not stale["feeds"]

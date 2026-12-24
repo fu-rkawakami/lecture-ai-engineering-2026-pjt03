@@ -131,7 +131,7 @@ function CollectionResults({ report }: { report: Collection }) {
   return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
     <CollectionTable feeds={report.feeds.filter(f => f.archive)} archive />
     {!!report.search_incomplete?.length && <p>
-      Web検索（{report.search_incomplete.map(lang => lang === "ja" ? "日本語" : "英語").join("・")}）は出力上限に達したため、候補数に含めていません。
+      初回のWeb検索（{report.search_incomplete.map(lang => lang === "ja" ? "日本語" : "英語").join("・")}）は出力上限に達したため、候補数に含めていません。
     </p>}
     <CollectionTable feeds={report.feeds.filter(f => !f.archive)} archive={false} />
     <div className={styles.candidateTotal}>候補合計（延べ）<strong>{total}件</strong></div>

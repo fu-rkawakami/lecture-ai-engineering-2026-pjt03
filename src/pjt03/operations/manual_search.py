@@ -70,3 +70,38 @@ def complete(run, day, *, results, snapshot, setup_revision, focused=False):
     _require(len(encoded(row)) <= 245000)
     run.check()
     run.base.commit(dict(marker), row, active_grant=run.permit.grant, setup_revision=setup_revision)
+
+
+def supplement(run, day, *, results, snapshot, setup_revision, excluded):
+    """Attach unverified links after selection starts, without changing the editorial batch."""
+    run.check()
+    _require(run.day == day and str(day) in run.marker.get("collected_days", ()))
+    row = run.base.get("OWNER_PRODUCTS", _key(run, day))
+    _require(row and row["day"] == str(day) and row["grant"] == run.permit.grant)
+    _require(digest(encoded(row)) == snapshot)
+    _require(run.clock.now().timestamp() < row["expires_at"] <= run.marker["expires_at"])
+    _require(row["search_run"]["incomplete"] == sorted(QUERIES) and set(results) == set(QUERIES))
+    _require(not row["groups"]["web_search"]["count"])
+    links = {}
+    for language, batch in results.items():
+        _require(batch["status"] == "DONE")
+        _require(batch["query_hash"] == digest(query(day, language, focused=True).encode()))
+        for hit in batch["hits"]:
+            _require(isinstance(hit, Hit) and hit.route == "web_search" and hit.url)
+            links.setdefault(hit.url, hit_key(hit))
+    _require(set(links.values()) == set(excluded))
+    _require(
+        all(reason in ("not_release", "unverified", "restricted") for reason in excluded.values())
+    )
+    extra = dict(
+        pk=row["pk"],
+        sk=row["sk"] + "#SEARCH",
+        grant=row["grant"],
+        day=str(day),
+        snapshot=snapshot,
+        expires_at=row["expires_at"],
+        excluded=excluded,
+    )
+    _require(len(encoded(extra)) <= 200000)
+    run.check()
+    run.base.commit(extra, active_grant=run.permit.grant, setup_revision=setup_revision)
