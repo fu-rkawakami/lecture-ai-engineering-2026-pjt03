@@ -45,7 +45,11 @@ def get(*, day=None, entry=None):
 
 
 def verify_remote(desk, issue):
+    from pjt03.common.rehearsal import rehearsal
+
     def read(**kwargs):
+        if io := rehearsal.get():
+            return io.probe(**kwargs)
         if isinstance(desk.store, MorningRun):
             desk.store.before_probe()
         return get(**kwargs)

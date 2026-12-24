@@ -95,6 +95,10 @@ class HttpsFeed:
     def get(self, source: Source, headers: dict[str, str]) -> Reply | Failure:
         if self.approved.get(source.policy_id) != source.fingerprint:
             raise ConfigError("SOURCE_DISABLED")
+        from pjt03.common.rehearsal import rehearsal
+
+        if io := rehearsal.get():
+            return io.feed(source)
         u = urlsplit(source.feed_url)
         target = (u.path or "/") + ("?" + u.query if u.query else "")
         conn = self.connection_factory(

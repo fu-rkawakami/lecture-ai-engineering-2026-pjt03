@@ -1174,7 +1174,74 @@ def check_review_failures(page, feature, lesson, marks):
     expect(inbox).to_be_visible()
 
 
-def check(browser, out, role, width, *, early=False, preview=False, manual=False):
+def check_shared_daily(page, posts, confirmations):
+    expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
+    expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 1件")
+    expect(page.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
+    page.get_by_role("button", name="使い方").click()
+    expect(page.get_by_role("dialog")).to_contain_text("手動運転の利用状況")
+    page.get_by_role("button", name="閉じる").click()
+    page.get_by_role("link", name="手動運転の掲載記事").click()
+    check_optional(page)
+    page.get_by_role("radio").nth(0).click()
+    page.get_by_role("radio").nth(4).click()
+    page.get_by_role("button", name="採点して解説を読む").click()
+    expect(page.get_by_text("検証の根拠")).to_be_visible()
+    page.get_by_role("button", name="運営画面へ").click()
+    expect(page.get_by_text("手動運転　仮想日 2026-12-19 18:03", exact=False)).to_be_visible()
+    menu = page.get_by_role("group", name="運営メニュー")
+    expect(menu.get_by_role("button")).to_have_text(["原稿", "運転実績", "AI評価", "情報源"])
+    menu.get_by_text("運転実績").click()
+    expect(page.get_by_label("収集日", exact=True)).to_have_count(0)
+    picker = page.get_by_label("配信日", exact=True)
+    expect(picker).to_have_value("2026-12-20")
+    result = page.get_by_role("region", name="配信の状況")
+    expect(result).to_contain_text("掲載前")
+    picker.select_option("2026-12-19")
+    expect(result).to_contain_text("朝に1件掲載しました")
+    usage = page.get_by_role("region", name="読者の利用状況（全期間）")
+    expect(usage.locator("dd")).to_have_text(["1 回", "1 回"])
+    expect(usage).to_contain_text("本人の閲覧と回答")
+    menu.get_by_text("AI評価").click()
+    expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
+    menu.get_by_text("情報源").click()
+    expect(page.get_by_text("ニュース候補", exact=False).first).to_be_visible()
+    expect(page.get_by_text("情報源を追加")).to_have_count(0)
+
+    menu.get_by_text("原稿").click()
+    row = page.locator('details[name="active-draft"]').first
+    row.locator("summary").first.click()
+    expect(page.get_by_text("原稿作成・掲載の許可を撤回")).to_have_count(0)
+    row.get_by_text("設問を編集", exact=True).click()
+    row.locator('textarea[name="rationale"]').fill("出典に照らした解説")
+    row.get_by_label("変更理由").last.fill("根拠を追記")
+    row.get_by_role("button", name="変更を保存").click()
+    expect(page.get_by_text("更新しました。")).to_be_visible()
+    path, data = posts[-1]
+    assert path == "/api/admin/edit" and data["kind"] == "question"
+    assert data["changes"]["rationale"] == "出典に照らした解説" and data["reason"] == "根拠を追記"
+    row.locator("summary").first.click()
+    rewrite = row.get_by_role("button", name="差し戻し", exact=True)
+    expect(rewrite).to_be_disabled()
+    row.get_by_label("判断の理由").fill("対象を明記")
+    rewrite.click()
+    expect(row).to_contain_text("承認用の記事")
+    assert "対象を明記" in confirmations[-1] and "Gemini" in confirmations[-1]
+    path, data = posts[-1]
+    assert path == "/api/admin/decision" and data["action"] == "rewrite"
+    assert data["version"] == 4 and data["reason"] == "対象を明記" and data["confirmed"]
+    row.locator("summary").first.click()
+    row.get_by_label("判断の理由").fill("照合済み")
+    row.get_by_role("checkbox").check()
+    row.get_by_role("button", name="記事と設問を承認").click()
+    expect(page.get_by_text("確認待ちの原稿はありません")).to_be_visible()
+    assert posts[-1][1]["action"] == "approve_both" and posts[-1][1]["reason"] == "照合済み"
+    page.get_by_role("button", name="← 記事一覧へ").click()
+    expect(page.locator(".story-card")).to_have_count(2)
+    expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
+
+
+def check(browser, out, role, width, *, early=False, preview=False, manual=False, shared=False):
     manual_reports = []
     manual_decisions = []
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
@@ -1303,6 +1370,26 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         days[-1]["monitor"] = None
         desk["insights"] = dict(DESK["insights"], days=days)
 
+    if shared:
+        # A published quiz and tomorrow's review queue are independent.
+        feature.update(listed="2026-12-19", article=dict(title="手動運転の掲載記事", summary="説明"))
+        published.append(feature)
+        flags = dict(manual_day=feature["listed"], shared_daily=True, private_features=True)
+        tomorrow = dict(DRAFT, date="2026-12-20", question={**feature["q"], **marks}, judge="pass")
+        early_desk.update(
+            **flags, manual_now="2026-12-19T18:03:00+09:00", control=None,
+            articles=[
+                dict(tomorrow, returnable=True, release_granted=True),
+                dict(tomorrow, id="5" * 64, title="承認用の記事"),
+            ],
+        )
+        early_desk["metrics"].update(last_monitor="OK", monitor_day=feature["listed"], published=1)
+        days = early_desk["insights"]["days"]
+        days[:] = [
+            dict(days[0], day="2026-12-19", published=1),
+            dict(days[1], day="2026-12-20", monitor=None, published=None),
+        ]
+
     def route(r):
         req = r.request
         u = urlsplit(req.url)
@@ -1324,6 +1411,33 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         if path.startswith("/api/"):
             assert req.headers["authorization"] == "Bearer synthetic"
             assert "sample-" not in req.url
+            if shared:
+                if path == "/api/v1/session":
+                    return r.fulfill(json=dict(role="operator", **flags))
+                if path == "/api/admin/desk":
+                    return r.fulfill(json=early_desk)
+                if path == DISCOVERY:
+                    return r.fulfill(json=dict(
+                        CANDIDATES, can_register=False, can_draft=False,
+                        draft_until=None, rules_until=None, next_at=None,
+                    ))
+                if path in ("/api/admin/edit", "/api/admin/decision"):
+                    posts.append((path, req.post_data_json))
+                    rows = early_desk["articles"]
+                    assert rows[0]["id"] == req.post_data_json["id"]
+                    if path == "/api/admin/edit":
+                        rows[0].update(version=4, question=req.post_data_json["changes"])
+                    else:
+                        rows.pop(0)
+                    return r.fulfill(json=dict(ok=True))
+                assert path in {
+                    "/api/v1/news", "/api/v1/news/" + feature["id"],
+                    "/api/v1/practice/" + "b" * 64 + "/answers",
+                }
+                if path.endswith("/answers"):
+                    early_desk["metrics"]["answers"] += 1
+                elif path.endswith(feature["id"]):
+                    early_desk["metrics"]["views"] += 1
             if manual:
                 if path == "/api/admin/products/decision":
                     assert req.method == "POST" and req.post_data_json == dict(
@@ -1411,7 +1525,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                             article=card,
                             body=STORY,
                             sources=[dict(issuer="例", url=HOME)],
-                            record_events=False,
+                            record_events=shared,
                             question=dict(
                                 question_id="b" * 64,
                                 question_version="c" * 64,
@@ -1587,6 +1701,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
     page.goto(HOME)
     page.get_by_text("ログイン →").click()
     page.get_by_text("Confirm").click()
+    if shared:
+        check_shared_daily(page, posts, confirmations)
+        assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.close()
+        return
     if manual:
         expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
         expect(page.locator("time[datetime='2026-12-18']")).to_be_visible()
@@ -2307,6 +2426,8 @@ if __name__ == "__main__":
         for width in (320, 1180):
             check(chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, manual=True)
             print("manual", width, "OK")
+            check(chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, shared=True)
+            print("shared", width, "OK")
         for role, width in [
             ("reader", 320),
             ("reader", 390),

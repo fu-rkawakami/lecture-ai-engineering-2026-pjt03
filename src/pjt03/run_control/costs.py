@@ -13,6 +13,7 @@ from pjt03.common.config import (
     digest,
     encoded,
 )
+from pjt03.common.rehearsal import policy_day
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
 from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share, supplement
@@ -26,7 +27,7 @@ SUPPLY_EDITION = date(2026, 12, 25)
 
 def budgeted_supply(settings, day):
     """Only the scheduled operation may exhaust the ranked list. Preserve past editions."""
-    return day >= SUPPLY_EDITION and settings in (
+    return policy_day(day) >= SUPPLY_EDITION and settings in (
         OperationsLedger("early"),
         OperationsLedger("daily"),
     )

@@ -94,6 +94,14 @@ def safe_get(url: str, allowed: tuple[str, ...], *, kind: str = "json") -> bytes
     target = urlsplit(url)
     if target.scheme != "https" or target.port not in (None, 443) or not target.hostname:
         raise Invalid()
+    from pjt03.common.rehearsal import rehearsal
+
+    if io := rehearsal.get():
+        snapshot = io.document(url)
+        if not snapshot:
+            raise Invalid()
+        return snapshot
+
     conn = HTTPSConnection(target.hostname, timeout=5, context=ssl.create_default_context())
     conn._create_connection = _public_socket
     watch = None

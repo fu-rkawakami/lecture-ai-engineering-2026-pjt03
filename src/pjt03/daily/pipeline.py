@@ -193,6 +193,7 @@ def validation_counts(rows, checked):
 
 _GENERATION_LABELS = {
     "INVALID_BASIS": "抽出した根拠を原文で確認できない",
+    "DETAIL_NOT_DISTINCT": "詳細が要約以下の長さ・要約の繰り返し",
     "ARTICLE_OUTPUT_LIMIT": "生成の出力上限",
     "ARTICLE_JSON_INVALID": "JSON形式",
     "ARTICLE_FIELDS_INVALID": "原稿の項目",

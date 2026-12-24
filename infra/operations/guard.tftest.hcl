@@ -102,6 +102,11 @@ run "isolated_early" {
       length(local.runtime_access.admin) == 2 &&
       toset(local.runtime_access.admin[1].Action) == toset(["dynamodb:GetItem", "dynamodb:PutItem"]) &&
       toset(local.runtime_access.admin[1].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == toset(["DEV_PREVIEW"]) &&
+      length(local.runtime_access.web) == 5 &&
+      toset(local.runtime_access.web[3].Action) == toset(["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"]) &&
+      toset(local.runtime_access.web[3].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) == toset([for k in ["SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] : "SIM#????????????????????????????????#${k}"]) &&
+      one(local.runtime_access.web[4].Action) == "dynamodb:PutItem" &&
+      toset(local.runtime_access.web[4].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) == toset(["SIM#????????????????????????????????#OP", "SIM#????????????????????????????????#STATS"]) &&
       local.runtime_access.web[2].Action == "dynamodb:GetItem" &&
       one(local.runtime_access.web[2].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == "OWNER_PRODUCTS" &&
       local.runtime_access.admin[1].Condition.Null["dynamodb:LeadingKeys"] == "false" &&

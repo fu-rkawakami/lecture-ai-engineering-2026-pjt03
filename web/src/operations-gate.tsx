@@ -14,6 +14,7 @@ export function OperationsGate() {
   const [role, setRole] = useState<Role>();
   const [privateFeatures, setPrivateFeatures] = useState(false);
   const [canSwitch, setCanSwitch] = useState(false);
+  const [sharedDaily, setSharedDaily] = useState(false);
   const [manualDay, setManualDay] = useState<string>();
   const [pilot, setPilot] = useState(false);
   const [manage, setManage] = useState(false);
@@ -23,6 +24,7 @@ export function OperationsGate() {
     setPreview(false);
     setPrivateFeatures(false);
     setManualDay(undefined);
+    setSharedDaily(false);
     setCanSwitch(false);
     setPilot(false);
     setRole(undefined);
@@ -43,13 +45,17 @@ export function OperationsGate() {
     setWorking(true);
     finish()
       .then(async (until) => {
-        const { role, private_features, manual_day } = await request<{ role: Role; private_features?: boolean; manual_day?: string }>(
+        const { role, private_features, manual_day, shared_daily } = await request<{
+          role: Role; private_features?: boolean; manual_day?: string; shared_daily?: boolean;
+        }>(
           "/session", AbortSignal.timeout(15000),
         );
         if (!["operator", "reader", "trial"].includes(role) || Date.now() >= until) throw Error();
         setPreview(false);
         if (role === "operator") {
           const live = private_features === true;
+          if (shared_daily && (!manual_day || !live)) throw Error();
+          setSharedDaily(shared_daily === true);
           setManualDay(manual_day);
           const stop = manual_day ? 0 : live ? await ownerPreview().catch(() => 0) : await ownerPreview();
           const available = stop > Date.now();
@@ -127,7 +133,7 @@ export function OperationsGate() {
     </>
   );
   if (role === "operator" && manage) {
-    return <Operations privateFeatures={privateFeatures} pilot={pilot} actions={actions} />;
+    return <Operations sharedDaily={sharedDaily} privateFeatures={privateFeatures} pilot={pilot} actions={actions} />;
   }
   if (role === "trial") {
     return (
@@ -137,5 +143,5 @@ export function OperationsGate() {
       </>
     );
   }
-  return <Reader manualDay={manualDay} key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} operator={role === "operator"} />;
+  return <Reader sharedDaily={sharedDaily} manualDay={manualDay} key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} operator={role === "operator"} />;
 }

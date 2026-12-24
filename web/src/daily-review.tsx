@@ -154,7 +154,7 @@ function HoldFindings({ item }: { item: Draft }) {
   );
 }
 
-export function DailyReview({ item, send, daily }: { item: Draft; send: Send; daily: boolean }) {
+export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; send: Send; daily: boolean; sharedDaily?: boolean }) {
   const q = item.question;
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
@@ -231,9 +231,17 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
         </div>
       )}
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
-      {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。定期処理で改稿・再照合します。承認するまで掲載されません。</p>}
+      {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。{sharedDaily ? "次の手動処理" : "定期処理"}で改稿・再照合します。承認するまで掲載されません。</p>}
       {item.release_hold && <HoldFindings item={item} />}
       {item.issue && !item.findings?.length && <p className={styles.note}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
+      {!q && item.question_issue && (
+        <p className={styles.note}>
+          設問なし　{item.question_issue === "NO_TOPIC" ? "出題に使える講義の論点が見つかりませんでした。"
+            : item.question_issue === "ANSWER_HINT" ? "記事に正解の手がかりが含まれるため、設問を保留しました。"
+            : "設問の作成または検査が完了しませんでした。"}
+          <span>（{item.question_issue}）</span>
+        </p>
+      )}
       {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
       {(item.flags ?? []).map((flag) => (
         <p className={styles.note} key={flag.code + flag.claim}>
@@ -373,7 +381,7 @@ export function DailyReview({ item, send, daily }: { item: Draft; send: Send; da
           </div>
         </div>
       )}
-      {daily && item.release_granted === true && !item.release_hold && (
+      {daily && !sharedDaily && item.release_granted === true && !item.release_hold && (
         <div className="my-5 border-t border-line pt-4">
           <Button
             type="button"

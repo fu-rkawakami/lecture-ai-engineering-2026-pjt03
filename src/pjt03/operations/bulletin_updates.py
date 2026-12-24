@@ -7,13 +7,14 @@ from itertools import zip_longest
 
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import grant_time, policy_day
 from pjt03.daily.desk import minute
 from pjt03.daily.early import WEEK_FIRST
 from pjt03.discovery import bulletins as feeds
 from pjt03.discovery.cloud_notes import DRAFT_BASIS, LICENSE
 from pjt03.discovery.pipeline import Approval
 from pjt03.discovery.primary import evidence_hash, evidence_version
-from pjt03.editorial.bulletin_policy import Treatment
+from pjt03.editorial.bulletin_policy import SPLIT_POLICY, Treatment, uses_detail
 from pjt03.editorial.events import Event, Story
 
 from .cloud_updates import NoteCalls
@@ -84,7 +85,7 @@ def scopes(binding, day):
         or "paused" in binding
         or "revoked" in binding
         or not binding.get("discovery_plan")
-        or not WEEK_FIRST <= day <= LAST
+        or not WEEK_FIRST <= policy_day(day) <= LAST
     ):
         return {}
     result = {}
@@ -101,7 +102,7 @@ def scopes(binding, day):
             and rule["prefix"] == prefix
             and rule["license"] == LICENSE
             and rule["basis"] == BASIS[name]
-            and rule["issued"] < millis(minute(day - timedelta(days=1), 18))
+            and rule["issued"] < grant_time(millis(minute(day - timedelta(days=1), 18)))
             and rule["until"] > millis(minute(day, 7, 15))
         ):
             result[name] = item
@@ -113,7 +114,9 @@ def active(binding, rights):
     return bool(
         approved
         and approved["key"] == rights.get("bulletin_key")
-        and ("draft_policy" not in rights or rights["draft_policy"] == ARTICLE_POLICY)
+        and (
+            "draft_policy" not in rights or rights["draft_policy"] in (ARTICLE_POLICY, SPLIT_POLICY)
+        )
         and rights["until"] <= approved["rule"]["until"]
         and rights["approval"] in binding.get("primary_approvals", ())
     )
@@ -167,16 +170,33 @@ def _event(item, day, row):
 class BulletinCalls(NoteCalls):
     """Apply the generation policy bound to this receipt, including resumed drafts."""
 
-    def __call__(self, event, stage, **fields):
-        if (
-            stage == "article"
-            and self.rights.get("draft_policy") == ARTICLE_POLICY
-            and ADAPTIVE_FROM <= self.day <= LAST
-            and fields.get("repair_phase") in (None, "initial", "repair")
-            and fields.get("rewrite_version") is None
-            and "revision_request" not in fields
+    @property
+    def detail_premises(self):
+        return self._routine() and uses_detail(self.rights)
+
+    def _routine(self):
+        return (
+            ADAPTIVE_FROM <= policy_day(self.day) <= LAST
             and not getattr(self, "comparison", False)
             and getattr(self, "recovery_day", None) is None
+        )
+
+    def __call__(self, event, stage, **fields):
+        ordinary = fields.get("repair_phase") in (None, "initial", "repair")
+        split = ordinary and self.detail_premises and stage in ("article", "check")
+        if fields.get("detail_premises", split) != split or "treatment" in fields:
+            raise Hold("PURPOSE_DENIED")
+        if split:
+            fields["detail_premises"] = True
+            if stage == "article":
+                fields["treatment"] = Treatment(adaptive=True, basis=True, split_detail=True)
+        elif (
+            stage == "article"
+            and self._routine()
+            and ordinary
+            and self.rights.get("draft_policy") == ARTICLE_POLICY
+            and fields.get("rewrite_version") is None
+            and "revision_request" not in fields
         ):
             fields["treatment"] = Treatment(adaptive=True, basis=True)
         return super().__call__(event, stage, **fields)
@@ -407,8 +427,8 @@ def collect(desk, day, journal, existing):
             version=event.lead.version,
             until=min(item["rule"]["until"], rights["until"]),
         )
-        if ADAPTIVE_FROM <= day <= LAST:
-            rights["draft_policy"] = ARTICLE_POLICY
+        if ADAPTIVE_FROM <= policy_day(day) <= LAST:
+            rights["draft_policy"] = SPLIT_POLICY
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
         binding["primary_approvals"].append(auth.fingerprint)
         rows.append(dict(row, rights=rights))

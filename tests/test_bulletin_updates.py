@@ -249,21 +249,35 @@ def test_existing_event_never_generates_again(edition, prior):
     assert not desk.store.get("SETUP", "READY")["primary_approvals"]
 
 
-def test_resume_uses_bound_policy_for_initial_and_repair_only(edition, monkeypatch):
+@pytest.mark.parametrize("policy", [updates.ARTICLE_POLICY, updates.SPLIT_POLICY])
+def test_resume_uses_bound_policy_for_generation_and_check(edition, monkeypatch, policy):
     desk, journal = edition
     register(desk, "workers")
-    (event,), senders, _ = updates.collect(desk, DAY, journal, [])
+    # Simulate an older worker freezing this edition before the code change.
+    with monkeypatch.context() as older:
+        older.setattr(updates, "SPLIT_POLICY", policy)
+        (event,), senders, _ = updates.collect(desk, DAY, journal, [])
     binding = desk.store.get("SETUP", "READY")
     rights = senders[event.event_id].rights
-    assert rights["draft_policy"] == updates.ARTICLE_POLICY
+    assert rights["draft_policy"] == policy
     _, sender = updates.resume(desk, DAY, binding, rights)
+    split = policy == updates.SPLIT_POLICY
+    assert sender.detail_premises is split
     monkeypatch.setattr(updates.NoteCalls, "__call__", lambda self, event, stage, **kw: kw)
     for phase in (None, "initial", "repair"):
-        treatment = sender(event, "article", repair_phase=phase)["treatment"]
-        assert treatment == updates.Treatment(adaptive=True, basis=True)
-    for stage in ("select", "check", "question"):
-        assert "treatment" not in sender(event, stage)
-    assert "treatment" not in sender(event, "article", rewrite_version=1)
+        article = sender(event, "article", repair_phase=phase)
+        assert article["treatment"] == updates.Treatment(
+            adaptive=True, basis=True, split_detail=split
+        )
+        check = sender(event, "check", repair_phase=phase)
+        assert "treatment" not in check
+        for request in (article, check):
+            assert request.get("detail_premises", False) is split
+    for stage in ("select", "question"):
+        assert sender(event, stage) == {}
+    assert ("treatment" in sender(event, "article", rewrite_version=1)) is split
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        sender(event, "check", detail_premises=not split)
     assert not updates.active(binding, dict(rights, draft_policy="unknown"))
     legacy = dict(rights)
     del legacy["draft_policy"]
@@ -553,3 +567,143 @@ def test_split_cache_is_verified_before_returning_any_candidate(edition, monkeyp
     with pytest.raises(Hold, match="EVIDENCE_CHANGED"):
         updates.collect(desk, DAY, journal, [])
     assert journal.runs.get.call_count == 2
+
+
+@pytest.mark.parametrize("mode", ["repair", "edit", "repeat", "shared"])
+def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, monkeypatch, mode):
+    from test_release_edit import edit
+
+    from pjt03.operations import manual, shared_run
+    from pjt03.operations.shared_io import Inputs
+
+    desk, _ = job
+    desk.clock.at = REGISTERED
+    register(desk, "workers")
+    calls = mock_services(isolated, monkeypatch)
+    monkeypatch.setattr("pjt03.daily.jobs.collect", Mock(side_effect=HarvestError("INVALID_FEED")))
+    old = encoded(
+        dict(DATA, data_through=YESTERDAY.isoformat(), releases=[dict(RELEASE, day="2026-11-01")])
+    )
+    long_source = rss(
+        html=TEXT
+        + "<p>The report describes differences in the length and source of questions used in the evaluation.</p>"
+    )
+
+    def run_at(hour, minute_of_hour=0):
+        if mode != "shared":
+            desk.clock.at = minute(YESTERDAY, hour, minute_of_hour)
+            return wake(isolated)
+        now = minute(manual.START, hour, minute_of_hour)
+        shared_run.move(manual.current(*isolated, "owner"), now)
+        inputs = Inputs(
+            as_of=now,
+            until=minute(DAY + timedelta(days=4), 0),
+            documents={
+                CURVE: old.replace(b"2026-12-23", b"2026-12-18"),
+                WORKERS: long_source.replace(b"Wed, 23", b"Fri, 18"),
+            },
+        )
+        return shared_run.execute(manual.current(*isolated, "owner"), inputs=inputs)["state"]
+
+    if mode == "shared":
+        desk.clock.at = minute(DAY, 12)
+        shared_run.start(*isolated, "owner")
+    else:
+        monkeypatch.setattr(
+            discovery, "safe_get", lambda url, *a, **kw: {CURVE: old, WORKERS: long_source}[url]
+        )
+    send = models.send_once
+    prompts = []
+
+    def respond(route, prompt, data, *args, **kwargs):
+        reply = send(route, prompt, data, *args, **kwargs)
+        result = json.loads(reply.body["text"])
+        payload = json.loads(data)
+        assert not {"basis", "detail_premises", "treatment"}.intersection(payload)
+        if calls[-1] == "select":
+            result.update(evidence=1, condition=2)
+        elif calls[-1] == "article":
+            assert "60〜90字" in prompt and "200〜300字" in prompt and "basis" in prompt
+            result.update(
+                title="検索の正答率が上昇",
+                summary="検索結果の並べ方を変えた。",
+                detail="旧方式の試験には問い合わせ記録を使った。新方式では短いFAQの質問を使った。",
+                significance="試験条件の違いにも注意したい。",
+                example="仮に導入するなら質問の長さをそろえたい。",
+            )
+            if mode == "repeat":
+                result["detail"] = result["summary"] + result["detail"]
+            if "repair_request" in payload:
+                assert "要約または詳細から導ける" in prompt
+                result["explanation"] = "質問の違いが結果を左右した可能性がある。"
+            if "revision_request" in payload:
+                assert "原稿の差し戻し" in prompt
+                result["title"] = "質問を変えた試験で検索の正答率が上昇"
+            result = dict(basis=[dict(ref=1, quote=FACTS[0])], draft=result)
+        elif calls[-1] == "check":
+            prompts.append(prompt)
+            assert "detail だけでもよい" in prompt
+            hold = len(prompts) == 1 or (mode == "edit" and len(prompts) == 2)
+            claims = []
+            for part in payload["sentences"]:
+                field = part["field"]
+                fact = field in ("title", "summary", "detail")
+                claims.append(
+                    dict(
+                        sentence=part["sentence"],
+                        end=None,
+                        kind="fact" if fact else "inference",
+                        evidence=[2 if field == "detail" else 1] if fact else [],
+                        premise_ids=[] if fact else [2],
+                        verdict="一致"
+                        if fact
+                        else "飛躍"
+                        if hold and field == "explanation"
+                        else "妥当",
+                        reason="架空資料による照合。",
+                    )
+                )
+            result["claims"] = claims
+        reply.body["text"] = json.dumps(result, ensure_ascii=False)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", respond)
+    assert run_at(16) == "WAITING"
+    assert run_at(18, 3) == "PARTIAL"
+    if mode == "repeat":
+        assert calls == ["select", "article"]
+        assert desk.store.get("NIGHT", str(DAY))["generation_counts"] == {"DETAIL_NOT_DISTINCT": 1}
+        assert not call(isolated, "admin/desk")["articles"]
+        return
+    expected = ["select", "article", "check", "article", "check"]
+    if mode == "edit":
+        assert calls == expected
+        (held,) = call(isolated, "admin/desk")["articles"]
+        assert held["state"] == "HELD" and held["editable"]
+        with pytest.raises(Hold, match="DETAIL_NOT_DISTINCT"):
+            edit(isolated, held, detail=held["summary"] + held["detail"])
+        edit(isolated, held, explanation="質問の違いによる影響も調べよう。")
+        desk.clock.advance(900)
+        wake(isolated)
+    assert calls == expected + ["check" if mode == "edit" else "question"]
+    (ready,) = call(isolated, "admin/desk")["articles"]
+    assert ready["state"] == "READY" and ready["detail"] != ready["summary"]
+    store = desk.store
+    if mode == "shared":
+        assert not list(store.query("NEWS", ""))
+        store, _, _ = shared_run.session(manual.current(*isolated, "owner"))
+        assert ready["question"]
+    stored = store.get("NEWS", ready["id"])
+    assert stored["release"]["rights"]["draft_policy"] == updates.SPLIT_POLICY
+    assert stored["judge_profile"].endswith(digest(prompts[-1].encode()))
+    assert stored["evidence"]["claims"][-1]["premise_ids"] == [2]
+    if mode == "repair":
+        from test_operator_quality import save
+
+        save(isolated, ready, "rewrite", human="unknown")
+        desk.clock.advance(900)
+        wake(isolated)
+        assert calls == expected + ["question", "article", "check", "question"]
+        (changed,) = call(isolated, "admin/desk")["articles"]
+        assert changed["state"] == "READY" and changed["title"] != ready["title"]
+    assert not call(isolated, "v1/news")["items"]

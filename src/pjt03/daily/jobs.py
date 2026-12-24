@@ -8,6 +8,7 @@ from uuid import uuid4
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
+from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, funnel, pipeline, quality, route_outcomes, supply
 from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
 from pjt03.daily.desk import Desk, minute, occupied
@@ -56,7 +57,7 @@ def _product_preference(desk, day, run, calls):
     """Choose automatic releases once, after all selection checks."""
     if not (
         desk.store.settings == OperationsLedger("early")
-        and date(2026, 12, 24) <= day <= early.LAST.date()
+        and date(2026, 12, 24) <= policy_day(day) <= early.LAST.date()
     ):
         return None
     automatic = {
@@ -203,7 +204,7 @@ def _night(desk, day):
         # its original slot. Budget.reserve enforces the limit atomically.
         started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
         elsewhere = len(set(started).difference(eligible))
-        limit = desk.issue_limit(day)
+        limit = desk.review_limit(day)
         budgeted = budgeted_supply(store.settings, day)
         capacity = count if budgeted else max(0, MAX_DRAFT_EVENTS - elsewhere)
         attempts = min(count, capacity) if saved < limit else 0
@@ -288,7 +289,8 @@ def _night(desk, day):
             on_draft=checkpoint,
             prefer_tied=_product_preference(desk, day, run, calls),
             on_hold=capture,
-            product_review=day >= GROUNDED_EDITION,
+            product_review=policy_day(day) >= GROUNDED_EDITION,
+            uses_detail=lambda event: getattr(calls.get(event.event_id), "detail_premises", False),
             can_repair=lambda event: can_repair(
                 store, day, event, calls.get(event.event_id, paper_calls)
             ),

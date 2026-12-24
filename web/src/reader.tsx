@@ -130,7 +130,7 @@ const editionNotice = process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
   ? "回答数は個人を特定せずに集計します。"
   : "回答は採点のみに使い、保存・集計しません。";
 
-function Help({ daily, personal }: { daily: boolean; personal: boolean }) {
+function Help({ daily, personal, sharedDaily }: { daily: boolean; personal: boolean; sharedDaily: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
@@ -163,7 +163,7 @@ function Help({ daily, personal }: { daily: boolean; personal: boolean }) {
           記事は回答せずに読めます。理解度チェックは任意です。判断と理由を選んで採点する形式と、問いと着眼点で振り返る形式があります。準備中の記事には表示されません。
         </p>
         <p>
-          {personal ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
+          {sharedDaily ? "手動運転の利用状況に、本人の記事閲覧と回答を集計します。" : personal ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
         </p>
       </dialog>
     </>
@@ -407,11 +407,13 @@ function Tools({
 
 export function Reader({
   manualDay,
+  sharedDaily = false,
   actions,
   pilot = false,
   operator = false,
 }: {
   manualDay?: string;
+  sharedDaily?: boolean;
   actions?: React.ReactNode;
   pilot?: boolean;
   operator?: boolean;
@@ -626,7 +628,7 @@ export function Reader({
   const editionLabel = (
     <div className="edition">
       {pilot ? "本人限定・実論文プレビュー" : edition ? captions[edition] : "端末内"}
-      <Help daily={daily} personal={pilot || operator} />
+      <Help sharedDaily={sharedDaily} daily={daily} personal={pilot || operator} />
     </div>
   );
   return (

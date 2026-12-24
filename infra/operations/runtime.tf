@@ -25,6 +25,17 @@ locals {
   }
   web_reads  = ["SETUP", "CONTROL", "NEWS", "ISSUE", "TRIAL", "TRIAL_PROGRESS", "OP", "STATS"]
   web_writes = ["OP", "STATS", "TRIAL_PROGRESS"]
+  # The owner rehearsal can read the daily projection and write only answer receipts and usage.
+  shared_web_access = [for entry in [
+    { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] },
+    { actions = ["dynamodb:PutItem"], keys = ["OP", "STATS"] }
+    ] : {
+    Effect = "Allow", Action = entry.actions, Resource = local.database
+    Condition = merge(local.deadline, {
+      Null                      = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [for key in entry.keys : "SIM#????????????????????????????????#${key}"] }
+    })
+  } if local.december]
   feature_access = {
     Effect = "Allow", Action = "dynamodb:GetItem", Resource = local.database
     Condition = merge(local.deadline, {
@@ -119,7 +130,7 @@ locals {
     }] : []
   )
   runtime_access = {
-    web = concat(local.web_access, local.december ? [local.feature_access] : [])
+    web = concat(local.web_access, local.december ? [local.feature_access] : [], local.shared_web_access)
     admin = concat(
       [{ Effect = "Allow", Action = local.mutable, Resource = local.database, Condition = merge(local.deadline, local.scope) }],
       local.december ? [local.preview_access] : []

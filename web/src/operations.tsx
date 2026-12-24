@@ -159,6 +159,8 @@ function CollectionResults({ report }: { report: Collection }) {
 type Desk = {
   collections?: Collection[];
   manual_day?: string;
+  manual_now?: string;
+  shared_daily?: boolean;
   snapshot: number;
   insights?: Insights;
   articles: Draft[];
@@ -313,7 +315,7 @@ function ReviewQueue({ desk, batch, send, daily }: {
       <ReviewList rows={rows} send={send} partial={partial}>
         {(row, submit) => row.kind === "feature"
           ? <FeatureReview row={row} send={submit} />
-          : <DailyReview item={row.item} send={submit} daily={daily} />}
+          : <DailyReview sharedDaily={desk?.shared_daily} item={row.item} send={submit} daily={daily} />}
       </ReviewList>
     </section>
   );
@@ -327,11 +329,11 @@ const sectionIcons = {
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
 };
 
-export function Operations({ privateFeatures, pilot, actions }: {
-  privateFeatures: boolean; pilot: boolean; actions: ReactNode;
+export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
+  privateFeatures: boolean; sharedDaily: boolean; pilot: boolean; actions: ReactNode;
 }) {
   const archive = privateFeatures && pilot;
-  const withFeatures = privateFeatures && !pilot;
+  const withFeatures = privateFeatures && !pilot && !sharedDaily;
   const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [batch, setBatch] = useState<FeatureBatch | null>();
@@ -357,7 +359,13 @@ export function Operations({ privateFeatures, pilot, actions }: {
   const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
     const snapshot = Date.now();
-    return { ...await admin<Omit<Desk, "snapshot">>(endpoint), snapshot };
+    const data = await admin<Omit<Desk, "snapshot">>(endpoint);
+    // Do not mix a previous session's review controls with a different desk.
+    if ((data.shared_daily === true) !== sharedDaily) throw 403;
+    if (!sharedDaily) return { ...data, snapshot };
+    const virtual = Date.parse(data.manual_now ?? "");
+    if (!data.manual_day || !Number.isFinite(virtual)) throw 403;
+    return { ...data, snapshot: virtual };
   };
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
@@ -432,6 +440,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
     });
 
   const send: Send = async (path, payload, confirmText, onSaved) => {
+    if (sharedDaily && !["decision", "edit", "inspection"].includes(path)) return;
     if (locked.current || stale || !window.confirm(confirmText)) return;
     let advanced = false;
     await perform(async () => {
@@ -492,7 +501,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
     void refresh();
   }, []);
 
-  const control = desk?.control;
+  const control = desk?.manual_day ? null : desk?.control;
   // The newest edition can be tomorrow. Match the server's JST monitoring day.
   const monitor = desk?.metrics.last_monitor;
   const target = monitor === "CHECK_REQUIRED" && desk?.insights?.days.find(
@@ -509,10 +518,15 @@ export function Operations({ privateFeatures, pilot, actions }: {
     </button>
   ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
-  const sections = tabs.filter((t) => desk?.manual_day ? t === "原稿" || t === "運転実績" : t==="運転実績" ? hasPerformance(desk) : t==="AI評価"
-    ? Boolean(desk?.insights) : !limited || t === "原稿" ||
-      (t === "情報源" && desk?.discovery_enabled && !archive && !desk.preview) ||
-      (t === "設定" && !archive));
+  const legacyManual = desk?.manual_day && !sharedDaily;
+  const sections = tabs.filter((t) => {
+    if (t === "原稿") return true;
+    if (t === "運転実績") return hasPerformance(desk);
+    if (legacyManual) return false;
+    if (t === "AI評価") return !!desk?.insights;
+    if (t === "情報源") return !limited || (desk?.discovery_enabled && !archive && !desk.preview);
+    return !sharedDaily && (!limited || (t === "設定" && !archive));
+  });
   return (
     <main className={"shell " + styles.page}>
       <div className={styles.mast}>
@@ -539,7 +553,10 @@ export function Operations({ privateFeatures, pilot, actions }: {
         <fieldset disabled={busy || stale}>
           <legend className="sr-only">記事と配信の管理</legend>
           {desk.manual_day && <p className={styles.note}>
-            手動運転　仮想日 {desk.manual_day}（日本時間）
+            手動運転　仮想日 {desk.manual_day}{sharedDaily && " " + new Date(desk.snapshot).toLocaleTimeString("ja-JP", {
+              timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+            })}（日本時間）
+            {sharedDaily && "　日付は自動で進みません。原稿の再照合や掲載は手動で処理を実行したときに行われます。"}
           </p>}
           <div className={styles.workspace}>
             <div className={styles.compact} data-expanded={expanded}>
@@ -569,7 +586,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                 </div>
                 <div>
                   <dt>
-                    {control && !archive && !desk.preview ? (
+                    {(control || sharedDaily) && !archive && !desk.preview ? (
                       <button
                         type="button"
                         className={styles.costToggle}
@@ -662,8 +679,8 @@ export function Operations({ privateFeatures, pilot, actions }: {
                       window.scrollTo(0, 0);
                     }}
                     showSources={sections.includes("情報源")} />}
-                  {desk.manual_day && <CollectionHistory reports={desk.collections ?? []} />}
-                  {!desk.manual_day && <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
+                  {legacyManual && <CollectionHistory reports={desk.collections ?? []} />}
+                  {!legacyManual && <ReaderUsage sharedDaily={sharedDaily} views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
                   {!desk.manual_day && desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
                 </>
               )}
@@ -695,7 +712,7 @@ export function Operations({ privateFeatures, pilot, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} daily={!desk.manual_day && (!limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} batch={batch} send={send} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
                 </>
               )}
               {section === "情報源" && (

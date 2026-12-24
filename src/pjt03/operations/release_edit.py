@@ -12,6 +12,7 @@ from pjt03.daily.desk import minute, occupied
 from pjt03.daily.followup import _capacity, _source
 from pjt03.daily.revision import fields_for
 from pjt03.editorial import claims
+from pjt03.editorial.bulletin_policy import check_detail
 from pjt03.editorial.checks import article, check_texts
 from pjt03.editorial.selection import Selection, plain
 from pjt03.run_control.policy import LEASE_MS
@@ -96,7 +97,7 @@ def save_hold(desk, day, event, row, sender):
         issue=row["reason"],
         judge_hold=row.get("check_origin") == "judge",
         judge_profile=quality.profile(
-            release=True, edition=day, source_kind=story.source.source_id
+            release=True, edition=day, source_kind=story.source.source_id, rights=rights
         ),
         findings=_safe_findings(selection, row["held_findings"], desk.permit.banned),
     )
@@ -200,11 +201,13 @@ def request(desk, data, review):
         raise Hold("DRAFT_LIMIT")
     if len(row.get("operator_log", ())) >= 3:
         raise Hold("RECHECK_LIMIT")
-    sel, _ = _source(desk, day, row)
+    sel, sender = _source(desk, day, row)
     values = data["changes"]
     if type(values) is not dict or values.keys() != fields_for(row["item"]).keys():
         raise Hold("INVALID_ACTION")
     changes = asdict(article(values, sel, desk.permit.banned))
+    if getattr(sender, "detail_premises", False):
+        check_detail(changes)
     fields = [k for k, v in changes.items() if row["item"][k] != v]
     if not fields:
         raise Hold("UNCHANGED")
@@ -281,6 +284,9 @@ def recheck(desk, day):
             draft = article(
                 {k: row["item"][k] for k in fields_for(row["item"])}, sel, desk.permit.banned
             )
+            detail = getattr(sender, "detail_premises", False)
+            if detail:
+                check_detail(asdict(draft))
             grants = (desk.permit.grant,)
             reply = sender(
                 sel.event,
@@ -291,7 +297,7 @@ def recheck(desk, day):
                 sentences=claims.sentences(draft),
                 criteria=claims.criteria(sel, draft),
             )
-            proof = claims.verify_claims(draft, sel, grants, reply)
+            proof = claims.verify_claims(draft, sel, grants, reply, detail_premises=detail)
         except Pause as exc:
             row.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason)
         except Hold as exc:
@@ -300,7 +306,9 @@ def recheck(desk, day):
             issues = []
             if isinstance(exc, (claims.JudgeHold, claims.NumberMismatch)):
                 issues = _safe_findings(
-                    sel, claims.findings(draft, sel, grants, reply), desk.permit.banned
+                    sel,
+                    claims.findings(draft, sel, grants, reply, detail_premises=detail),
+                    desk.permit.banned,
                 )
             row.update(
                 state="HELD",

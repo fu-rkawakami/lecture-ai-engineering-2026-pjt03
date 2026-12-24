@@ -54,6 +54,14 @@ def live():
 
 
 def credential(provider):
+    from pjt03.common.rehearsal import rehearsal
+
+    if io := rehearsal.get():
+        io.check()
+        if not io.inputs or not io.inputs.send:
+            raise Hold("PERMISSION_DENIED")
+        return "isolated-transport"
+
     if not live():
         raise Hold("PERMISSION_DENIED")
     if provider == "search":

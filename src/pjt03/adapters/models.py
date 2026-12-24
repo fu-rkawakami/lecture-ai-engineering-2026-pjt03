@@ -233,6 +233,11 @@ def _close_sock(sock: Any) -> None:
 def _send_http(
     route: Route, headers: dict[str, str], payload: bytes, factory: Any, *, diagnose: bool = False
 ) -> WireReply:
+    from pjt03.common.rehearsal import rehearsal
+
+    if io := rehearsal.get():
+        return io.send(route, payload)
+
     def uncertain(reason):
         # Opt in only for the search ledger. Never echo a provider's response or exception.
         return WireReply(0, {}, reason if diagnose else "")

@@ -52,7 +52,10 @@ def _purge(store, row, *, redact=False, expiry=None):
         ExpressionAttributeValues=pack({":rev": revision}),
     )
     if expiry is not None:
-        request["ConditionExpression"] += " AND expires_at = :expiry"
+        request["ExpressionAttributeNames"]["#expiry"] = getattr(
+            store, "expiry_field", "expires_at"
+        )
+        request["ConditionExpression"] += " AND #expiry = :expiry"
         request["ExpressionAttributeValues"].update(pack({":expiry": expiry}))
     try:
         if redact:

@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import grant_time, policy_day, review_date
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
 from pjt03.discovery import cloud_notes as cloud
@@ -37,7 +38,7 @@ def scope(binding, day):
             all(rule.get(k) == v for k, v in SCOPE.items())
             and not rule.get("page")
             and not rule.get("unversioned")
-            and rule["registered_at"] < millis(minute(day - timedelta(days=1), 18))
+            and rule["registered_at"] < grant_time(millis(minute(day - timedelta(days=1), 18)))
             and feed_rules.active(binding, key, minute(day, 7, 15))
         ):
             return key, rule
@@ -109,7 +110,9 @@ class NoteCalls(Calls):
         self.rights = rights
         self.expected = event
         # Preserve fingerprints of the previous editions, including recovery runs.
-        self.publisher_check = day >= date(2026, 12, 21) and rights.get("check_cap") == 8192
+        self.publisher_check = (
+            policy_day(day) >= date(2026, 12, 21) and rights.get("check_cap") == 8192
+        )
 
     def __call__(self, event, stage, **fields):
         output = super().__call__(event, stage, **fields)
@@ -139,7 +142,7 @@ class NoteCalls(Calls):
             or event.event_id in self.desk.permit.excluded
             or self.rights["day"] != self.day.isoformat()
             or not allowed(binding, self.rights, now)
-            or not event.lead.source.permitted(millis(now), now.date())
+            or not event.lead.source.permitted(millis(now), review_date(now.date()))
             or event.lead.description_hash != evidence_hash(event.lead.facts)
         ):
             raise Hold("PERMISSION_CHANGED")
@@ -260,7 +263,11 @@ def collect(desk, day, journal, *, recovery_title=None, supplement=False):
     # Version only fresh acquisitions. Reopened snapshots keep their original
     # fact numbers, approval and request fingerprints, even within this edition.
     notes, held = cloud.screen(
-        data, day, desk.now(), include_heading=day >= HEADING_EDITION, include_claude=garden
+        data,
+        day,
+        desk.now(),
+        include_heading=policy_day(day) >= HEADING_EDITION,
+        include_claude=garden,
     )
     recovered = store.get("CLOUD_RECOVERY", day.isoformat()) if not recovery else {}
     previous = store.get("CLOUD_RECOVERY", (day - timedelta(days=1)).isoformat()) if garden else {}

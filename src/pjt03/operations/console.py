@@ -48,7 +48,7 @@ def save_source(store, body):
     )
 
 
-def dashboard(store, clock):
+def dashboard(store, clock, *, daily_only=False):
     now = clock.now().astimezone(JST)
     binding = store.get("SETUP", "READY")
     stats = list(store.query("STATS", ""))
@@ -129,7 +129,7 @@ def dashboard(store, clock):
             desk.check(desk.now())
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
         reader = desk
-        if early:
+        if early and not daily_only:
             from pjt03.operations.products import PublishedDesk
 
             reader = PublishedDesk(store, clock, desk.permit, os.environ["OWNER_SUB"])

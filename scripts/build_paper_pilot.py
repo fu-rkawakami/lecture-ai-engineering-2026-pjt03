@@ -10,6 +10,7 @@ MODULES = (
     "common/clock",
     "common/attribution",
     "common/config",
+    "common/rehearsal",
     "collection/feed",
     "adapters/aws",
     "adapters/dynamo",

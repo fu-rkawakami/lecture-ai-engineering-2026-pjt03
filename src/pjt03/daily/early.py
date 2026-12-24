@@ -3,6 +3,7 @@
 from datetime import date, datetime, time, timedelta
 
 from pjt03.common.clock import JST, millis
+from pjt03.common.rehearsal import policy_day
 
 START = datetime(2026, 12, 16, tzinfo=JST)
 LAST = datetime(2026, 12, 27, tzinfo=JST)
@@ -28,7 +29,7 @@ WEEK_VERSION = "week-v1"
 
 def freshness_hours(day: date) -> int:
     """Age budget for new material only, selected by scheduled issue in Japan."""
-    return 168 if day >= WEEK_FIRST else 72
+    return 168 if policy_day(day) >= WEEK_FIRST else 72
 
 
 def intake_age(day: date) -> int:
@@ -57,7 +58,7 @@ def is_fact_replay(row):
 
 def carry_limit(day, purpose, until):
     """Return seconds like review_until. Require permission through the next purge."""
-    if purpose != "early" or not CARRY_FIRST <= day < LAST.date():
+    if purpose != "early" or not CARRY_FIRST <= policy_day(day) or day >= LAST.date():
         return None
     limit = millis(datetime.combine(day + timedelta(days=1), time(7, 15), JST))
     return limit // 1000 if limit < until else None

@@ -5,6 +5,7 @@ from datetime import date
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.calls import Calls, Pause
@@ -30,7 +31,7 @@ def request_rewrite(desk, row, note, confirmed):
     related = ()
     if row["state"] == "REJECTED":
         related = (_capacity(desk, row["due"], row["review_until"]),)
-        if occupied(desk.rows(), row["due"]) >= desk.issue_limit(date.fromisoformat(row["due"])):
+        if occupied(desk.rows(), row["due"]) >= desk.review_limit(date.fromisoformat(row["due"])):
             raise Hold("DRAFT_LIMIT")
     check_exclusions(note, desk.permit.banned)
     row.update(
@@ -233,7 +234,8 @@ def _generate(desk, day, row, *, rewrite):
             invoke,
             desk.permit.banned,
             on_hold=held,
-            product_review=day >= GROUNDED_EDITION,
+            product_review=policy_day(day) >= GROUNDED_EDITION,
+            detail_premises=getattr(sender, "detail_premises", False),
             allow_brief=budgeted_supply(desk.store.settings, day),
             auto_repair=not rewrite and can_repair(desk.store, day, sel.event, sender),
         )
@@ -281,6 +283,9 @@ def _rewrite(desk, day, row):
     row["previous"] = {k: item[k] for k in fields_for(item)}
     for k in fields_for(item):
         item.pop(k, None)
+    row.pop("question_issue", None)
+    if not result.get("question") and result.get("question_issue"):
+        row["question_issue"] = result["question_issue"]
     row["selection"] = result["selection"]
     item.update(
         result["article"], question=result.get("question"), related=result["selection"]["related"]
@@ -290,6 +295,7 @@ def _rewrite(desk, day, row):
             release="release" in row,
             edition=day,
             source_kind=row.get("release", {}).get("rights", {}).get("source_kind"),
+            rights=row.get("release", {}).get("rights"),
         ),
         judge_hold=result.get("check_origin") == "judge",
     )
@@ -305,7 +311,7 @@ def _rewrite(desk, day, row):
 
 def _refill(desk, day, rows):
     key = day.isoformat()
-    limit = desk.issue_limit(day)
+    limit = desk.review_limit(day)
     # A one-off replay is not a request to start the next routine generation.
     rejected = any(r["state"] == "REJECTED" and not early.is_fact_replay(r) for r in rows)
     if not rejected or occupied(rows, key) >= limit:

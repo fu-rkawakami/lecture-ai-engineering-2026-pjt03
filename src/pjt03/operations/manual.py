@@ -167,6 +167,10 @@ def advance(store, clock, owner, target: date):
     if not run or not run.day + timedelta(days=1) == target <= early.LAST.date():
         raise ApiError(409, "UNAVAILABLE")
     run.check()
+    if run.marker.get("shared_daily"):
+        from pjt03.operations.shared_run import advance as next_issue
+
+        return next_issue(run, target)
     reviews, revision = manual_review.close_day(run, target)
     updated = dict(run.marker, day=target.isoformat())
     if reviews:

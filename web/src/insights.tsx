@@ -140,8 +140,8 @@ function CheckSummary({days}:{days:Day[]}) {
   </section>;
 }
 
-export function ReaderUsage({views, answers, early}: {
-  views: number; answers: number; early?: boolean;
+export function ReaderUsage({views, answers, early, sharedDaily}: {
+  views: number; answers: number; early?: boolean; sharedDaily?: boolean;
 }) {
   const times = (n: number) => n.toLocaleString("ja-JP") + " 回";
   return (
@@ -152,7 +152,9 @@ export function ReaderUsage({views, answers, early}: {
         ["理解度チェックの回答", times(answers)],
       ]}/>
       <p className={ui.note}>
-        {early
+        {sharedDaily
+          ? "この手動運転での本人の閲覧と回答を集計しています。同じ回答の再送は1回と数えます。"
+          : early
           ? "現在は本人限定です。管理者が記事を開いたり回答したりしても、回数は増えません。"
           : "読者の再閲覧も含みます。同じ回答の再送は1回と数え、管理者の操作は集計に含みません。"}
       </p>

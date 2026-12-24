@@ -18,12 +18,20 @@ HELD = {
 }
 
 
-def profile(*, release=False, edition=None, source_kind=None):
+def profile(*, release=False, edition=None, source_kind=None, rights=None):
     from pjt03.common.attribution import SECONDARY
+    from pjt03.editorial.bulletin_policy import uses_detail
 
+    split = uses_detail(rights or {})
     route = ROUTES["check"]
     prompt = instruction(
-        "check", daily=True, release=release, edition=edition, secondary=source_kind in SECONDARY
+        "check",
+        daily=True,
+        release=release,
+        edition=edition,
+        secondary=source_kind in SECONDARY,
+        early=split,
+        detail_premises=split,
     )
     return f"{route.model} / {route.effort} / {digest(prompt.encode())}"
 

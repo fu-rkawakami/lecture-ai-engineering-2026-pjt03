@@ -9,6 +9,12 @@ from pjt03.editorial.field_repair import fields_for, merge_fields
 from pjt03.editorial.selection import ROOT, fold
 
 PROMPTS = ROOT / "prompts"
+SPLIT_POLICY = "bulletin-split-detail-v2"
+
+
+def uses_detail(rights):
+    """The frozen receipt, not the current date, selects the premise rule."""
+    return "bulletin" in rights and rights.get("draft_policy") == SPLIT_POLICY
 
 
 @dataclass(frozen=True)
@@ -36,7 +42,7 @@ def _brief(facts, treatment):
     return format_for(facts) == "brief"
 
 
-def _check_detail(output):
+def check_detail(output):
     if not isinstance(output, dict) or "detail" not in output:
         return  # Existing schema checks handle malformed outputs and short bulletins.
     summary, detail = output.get("summary"), output["detail"]
@@ -132,5 +138,5 @@ def article_output(output, treatment, event, repair):
     ):
         raise Hold("INVALID_OUTPUT")
     if treatment.split_detail:
-        _check_detail(output)
+        check_detail(output)
     return output

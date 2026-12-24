@@ -73,6 +73,7 @@ export type Draft = Partial<StoryBody> & {
   question_scheduled_for?: string;
   question_missed_on?: string;
   question?: Question;
+  question_issue?: string;
 };
 
 export type ReviewArticle = Pick<Draft,

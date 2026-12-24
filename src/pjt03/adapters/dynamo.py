@@ -147,6 +147,9 @@ class Store:
                 return
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
+    def _extra_checks(self):
+        return []
+
     def commit(
         self,
         *rows: Row,
@@ -213,6 +216,7 @@ class Store:
                 put["ExpressionAttributeNames"]["#who"] = "owner"
                 put["ExpressionAttributeValues"].update(pack({":who": owner, ":now": now}))
             actions.append({"Put": put})
+        actions.extend(self._extra_checks())
         try:
             self.client.transact_write_items(TransactItems=actions)
         except ClientError as exc:

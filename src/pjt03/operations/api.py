@@ -81,7 +81,6 @@ def count(store, day, article, metric):
 
 def browse(store, clock, subject, role, method, path, params, event):
     now = clock.now().astimezone(JST)
-    date = now.date().isoformat()
     permit = active(store, now)
     if role == "operator" and store.settings.purpose == "early":
         from pjt03.operations.products import PublishedDesk
@@ -89,13 +88,32 @@ def browse(store, clock, subject, role, method, path, params, event):
         desk = PublishedDesk(store, clock, permit, subject)
     else:
         desk = Desk(store, clock, permit)
+    return reader_route(desk, clock, subject, role, method, path, params, event)
+
+
+def reader_route(
+    desk,
+    clock,
+    subject,
+    role,
+    method,
+    path,
+    params,
+    event,
+    *,
+    count_metric=count,
+    receipt_limit=None,
+):
+    """The desk dates editions and metrics. The request clock expires answer receipts."""
+    store = desk.store
+    date = desk.now().date().isoformat()
     reader = Reader(
         DailyShelf(desk), clock, lambda: Role.MONITOR if role == "monitor" else Role.READER
     )
     if method == "GET" and path == "news":
         result = reader.news(**list_query(params))
         if role == "reader" and store.settings.purpose == "daily" and date in WEB_DAYS:
-            count(store, date, "LIST", "lists")
+            count_metric(store, date, "LIST", "lists")
         return result
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
@@ -106,7 +124,9 @@ def browse(store, clock, subject, role, method, path, params, event):
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
-            expires_at = min(millis(issue.expires), permit.until, deadline()) // 1000
+            expires_at = min(millis(issue.expires), desk.permit.until, deadline()) // 1000
+            if receipt_limit is not None:
+                expires_at = min(expires_at, receipt_limit)
             if expires_at <= int(clock.now().timestamp()):
                 raise ApiError(409, "OPERATION_EXPIRED")
             op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
@@ -120,7 +140,7 @@ def browse(store, clock, subject, role, method, path, params, event):
                 )
             )
         if role == "reader":
-            count(store, date, key, "views")
+            count_metric(store, date, key, "views")
         return data
     question = re.fullmatch(r"practice/([a-f0-9]{64})/answers", path)
     if method == "POST" and question and not params and role != "monitor":
@@ -182,6 +202,10 @@ def dispatch(store, clock, event, operator=False):
         from pjt03.operations.manual import current
 
         run = current(store, clock, sid)
+        if run and run.marker.get("shared_daily") is True:
+            from pjt03.operations import shared_api
+
+            return shared_api.route(run, sid, operator, method, path, query, event)
         if run:
             from pjt03.operations import manual_review
 

@@ -10,6 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
+from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
@@ -82,7 +83,7 @@ def check_input(event, permit, now):
 
 def daily_limits(settings, day):
     """Keep the reservation and request fingerprint of in-flight editions."""
-    if settings == OperationsLedger("early") and day >= GROUNDED_EDITION:
+    if settings == OperationsLedger("early") and policy_day(day) >= GROUNDED_EDITION:
         return {
             **DAILY_LIMITS,
             "select": selection_limits(day, early=True),
@@ -96,7 +97,7 @@ PAPER_CHECK_EDITION = date(2026, 12, 23)
 
 
 def paper_check_cap(settings, day):
-    if settings == OperationsLedger("early") and day >= PAPER_CHECK_EDITION:
+    if settings == OperationsLedger("early") and policy_day(day) >= PAPER_CHECK_EDITION:
         return 8192
     return DAILY_LIMITS["check"][1]
 
@@ -252,7 +253,7 @@ class Calls:
             self.night_papers
             and stage in ("article", "check")
             and store.settings == OperationsLedger("early")
-            and self.day >= PAPER_CHECK_EDITION
+            and policy_day(self.day) >= PAPER_CHECK_EDITION
         )
         if repair_phase == "editor_check":
             limits = (limits[0], 12288)
@@ -295,7 +296,7 @@ class Calls:
             fingerprint = digest(encoded(["release_review", review_version, fingerprint]))
         paper = (
             stage == "article"
-            and self.day >= PAPER_FOCUS_EDITION
+            and policy_day(self.day) >= PAPER_FOCUS_EDITION
             and (not event.routes or "arxiv" in event.routes)
         )
         cached = self.cached(
@@ -419,7 +420,7 @@ class Calls:
             or (
                 stage in ("article", "check")
                 and store.settings == OperationsLedger("early")
-                and self.day >= FOCUSED_CHECK_EDITION
+                and policy_day(self.day) >= FOCUSED_CHECK_EDITION
             )
         )
         limit_reason = _limit_reason(stage, text, usage, limits[1]) if track_limit else ""

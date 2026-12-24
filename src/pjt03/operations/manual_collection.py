@@ -65,6 +65,7 @@ def _batch(day, name, entries):
 def freeze(run, day: date, groups, *, setup_revision, expires_at):
     """One conditional write with the marker. Archived inputs are versioned pointers only."""
     run.check()
+    _require(not run.marker.get("shared_daily"))
     _require(day == run.day and set(groups) == set(ARCHIVE) | set(BULLETINS))
     days = run.marker.get("collected_days", [])
     _require(str(day) not in days)

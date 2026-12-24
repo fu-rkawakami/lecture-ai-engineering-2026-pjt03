@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, millis, morning_times
 from pjt03.common.config import OperationsLedger
+from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality
 from pjt03.daily.approval import (
     approved_attachment,
@@ -65,6 +66,8 @@ def _view(row, private=False):
             datetime.fromtimestamp(row["published_at"] / 1000, JST).date().isoformat()
         )
     if private:
+        if not item.get("question") and row.get("question_issue"):
+            item["question_issue"] = row["question_issue"]
         return dict(
             item,
             with_question=row["with_question"] or bool(activated),
@@ -99,9 +102,15 @@ class Desk:
     def now(self):
         return self.clock.now().astimezone(JST)
 
+    def review_limit(self, day: date) -> int:
+        return getattr(self.store, "review_limit", self.issue_limit(day))
+
     def issue_limit(self, day: date) -> int:
         """Use the edition date for both the evening shortlist and morning publication."""
-        if self.permit.purpose == "early" and date(2026, 12, 23) <= day <= early.LAST.date():
+        if (
+            self.permit.purpose == "early"
+            and date(2026, 12, 23) <= policy_day(day) <= early.LAST.date()
+        ):
             return 5
         return ISSUE_LIMIT
 
@@ -248,6 +257,7 @@ class Desk:
                 release=bool(release),
                 edition=day,
                 source_kind=story.source.source_id if release else None,
+                rights=release["rights"] if release else None,
             )
             if self.permit.purpose in ("early", "daily")
             else "",
@@ -262,7 +272,7 @@ class Desk:
             with_question=False,
         )
         if (
-            day >= early.WEEK_FIRST
+            policy_day(day) >= early.WEEK_FIRST
             and self.permit.purpose in ("early", "daily")
             and not early.is_fact_replay(row)
         ):
@@ -405,7 +415,7 @@ class Desk:
                     and (
                         row["state"] != "REJECTED"
                         or occupied(rows, row["due"])
-                        < self.issue_limit(date.fromisoformat(row["due"]))
+                        < self.review_limit(date.fromisoformat(row["due"]))
                     ),
                     edition=quality.edition(row),
                     history=[

@@ -10,6 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.common.attribution import SECONDARY
 from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
+from pjt03.common.rehearsal import policy_day
 from pjt03.editorial.checks import (
     BODY_FIELDS,
     article,
@@ -144,7 +145,7 @@ NUMBER_CHECK_EDITION = date(2026, 12, 25)
 
 def selection_limits(edition, *, early):
     """Use the same envelope for prompt checks, reservations and the provider call."""
-    if early and edition is not None and edition >= SELECTION_EDITION:
+    if early and edition is not None and policy_day(edition) >= SELECTION_EDITION:
         return (12288, 4096)
     return LIMITS["select"]
 
@@ -159,9 +160,10 @@ def instruction(
     early=False,
     detail_premises=False,
 ):
+    edition = policy_day(edition)
     folder = ROOT / "prompts"
     if detail_premises:
-        # Separate development comparison. Never change prompts on an existing daily run.
+        # Only the focused templates support the verified-detail premise rule.
         if not (daily and early and edition and edition >= FOCUSED_CHECK_EDITION):
             raise Hold("PURPOSE_DENIED")
         if stage == "article" and not release:
@@ -249,6 +251,7 @@ def inputs(
     numeric_trial=False,
     **fields,
 ):
+    edition = policy_day(edition)
     story = event.lead
     release = daily and bool(event.routes) and "arxiv" not in event.routes
     kind = SECONDARY.get(story.source.source_id) if release else None
@@ -287,7 +290,10 @@ def inputs(
             or not early
             or record_brief
             or stage not in ("article", "check")
-            or "revision_request" in fields
+            or (
+                "revision_request" in fields
+                and not (stage == "article" and treatment.split_detail and treatment.basis)
+            )
         ):
             raise Hold("PURPOSE_DENIED")
         prompt = apply_policy(
@@ -445,6 +451,7 @@ def edit_events(
     on_draft=None,
     on_hold=None,
     can_repair=None,
+    uses_detail=None,
     product_review=False,
     draft_limit=DRAFTS,
     already=0,
@@ -500,6 +507,7 @@ def edit_events(
             product_review=product_review,
             auto_repair=bool(can_repair and can_repair(sel.event)),
             allow_brief=budgeted,
+            detail_premises=bool(uses_detail and uses_detail(sel.event)),
         )
         drafted += row["status"] == "DRAFT"
     return rows
@@ -535,8 +543,13 @@ def generate_selected(
 ):
     """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
     event = sel.event
+    # Keep the selection and optional quiz outside article/check prompt policies.
+    quiz_invoke = invoke
     if detail_premises:
-        if manual or with_question or on_draft is not None or on_hold is not None:
+        daily = with_question or on_draft is not None or on_hold is not None
+        if manual or (
+            daily and not (event.routes == ("bulletin",) and product_review and treatment is None)
+        ):
             raise Hold("PURPOSE_DENIED")
         invoke = partial(invoke, detail_premises=True)
     if treatment is not None:
@@ -698,7 +711,7 @@ def generate_selected(
         return
     try:
         quiz = question(
-            invoke(
+            quiz_invoke(
                 event,
                 "question",
                 topic=sel.topic,
