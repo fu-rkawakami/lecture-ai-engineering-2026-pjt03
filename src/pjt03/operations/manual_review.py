@@ -1,6 +1,6 @@
 """Owner-only review for a frozen day. Never copy an earlier decision or call a model."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
 from pjt03.common.config import Hold, digest, encoded
@@ -61,20 +61,26 @@ def shortlist(collected, sources, excluded, permitted):
         if name not in groups:
             counts["discovery" if name not in BULLETINS else "restricted"] += len(group["items"])
             continue
-        verified = {bulletins.identity(row): row for row in sources[name]}
-        require(len(verified) == len(sources[name]))
+        versions = defaultdict(list)
+        wanted = {item["ref"] for item in group["items"]}
+        for row in sources[name]:
+            event = bulletins.identity(row)
+            if event in wanted:
+                versions[event].append(row)
         for item in group["items"]:
             event = item["ref"]
-            row = verified.get(event)
-            if not row or not _same_version(collected, name, event, row):
+            rows = versions[event]
+            # Same section can occur twice at different positions in the feed.
+            # Both must match the frozen version and pass the source policy.
+            if not rows or not all(_same_version(collected, name, event, r) for r in rows):
                 counts["version"] += 1
             elif event in seen or event in excluded:
                 counts["prior"] += 1
-            elif not row["eligible"] or not permitted(name, row):
+            elif not all(r["eligible"] and permitted(name, r) for r in rows):
                 counts["restricted"] += 1
             else:
                 seen.add(event)
-                groups[name].append(row)
+                groups[name].append(rows[0])
     for batch in groups.values():
         batch.sort(
             key=lambda r: (-datetime.fromisoformat(r["when"]).timestamp(), bulletins.identity(r))

@@ -529,3 +529,39 @@ def test_frozen_shortlist_is_independent_of_past_outcomes():
     for group in groups.values():
         group["items"].reverse()
     assert shortlist(frozen, sources, prior, lambda n, r: r["url"] != banned) == (selected, reasons)
+
+
+@pytest.mark.parametrize("case", ["outside", "same", "conflict", "denied"])
+def test_unrelated_or_repeated_feed_rows_cannot_stop_other_candidates(case):
+    from pjt03.operations.manual_review import shortlist
+
+    first = bulletins.read("workers", rss())[0]
+    second = dict(first, url=first["url"] + "second")
+
+    def frozen(r):
+        return dict(
+            ref=bulletins.identity(r),
+            version=digest(encoded(r["facts"])),
+            **{k: r[k] for k in ("day", "when", "title", "url")},
+        )
+
+    collected = dict(
+        day="2026-12-18", groups={"workers": dict(items=[frozen(first), frozen(second)])}
+    )
+    rows = [first, second]
+    if case == "outside":
+        rows.extend([dict(first, url="https://example.org/unrelated")] * 2)
+    elif case == "conflict":
+        rows.append(dict(first, facts=["different"]))
+    else:
+        rows.append(dict(first, index=1))
+
+    def permitted(name, row):
+        return case != "denied" or "index" not in row
+
+    for source in [rows, list(reversed(rows))]:
+        picks, reasons = shortlist(collected, {"workers": source}, set(), permitted)
+        assert second in [c["row"] for c in picks]
+        assert len(picks) == (2 if case in {"outside", "same"} else 1)
+        assert reasons.get("version", 0) == int(case == "conflict")
+        assert reasons.get("restricted", 0) == int(case == "denied")
