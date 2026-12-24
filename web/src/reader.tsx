@@ -14,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 
-import type { SampleDetail } from "./sample-stories";
 import { dateLabel, detail, list, message, type Card, type Detail, type Filter, type ListCache, type PageData } from "./api";
 import { Article } from "./article";
 import { Pager } from "./pager";
@@ -64,12 +63,9 @@ function IssueStatus({ data, today }: { data: PageData; today: string }) {
   );
 }
 
-const isSample = (id: string) => /^(?:product-)?sample-/.test(id);
-
 type Location = { entry?: string; via?: string; invalid?: boolean };
 type View = {
-  data?: PageData; item?: Detail | SampleDetail;
-  sampleCount?: number; error?: string;
+  data?: PageData; item?: Detail; error?: string;
 };
 
 function NextStory({ current, today, open }: {
@@ -89,8 +85,7 @@ function NextStory({ current, today, open }: {
       // Re-read public cards at the end of the article. Never open an exercise for a suggestion.
       list({}, signal, API_SIZE, {}).then((page) => {
         if (signal.aborted) return;
-        const others = page.items.filter(c =>
-          c.entry_id !== current.entry_id && !isSample(c.entry_id));
+        const others = page.items.filter(c => c.entry_id !== current.entry_id);
         setNext(others.find(c => c.primary === current.primary) ?? others.find(c => c.date === today));
       }).catch(() => { /* Recommendations are optional. Keep the article available. */ });
     }, { rootMargin: "200px" });
@@ -422,7 +417,6 @@ export function Reader({
   const [edition, setEdition] = useState<Edition | null>(null);
   const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
   const today = useToday();
-  const includeSamples = operator && !pilot;
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, updateFilters] = useState<Filter>({});
   const [page, setPage] = useState(1);
@@ -449,7 +443,7 @@ export function Reader({
   const needed = savedTab ? Infinity : neededFor(page);
   const [revision, refresh] = useState(0);
   // Never reuse cards after opening an article, changing filters, or reloading.
-  const cache = useMemo<ListCache>(() => ({}), [location, filters, revision, includeSamples, savedTab]);
+  const cache = useMemo<ListCache>(() => ({}), [location, filters, revision, savedTab]);
   const [toolVersion, resetTool] = useState(0);
   const focusAfterClear = useRef(false);
   useEffect(() => {
@@ -510,9 +504,9 @@ export function Reader({
     const load = async () => {
       try {
         if (location.entry) {
-          if (isSample(location.entry)) {
-            const item = includeSamples ? (await import("./sample-stories")).sampleDetail(location.entry) : undefined;
-            if (!signal.aborted) setView(item ? { item } : { error: "現在この記事は閲覧できません。" });
+          // Retired preview links never identified an article in the API.
+          if (/^(?:product-)?sample-/.test(location.entry)) {
+            setView({ error: "現在この記事は閲覧できません。" });
             return;
           }
           const item = await detail(location.entry, signal, location.via);
@@ -520,15 +514,7 @@ export function Reader({
           return;
         }
         const data = await list(filters, signal, needed, cache);
-        if (!includeSamples) {
-          if (!signal.aborted) setView({ data });
-          return;
-        }
-        const samples = (await import("./sample-stories")).sampleCards(filters);
-        // Do not fill unrequested pages of real articles with samples.
-        const items = data.next_cursor ? data.items : [...data.items, ...samples];
-        const total = (data.total ?? data.items.length) + samples.length;
-        if (!signal.aborted) setView({ data: { ...data, items, total }, sampleCount: samples.length });
+        if (!signal.aborted) setView({ data });
       } catch (err) {
         if (!signal.aborted) setView({ error: message(err) });
       }
@@ -536,7 +522,7 @@ export function Reader({
     setView({});
     load();
     return () => controller.abort();
-  }, [location, filters, revision, includeSamples, needed, cache]);
+  }, [location, filters, revision, needed, cache]);
 
   useEffect(() => {
     if (view.item) {
@@ -614,10 +600,9 @@ export function Reader({
       setPage(current);
     }
   }, [page, current, view.data]);
-  const sampleCount = savedTab ? rows.filter(c => isSample(c.entry_id)).length : view.sampleCount ?? 0;
   const fresh = view.data?.issue_day === today
     ? view.data.today_count
-    : rows.filter(c => !isSample(c.entry_id) && c.date === today).length;
+    : rows.filter(c => c.date === today).length;
   const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
   const detailView = Boolean(location?.entry || location?.invalid);
   const clear = (focusSearch = false) => {
@@ -631,7 +616,7 @@ export function Reader({
   }, [detailView, savedTab, view]);
 
   const card = view.item?.article;
-  const next = daily && card && !isSample(card.entry_id) && (
+  const next = daily && card && (
     <NextStory key={card.entry_id} current={card} today={today}
       open={id => go(id)} />
   );
@@ -689,9 +674,6 @@ export function Reader({
               <div role="status" id="article-results" tabIndex={-1} className="result-count">
                 {view.data && (
                   <>
-                    {sampleCount > 0 ? (
-                      <span className="sample-totals">実記事 {total - sampleCount}件・ダミー {sampleCount}件</span>
-                    ) : null}
                     {daily && !savedTab && !filtered && today && fresh !== undefined &&
                       (fresh > 0 || view.data.status === "PUBLISHED") && <span className="fresh">今日の新着 {fresh}件</span>}
                     {daily && !savedTab && <IssueStatus data={view.data} today={today} />}
@@ -741,18 +723,16 @@ export function Reader({
                 <article key={c.entry_id} className="story-card">
                   <div className="meta">
                     {daily && <span className="news-kind">
-                      {isSample(c.entry_id) && <span className="sample-badge">ダミー</span>}
-                      {c.news_kind === "product" || c.entry_id.startsWith("product-sample-") ? "製品ニュース" : "論文"}
+                      {c.news_kind === "product" ? "製品ニュース" : "論文"}
                     </span>}
                     <Lecture card={c} />
-                    {daily && <time dateTime={c.date}>{dateLabel(c.date)} {isSample(c.entry_id) ? "想定" : "掲載"}</time>}
+                    {daily && <time dateTime={c.date}>{dateLabel(c.date)} 掲載</time>}
                   </div>
                   <div className="card-copy">
                     <h2>
                       <a
                         id={"link-" + c.entry_id}
                         href={"/?entry=" + c.entry_id}
-                        aria-label={isSample(c.entry_id) ? "ダミー記事 " + c.title : undefined}
                         onClick={(e) => {
                           if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                             e.preventDefault();
@@ -764,9 +744,7 @@ export function Reader({
                       </a>
                     </h2>
                     <p>{c.summary}</p>
-                    <div className="card-source">出典　{isSample(c.entry_id)
-                      ? "架空記事（出典なし）"
-                      : c.source_names?.length
+                    <div className="card-source">出典　{c.source_names?.length
                       ? <><bdi>{c.source_names[0]}</bdi>{c.source_names.length > 1 && " ほか" + (c.source_names.length - 1) + "件"}</>
                       : "詳細で確認"}</div>
                   </div>

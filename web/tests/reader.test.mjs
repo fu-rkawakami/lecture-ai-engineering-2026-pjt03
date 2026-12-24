@@ -1,21 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { geminiNotes, sourceCredits } from "../src/source-credits.ts";
-import { filterCards } from "../src/filter-cards.ts";
 import { clearPending, discardOnFailure, operationFor, rememberOperation } from "../src/pending-answer.ts";
-
-test("local cards match either lecture, inclusive dates and normalized title or summary", () => {
-  const card = { primary: 2, related: [5], title: "ＡＩ", summary: "News", date: "2026-12-16" };
-  const range = { since: card.date, through: card.date };
-  for (const q of [" ai ", "ＮＥＷＳ"]) {
-    for (const lecture_no of [2, 5]) {
-      assert.deepEqual(filterCards([card], { ...range, q, lecture_no }), [card]);
-    }
-  }
-  for (const filter of [{ lecture_no: 3 }, { since: "2026-12-17" }, { through: "2026-12-15" }, { q: "xyz" }]) {
-    assert.deepEqual(filterCards([card], filter), []);
-  }
-});
 
 test("keep only retry identifiers across authentication for the same unexpired edition", () => {
   const storage = new Map();

@@ -1,7 +1,7 @@
 """Retrospective source-supply estimate, with no network, AWS or model calls.
 
 Use this offline in a single process. Both scenarios start with no prior articles,
-use the same 168-hour window and compare the same frozen inputs. The first day
+use the same freshness window and compare the same frozen inputs. The first day
 therefore includes a backlog. The estimate cannot establish historical feed arrival,
 rights, actual budget availability or approval rates. Never log the second return value.
 """
@@ -23,11 +23,11 @@ FIRST = date(2026, 12, 17)
 DEDICATED_LIMIT = 10
 
 
-def _collect(cloud, groups, failed, target):
+def _collect(cloud, groups, failed, target, first, last, since):
     days, additions = [], {}
     seen, products = set(), set()
-    for i in range(7):
-        day = FIRST + timedelta(days=i)
+    for i in range((last - first).days + 1):
+        day = first + timedelta(days=i)
         key = day.isoformat()
         now = minute(day - timedelta(days=1), 18, 3)
         errors = list(failed)
@@ -40,6 +40,8 @@ def _collect(cloud, groups, failed, target):
             notes = ()
         new = {}
         for note in notes:
+            if since and note.when.date() < since:
+                continue
             iso = note.when.date().isoformat()
             identity = note_id(note.product, note.release, iso)
             if identity not in seen:
@@ -78,10 +80,25 @@ def _collect(cloud, groups, failed, target):
     return summary, additions
 
 
-def replay(*, cloud: bytes, data: dict[str, bytes], target=updates.DAILY_TARGET):
+def replay(
+    *,
+    cloud: bytes,
+    data: dict[str, bytes],
+    target=updates.DAILY_TARGET,
+    first: date = FIRST,
+    last: date = FIRST + timedelta(days=6),
+    hours: int = 168,
+    since: date | None = None,
+):
     """Return publishable counts and separate in-memory (feed name, row) additions by day."""
     require(
-        type(target) is int
+        type(first) is date
+        and type(last) is date
+        and date(2026, 12, 1) <= first <= last <= early.LAST.date()
+        and (since is None or type(since) is date and since < first)
+        and type(hours) is int
+        and hours in (72, 168)
+        and type(target) is int
         and 1 <= target <= DEDICATED_LIMIT
         and type(cloud) is bytes
         and type(data) is dict
@@ -91,8 +108,13 @@ def replay(*, cloud: bytes, data: dict[str, bytes], target=updates.DAILY_TARGET)
     groups, failed = {}, []
     for name in feeds.FEEDS:
         try:
-            groups[name] = feeds.read(name, data[name])
+            rows = feeds.read(name, data[name])
+            groups[name] = [r for r in rows if since is None or r["day"] >= since.isoformat()]
         except Invalid:
             failed.append(name)
-    with patch.object(early, "WEEK_FIRST", FIRST):
-        return _collect(cloud, groups, failed, target)
+    # Freeze the rule for the entire period, independent of historical rollout dates.
+    switch = first if hours == 168 else last + timedelta(days=1)
+    with patch.object(early, "WEEK_FIRST", switch):
+        summary, additions = _collect(cloud, groups, failed, target, first, last, since)
+    summary.update(hours=hours, since=since.isoformat() if since else None)
+    return summary, additions

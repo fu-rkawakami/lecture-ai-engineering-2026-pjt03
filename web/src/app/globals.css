@@ -139,11 +139,6 @@ main { flex: 1; }
 .story-card + .story-card { border-top: 1px solid var(--color-line); }
 .meta { grid-area: meta; flex-direction: column; align-items: start; gap: 10px; padding-top: 4px; }
 .news-kind { font-size: 13px; line-height: 1.5; font-weight: 700; letter-spacing: .04em; color: var(--ink); }
-.sample-badge {
-  display: inline-block; margin-right: .55em; padding: 2px 7px;
-  font-size: 12px; line-height: 1.5; font-weight: 700; letter-spacing: .04em;
-  color: #fff; background: #354456; border-radius: 3px;
-}
 .meta time { white-space: nowrap; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .lecture {
   gap: .55em; font-size: 14px; line-height: 1.5; font-weight: 650;
@@ -448,8 +443,4 @@ summary { color: var(--color-accent); font-weight: 600; }
 }
 .lesson-jump:hover { text-decoration: underline; }
 @media (max-width: 600px) {
-  .result-bar:has(.sample-totals) { position: relative; }
-  .result-bar:has(.sample-totals) .edition { position: absolute; right: 0; top: 0; }
-  .result-count:has(.sample-totals) { padding-bottom: 8px; gap: 2px 8px; }
-  .result-count .sample-totals { display: flex; align-items: center; flex-basis: 100%; min-height: 36px; padding-right: 136px; }
 }

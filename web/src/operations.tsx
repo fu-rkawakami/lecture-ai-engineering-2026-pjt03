@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
+import { ReplayReport } from "./replay-report";
 import { Performance, Quality, ReaderUsage, statusLabel, type Insights } from "./insights";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
@@ -81,14 +82,15 @@ const hasPerformance = (desk?: Desk) =>
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
-async function admin<T>(path: string, body?: object): Promise<T> {
+async function admin<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(30000);
   const r = await fetch("/api/admin/" + path, {
     method: body ? "POST" : "GET",
     headers: { ...ownerHeaders(), ...(body && { "Content-Type": "application/json" }) },
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
-    signal: AbortSignal.timeout(30000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!r.ok) throw r.status;
@@ -534,6 +536,8 @@ export function Operations({ privateFeatures, pilot, actions }: {
                     showSources={sections.includes("情報源")} />}
                   <ReaderUsage views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
                   {desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
+                  {withFeatures && desk.early && desk.insights && !desk.preview &&
+                    <ReplayReport key={desk.snapshot} load={signal => admin("replay-report", undefined, signal)} />}
                 </>
               )}
               {section === "AI評価" && desk.insights && (

@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -566,88 +567,40 @@ def expand_filters(page):
         expect(page.locator("#lecture-filter")).to_be_visible()
 
 
-def check_sample(page, empty):
+def check_empty_reader(page, empty):
     results = page.locator(".result-count")
     titles = page.locator(".story-card h2 a")
     pager = page.get_by_role("navigation", name="記事のページ送り")
-    expect(results).to_contain_text("実記事 0件・ダミー 100件")
-    expect(page.get_by_role("button", name="100件で試す")).to_have_count(0)
-    expect(page.get_by_role("button", name="運営画面へ")).to_be_visible()
-    seen_ids = []
-    seen = []
-    examples = set()
-    for start in range(1, 101, 10):
-        if start > 1:
-            pager.get_by_role("button", name="次へ").click()
-        expect(results).to_contain_text(f"{start}–{start + 9} / 100 件")
-        expect(titles).to_have_count(10)
-        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        expect(page.locator(".story-card .sample-badge")).to_have_text(["ダミー"] * 10)
-        seen.extend(titles.all_text_contents())
-        seen_ids.extend(titles.evaluate_all("els => els.map(el => el.id.slice(-3))"))
-        expect(page.locator(".story-body")).to_have_count(0)
-        if page.viewport_size["width"] == 1180:
-            for slot in range(10):
-                summary = page.locator(".story-card .card-copy p").nth(slot).inner_text()
-                titles.nth(slot).click()
-                expect(page.locator("#article-title")).to_have_text(seen[start - 1 + slot])
-                expect(page.locator(".abstract")).to_have_text(summary)
-                sections = page.locator(".story-body section p").all_text_contents()
-                assert len(sections) == 3 and all(100 <= len(v) <= 300 for v in sections)
-                assert 450 <= len(summary) + sum(map(len, sections)) <= 600
-                examples.add(sections[1])
-                expect(page.locator(".story-body span")).to_have_text("架空の例")
-                expect(page.locator(".connection p")).not_to_be_empty()
-                expect(page.locator(".practice[open], .source a, .quiz")).to_have_count(0)
-                page.locator(".back").first.click()
-                expect(results).to_contain_text(f"{start}–{start + 9} / 100 件")
-    if examples:
-        assert len(examples) == 100
-    assert seen_ids == [f"{i:03d}" for i in range(1, 101)]
-    assert len(set(seen)) == 100
-    expect(pager.get_by_role("button", name="次へ")).to_be_disabled()
-    titles.last.click()
-    expect(page.locator("#article-title")).to_have_text(seen[-1])
-    expect(page.locator(".sheet > .draft-note")).to_contain_text("架空記事")
-    expect(page.locator(".article-meta .sample-badge")).to_have_text("ダミー記事")
-    expect(page.locator(".next-story")).to_have_count(0)
-    expect(page.locator(".story-body section")).to_have_count(3)
-    expect(page.locator(".practice[open]")).to_have_count(0)
-    page.locator(".practice > summary").click()
-    expect(page.locator(".reflection .situation")).to_be_visible()
-    page.locator(".reflection summary").click()
-    expect(page.locator(".reflection details p")).to_be_visible()
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    page.locator(".save").click()
-    page.get_by_role("button", name="一覧に戻る").first.click()
-    expect(results).to_contain_text("91–100 / 100 件")
-    expect(titles.last).to_be_focused()
-    page.get_by_role("navigation", name="記事の表示").get_by_role(
-        "button", name="あとで読む"
-    ).click()
-    expect(titles).to_have_text([seen[-1]])
-    expect(results).to_contain_text("実記事 0件・ダミー 1件")
-    page.locator(".story-card .save").click()
+    expect(results).to_contain_text("全0 件")
+    expect(results).not_to_contain_text("ダミー")
+    expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
     expect(titles).to_have_count(0)
-    page.get_by_role("button", name="記事一覧", exact=True).click()
-    page.get_by_role("searchbox", name="記事を検索").fill(seen[-2])
-    expect(titles).to_have_text([seen[-2]])
-    titles.first.click()
-    expect(page.locator("#article-title")).to_have_text(seen[-2])
-    page.go_back()
-    expect(titles).to_have_text([seen[-2]])
-    page.get_by_role("button", name="条件をクリア", exact=True).click()
+    expect(pager).to_have_count(0)
+    expect(page.get_by_role("button", name="運営画面へ")).to_be_visible()
+    for entry in ("product-sample-001", "sample-100"):
+        page.evaluate(
+            """entry => {
+            history.pushState({}, "", "/?entry=" + entry);
+            dispatchEvent(new PopStateEvent("popstate"));
+        }""",
+            entry,
+        )
+        expect(page.locator("main [role=alert]")).to_contain_text("現在この記事は閲覧できません。")
+        expect(page.locator(".reading")).to_have_count(0)
+        page.get_by_role("button", name="記事一覧へ", exact=True).click()
+        expect(results).to_contain_text("全0 件")
     empty["status"] = "FAILED"
     expand_filters(page)
     page.get_by_label("講義回で絞り込む").select_option("4")
     expect(page.get_by_text("本日の更新は未完了です")).to_be_visible()
-    expect(titles).to_have_count(10)
+    expect(page.get_by_role("heading", name="条件に合う記事がありません")).to_be_visible()
+    expect(titles).to_have_count(0)
     expect(pager).to_have_count(0)
     empty["status"] = "PARTIAL"
     page.get_by_role("button", name="条件をクリア", exact=True).click()
     expect(page.get_by_text("一部の情報源を未確認")).to_be_visible()
     empty["status"] = "EMPTY"
-    expect(results).to_contain_text("実記事 0件・ダミー 100件")
+    expect(results).to_contain_text("全0 件")
 
 
 def check_paging(page, width, cursors):
@@ -658,17 +611,17 @@ def check_paging(page, width, cursors):
     results = page.locator(".result-count")
     expected = [f"研究記事 {n:02d}" for n in range(1, 22)]
     expected.insert(10, "製品の特集例")
-    expect(results).to_contain_text("1–10 / 122 件")
+    expect(results).to_contain_text("1–10 / 22 件")
     expect(titles).to_have_text(expected[:10])
     expect(prev_button).to_be_disabled()
     assert cursors == [None]
     if width > 600:
         pager.get_by_role("button", name="2ページ目").click()
     else:
-        expect(pager.locator(".page-position")).to_have_text("1 / 13")
+        expect(pager.locator(".page-position")).to_have_text("1 / 3")
         next_button.click()
     expect(titles).to_have_text(expected[10:20])
-    expect(results).to_contain_text("11–20 / 122 件")
+    expect(results).to_contain_text("11–20 / 22 件")
     assert cursors == [None]
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     titles.first.click()
@@ -676,11 +629,9 @@ def check_paging(page, width, cursors):
     expect(titles).to_have_text(expected[10:20])
     expect(titles.first).to_be_focused()
     next_button.click()
-    expect(titles.nth(1)).to_have_text(expected[21])
-    expect(results).to_contain_text("21–30 / 122 件")
-    expect(next_button).to_be_enabled()
-    expect(page.locator(".story-card .sample-badge")).to_have_count(8)
-    expect(titles.nth(2)).to_have_attribute("id", "link-product-sample-001")
+    expect(titles).to_have_text(expected[20:])
+    expect(results).to_contain_text("21–22 / 22 件")
+    expect(next_button).to_be_disabled()
     assert cursors == [None, None, [f"{20:064x}"]]
     page.go_back()
     expect(titles).to_have_text(expected[10:20])
@@ -716,7 +667,7 @@ def check_paging(page, width, cursors):
 
 def check_long_list(page, page_papers, paper):
     page_papers.extend(
-        dict(paper, entry_id=f"{n:064x}", title=f"研究記事 {n:02d}") for n in range(22, 82)
+        dict(paper, entry_id=f"{n:064x}", title=f"研究記事 {n:02d}") for n in range(22, 182)
     )
     page.get_by_role("button", name="条件をクリア", exact=True).click()
     pager = page.get_by_role("navigation", name="記事のページ送り")
@@ -740,17 +691,14 @@ def check_long_list(page, page_papers, paper):
     expect(page.locator(".story-card h2 a")).to_have_text(["研究記事 21"])
 
 
-def check_filters(page, early=False):
+def check_filters(page):
     search = page.get_by_role("searchbox", name="記事を検索")
     search.fill("架空例")
     expect(page.get_by_role("heading", name="条件に合う記事がありません")).to_be_visible()
     page.get_by_role("button", name="検索条件をクリア").press("Enter")
     expect(search).to_be_focused()
     expect(search).to_have_value("")
-    if early:
-        expect(page.locator(".result-count")).to_contain_text("ダミー 100件")
-    else:
-        expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
+    expect(page.get_by_role("heading", name="掲載中の記事はありません")).to_be_visible()
 
     expand_filters(page)
     lecture = page.get_by_label("講義回で絞り込む")
@@ -783,6 +731,83 @@ def check_filters(page, early=False):
     page.get_by_role("button", name="期間の絞り込みを解除").press("Enter")
     expect(page.get_by_role("button", name="期間を指定")).to_be_focused()
     expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
+
+
+def check_replay_report(page, width):
+    panel = page.get_by_role("region", name="過去分の再検証")
+    toggle = panel.get_by_role("button", name="過去分の再検証")
+    load = panel.get_by_role("button", name="検証結果を取得")
+    endpoint = HOME + "api/admin/replay-report"
+    requests = []
+    draft = dict(
+        **STORY,
+        title="検証用の原稿例",
+        summary="検証用の要約",
+        explanation="検証用の解説",
+        issuer="Cloudflare",
+        day="2026-12-01",
+        url="https://developers.cloudflare.com/changelog/post/synthetic-ai/",
+        license=LICENSE,
+        facts=["Example source", "x" * 300],
+    )
+    rows = [
+        dict(issue="2026-12-02", short=2, week=4, status="passed", draft=draft),
+        dict(issue="2026-12-03", short=0, week=1, status="pending"),
+        dict(issue="2026-12-04", short=0, week=0, status="skipped"),
+        dict(issue="2026-12-05", short=1, week=1, status="excluded"),
+        dict(issue="2026-12-06", short=0, week=2, status="held", draft=dict(draft, title="保留稿")),
+    ]
+
+    def respond(route):
+        assert route.request.method == "GET"
+        assert route.request.headers["authorization"] == "Bearer synthetic"
+        requests.append(route.request.url)
+        if len(requests) == 2:
+            return route.fulfill(status=503, json={"code": "UNAVAILABLE"})
+        seconds = {3: 2, 4: -5}.get(len(requests), 120)
+        return route.fulfill(json=dict(until=int(time()) + seconds, rows=rows))
+
+    page.route(endpoint, respond)
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.press("Enter")
+    expect(load).to_be_visible()
+    assert not requests
+    load.click()
+    expect(panel.get_by_role("status")).to_contain_text("検証合格 1件")
+    expect(panel).to_contain_text("72時間 2件　168時間 4件")
+    for label in ("検証対象外", "検証待ち", "選定で除外", "保留", "合格"):
+        expect(panel.get_by_text(label, exact=True)).to_be_visible()
+    expect(panel).not_to_contain_text("保留稿")
+    expect(panel.locator("summary")).to_have_count(1)
+    panel.locator("summary").press("Enter")
+    expect(panel).to_contain_text("本人承認前・非掲載")
+    expect(panel).to_contain_text("架空の例")
+    for key in ("summary", "detail", "example", "significance", "explanation"):
+        expect(panel.get_by_text(draft[key], exact=True)).to_be_visible()
+    expect(panel.locator("li")).to_have_text(draft["facts"])
+    expect(panel.get_by_role("link", name="公式資料を開く")).to_have_attribute("href", draft["url"])
+    expect(panel.get_by_role("link", name="CC BY 4.0")).to_have_attribute("href", LICENSE)
+    expect(panel).to_contain_text("日本語で要約・編集")
+    assert draft["title"] not in page.evaluate("JSON.stringify([sessionStorage,localStorage])")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    assert len(requests) == 1
+    toggle.click()
+    expect(panel.locator("details")).to_have_count(0)
+    toggle.click()
+    expect(panel).not_to_contain_text(draft["title"])
+    assert len(requests) == 1
+    if width == 1180:
+        load.click()
+        expect(panel.get_by_role("alert")).to_contain_text("取得できません")
+        load.click()
+        expect(panel.locator("summary")).to_have_count(1)
+        expect(panel.get_by_role("status")).to_contain_text("閲覧期限が過ぎました")
+        expect(panel.locator("details")).to_have_count(0)
+        load.click()
+        expect(panel.get_by_role("status")).to_contain_text("閲覧期限が過ぎました")
+        expect(panel.locator("details")).to_have_count(0)
+        assert len(requests) == 4
+    page.unroute(endpoint)
 
 
 def check_monitor_jump(page, *, early):
@@ -1522,7 +1547,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
         if role == "operator" and not (preview and not early):
-            check_sample(page, empty)
+            check_empty_reader(page, empty)
         else:
             expect(page.locator(".sample-badge")).to_have_count(0)
         if role == "operator":
@@ -1645,11 +1670,11 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 if width == 1180:
                     check_review_failures(page, feature, lesson, marks)
                 page.get_by_role("button", name="← 記事一覧へ").click()
-                expect(page.locator(".result-count")).to_contain_text("実記事 2件・ダミー 100件")
+                expect(page.locator(".result-count")).to_contain_text("全2 件")
                 expect(page.locator(".result-count")).to_contain_text("本日配信済み")
                 expect(page.locator(".result-count time")).to_contain_text("07:05 更新")
                 kinds = page.locator(".story-card .news-kind")
-                mixed = ["製品ニュース", "論文"] + ["ダミー製品ニュース", "ダミー論文"] * 4
+                mixed = ["製品ニュース", "論文"]
                 expect(kinds).to_have_text(mixed)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 page.locator(".story-card .save").first.click()
@@ -1709,9 +1734,9 @@ def check(browser, out, role, width, *, early=False, preview=False):
                 page_papers.clear()
                 published.clear()
                 page.get_by_role("button", name="条件をクリア", exact=True).click()
-                expect(page.locator(".result-count")).to_contain_text("実記事 0件・ダミー 100件")
+                expect(page.locator(".result-count")).to_contain_text("全0 件")
                 confirmations.clear()
-            check_filters(page, True)
+            check_filters(page)
             footer.get_by_role("button", name="運営画面へ").press("Enter")
             check_menu(page)
             check_monitor_jump(page, early=early)
@@ -1768,6 +1793,7 @@ def check(browser, out, role, width, *, early=False, preview=False):
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("追加情報源の取得状況")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            assert "/api/admin/replay-report" not in reads
             create = page.get_by_role("button", name="レポートを作成", exact=True)
             if early:
                 create.click()
@@ -1783,11 +1809,14 @@ def check(browser, out, role, width, *, early=False, preview=False):
                     assert file.suggested_filename == "early-report." + ext
                     assert file.path().read_text().startswith(marker)
                     file.delete()
+                check_replay_report(page, width)
                 assert reads.count("/api/admin/early-report") == 1
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             else:
                 expect(create).to_have_count(0)
+                expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
             page.get_by_role("button", name="AI評価", exact=True).click()
+            expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
             if early:
                 product_log = page.locator("details").filter(
                     has_text="製品ニュースの照合保留（今回1件）"

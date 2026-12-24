@@ -17,7 +17,7 @@ FIRST_READ = b"Wed, 16 Dec 2026 09:03:00"
 def bundle(**changes):
     return {
         "workers": rss(),
-        "gateway": rss(URL + "second/", product="AI Gateway"),
+        "gateway": rss(URL.replace("orchid", "second"), product="AI Gateway"),
         "kubernetes": rss(feeds.K8S + "2026/12/23/demo/"),
         "gcp": atom(),
         **changes,
@@ -95,3 +95,40 @@ def test_malformed_is_visible_and_missing_feed_is_not_valid_data():
     del data["gateway"]
     with pytest.raises(ValueError):
         replay(cloud=feed(), data=data)
+
+
+def test_full_month_replay_carries_seen_but_never_uses_future_publications():
+    first, last = FIRST.replace(day=2), FIRST.replace(day=24)
+    summary, extras = replay(cloud=feed(), data=bundle(), first=first, last=last)
+    assert len(extras) == 23
+    assert not any(extras[day] for day in extras if day < "2026-12-24")
+    assert len(extras["2026-12-24"]) == 4
+    assert sum(d["before"] for d in summary["days"]) == 1
+    assert early.freshness_hours(FIRST) == 72
+
+
+def test_rule_is_independent_of_issue_date_and_invalid_ranges_fail_closed():
+    old = rss().replace(STAMP, b"Fri, 11 Dec 2026 09:00:00")
+    for hours, count in [(72, 0), (168, 1)]:
+        summary, _ = replay(cloud=feed(), data=bundle(workers=old), last=FIRST, hours=hours)
+        assert summary["added"] == count
+    for setting in (
+        dict(last=FIRST.replace(day=16)),
+        dict(hours=96),
+        dict(first="2026-12-02"),
+        dict(last=FIRST.replace(day=28)),
+    ):
+        with pytest.raises(ValueError):
+            replay(cloud=feed(), data=bundle(), **setting)
+    assert early.freshness_hours(FIRST) == 72
+
+
+def test_period_floor_excludes_backlog_in_both_paths():
+    # The dedicated fixture and the optional release are both dated Dec 18.
+    start = FIRST.replace(day=20)
+    bundle_data = bundle(workers=rss().replace(STAMP, b"Fri, 18 Dec 2026 09:00:00"))
+    params = dict(cloud=feed(), data=bundle_data, first=start, last=start)
+    assert replay(**params)[0]["after"] == 2
+    assert replay(**params, since=FIRST.replace(day=19))[0]["after"] == 0
+    with pytest.raises(ValueError):
+        replay(**params, since=start)

@@ -9,13 +9,12 @@ import {
   type Card, type Detail, type Exercise, type Index, type Result,
 } from "./api";
 import { Quiz } from "./quiz";
-import type { SampleDetail } from "./sample-stories";
 import { Lecture, lectures, Save, type Saved } from "./meta";
 
 type Props = {
   daily: boolean;
   next?: ReactNode;
-  item: Detail | SampleDetail;
+  item: Detail;
   saved: Saved;
   back: () => void;
   reload: () => void;
@@ -113,7 +112,7 @@ function Reflection({ notes }: { notes: Pick<Result["commentary"], "focus" | "di
 
 export function Article({ item, saved, back, reload, unavailable, daily, next }: Props) {
   const lecture = item.article.related[0];
-  const perspective = item.kind !== "sample" && item.related_note && item.article.related.length === 1 ? (
+  const perspective = item.related_note && item.article.related.length === 1 ? (
     <aside className="other-perspective">
       <h3>別の視点　第{lecture}回 {lectures[lecture]}</h3>
       <p>{item.related_note}</p>
@@ -121,12 +120,7 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
   ) : null;
   return (
     <ArticleLayout hasPerspective={!!perspective} announcement={item.article.announced} card={item.article} sources={item.sources} saved={saved} back={back}
-      next={next} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily} sample={item.kind === "sample"}>
-      {item.kind === "sample" && (
-        <Learning card={item.article}>
-          <Reflection notes={item.reflection} />
-        </Learning>
-      )}
+      next={next} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily}>
       {item.kind === "exercise" && (
         <Learning card={item.article} perspective={perspective}>
           <PaperQuiz key={item.question.question_version} item={item} reload={reload} unavailable={unavailable} />
@@ -143,12 +137,12 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
   );
 }
 
-function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, sample, announcement, body, children, next, canJump = false }: {
+function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, announcement, body, children, next, canJump = false }: {
   hasPerspective: boolean;
   canJump?: boolean;
   next?: ReactNode;
-  card: Card; sources: Detail["sources"] | []; saved: Saved;
-  back: () => void; daily: boolean; sample?: boolean; announcement?: string; body?: StoryBody; children: ReactNode;
+  card: Card; sources: Detail["sources"]; saved: Saved;
+  back: () => void; daily: boolean; announcement?: string; body?: StoryBody; children: ReactNode;
 }) {
   return (
     <article className="reading">
@@ -158,7 +152,6 @@ function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, s
       </button>
       <div className="sheet">
         <div className="article-meta">
-          {sample && <span className="sample-badge">ダミー記事</span>}
           {canJump ? (
             <button type="button" className="lesson-jump"
               aria-label={`第${c.primary}回 ${lectures[c.primary]}の講義とのつながりへ`}
@@ -173,7 +166,7 @@ function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, s
           {daily && <span className="news-kind">{c.news_kind === "product" || c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}</span>}
           <time dateTime={announcement ?? c.date}>
             {announcement ? "発表日 " + announcement : (
-              dateLabel(c.date) + (sample ? " 想定" : daily ? " 掲載" : " 作成")
+              dateLabel(c.date) + (daily ? " 掲載" : " 作成")
             )}
           </time>
           <Save saved={saved} />
@@ -185,9 +178,7 @@ function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, s
         </h1>
         <p className="abstract">{c.summary}</p>
         <p className="draft-note">
-          {sample
-            ? "表示確認用の架空記事です。実在の製品発表や研究成果ではありません。"
-            : daily || announcement || c.news_kind === "product"
+          {daily || announcement || c.news_kind === "product"
             ? "AIを使って要約・解説を作成しています。数値や結論は出典もご確認ください。"
             : "論文の要旨からAIが作成した確認前の原稿です。数値や結論は原文でも確認してください。"}
         </p>
@@ -200,7 +191,7 @@ function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, s
         </div>}
         <StorySections body={body} />
         {children}
-        <SourceFooter sources={sources} daily={daily} sample={sample} />
+        <SourceFooter sources={sources} daily={daily} />
         {next}
       </div>
       <button className="back" onClick={back}>
