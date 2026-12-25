@@ -300,9 +300,11 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
                 <div>
                   <dt>発見経路</dt>
                   <dd>
-                    {provenance.discoverySources && provenance.discoverySources.length > 0
-                      ? provenance.discoverySources.map((s) => s.label).join("・")
-                      : "記録なし"}
+                    {provenance.discoverySources == null
+                      ? "記録なし"
+                      : provenance.discoverySources.length > 0
+                        ? provenance.discoverySources.map((s) => s.label).join("・")
+                        : "該当なし"}
                   </dd>
                 </div>
               )}
@@ -310,7 +312,9 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
                 <div>
                   <dt>根拠の出典</dt>
                   <dd>
-                    {provenance.evidenceSources && provenance.evidenceSources.length > 0 ? (
+                    {provenance.evidenceSources == null ? (
+                      "記録なし"
+                    ) : provenance.evidenceSources.length > 0 ? (
                       <ul className={ui.evidenceList}>
                         {provenance.evidenceSources.map((src, idx) => (
                           <li key={idx}>
@@ -336,7 +340,7 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
                         ))}
                       </ul>
                     ) : (
-                      "記録なし"
+                      "該当なし"
                     )}
                   </dd>
                 </div>

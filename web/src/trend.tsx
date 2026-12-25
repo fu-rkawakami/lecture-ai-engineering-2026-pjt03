@@ -74,10 +74,12 @@ export function Trend({
   days,
   sharedDaily,
   referenceNowMs,
+  operationStartDay = null,
 }: {
   days: readonly TrendDay[];
   sharedDaily?: boolean;
   referenceNowMs?: number | null;
+  operationStartDay?: string | null;
 }) {
   const [chosenKey, setChosenKey] = useState<Key | null>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -90,7 +92,7 @@ export function Trend({
   const refMs = referenceNowMs ?? null;
   const selected = hover !== null && hover < list.length ? list[hover] : null;
   const isPub = key === "visible" || key === "published";
-  const selectedCell = selected ? classifyTrendCell(selected, key, refMs) : null;
+  const selectedCell = selected ? classifyTrendCell(selected, key, refMs, operationStartDay) : null;
   const selectedDetail = selected ? breakdown(selected, key) : "";
   const zeroNotes = isPub && selected === null
     ? list.filter((d) => d.zero_reason && (d[key] === 0 || d[key] == null))
@@ -108,7 +110,7 @@ export function Trend({
       {hasValues && (
         <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
           {list.map((d,i) => {
-            const cell = classifyTrendCell(d, key, refMs);
+            const cell = classifyTrendCell(d, key, refMs, operationStartDay);
             const v = cell.kind === "value" ? cell.value : null;
             const h = v == null ? 0 : v === 0 ? 1 : max > 0 ? Math.max(3, v / max * 100) : 1;
             const cellLabel = cell.kind === "value"

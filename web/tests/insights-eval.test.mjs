@@ -227,6 +227,11 @@ test("operationStartDay excludes pre-operation days from monitor rate, alerts, a
     kind: "missing",
     label: "欠測",
   });
+  // M1: published: 0 with visible: null is unmeasured ("配信・追加なし"), never "欠測"
+  assert.deepEqual(
+    classifyTrendCell(baseDay("2026-12-23", { published: 0, visible: null, monitor: "OK" }), "visible", ref),
+    { kind: "unmeasured", label: "—" },
+  );
 });
 
 test("summarizePipeline totals all 8 exclusive outcomes and includes check_error in generatedForCheck", () => {
@@ -394,6 +399,9 @@ test("extractAttentionItems handles publication_integrity, budget_status (latest
     liveOpts(ref),
   );
   assert.match(staleAndPipe.find((i) => i.code === "STALE_UPDATE").detail, /24時間を超えて/);
+  assert.match(staleAndPipe.find((i) => i.code === "STALE_UPDATE").detail, /2026-12-22 07:59 JST/);
+  assert.equal(staleAndPipe.find((i) => i.code === "STALE_UPDATE").targetSection, undefined);
+  assert.equal(checkReq.find((i) => i.code === "MONITOR_CHECK_REQUIRED").targetSection, "monitor");
   assert.equal(staleAndPipe.find((i) => i.code === "PIPELINE_CHECK_ERROR").detail, "上限");
   assert.match(staleAndPipe.find((i) => i.code === "PIPELINE_GENERATION_HOLD").detail, /詳細は選定と照合の内訳/);
 
@@ -488,6 +496,21 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
     evaluateDaySummary(baseDay("2026-12-24", { state: "UNKNOWN_NEXT", monitor: null }), liveOpts(evening)).headline,
     "次回配信の状態を確認してください",
   );
+  // M2: next edition with DONE must distinguish processing completion from pending/approved counts
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-24", { state: "DONE", monitor: null, pending: 3, approved: 0 }),
+      liveOpts(evening),
+    ).headline,
+    "次回配信の収集・選定が完了しました（確認待ち3件・承認済み0件）",
+  );
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-24", { state: "DONE", monitor: null, awaiting_primary: true }),
+      liveOpts(evening),
+    ).headline,
+    "次回配信は一次資料の確認待ちです",
+  );
 
   // S3: Distinct headlines for MISSING / MISMATCH / UNAPPROVED / PARTIAL
   const ref = jst("2026-12-23", "08:00:00");
@@ -576,6 +599,8 @@ test("resolveArticleProvenance preserves null, filters fact_indices, blocks non-
       evidence_sources: [
         { display_name: "Safe Source", url: "https://example.test/doc", fact_indices: [2, -1, 0, 2, 1.5, 3] },
         { display_name: "JS URL", url: "javascript:alert(1)", fact_indices: [1] },
+        { display_name: "HTTP URL", url: "http://example.test/doc", fact_indices: [0] },
+        { display_name: "Userinfo URL", url: "https://trusted.example@evil.example/doc", fact_indices: [0] },
         { display_name: "Bad URL", url: "not-a-url", fact_indices: [] },
       ],
     },
@@ -585,6 +610,8 @@ test("resolveArticleProvenance preserves null, filters fact_indices, blocks non-
   assert.deepEqual(full.evidenceSources, [
     { displayName: "Safe Source", url: "https://example.test/doc", factIndices: [0, 2] },
     { displayName: "JS URL", url: null, factIndices: [1] },
+    { displayName: "HTTP URL", url: null, factIndices: [0] },
+    { displayName: "Userinfo URL", url: null, factIndices: [0] },
     { displayName: "Bad URL", url: null, factIndices: [] },
   ]);
 });

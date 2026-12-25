@@ -55,7 +55,7 @@ export type Severity = "critical" | "warn";
 export type SourceSeverity = "critical" | "warn" | "normal";
 export type BannerTone = "critical" | "warn" | "success" | "normal";
 export type EditionRole = "today" | "next" | "past" | "unknown";
-export type AttentionTarget = "sources" | "pipeline" | "ops" | "review";
+export type AttentionTarget = "sources" | "pipeline" | "ops" | "monitor" | "review";
 
 export type RateSummary = {
   ratio: number;
@@ -115,6 +115,7 @@ export type AttentionItem = {
   severity: Severity;
   title: string;
   detail: string;
+  reasonCode?: string;
   targetSection?: AttentionTarget;
 };
 
@@ -238,15 +239,26 @@ const dayStateLabel = (state?: string | null): string => {
 const unitLabelOf = (unit: string): string =>
   hasOwn(UNIT_LABELS, unit) ? UNIT_LABELS[unit] : unit;
 
-const isValidHttpUrl = (value: string | null): value is string => {
+const isSafeSourceUrl = (value: string | null): value is string => {
   const text = nonEmpty(value);
-  if (text === null) return false;
+  if (text === null || !/^https:\/\/[^\s\\]+$/i.test(text)) return false;
   try {
     const parsed = new URL(text);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    if (parsed.username || parsed.password || parsed.port) return false;
+    const labels = parsed.hostname.split(".");
+    if (labels.length < 2 || !labels.every((s) => /^[a-z0-9-]+$/.test(s))) return false;
+    if (/^(?:\d+|local|localhost|internal|lan)$/.test(labels[labels.length - 1])) return false;
+    return true;
   } catch {
     return false;
   }
+};
+
+const formatJstDateTime = (value?: string | null): string | null => {
+  const ms = parseIsoMs(value);
+  if (ms === null) return null;
+  const iso = new Date(ms + JST_OFFSET_MS).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} JST`;
 };
 
 const formatRatio = (numerator: number, denominator: number): RateSummary => ({
@@ -608,6 +620,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
     if (kind === "sources") return hasSourcesSection ? "sources" : undefined;
     if (kind === "pipeline") return hasPipelineSection ? "pipeline" : undefined;
     if (kind === "ops") return hasOpsSection ? "ops" : undefined;
+    if (kind === "monitor") return d.monitor === "CHECK_REQUIRED" ? "monitor" : undefined;
     return "review";
   };
 
@@ -618,13 +631,13 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
     title: string,
     detail: string,
     section?: AttentionTarget,
+    reasonCode?: string,
   ) => {
     const resolvedTarget = section ? target(section) : undefined;
-    items.push(
-      resolvedTarget
-        ? { code, severity, title, detail, targetSection: resolvedTarget }
-        : { code, severity, title, detail },
-    );
+    const entry: AttentionItem = { code, severity, title, detail };
+    if (reasonCode) entry.reasonCode = reasonCode;
+    if (resolvedTarget) entry.targetSection = resolvedTarget;
+    items.push(entry);
   };
 
   const integrity = d.publication_integrity;
@@ -746,7 +759,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       "critical",
       "日次監視で要確認",
       nonEmpty(d.monitor_note) ?? "朝の監視で確認が必要な項目がありました。",
-      "ops",
+      "monitor",
     );
   } else if (!beforeStart && schedule.monitorMissing) {
     push(
@@ -754,30 +767,31 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       "warn",
       "日次監視の記録なし",
       "07:18を過ぎても監視記録を確認できません。",
-      "ops",
     );
   } else if (
     typeof d.monitor === "string" &&
     d.monitor.length > 0 &&
     !hasOwn(MONITOR_STATE_LABELS, d.monitor)
   ) {
-    push("MONITOR_UNKNOWN", "warn", "監視状態を確認", `未定義の監視状態（${d.monitor}）を受信しました。`, "ops");
+    push("MONITOR_UNKNOWN", "warn", "監視状態を確認", `未定義の監視状態（${d.monitor}）を受信しました。`);
   }
 
   if (!beforeStart && schedule.publicationMissing && integrity !== "MISSING") {
     const missingDetail = schedule.isMissingConfirmed
       ? "07:18を過ぎても朝の掲載結果を確認できません。"
       : "監視記録はありますが、朝の掲載記録を確認できません。";
-    push("PUBLICATION_RECORD_MISSING", "warn", "朝の掲載記録なし", missingDetail, "ops");
+    push("PUBLICATION_RECORD_MISSING", "warn", "朝の掲載記録なし", missingDetail);
   }
 
   if (isStaleUpdate(d.updated_at, opts.referenceNowMs, { sharedDaily: opts.sharedDaily, isLatestDay: opts.isLatestDay })) {
+    const lastText = formatJstDateTime(d.updated_at);
     push(
       "STALE_UPDATE",
       "warn",
       "更新が24時間を超えて停止",
-      "最新の運転記録の更新時刻から24時間を超えて経過しています。",
-      "ops",
+      lastText
+        ? `最終更新（${lastText}）から24時間を超えて経過しています。`
+        : "最新の運転記録の更新時刻から24時間を超えて経過しています。",
     );
   }
 
@@ -791,6 +805,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
           `${row.displayName}で取得失敗`,
           row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の取得に失敗しました。",
           "sources",
+          row.reasonCode ?? undefined,
         );
       } else if (row.status === "PARTIAL" || row.status === "HELD") {
         push(
@@ -799,6 +814,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
           `${row.displayName}が${row.statusLabel}`,
           row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の状態を確認してください。",
           "sources",
+          row.reasonCode ?? undefined,
         );
       } else if (row.status === "UNRECORDED") {
         unrecordedNames.push(row.displayName);
@@ -893,18 +909,27 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
 
   let headline: string;
   if (schedule.editionRole === "next") {
-    headline =
-      d.state === "FAILED"
-        ? "次回配信の準備で失敗が発生しました"
-        : d.state === "DONE"
-          ? "次回配信の準備が完了しました"
-          : d.state === "PARTIAL"
-            ? "次回配信の準備が一部未完了です"
-            : d.state === "RUNNING" || d.state === "WAITING"
-              ? "次回配信を準備中です"
-              : d.state === null
-                ? "次回配信の準備状況（まだ開始前）"
-                : "次回配信の状態を確認してください";
+    if (d.state === "FAILED") {
+      headline = "次回配信の準備で失敗が発生しました";
+    } else if (d.awaiting_primary) {
+      headline = "次回配信は一次資料の確認待ちです";
+    } else if (d.state === "DONE") {
+      const statusParts: string[] = [];
+      if (d.pending != null) statusParts.push(`確認待ち${d.pending.toLocaleString("ja-JP")}件`);
+      if (d.approved != null) statusParts.push(`承認済み${d.approved.toLocaleString("ja-JP")}件`);
+      headline =
+        statusParts.length > 0
+          ? `次回配信の収集・選定が完了しました（${statusParts.join("・")}）`
+          : "次回配信の収集・選定が完了しました";
+    } else if (d.state === "PARTIAL") {
+      headline = "次回配信の準備が一部未完了です";
+    } else if (d.state === "RUNNING" || d.state === "WAITING") {
+      headline = "次回配信を準備中です";
+    } else if (d.state === null) {
+      headline = "次回配信の準備状況（まだ開始前）";
+    } else {
+      headline = "次回配信の状態を確認してください";
+    }
   } else if (beforeStart && d.published === null && d.state === null && d.drafts === null) {
     headline = "運転開始前の配信日です";
   } else if (d.publication_integrity === "UNAPPROVED") {
@@ -965,7 +990,7 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
 }
 
 export function classifyTrendCell(
-  d: Pick<InsightsEvalDay, "day" | "monitor" | TrendMetricKey>,
+  d: Pick<InsightsEvalDay, "day" | "monitor" | "published" | TrendMetricKey>,
   key: TrendMetricKey,
   referenceNowMs: number | null,
   operationStartDay?: string | null,
@@ -977,7 +1002,10 @@ export function classifyTrendCell(
   if (isBeforeStart(d.day, operationStartDay)) {
     return { kind: "unmeasured", label: "—" };
   }
-  if (key === "published" && d.monitor !== null) {
+  if (key === "visible" && d.published != null) {
+    return { kind: "unmeasured", label: "—" };
+  }
+  if (key === "published" && d.monitor != null) {
     return { kind: "missing", label: "欠測" };
   }
   if (
@@ -1028,7 +1056,7 @@ export function resolveArticleProvenance(
       const factIndices = Array.from(uniqueIndices).sort((a, b) => a - b);
       return {
         displayName: src.display_name,
-        url: isValidHttpUrl(src.url) ? src.url : null,
+        url: isSafeSourceUrl(src.url) ? src.url : null,
         factIndices,
       };
     });

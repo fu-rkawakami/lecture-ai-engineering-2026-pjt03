@@ -36,7 +36,7 @@
 @media(max-width:700px){
  .split {grid-template-columns:1fr;row-gap:14px}
  .plot button {font-size:clamp(10px,3vw,14px);letter-spacing:-.04em}
- .plotLabel {font-size:clamp(9px,2.5vw,12px)}
+ .plotLabel {font-size:clamp(10px,2.5vw,12px)}
  .switches button {font-size:13px}
 }
 .steps {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5%}
@@ -104,9 +104,10 @@
 .attentionJump {
   align-self: center; font-size: 13px; font-weight: 650; color: #17589e;
   background: #fff; border: 1px solid #b6c8dc; border-radius: 5px;
-  padding: 6px 10px; min-height: 36px; white-space: nowrap;
+  padding: 6px 12px; min-height: 44px; white-space: nowrap;
 }
 .attentionJump:hover {text-decoration: underline}
+.lead button[data-alert="critical"] {color: #9f1d1d; border-color: #9f1d1d; background: #fdf2f2}
 
 .kpis {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));

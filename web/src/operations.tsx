@@ -5,8 +5,8 @@ import { activeFeatures, reviewRows, type FeatureBatch } from "./review-queue";
 import { Explanation, FeatureReview } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import { repairLabel, type Draft, type ReviewRecord, type Send } from "./review-model";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Discovery, type DiscoveryReport } from "./discovery";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel } from "./insights";
@@ -494,12 +494,17 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   }, []);
 
   const control = desk?.manual_day ? null : desk?.control;
-  const sourceDisplayNames = new Map<string, string>();
-  for (const day of desk?.insights?.days ?? []) {
-    for (const src of day.source_outcomes ?? []) {
-      sourceDisplayNames.set(src.source_id, src.display_name);
+  const sourceDisplayNames = useMemo(() => {
+    const map = new Map<string, string>(routeNames);
+    map.set("web_search.ja", "Web検索（日本語）");
+    map.set("web_search.en", "Web検索（英語）");
+    for (const day of desk?.insights?.days ?? []) {
+      for (const src of day.source_outcomes ?? []) {
+        map.set(src.source_id, src.display_name);
+      }
     }
-  }
+    return map;
+  }, [desk?.insights?.days]);
   // The newest edition can be tomorrow. Match the server's JST monitoring day.
   const monitor = desk?.metrics.last_monitor;
   const target = monitor === "CHECK_REQUIRED" && desk?.insights?.days.find(

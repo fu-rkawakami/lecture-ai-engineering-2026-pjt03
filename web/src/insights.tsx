@@ -74,10 +74,10 @@ const fields: Record<string, string> = {
 const ratio = (n: number | null, d: number | null) =>
   n === null || !d ? "未測定" : (100 * n / d).toFixed(1) + "%（" + n + "/" + d + "）";
 const money = (n: number | null) => (n === null ? "未確定" : "$" + (n / 1e6).toFixed(6));
-const visibleSummary = (d: Day) => {
-  if (d.visible === null) return "配信・追加なし";
+const visibleSummary = (d: Day, publicationMissing: boolean) => {
+  if (d.visible == null) return publicationMissing ? "記録なし" : "配信・追加なし";
   const total = d.visible.toLocaleString("ja-JP") + " 件";
-  if (d.features === 0) return total;
+  if (!d.features) return total;
   const regular = Math.max(0, d.visible - d.features).toLocaleString("ja-JP");
   const manual = d.features.toLocaleString("ja-JP");
   return `${total}（${d.fact_replay ? "日次・補完込み" : "通常"} ${regular} 件・手動追加 ${manual} 件）`;
@@ -96,23 +96,32 @@ function Pairs({ rows }: { rows: [string, string][] }) {
   );
 }
 
-const count = (n: number | null) =>
-  n === null ? "未測定" : n.toLocaleString("ja-JP") + " 件";
+const count = (n: number | null | undefined) =>
+  n == null ? "未測定" : n.toLocaleString("ja-JP") + " 件";
 const checked = (p: Pipeline) =>
   p.judge_hold + p.validation_hold + p.check_error + p.passed;
 
 function StageReport({ d }: { d: Day }) {
   const summary = summarizePipeline(d.pipeline);
   const pending = d.state === "RUNNING" || d.state === "WAITING";
+  const hasIntakeCounts = d.received != null || d.eligible != null || d.related != null;
+  const intakePairs: [string, string][] = [
+    ["選定前の素材（論文・利用可能な製品発表）", count(d.received)],
+    ["除外後の選定対象", count(d.eligible)],
+    ["講義との関連あり・既存原稿", count(d.related)],
+  ];
   return (
     <section id="insights-pipeline" className={ui.group} aria-label="選定と照合の内訳">
-      <h3>選定と照合の内訳</h3>
+      <h3 tabIndex={-1}>選定と照合の内訳</h3>
       {!summary ? (
-        <p className={ui.note}>
-          {pending
-            ? "選定・照合の内訳は処理が終わると表示されます。"
-            : "この配信日には選定・照合の内訳が記録されていません。"}
-        </p>
+        <>
+          <p className={ui.note}>
+            {pending
+              ? "選定・照合の内訳は処理が終わると表示されます。"
+              : "この配信日には選定・照合の内訳が記録されていません。"}
+          </p>
+          {hasIntakeCounts && <Pairs rows={intakePairs} />}
+        </>
       ) : (
         <>
           <dl className={ui.flowGrid}>
@@ -142,13 +151,7 @@ function StageReport({ d }: { d: Day }) {
               )}
             </div>
             <div>
-              <Pairs
-                rows={[
-                  ["選定前の素材（論文・利用可能な製品発表）", count(d.received)],
-                  ["除外後の選定対象", count(d.eligible)],
-                  ["講義との関連あり・既存原稿", count(d.related)],
-                ]}
-              />
+              <Pairs rows={intakePairs} />
             </div>
           </div>
           {d.pipeline && d.pipeline.generation_hold > 0 && (
@@ -273,7 +276,7 @@ function SourceOutcomes({
 
   return (
     <section id="insights-sources" className={ui.sources} aria-label="情報源別の取得結果">
-      <h3>情報源別の取得結果</h3>
+      <h3 tabIndex={-1}>情報源別の取得結果</h3>
       {sources.mode === "unrecorded" && (
         <p className={ui.note}>旧記録のため、当日有効な情報源の一覧を確認できません。</p>
       )}
@@ -433,7 +436,13 @@ const targetLabels: Record<AttentionTarget, string> = {
   sources: "情報源へ",
   pipeline: "内訳へ",
   ops: "費用・詳細へ",
+  monitor: "監視詳細へ",
   review: "原稿へ",
+};
+
+const snapshotClock = (ms: number): string | null => {
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms + 9 * 3600_000).toISOString().slice(11, 16);
 };
 
 export function ReportHeading({
@@ -511,12 +520,15 @@ export function Performance({
     );
 
   const isLatestDay = d.day === days[days.length - 1].day;
+  // Note: BE excludes pre-start days for shared_daily; pass operationStartDay: null until API provides it.
+  const operationStartDay: string | null = null;
   const summary = evaluateDaySummary(d, {
     referenceNowMs: snapshot,
     budgetStatus: budgetStatus ?? null,
     sharedDaily: sharedDaily === true,
     isLatestDay,
     hasOpsSection: true,
+    operationStartDay,
     legacyDisplayNames: names,
   });
   const initialEmpty = isInitialEmptySharedDay(
@@ -533,12 +545,28 @@ export function Performance({
     validDiscoveryStops(d.discovery_stops).length > 0
   );
   const rates = summarizeRates(d);
-  const monitorRate = summarizeMonitorRate(days, snapshot);
+  const monitorRate = summarizeMonitorRate(days, snapshot, operationStartDay);
   const todayKey = jstDateKey(snapshot);
-  const todayInDays =
-    summary.schedule.editionRole === "next" && days.some((row) => row.day === todayKey)
-      ? todayKey
+  const todayRow =
+    summary.schedule.editionRole === "next"
+      ? days.find((row) => row.day === todayKey) ?? null
       : null;
+  const todayInDays = todayRow ? todayRow.day : null;
+  const todaySummary = todayRow
+    ? evaluateDaySummary(todayRow, {
+        referenceNowMs: snapshot,
+        budgetStatus: null,
+        sharedDaily: sharedDaily === true,
+        isLatestDay: false,
+        hasOpsSection: true,
+        operationStartDay,
+        legacyDisplayNames: names,
+      })
+    : null;
+  const todayCriticalCount = todaySummary
+    ? todaySummary.attention.filter((item) => item.severity === "critical").length
+    : 0;
+  const asOfClock = snapshotClock(snapshot);
 
   const explain =
     d.zero_reason || (d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
@@ -554,29 +582,43 @@ export function Performance({
       openTab("原稿");
       return;
     }
+    if (target === "monitor") {
+      notice.current?.focus({ preventScroll: true });
+      notice.current?.scrollIntoView({ block: "start" });
+      return;
+    }
     if (target === "ops") {
       setOpsOpen(true);
       window.requestAnimationFrame(() => {
-        document.getElementById("insights-ops")?.scrollIntoView({ block: "start" });
+        const el = document.getElementById("insights-ops");
+        const headingEl = el?.querySelector("summary");
+        headingEl?.focus({ preventScroll: true });
+        el?.scrollIntoView({ block: "start" });
       });
       return;
     }
     const id = target === "sources" ? "insights-sources" : "insights-pipeline";
-    document.getElementById(id)?.scrollIntoView({ block: "start" });
+    const section = document.getElementById(id);
+    const headingEl = section?.querySelector("h3");
+    headingEl?.focus({ preventScroll: true });
+    section?.scrollIntoView({ block: "start" });
   };
 
   const pendingSubParts: string[] = [];
-  if (d.funnel || d.discovery || reached !== null) {
+  if (d.drafts != null) {
+    pendingSubParts.push(`原稿総数 ${count(d.drafts)}`);
+  }
+  if (d.funnel || d.discovery || reached != null) {
     pendingSubParts.push(`初回到達 ${count(reached)}`);
   }
-  if (rates.reviewed !== null) {
+  if (rates.reviewed != null) {
     pendingSubParts.push(`確認済み ${count(rates.reviewed)}`);
   }
   const approvedSubParts: string[] = [];
-  if (d.approved_at_cutoff !== null) {
+  if (d.approved_at_cutoff != null) {
     approvedSubParts.push(`6:45締切内 ${count(d.approved_at_cutoff)}`);
   }
-  if (d.publication_limit !== null) {
+  if (d.publication_limit != null) {
     approvedSubParts.push(`掲載上限 ${count(d.publication_limit)}`);
   }
   const integrityText =
@@ -629,6 +671,7 @@ export function Performance({
               <div aria-live="polite">
                 <p className={ui.editionDate}>
                   <span>{d.day} 配信分</span>
+                  {asOfClock && <span>（{asOfClock} 時点）</span>}
                   {summary.schedule.editionRole === "next" && (
                     <span className={ui.roleBadge}>次回配信の準備</span>
                   )}
@@ -646,8 +689,13 @@ export function Performance({
               </div>
               <div className={ui.leadActions}>
                 {todayInDays && (
-                  <button type="button" onClick={() => choose(todayInDays)}>
+                  <button
+                    type="button"
+                    data-alert={todayCriticalCount > 0 ? "critical" : undefined}
+                    onClick={() => choose(todayInDays)}
+                  >
                     本日分（{todayInDays}）を見る
+                    {todayCriticalCount > 0 && `（要対応 ${todayCriticalCount}件）`}
                   </button>
                 )}
                 {summary.schedule.needsRefresh && onRefresh && (
@@ -715,7 +763,7 @@ export function Performance({
                         </span>
                         <span>{item.title}</span>
                       </div>
-                      <p>{item.detail}</p>
+                      <p>{item.reasonCode ? reason(item.reasonCode) : item.detail}</p>
                     </div>
                     {item.targetSection && (
                       <button
@@ -737,26 +785,26 @@ export function Performance({
               <dt>確認待ち（現在）</dt>
               <dd>{count(d.pending)}</dd>
               {pendingSubParts.length > 0 && (
-                <span className={ui.kpiSub}>{pendingSubParts.join("・")}</span>
+                <dd className={ui.kpiSub}>{pendingSubParts.join("・")}</dd>
               )}
             </div>
             <div>
               <dt>承認済み（現在）</dt>
               <dd>{count(d.approved)}</dd>
               {approvedSubParts.length > 0 && (
-                <span className={ui.kpiSub}>{approvedSubParts.join("・")}</span>
+                <dd className={ui.kpiSub}>{approvedSubParts.join("・")}</dd>
               )}
             </div>
             <div>
               <dt>朝の掲載</dt>
               <dd>{summary.schedule.publicationLabel}</dd>
               {integrityText && (
-                <span className={ui.kpiSub}>{integrityText}</span>
+                <dd className={ui.kpiSub}>{integrityText}</dd>
               )}
             </div>
             <div>
               <dt>現在公開中</dt>
-              <dd>{visibleSummary(d)}</dd>
+              <dd>{visibleSummary(d, summary.schedule.publicationMissing)}</dd>
             </div>
           </dl>
 
@@ -796,19 +844,19 @@ export function Performance({
                   rows={[
                     [
                       "確認時間",
-                      d.seconds === null ? "未測定" : duration(d.seconds),
+                      d.seconds == null ? "未測定" : duration(d.seconds),
                     ],
-                    ["配信分の推論費用", money(d.cost)],
+                    ["配信分の推論費用", money(d.cost ?? null)],
                     [
                       "掲載1件あたり",
-                      d.published && d.cost !== null
+                      d.published && d.cost != null
                         ? money(d.cost / d.published)
                         : "未測定",
                     ],
                     ...(showBudgetStatus
                       ? [
                           [
-                            "当日の予算状態",
+                            "本日（実日付）の予算状態",
                             Object.hasOwn(budgetLabels, budgetStatus)
                               ? budgetLabels[budgetStatus]
                               : budgetStatus,
@@ -837,7 +885,12 @@ export function Performance({
             全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　
             日次監視の正常率　{monitorRate.label}
           </p>
-          <Trend days={days} sharedDaily={sharedDaily} referenceNowMs={snapshot} />
+          <Trend
+            days={days}
+            sharedDaily={sharedDaily}
+            referenceNowMs={snapshot}
+            operationStartDay={operationStartDay}
+          />
         </>
       )}
     </section>

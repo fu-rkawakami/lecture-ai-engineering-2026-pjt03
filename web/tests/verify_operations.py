@@ -1519,7 +1519,10 @@ def check_shared_daily_insights(page, early_desk):
         expect(kpis.locator("dt")).to_have_text(
             ["確認待ち（現在）", "承認済み（現在）", "朝の掲載", "現在公開中"]
         )
-        expect(kpis.locator("dd")).to_have_text(["1 件", "4 件", "2 件", "1 件"])
+        expect(kpis.locator("div > dd:first-of-type")).to_have_text(
+            ["1 件", "4 件", "2 件", "1 件"]
+        )
+        expect(kpis).to_contain_text("原稿総数 5 件")
         expect(kpis).to_contain_text("初回到達 3 件")
         expect(kpis).to_contain_text("6:45締切内 2 件")
         sources = page.get_by_role("region", name="情報源別の取得結果")
@@ -1623,7 +1626,7 @@ def check_shared_daily_insights(page, early_desk):
         expect(picker).to_have_value("2026-12-22")
         expect(page.get_by_role("heading", name="開始からの配信日（4日）")).to_be_visible()
         expect(result).to_have_attribute("data-tone", "normal")
-        for text in ("次回配信の準備", "次回配信の準備が完了しました", "掲載前", "確認前"):
+        for text in ("次回配信の準備", "次回配信の収集・選定が完了しました", "掲載前", "確認前"):
             expect(result).to_contain_text(text)
         expect(result).not_to_contain_text("朝の掲載結果を確認できません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1774,7 +1777,7 @@ def check_shared_daily(page, posts, confirmations, early_desk):
     row.locator("summary").first.click()
     expect(page.get_by_text("原稿作成・掲載の許可を撤回")).to_have_count(0)
     provenance = row.get_by_label("発見経路と根拠の出典")
-    expect(provenance).to_contain_text("arxiv・web_search.ja")
+    expect(provenance).to_contain_text("arXiv・Web検索（日本語）")
     expect(provenance).to_contain_text("公式リリース")
     expect(provenance).to_contain_text("出典 1")
     row.get_by_text("設問を編集", exact=True).click()
@@ -2608,15 +2611,20 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             attention = page.get_by_role("region", name="要確認の項目")
             expect(attention).to_be_visible()
             expect(attention).to_contain_text("未記録の情報源が1件")
+            attention.get_by_role("button", name="情報源へ").first.click()
+            expect(sources.get_by_role("heading", name="情報源別の取得結果")).to_be_focused()
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
             page.get_by_text("確認時間・修正率・推論費用", exact=True).click()
             ops_details = page.locator("#insights-ops")
+            expect(ops_details).to_contain_text("本日（実日付）の予算状態")
             expect(ops_details).to_contain_text("残額あり")
-            expect(ops_details).to_contain_text("未測定")
+            expect(
+                ops_details.locator("dl div").filter(has_text="原稿・設問の修正率").locator("dd")
+            ).to_have_text("未測定")
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(ops_details).to_contain_text("$0.095000")
-            expect(ops_details).not_to_contain_text("当日の予算状態")
+            expect(ops_details).not_to_contain_text("本日（実日付）の予算状態")
             stages = page.get_by_role("region", name="選定と照合の内訳")
             expect(stages).to_contain_text("日付の用途 1件")
             expect(stages).to_contain_text("照合の出力上限 1件")

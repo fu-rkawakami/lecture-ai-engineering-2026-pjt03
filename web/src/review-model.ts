@@ -1,4 +1,5 @@
 import type { StoryBody } from "./api";
+import type { AdminEvidenceSource } from "./insights-model";
 
 export type Question = {
   situation: string;
@@ -57,7 +58,7 @@ export type Draft = Partial<StoryBody> & {
   facts: string[];
   source_version: string;
   discovery_source_ids?: string[] | null;
-  evidence_sources?: { display_name: string; url: string | null; fact_indices: number[] }[] | null;
+  evidence_sources?: AdminEvidenceSource[] | null;
   claims: {
     field?: string;
     kind: string;
