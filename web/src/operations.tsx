@@ -9,7 +9,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Discovery, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
-import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel, type Insights } from "./insights";
+import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel } from "./insights";
+import type { AdminDesk } from "./insights-model";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
   ClipboardCheck, Rss, BookOpenCheck, Settings2,
@@ -156,16 +157,10 @@ function CollectionResults({ report }: { report: Collection }) {
   </section>;
 }
 
-type Desk = {
+type Desk = AdminDesk & {
   collections?: Collection[];
-  manual_day?: string;
-  manual_now?: string;
-  shared_daily?: boolean;
   snapshot: number;
-  insights?: Insights;
   articles: Draft[];
-  preview?: boolean;
-  early?: boolean;
   discovery_enabled?: boolean;
   review_count?: number;
   inspection?: Inspection;
@@ -173,15 +168,6 @@ type Desk = {
   sources: Source[];
   reviews: ReviewRecord[];
   product_holds?: ReviewRecord[];
-  metrics: {
-    published: number;
-    views: number;
-    web_days?: Record<string, number | null>;
-    answers: number;
-    last_monitor: string;
-    monitor_day?: string;
-    spent_micro_usd: number;
-  };
 };
 
 // Paused deliveries can still have reader totals without a daily report.
@@ -671,6 +657,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
               {section === "運転実績" && hasPerformance(desk) && (
                 <>
                   {desk.insights && <Performance data={desk.insights} snapshot={desk.snapshot}
+                    sharedDaily={sharedDaily}
                     selection={reportDay} choose={day => setReportDay({day})}
                     openTab={t => {
                       setReportDay({day: ""});

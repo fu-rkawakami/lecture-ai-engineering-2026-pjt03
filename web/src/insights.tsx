@@ -3,49 +3,22 @@
 import { useEffect, useRef } from "react";
 import { scores, type Matrix } from "./scores";
 import { duration } from "./review";
-import { names, states as routeStates, reason, type StageCounts } from "./discovery";
+import { names, states as routeStates, reason } from "./discovery";
 import { firstRunReason, morning, outcome } from "./edition";
+import {
+  isInitialEmptySharedDay,
+  shouldShowTrend,
+  validDiscoveryStops,
+  type AdminDay,
+  type AdminInsights,
+  type AdminPipeline,
+} from "./insights-model";
 import { Trend } from "./trend";
 import ui from "./insights.module.css";
 
-type Pipeline = Record<
-  "excluded" | "selection_hold" | "deferred" | "generation_hold" | "judge_hold" |
-  "validation_hold" | "check_error" | "passed" | "repaired" | "repaired_passed" | "previous",
-  number
->;
-
-type Day = {
-  fact_replay?: { drafts: number; approved: number; published: number | null };
-  pipeline?: Pipeline;
-  generation_summary?: string;
-  check_error_summary?: string;
-  validation_summary?: string;
-  search_counts?: Partial<Record<"ja" | "en",{reported:number;completed?:number;requested?:number;cap?:number}>>;
-  funnel?: StageCounts;
-  discovery_stops?: Record<string, number>;
-  discovery?: Record<"merged" | "fresh" | "evidence" | "drafted", number | null>;
-  durability_dated_count?: number;
-  day: string;
-  state: string | null;
-  monitor: string | null;
-  monitor_note?: string;
-  awaiting_primary?: boolean;
-  visible: number | null;
-  features: number;
-  zero_reason?: string | null;
-  route_outcomes?: Record<string,{status:string; count:number|null; reason:string}>;
-} & Record<"received"|"eligible"|"related"|"drafts"|"approved"|"published"|"edited"|
-  "held"|"questions"|"approved_questions"|"seconds"|"cost", number | null>;
-
-export type Insights = {
-  days: Day[];
-  visible_total: number;
-  quality: Matrix & {
-    paired:{count:number;fixed:number;introduced:number;persistent:number};
-    before: Matrix; after: Matrix; profiles: Record<string,Matrix>;
-    seconds:number; measured:number; edits:number; field_counts:Record<string,number>;
-  };
-};
+type Pipeline = AdminPipeline;
+type Day = AdminDay;
+export type Insights = AdminInsights;
 const states: Record<string,string> = {
   DONE:"完了", WAITING:"再開待ち", FAILED:"失敗", RUNNING:"処理中",
   PARTIAL:"一部未完了", OK:"正常終了", CHECK_REQUIRED:"一部失敗",
@@ -162,10 +135,39 @@ export function ReaderUsage({views, answers, early, sharedDaily}: {
   );
 }
 
+function SourceOutcomes({d}:{d: Day}) {
+  if (!d.route_outcomes && !d.search_counts) return null;
+  const searchRows = d.search_counts
+    ? ([["ja","日本語"],["en","英語"]] as const).flatMap(([lang,label]): [string,string][] => {
+        const stats = d.search_counts?.[lang];
+        if (!stats) return [];
+        const limits = stats.requested === undefined ? "" :
+          `（API指定 ${stats.requested} 回、予約 ${stats.cap} 回分）`;
+        const done = stats.completed === undefined ? "" : `、完了 ${stats.completed} 件`;
+        return [[`Web検索の操作数・${label}`, `報告 ${stats.reported} 件${done}${limits}`]];
+      })
+    : [];
+  return <section className={ui.sources} aria-label="情報源別の取得結果">
+    <h3>情報源別の取得結果</h3>
+    {d.route_outcomes && <Pairs rows={Object.entries(d.route_outcomes).map(([id,row]) => [
+      names.get(id) ?? id,
+      [routeStates.get(row.status) ?? "未確認", row.count===null ? "" :
+        id === "durability" ? "全期間 " + count(row.count) +
+          (d.durability_dated_count === undefined ? "" : "　直近 " + count(d.durability_dated_count)) : count(row.count),
+        row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
+    ])}/>}
+    <p className={ui.note}>各情報源の取得件数（更新項目・候補単位）には、ほかの情報源と重複する候補も含みます。</p>
+    {searchRows.length > 0 && <details>
+      <summary>Web検索の操作詳細</summary>
+      <Pairs rows={searchRows}/>
+    </details>}
+  </section>;
+}
+
 function Intake({d}:{d: Day}) {
   const f = d.funnel;
   const old = d.discovery;
-  const reasons = Object.entries(d.discovery_stops ?? {}).sort((a,b) => b[1]-a[1]);
+  const reasons = validDiscoveryStops(d.discovery_stops);
   if (!f && !old && !reasons.length) return null;
   // Older editions carry eligible as discovery.evidence. It is not proof of source availability.
   const legacy = old && f?.fetched == null && f?.evidence == null;
@@ -181,7 +183,7 @@ function Intake({d}:{d: Day}) {
   ] : [];
   const stop = flow.findIndex(([,n],i) => n === 0 && i > 0 && (flow[i-1][1] ?? 0) > 0);
   const tail = stop >= 0 && flow.slice(stop+1).every(([,n]) => n === 0) ? flow.length-stop-1 : 0;
-  const names: Record<string,string> = {
+  const labels: Record<string,string> = {
     "Hub・その他の新着を確認": "Hubの新着・出典資料待ち（その他）",
     "Hub・登録企業の新着を確認": "Hubの新着・出典資料待ち（登録企業候補）",
     "Hub・既出または初検出の対象外": "Hubで確認済み、または新着の対象外",
@@ -193,7 +195,7 @@ function Intake({d}:{d: Day}) {
     )}
   </dl>;
   const reasonRows = (list:[string,number][]) =>
-    <Pairs rows={list.map(([label,n])=>[names[label] ?? label, count(n)])}/>;
+    <Pairs rows={list.map(([label,n])=>[labels[label] ?? label, count(n)])}/>;
   return <section className={ui.intake} aria-label="初回集計">
     <div>
       <h3>収集から原稿作成まで</h3>
@@ -226,6 +228,7 @@ function EditionResult({d, snapshot, openTab, showSources}: {
   return <section className={ui.result} aria-label="配信の状況" data-tone={tone}>
     <div className={ui.lead}>
       <div aria-live="polite">
+        <p className={ui.editionDate}>{d.day} 配信分</p>
         <h3>{outcome(d, snapshot)}</h3>
         {explain && <p>{explain}</p>}
         {timing.refresh && <p>朝の記録が揃っていません。「更新」で最新の結果を確認してください。</p>}
@@ -256,8 +259,9 @@ export function ReportHeading({kind, days, date, choose}: {
   </header>;
 }
 
-export function Performance({data, selection, choose, snapshot, openTab, showSources}:{
+export function Performance({data, selection, choose, snapshot, openTab, showSources, sharedDaily}:{
   snapshot: number;
+  sharedDaily?: boolean;
   openTab: (tab: "原稿" | "情報源") => void;
   showSources: boolean;
   data: Insights;
@@ -274,10 +278,33 @@ export function Performance({data, selection, choose, snapshot, openTab, showSou
   const {days}=data;
   const d=days.find(row=>row.day===date) ?? days[days.length-1];
   const checks=days.filter(row=>row.monitor!==null);
-  if (!d) return <p>配信日の記録はまだありません。</p>;
+  if (!d) return <section className={ui.report} aria-label="配信実績の空状態">
+    <h2>配信実績</h2>
+    <p className={ui.note}>配信日の記録はまだありません。初回の収集・選定や掲載が実行されると表示されます。</p>
+  </section>;
+  const timing = morning(d, snapshot);
+  const initialEmpty = isInitialEmptySharedDay(days, d, sharedDaily, timing.missing);
+  const showTrend = shouldShowTrend(days, sharedDaily);
+  const reached = d.funnel?.drafted ?? d.discovery?.drafted ?? null;
+  const showReached = !!(d.funnel || d.discovery);
   return <section className={ui.report}>
     <ReportHeading kind="配信" days={days.map(row => row.day).reverse()} date={d.day} choose={choose} />
     {date && date !== d.day && <p role="status">指定した配信日は表示期間外のため、最新の配信分を表示しています。</p>}
+    {initialEmpty ? (
+      <section className={ui.result} aria-label="配信の状況" data-tone="normal">
+        <div className={ui.lead}>
+          <div aria-live="polite">
+            <p className={ui.editionDate}>{d.day} 配信分</p>
+            <h3>初日の実績はまだありません</h3>
+            <p>初回の収集・選定や掲載が実行されると、ここに結果が表示されます。</p>
+          </div>
+        </div>
+        <dl className={ui.milestones}>
+          <div><dt>7:00 掲載</dt><dd>{timing.publication}</dd></div>
+          <div><dt>7:15 動作確認</dt><dd>{timing.check}</dd></div>
+        </dl>
+      </section>
+    ) : <>
     <EditionResult d={d} snapshot={snapshot} openTab={openTab} showSources={showSources}/>
     {d.monitor === "CHECK_REQUIRED" && (
       <div className={ui.monitorNotice} tabIndex={-1} ref={notice}
@@ -292,12 +319,15 @@ export function Performance({data, selection, choose, snapshot, openTab, showSou
       </div>
     )}
     <dl className={ui.totals}>
-      <div><dt>日次原稿（却下含む）</dt><dd>{count(d.drafts)}</dd></div>
-      <div><dt>承認済み（掲載含む）</dt><dd>{count(d.approved)}</dd></div>
+      {showReached && <div><dt>初回で確認待ちに到達</dt><dd>{count(reached)}</dd></div>}
+      <div><dt>日次原稿（補完・却下含む現在値）</dt><dd>{count(d.drafts)}</dd></div>
+      <div><dt>承認済み（掲載含む現在値）</dt><dd>{count(d.approved)}</dd></div>
+      <div><dt>朝の掲載</dt><dd>{timing.publication}</dd></div>
       <div><dt>この配信分で現在公開中</dt><dd>{visibleSummary(d)}</dd></div>
     </dl>
     {d.fact_replay && <p className={ui.note}>うち補完分　原稿 {count(d.fact_replay.drafts)}　承認済み {count(d.fact_replay.approved)}　朝の掲載 {count(d.fact_replay.published)}。初回集計には含みません。</p>}
     <div key={d.day} className={ui.diagnostics}>
+      <SourceOutcomes d={d}/>
       <Intake d={d}/>
       <details>
         <summary>論文・製品ニュースの選定と照合</summary>
@@ -324,29 +354,13 @@ export function Performance({data, selection, choose, snapshot, openTab, showSou
         </div>
         <p className={ui.note}>確認時間は保存した操作の合計です。推論費用は失敗を含む配信分の推定額です。精算待ちの間は未確定です。日額上限は日本時間の予約日で集計します。</p>
       </details>
-      {d.route_outcomes && <details>
-        <summary>情報源別の取得結果と検索回数</summary>
-        <Pairs rows={Object.entries(d.route_outcomes).map(([id,row]) => [
-          names.get(id) ?? id,
-          [routeStates.get(row.status) ?? "未確認", row.count===null ? "" :
-            id === "durability" ? "全期間 " + count(row.count) +
-              (d.durability_dated_count === undefined ? "" : "　直近 " + count(d.durability_dated_count)) : count(row.count),
-            row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
-        ])}/>
-        {d.search_counts && <Pairs rows={([["ja","日本語"],["en","英語"]] as const).flatMap(([lang,label]): [string,string][] => {
-          const stats = d.search_counts?.[lang];
-          if (!stats) return [];
-          const limits = stats.requested === undefined ? "" :
-            `（API指定 ${stats.requested} 回、予約 ${stats.cap} 回分）`;
-          const done = stats.completed === undefined ? "" : `、完了 ${stats.completed} 件`;
-          return [[`Web検索の操作数・${label}`, `報告 ${stats.reported} 件${done}${limits}`]];
-        })}/>}
-        <p className={ui.note}>各情報源の取得件数には、ほかの情報源と重複する候補も含みます。</p>
-      </details>}
     </div>
-    <h2>直近の7配信日</h2>
-    <p className={ui.note}>全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　日次処理の正常終了率　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
-    <Trend days={days}/>
+    </>}
+    {showTrend && <>
+      <h2>{sharedDaily && days.length < 7 ? `開始からの配信日（${days.length}日）` : "直近の7配信日"}</h2>
+      <p className={ui.note}>全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　日次処理の正常終了率　{ratio(checks.filter(row=>row.monitor==="OK").length,checks.length)}　未記録日は集計外です。</p>
+      <Trend days={days} sharedDaily={sharedDaily}/>
+    </>}
   </section>;
 }
 

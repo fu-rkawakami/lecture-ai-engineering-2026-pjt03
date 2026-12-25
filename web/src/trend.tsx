@@ -1,19 +1,17 @@
 "use client";
 import { useState } from "react";
+import type { AdminDay } from "./insights-model";
 import ui from "./insights.module.css";
 
 type Key = "visible" | "published" | "received" | "seconds" | "cost";
 
-type TrendDay = {
-  day: string;
-  visible: number | null;
-  features: number;
-  zero_reason?: string | null;
-  received: number | null;
-  published: number | null;
-  seconds: number | null;
-  cost: number | null;
-};
+type TrendDay = Omit<
+  Pick<
+    AdminDay,
+    "day" | "visible" | "features" | "zero_reason" | "received" | "published" | "seconds" | "cost"
+  >,
+  "zero_reason"
+> & { zero_reason?: string | null };
 
 const count = (v: number) => `${v.toLocaleString("ja-JP")}件`;
 const shortCount = (v: number) => (v >= 1e4 ? `${Math.round(v / 1e3)}k` : `${v}`);
@@ -64,11 +62,12 @@ const breakdown = (d: TrendDay, key: Key) => {
   return "";
 };
 
-export function Trend({ days }: { days: TrendDay[] }) {
+export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; sharedDaily?: boolean }) {
   const [key, setKey] = useState<Key>("visible");
   const [hover, setHover] = useState<number | null>(null);
   const metric = METRICS.find((m) => m.key === key) ?? METRICS[0];
   const list = days.slice(-7);
+  const compact = !!sharedDaily && list.length < 7;
   const max = list.reduce((a, d) => Math.max(a, d[key] ?? 0), 0);
   const selected = hover !== null && hover < list.length ? list[hover] : null;
   const isPub = key === "visible" || key === "published";
@@ -79,7 +78,7 @@ export function Trend({ days }: { days: TrendDay[] }) {
     : [];
 
   return (
-    <section aria-label="7日推移">
+    <section aria-label={compact ? "配信日の推移" : "7日推移"}>
       <div role="group" aria-label="表示指標" className={ui.switches}>
         {METRICS.map(m => (
           <button key={m.key} type="button" aria-pressed={key === m.key} onClick={() => setKey(m.key)}>
@@ -87,7 +86,7 @@ export function Trend({ days }: { days: TrendDay[] }) {
           </button>
         ))}
       </div>
-      <ol aria-label={metric.label + "の7日推移"} className={ui.plot}>
+      <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
         {list.map((d,i) => {
           const v = d[key];
           const h = v === null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
