@@ -68,7 +68,19 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現します。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査します。初回はPlaywrightを取得します。 |
 
-[GitHub ActionsのCI](../.github/workflows/ci.yml) は `main` へのpush・プルリクエストと手動実行で起動します。Python・基盤・Webの3ジョブを並列実行します。Python側は全履歴を使い、`make check-local` と `make verify-submission` を実行します。基盤側は `make test-infra` で5構成を検査します。Web側はロックファイルから依存を導入し、OpenAPIから生成した型の差分、TypeScript、運営画面を含む静的ビルドを検査します。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外とします。
+[GitHub ActionsのCI](../.github/workflows/ci.yml) では、すべてのpush・プルリクエスト・手動実行で `Verify Submission` が全履歴を取得し、`python3 scripts/check_submission.py` で提出物を検査します。`main` へのpushと手動実行では、以下の3種類の検査もすべて実行します。作業ブランチへのpushでは提出検査だけを行います。
+
+プルリクエストでは[変更ファイルの判定](../scripts/ci_checks.py)に従い、該当する検査をすべて実行します。移動したファイルは移動元と移動先の両方で判定します。ベースブランチの変更時にも再実行するため `pull_request` の `edited` イベントを有効にしており、タイトルや本文を編集したときも再実行されます。
+
+| 変更箇所 | 提出検査に加えて実行する検査 |
+| --- | --- |
+| `web/`（下記の生成型を除く） | Web（型の再生成差分・TypeScript・単体試験・運営画面を含む静的ビルド） |
+| `tests/`・`docs/requirements.md`（Python試験が参照） | Python（`make check-local`） |
+| `src/`（`infra/preview/web.tf` が参照）・`infra/` | Pythonと基盤（`make test-infra`） |
+| `docs/`（`docs/requirements.md` を除く）・ルートの `README.md` | なし |
+| `contracts/`・`web/src/generated/`・`config/`・`Makefile`・CI設定など上記以外、差分なし、差分取得失敗 | Python・基盤・Web |
+
+`CI Gate`（手動実行時は `Manual CI Gate`）は変更判定と提出検査の成功を確認し、必要な検査の失敗・中止・予定外のスキップを検出します。ブランチ保護を使う場合の必須チェックは `Verify Submission` と `CI Gate` です。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外です。
 
 TerraformのAWSプロバイダーを更新したときは、対象の構成ごとに `terraform -chdir=infra/<構成名> providers lock -platform=darwin_arm64 -platform=linux_amd64` を実行し、MacとCIの両方の検証値を `.terraform.lock.hcl` に記録します。
 
