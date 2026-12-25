@@ -264,3 +264,279 @@ def test_sources_and_article_validation(env, contract):
         sample = deepcopy(result)
         sample["insights"]["days"][-1]["source_outcomes"][0].update(bad)
         assert not contract.is_valid(sample)
+
+
+_HEX_ID = "a" * 64
+_HEX_SET_ID = "b" * 64
+_HEX_PROP_ID = "c" * 64
+_UUID4 = "12345678-1234-4123-8123-123456789abc"
+_RETRY_AT = "2026-12-25T06:20:00+09:00"
+_EDIT_UNTIL = "2026-12-25T06:30:00+09:00"
+_APPROVAL_UNTIL = "2026-12-25T06:45:00+09:00"
+
+
+def _validator(contract, fragment):
+    return Validator({**contract.schema, **fragment}, format_checker=FormatChecker())
+
+
+def _op_schema(contract, path, status=None):
+    op = contract.schema["paths"][path]["post"]
+    holder = op["requestBody"] if status is None else op["responses"][status]
+    if "$ref" in holder:
+        holder = contract.schema["components"]["responses"][holder["$ref"].split("/")[-1]]
+    return holder["content"]["application/json"]["schema"]
+
+
+def _proposal(**overrides):
+    return {
+        "proposal_id": _HEX_PROP_ID,
+        "field": "title",
+        "position": 1,
+        "before": "元の文です。",
+        "after": "修正後の文です。",
+        "category": "矛盾",
+        "reason": "",
+        "fact_indices": [0],
+        **overrides,
+    }
+
+
+def _pset(state, items, **overrides):
+    return {
+        "id": _HEX_SET_ID,
+        "base_version": 1,
+        "state": state,
+        "items": items,
+        "error_code": None,
+        "retry_at": None,
+        "expires_at": _EDIT_UNTIL,
+        **overrides,
+    }
+
+
+def _corr(**overrides):
+    return {
+        "phase": "IDLE",
+        "proposal_set": None,
+        "blocked_reason": None,
+        "retry_at": None,
+        "edit_until": _EDIT_UNTIL,
+        "approval_until": _APPROVAL_UNTIL,
+        "proposal_count": 0,
+        "manual_count": 0,
+        **overrides,
+    }
+
+
+def test_proposal_request_validation(contract):
+    v = _validator(contract, _op_schema(contract, "/release/proposals"))
+    base = {"id": _HEX_ID, "version": 1, "idempotency_key": _UUID4}
+    v.validate(base)
+    for bad in (
+        {**base, "id": "A" * 64},
+        {**base, "id": "a" * 63},
+        {**base, "version": 0},
+        {**base, "version": True},
+        {**base, "idempotency_key": "12345678-1234-1123-8123-123456789abc"},
+        {**base, "idempotency_key": _UUID4.upper()},
+        {**base, "extra": 1},
+        {"id": _HEX_ID, "version": 1},
+    ):
+        assert not v.is_valid(bad)
+
+
+def test_revision_request_validation(contract):
+    v = _validator(contract, _op_schema(contract, "/release/revisions"))
+    dec = {"proposal_id": _HEX_PROP_ID, "decision": "accept"}
+    base = {
+        "id": _HEX_ID,
+        "version": 2,
+        "idempotency_key": _UUID4,
+        "proposal_set_id": _HEX_SET_ID,
+        "decisions": [dec],
+        "instruction": "",
+    }
+    many = [{"proposal_id": f"{i:064x}", "decision": "accept"} for i in range(32)]
+    v.validate(base)
+    v.validate(
+        {
+            **base,
+            "decisions": [{"proposal_id": _HEX_PROP_ID, "decision": "skip"}],
+            "instruction": "あ" * 300,
+        }
+    )
+    v.validate({**base, "decisions": many})
+    for bad in (
+        {**base, "decisions": []},
+        {**base, "decisions": [deepcopy(dec), deepcopy(dec)]},
+        {**base, "decisions": many + [{"proposal_id": "f" * 64, "decision": "skip"}]},
+        {**base, "decisions": [{"proposal_id": _HEX_PROP_ID, "decision": "reject"}]},
+        {**base, "decisions": [{"proposal_id": "C" * 64, "decision": "accept"}]},
+        {**base, "decisions": [{**dec, "extra": 1}]},
+        {k: val for k, val in base.items() if k != "instruction"},
+        {**base, "instruction": "あ" * 301},
+        {**base, "proposal_set_id": "B" * 64},
+        {**base, "extra": 1},
+    ):
+        assert not v.is_valid(bad)
+
+
+def test_desk_article_legacy_and_correction_shapes(contract):
+    v = _validator(contract, {"$ref": "#/components/schemas/DeskArticle"})
+    legacy = {"discovery_source_ids": None, "evidence_sources": None}
+    v.validate(legacy)
+    v.validate({**legacy, "id": "a"})
+    assert not v.is_valid({**legacy, "correction": _corr()})
+    legacy.update(
+        id=_HEX_ID,
+        version=2,
+        state="HELD",
+        release_hold=True,
+        title="元の文です。",
+        summary="要約",
+        explanation="解説",
+        focus="着眼点",
+        discussion="問い",
+        facts=["根拠"],
+        claims=[],
+    )
+    assert not v.is_valid(dict(legacy, state="RECHECK", correction=_corr()))
+    item = _proposal()
+    v.validate({**legacy, "correction": _corr()})
+    v.validate(
+        {
+            **legacy,
+            "correction": _corr(
+                phase="PROPOSING", blocked_reason="IN_PROGRESS", proposal_set=_pset("PROPOSING", [])
+            ),
+        }
+    )
+    v.validate({**legacy, "correction": _corr(proposal_set=_pset("READY_TO_REVIEW", [item]))})
+    v.validate({**legacy, "correction": _corr(proposal_set=_pset("EXPIRED", []))})
+    v.validate(
+        dict(
+            legacy, state="RECHECK", correction=_corr(phase="RECHECK", blocked_reason="IN_PROGRESS")
+        )
+    )
+    v.validate(
+        dict(
+            legacy,
+            state="RECHECK",
+            correction=_corr(phase="PAUSED", blocked_reason="PAUSED", retry_at=_RETRY_AT),
+        )
+    )
+    v.validate(dict(legacy, correction=_corr(revision_error_code="TARGET_AMBIGUOUS")))
+    failed = _pset("FAILED", [], error_code="VALIDATION_FAILED")
+    v.validate(dict(legacy, correction=_corr(proposal_set=failed)))
+    for bad in (
+        _corr(proposal_count=4),
+        _corr(phase="RECHECK", blocked_reason="IN_PROGRESS"),
+        _corr(previous_hold_id=_HEX_ID),
+        _corr(blocked_reason="WINDOW_CLOSED", proposal_set=_pset("READY_TO_REVIEW", [item])),
+        _corr(blocked_reason="PERMISSION_CHANGED", proposal_set=_pset("READY_TO_REVIEW", [item])),
+        _corr(manual_count=-1),
+        _corr(phase="UNKNOWN"),
+        _corr(manual_count=3),
+        _corr(revision_error_code="internal error"),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [item], error_code="GENERATION_FAILED")),
+        _corr(edit_until="2026-12-25T06:30:00Z"),
+        _corr(approval_until="2026-12-25T27:10:00+09:00"),
+        _corr(retry_at="tomorrow"),
+        _corr(phase="PROPOSING"),
+        _corr(phase="RECHECK"),
+        _corr(phase="PAUSED"),
+        _corr(proposal_set=_pset("FAILED", [])),
+        _corr(proposal_set=_pset("PROPOSING", [])),
+        _corr(proposal_set=_pset("PROPOSING", [item])),
+        _corr(proposal_set=_pset("FAILED", [item])),
+        _corr(proposal_set=_pset("EXPIRED", [item])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [_proposal(position=0)])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [_proposal(fact_indices=[0, 0])])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [_proposal(fact_indices=[-1])])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [_proposal(proposal_id="C" * 64)])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [_proposal(field="unknown_field")])),
+        _corr(proposal_set=_pset("READY_TO_REVIEW", [item], base_version=0)),
+    ):
+        assert not v.is_valid({**legacy, "correction": bad})
+
+
+@pytest.mark.parametrize("name, phase", [("proposals", "PROPOSING"), ("revisions", "RECHECK")])
+def test_correction_post_outcomes(contract, name, phase):
+    path = "/release/" + name
+    op = contract.schema["paths"][path]["post"]
+    assert op["security"] == [{"Operator": []}]
+    assert op["x-implementation-status"] == "planned"
+    assert op["requestBody"]["required"]
+    assert {"400", "401", "403", "409", "503"} <= op["responses"].keys()
+
+    def response(status):
+        return _validator(contract, _op_schema(contract, path, status))
+
+    base = {"id": _HEX_ID, "version": 2}
+    result = dict(base, outcome="queued", phase=phase)
+    response("202").validate(result)
+    assert not response("202").is_valid(
+        dict(result, phase="RECHECK" if name == "proposals" else "PROPOSING")
+    )
+    unchanged = dict(base, outcome="unchanged")
+    assert not response("202").is_valid(unchanged)
+    if name == "revisions":
+        response("200").validate(unchanged)
+        assert not response("200").is_valid(result)
+        response("400").validate({"code": "INVALID_INSTRUCTION"})
+    else:
+        assert "200" not in op["responses"]
+    response("400").validate({"code": "INVALID_INPUT"})
+    response("409").validate({"code": "REVISION_MISMATCH", "retry_at": _RETRY_AT})
+    response("409").validate({"code": "IN_PROGRESS", "retry_at": None})
+    assert not response("409").is_valid({"code": "UNKNOWN"})
+    assert not response("409").is_valid({"code": "REVISION_MISMATCH", "retry_at": "tomorrow"})
+
+
+def test_correction_promoted_article(contract):
+    prior = dict(
+        title="元の文です。", summary="要約", explanation="解説", focus="着眼点", discussion="問い"
+    )
+    history = dict(
+        proposal_set_id=_HEX_SET_ID,
+        base_version=1,
+        revised_version=4,
+        prior_body=prior,
+        proposals=[_proposal()],
+        decisions=[dict(proposal_id=_HEX_PROP_ID, decision="accept")],
+        instruction="",
+        comparison=dict(resolved=1, persisting=0, added=0),
+    )
+    current = dict(prior, title="修正後の文です。")
+    corrected = dict(
+        current,
+        id="d" * 64,
+        version=1,
+        state="READY",
+        discovery_source_ids=None,
+        evidence_sources=None,
+        facts=["根拠"],
+        claims=[dict(text=current["title"], verdict="一致", reason="確認済み", evidence=[0])],
+        correction=_corr(
+            previous_hold_id=_HEX_ID,
+            last_revision=history,
+            blocked_reason="INVALID_STATE",
+            proposal_count=1,
+            manual_count=1,
+        ),
+    )
+    v = _validator(contract, {"$ref": "#/components/schemas/DeskArticle"})
+    v.validate(corrected)
+    for change in [
+        lambda a: a.pop("claims"),
+        lambda a: a["correction"].update(revision_error_code="WINDOW_CLOSED"),
+        lambda a: a["correction"].pop("previous_hold_id"),
+        lambda a: a["correction"].update(previous_hold_id="invalid"),
+        lambda a: a["correction"].update(blocked_reason=None),
+        lambda a: a["correction"]["last_revision"]["prior_body"].update(detail="詳細のみ"),
+        lambda a: a["correction"]["last_revision"]["decisions"][0].update(decision="approve"),
+    ]:
+        bad = deepcopy(corrected)
+        change(bad)
+        assert not v.is_valid(bad)

@@ -24,6 +24,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/release/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 保留原稿に対するAI修正案生成を非同期受付
+         * @description 未配備。運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。 同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。 進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
+         */
+        post: operations["createReleaseProposals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/release/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 提案採否と追加指示によるAI改稿・再照合を非同期受付
+         * @description 未配備。全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。 指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。 全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。 本文全体を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。 受付は配信日06:30 JST未満、直接編集との合計3回まで。再送判定は提案作成と同じ。 通過後は新しい確認待ち原稿の最新idとversionで既存の /decision を別途実行する。 approve は記事のみ、approve_both は設問付き、reject は却下。初版の改稿では設問を引き継がない。 06:45 JST以降の完了では元稿を維持し、確認待ちに移さない。 閲覧可能なら revision_error_code に WINDOW_CLOSED を返し、閲覧期限後は原稿を返さない。
+         */
+        post: operations["createReleaseRevisions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -214,14 +254,226 @@ export interface components {
             /** @description サーバーが許可した定型理由コード。自由文や生のエラーは返さない。該当なし・未記録なら null。 */
             reason_code: string | null;
         };
-        /** @description 既存の原稿項目は開いたまま許容し、出典関連付けの2項目のみを規定する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。 */
+        /** @description 既存の原稿項目を許容し、出典と任意の修正情報を定義する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。 */
         DeskArticle: {
+            correction?: components["schemas"]["Correction"];
             /** @description 発見経路の source_id 一覧（複数可）。旧記録で追跡できない場合は null。 */
             discovery_source_ids: string[] | null;
             /** @description 既存の facts 配列への0始まり添字で対応付ける根拠出典一覧。旧記録で追跡できない場合は null。 */
             evidence_sources: components["schemas"]["EvidenceSource"][] | null;
         } & {
             [key: string]: unknown;
+        };
+        /** @description 修正情報を持つ原稿。保留中は release_hold が true。 再照合通過後は新しい原稿の id と version を使い、claims で判定と根拠を表示する。 correction を返すのは修正用保留原稿と、その通過直後の確認待ち原稿だけ。 閲覧期限または閲覧許可が失効し本文を返せない場合は、原稿ごと一覧から除外する。 PERMISSION_CHANGED は閲覧できるが修正の許可がなくなった場合に限る。 型生成時は if/then による絞り込みがないため、受信時に DeskArticle と CorrectionArticle の両方を検査する。 */
+        CorrectionArticle: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            /** @enum {string} */
+            state: "HELD" | "RECHECK" | "READY";
+            release_hold?: boolean;
+            title: string;
+            summary: string;
+            explanation: string;
+            focus: string;
+            discussion: string;
+            detail?: string;
+            example?: string;
+            significance?: string;
+            related_note?: string;
+            facts: string[];
+            claims: {
+                text: string;
+                verdict: string;
+                reason: string;
+                evidence: components["schemas"]["Count"][];
+            }[];
+            correction: components["schemas"]["Correction"];
+        } & unknown;
+        /** Format: date-time */
+        CorrectionTime: string;
+        OptionalRetryAt: components["schemas"]["CorrectionTime"] | null;
+        /** @description 修正操作の対象を示す64桁の小文字16進数。 */
+        LowerHex64: string;
+        /** @description 1以上の正の整数で表す原稿版。受付・完了や途中で更新され得るためFEは加算せず最新GETの値を使用する */
+        Version: number;
+        /**
+         * Format: uuid
+         * @description 小文字UUID v4の冪等性キー。同一操作者・運転・操作で同一内容再送なら元の受付結果を返し、内容違いは409 IDEMPOTENCY_CONFLICT を返す
+         */
+        IdempotencyKey: string;
+        /**
+         * @description 原稿に存在する項目だけを修正対象にする。
+         * @enum {string}
+         */
+        EditableField: "title" | "summary" | "explanation" | "focus" | "discussion" | "detail" | "example" | "significance" | "related_note";
+        /** @description 改稿直前に存在した全項目。詳しい内容、活用例、注目する理由と注意点は詳細版でまとめて返す。 */
+        EditableArticleBody: {
+            title: string;
+            summary: string;
+            explanation: string;
+            focus: string;
+            discussion: string;
+            detail?: string;
+            example?: string;
+            significance?: string;
+            related_note?: string;
+        };
+        /** @description POST /release/proposals の要求本体（未定義プロパティ拒否） */
+        ProposalRequest: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            idempotency_key: components["schemas"]["IdempotencyKey"];
+        };
+        /** @description 個別の修正案に対する運営者の採否判断（未定義プロパティ拒否） */
+        RevisionDecision: {
+            proposal_id: components["schemas"]["LowerHex64"];
+            /**
+             * @description 採否（accept=採用、skip=見送り）
+             * @enum {string}
+             */
+            decision: "accept" | "skip";
+        };
+        /** @description POST /release/revisions の要求本体（未定義プロパティ拒否。本文や置換位置は受け取らない） */
+        RevisionRequest: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            idempotency_key: components["schemas"]["IdempotencyKey"];
+            proposal_set_id: components["schemas"]["LowerHex64"];
+            /** @description 提案セット内全案に対する採否配列（1〜32件）。サーバーで proposal_id 単位の重複禁止、および proposal_set_id に属する全案の過不足ない指定（未判断・不足・未知案は400 INVALID_INPUT）を検証する */
+            decisions: components["schemas"]["RevisionDecision"][];
+            /** @description 追加指示（指示なしは空文字 ""）。サーバーで最大300 Unicodeコードポイント、前後の空白を除いた後の空判定、非空時の plain・禁止語・出典コピー等の check_texts を検証し違反時は400 INVALID_INSTRUCTION を返す */
+            instruction: string;
+        };
+        /** @description POST /release/proposals の202受付応答 */
+        ProposalQueuedResponse: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            /** @constant */
+            outcome: "queued";
+            /** @constant */
+            phase: "PROPOSING";
+        };
+        /** @description POST /release/revisions の202受付応答 */
+        RevisionQueuedResponse: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            /** @constant */
+            outcome: "queued";
+            /** @constant */
+            phase: "RECHECK";
+        };
+        /** @description POST /release/revisions の200変更なし応答（全案見送りかつ指示なし） */
+        RevisionUnchangedResponse: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            /** @constant */
+            outcome: "unchanged";
+        };
+        /**
+         * @description 原稿の state と独立したAI修正処理フェーズ（PROPOSING/RECHECK中は直接編集もロック、PAUSEDは一時停止中）
+         * @enum {string}
+         */
+        CorrectionPhase: "IDLE" | "PROPOSING" | "RECHECK" | "PAUSED";
+        /**
+         * @description 修正案セットの状態（READY_TO_REVIEW のときのみ選択可能な案を返す）
+         * @enum {string}
+         */
+        ProposalSetState: "PROPOSING" | "READY_TO_REVIEW" | "FAILED" | "EXPIRED";
+        /** @enum {string} */
+        ProposalSetErrorCode: "GENERATION_FAILED" | "VALIDATION_FAILED" | "BUDGET_LIMIT" | "WINDOW_CLOSED" | "DRAFT_LIMIT" | "STORAGE_LIMIT" | "PERMISSION_CHANGED" | "UNAVAILABLE";
+        /** @enum {string} */
+        BlockedReason: "IN_PROGRESS" | "PAUSED" | "WINDOW_CLOSED" | "RECHECK_LIMIT" | "DRAFT_LIMIT" | "BUDGET_LIMIT" | "STORAGE_LIMIT" | "PERMISSION_CHANGED" | "INVALID_STATE";
+        /** @description 単一の修正案。表示はプレーンテキストとし、出典リンクはBE検証済みHTTPSのみ許可する */
+        Proposal: {
+            proposal_id: components["schemas"]["LowerHex64"];
+            field: components["schemas"]["EditableField"];
+            /** @description 項目内の1始まりの文番号（文分割と位置決定はBE担当）。サーバーで項目内文数以内、同一文1案統合、重複・重なり禁止を保証する */
+            position: number;
+            /** @description 変更前の原文テキスト。サーバーで対象項目・文番号の原文との完全一致を検証する */
+            before: string;
+            /** @description AI提案の変更後テキスト。サーバーで before との差分、禁止語・出典コピー・原稿形式を検証する */
+            after: string;
+            /** @description 指摘分類ラベル／コード（BE照合分類に従う） */
+            category: string;
+            /** @description 指摘理由（空文字 "" を許容。空時はFEの代替文を表示する） */
+            reason: string;
+            /** @description DeskArticle.facts を参照する0始まり非負整数インデックス一覧（重複不可）。サーバーで facts 配列長未満であることを検証する */
+            fact_indices: number[];
+        };
+        /** @description 修正案セット。READY_TO_REVIEW のときのみ items に1〜32件を返し、その他の状態では必ず空配列とする */
+        ProposalSet: {
+            id: components["schemas"]["LowerHex64"];
+            /** @description 提案元の版。現在の版との一致は不要。有効性はセットの状態で判断し、POSTには最新GETの version を使う。 */
+            base_version: components["schemas"]["Version"];
+            state: components["schemas"]["ProposalSetState"];
+            /** @description 修正案一覧（READY_TO_REVIEW は1〜32件、非READY状態は0件） */
+            items: components["schemas"]["Proposal"][];
+            /** @description state が FAILED のときの失敗理由コード（それ以外は null） */
+            error_code: components["schemas"]["ProposalSetErrorCode"] | null;
+            /** @description 再試行目安時刻（JST date-time、不明・不要時は null） */
+            retry_at: components["schemas"]["OptionalRetryAt"];
+            /** @description 提案セットの有効期限（JST date-time） */
+            expires_at: components["schemas"]["CorrectionTime"];
+        } & unknown;
+        /** @description 直近の改稿に伴う指摘の推移。自動修正時の repair_comparison とは別に集計する。 */
+        RevisionComparison: {
+            resolved: components["schemas"]["Count"];
+            persisting: components["schemas"]["Count"];
+            added: components["schemas"]["Count"];
+        };
+        /** @description 審査・承認に必要な期限内のみ返却される直近のAI改稿履歴（改稿後の本文と claims は DeskArticle 本体に返却。権利失効後・期限切れ後は返却しない） */
+        LastRevision: {
+            proposal_set_id: components["schemas"]["LowerHex64"];
+            base_version: components["schemas"]["Version"];
+            /** @description 改稿成立時点の保留原稿の版。承認には使わない。 */
+            revised_version: components["schemas"]["Version"];
+            prior_body: components["schemas"]["EditableArticleBody"];
+            /** @description 送信された採否一覧 */
+            decisions: components["schemas"]["RevisionDecision"][];
+            /** @description 採否対象となった修正案スナップショット一覧 */
+            proposals: components["schemas"]["Proposal"][];
+            /** @description 送信された追加指示（指示なしは空文字 ""） */
+            instruction: string;
+            comparison: components["schemas"]["RevisionComparison"];
+            /** @description 改稿完了時刻（JST date-time、任意） */
+            revised_at?: components["schemas"]["CorrectionTime"];
+            /** @description 直近改稿履歴の保持期限（JST date-time、任意） */
+            expires_at?: components["schemas"]["CorrectionTime"];
+        };
+        /** @description 未対応のサーバーや対象外の原稿ではこの項目を省略。表示・再取得で有料処理を開始しない。 PROPOSING、RECHECK、PAUSED の間は直接編集とAI操作をロックする。 IDLE かつ blocked_reason が null の修正用保留原稿に限り操作可能。 proposal_count が3なら新規生成だけを停止し、既存案の採否と直接編集は引き続き可能。 manual_count が3なら新たな提案作成、改稿、直接編集を停止する。 提案生成の待機は PROPOSING と提案セットの retry_at で示す。 PAUSED は改稿・再照合の一時停止。受け付けた案は再開時に再選択しない。 AI改稿中と再照合待ちの間は改稿前の本文を表示し、照合結果の確定時に切り替える。 期限は表示用。手動運転では manual_now が業務時刻であり、端末時計で受付可否を決めない。 最終的な受付可否はサーバーがPOST時に再検査する。 */
+        Correction: {
+            phase: components["schemas"]["CorrectionPhase"];
+            /** @description 未作成・改稿受付後は null。選択できない間は案を返さず、 一時的な満枠などで有効な案を隠す場合も null とする。 */
+            proposal_set: components["schemas"]["ProposalSet"] | null;
+            /** @description 現在受付不可の理由コード（受付可能時は null） */
+            blocked_reason: components["schemas"]["BlockedReason"] | null;
+            /** @description 再開・再試行の目安時刻（JST date-time、不明・不要時は null） */
+            retry_at: components["schemas"]["OptionalRetryAt"];
+            /** @description 提案・改稿・直接編集の受付期限（配信日06:30 JST未満、JST date-time） */
+            edit_until: components["schemas"]["CorrectionTime"];
+            /** @description 最終承認期限（対象日06:45 JSTちょうどを含み権利期限が優先、JST date-time） */
+            approval_until: components["schemas"]["CorrectionTime"];
+            /** @description 当該原稿の提案生成消費回数（0〜3、別枠上限3回・生成失敗含む。同一再送・一時停止・再開で追加消費しない） */
+            proposal_count: number;
+            /** @description 当該原稿のAI改稿および直接編集による再照合依頼の合算消費回数（0〜3、合算上限3回・失敗含む。全案見送りかつ指示なし・同一再送・一時停止・再開で追加消費しない） */
+            manual_count: number;
+            /** @description 通過後のNEWSから元の保留原稿をたどるための識別子。承認には使わない。 */
+            previous_hold_id?: components["schemas"]["LowerHex64"];
+            last_revision?: components["schemas"]["LastRevision"];
+            /**
+             * @description 受け付けた改稿が成立せず元稿を維持したときだけ返す。次の新規受付で消す。 指示先が曖昧なら TARGET_AMBIGUOUS。再照合で残った指摘は原稿の findings に返す。
+             * @enum {string}
+             */
+            revision_error_code?: "GENERATION_FAILED" | "VALIDATION_FAILED" | "TARGET_AMBIGUOUS" | "UNCHANGED" | "BUDGET_LIMIT" | "STORAGE_LIMIT" | "WINDOW_CLOSED" | "PERMISSION_CHANGED" | "UNAVAILABLE";
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        BadRequestError: {
+            /** @enum {string} */
+            code: "INVALID_INPUT" | "INVALID_INSTRUCTION";
+        };
+        ConflictError: {
+            /** @enum {string} */
+            code: "REVISION_MISMATCH" | "IDEMPOTENCY_CONFLICT" | "PROPOSAL_SET_INVALID" | "PROPOSAL_LIMIT" | "IN_PROGRESS" | "PAUSED" | "WINDOW_CLOSED" | "RECHECK_LIMIT" | "DRAFT_LIMIT" | "BUDGET_LIMIT" | "STORAGE_LIMIT" | "PERMISSION_CHANGED" | "INVALID_STATE";
+            retry_at?: components["schemas"]["OptionalRetryAt"];
         };
         EvidenceSource: {
             display_name: string;
@@ -331,7 +583,47 @@ export interface components {
             };
         };
     };
-    responses: never;
+    responses: {
+        /** @description 入力形式不備（INVALID_INPUT）または追加指示不正（INVALID_INSTRUCTION） */
+        BadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["BadRequestError"];
+            };
+        };
+        /** @description 運営者のBearer認証が必要 */
+        Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description 権限不足または許可されないオリジンからの書き込み */
+        Forbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description 版競合・キー再利用・処理中・締切・上限・満枠・費用枠・容量・権利変更等の競合 */
+        Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ConflictError"];
+            };
+        };
+        /** @description 一時利用不可。結果不明時の再送では同じキーを使う。 */
+        ServiceUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+    };
     parameters: never;
     requestBodies: never;
     headers: never;
@@ -385,6 +677,73 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    createReleaseProposals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description 修正案生成を非同期受付（または同一 idempotency_key 再送による元の受付結果） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalQueuedResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createReleaseRevisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevisionRequest"];
+            };
+        };
+        responses: {
+            /** @description 全案見送りかつ追加指示なしのため変更なし（回数消費・外部送信なし） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionUnchangedResponse"];
+                };
+            };
+            /** @description AI改稿・再照合を非同期受付（または同一 idempotency_key 再送による元の受付結果） */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionQueuedResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
 }
