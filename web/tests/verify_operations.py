@@ -1097,6 +1097,7 @@ def check_product_held(page, inbox):
     refresh.click()
     state_button(inbox, "ready").click()
     rrow = inbox.locator('details[name="active-draft"]:visible').first
+    expect(rrow).to_contain_text("差し戻し確認記事")
     rrow.locator("summary").first.click()
     counter = rrow.get_by_text("差し戻し用の文字数（300字以内）").locator("..")
     expect(counter).to_contain_text("0 / 300字")
