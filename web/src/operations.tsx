@@ -662,7 +662,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
               {desk.manual_day ? null : desk.preview ? (
                 <p className={styles.note}>過去の原稿のプレビューです。日次配信には反映されません。</p>
               ) : !control ? (
-                <p className={styles.note}>{limited ? "記事の準備中です。" : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}</p>
+                <p className={styles.note} data-tone={limited ? undefined : "action"}>{limited ? "記事の準備中です。" : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}</p>
               ) : (!control.enabled || !control.live) && (
                 <p role="alert" className={styles.runAlert}>
                   日次処理は停止中です。{!control.live && "AWSの定期起動が無効です。"}

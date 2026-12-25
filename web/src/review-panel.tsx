@@ -35,11 +35,12 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, feature = false }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount, feature = false }: {
   status: string; title: string; primary: number | null; origin: string;
-  date: string; version: number; position?: string; reserve?: string; feature?: boolean;
+  date: string; version: number; position?: string; reserve?: string; flagCount?: number; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
+  const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD", "PREVIEW"].includes(status));
   const tone = status === "REJECTED" ? "rejected" : bucketOfStatus(status);
   return (
     <summary className={ui.row}>
@@ -51,6 +52,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
           {!feature && <span>原稿 v{version}</span>}
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
+          {showFlags && <b className={ui.flagged}>要照合 {flagCount}件</b>}
           {ready && !reserve && <span>{feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補"}</span>}
         </span>
       </span>
