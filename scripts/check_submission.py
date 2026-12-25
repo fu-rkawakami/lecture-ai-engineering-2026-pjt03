@@ -4,7 +4,7 @@ import re
 import subprocess
 
 badfile = re.compile(
-    rb"(^|/)(?:[^/]+\.private\.json$|[^/]+-blind\.html$|arxiv-dev-[^/]+\.json$|\.env(?:$|\.(?!example$))|[^/]+\.local\.json$|[^/]*\.tfstate(?:$|\.)|id_ed25519$|id_rsa$|[^/]+\.(key|pem|p12|db|sqlite[^/]*|tfvars|tfplan)$|credentials$|pjt03-private/|node_modules/|\.aws/|\.venv/)"
+    rb"(^|/)(?:AGENTS\.override\.md$|[^/]+\.private\.json$|[^/]+-blind\.html$|arxiv-dev-[^/]+\.json$|\.env(?:$|\.(?!example$))|[^/]+\.local\.json$|[^/]*\.tfstate(?:$|\.)|id_ed25519$|id_rsa$|[^/]+\.(key|pem|p12|db|sqlite[^/]*|tfvars|tfplan)$|credentials$|pjt03-private/|node_modules/|\.aws/|\.venv/)"
 )
 tokens = re.compile(
     rb"(?:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{40,}|\bAIza[A-Za-z0-9_-]{35}\b|(?:xox[a-z]-[A-Za-z0-9_-]{20,})|hooks\.slack\.com/services/[A-Za-z0-9]{8,}/[A-Za-z0-9]{8,}/[A-Za-z0-9]{18,}|----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{76,})|\bAQ\.[A-Za-z0-9_-]{55,})"

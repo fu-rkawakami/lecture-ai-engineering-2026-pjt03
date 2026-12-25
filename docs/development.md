@@ -60,9 +60,9 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | コマンド | 確認する内容 |
 | --- | --- |
 | `make verify-daily-reader` | Next.jsのビルド後、Chromeで記事の検索・採点・取り下げを確認します。 |
-| `make verify-submission` | ステージ済みのファイルとGit履歴に含まれる既知の鍵形式、READMEの必須項目を確認します。 |
+| `make verify-submission` | ステージ済みのファイルとGit履歴を調べ、ローカル専用ファイル（`AGENTS.override.md` 等）の混入や既知の鍵形式を検出します。READMEの必須項目も確認します。 |
 | `make check` | 静的検査、通常試験（`make test`）、収集デモ（`make demo`）。[架空の4項目](detailed-design/04-collection.md#example)から初回2件、再実行時0件を追加します。 |
-| `make check-contract` | [契約試験](detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](../web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行します。定義を変更したときは `npm --prefix web run generate` で型を更新します。 |
+| `make check-contract` | [契約試験](detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](../web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行します。受講生用と管理用の型をまとめて更新するには `npm --prefix web run generate`、片方だけなら `generate:reader` または `generate:admin` を使います。`npm --prefix web run check:generated` は両方の差分をファイルに書き込まずに調べます。 |
 | `make test-infra` | プレビュー用ZIPを生成し、5構成のTerraformモック試験を実行します。実環境の状態ファイルと認証情報は使いません。 |
 | `make daily-test` | 収集・掲載・費用管理を含む[日次処理の結合試験](detailed-design/11-testing.md#daily-test)。 |
 | `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現します。 |

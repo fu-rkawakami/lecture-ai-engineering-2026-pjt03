@@ -3,7 +3,7 @@
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import JST
 from pjt03.daily.desk import Desk
-from pjt03.operations import api, console
+from pjt03.operations import api, console, manual
 from pjt03.operations.shared_run import session
 
 
@@ -27,7 +27,7 @@ def _admin(store, clock, method, path, query, event, flags):
     name = path.removeprefix("/api/admin/")
     if method == "GET":
         if name == "desk":
-            result = console.dashboard(store, clock, daily_only=True)
+            result = console.dashboard(store, clock, shared_start=manual.START)
             return dict(result, control=None, **flags)
         if name == "products/desk":
             return dict(items=[], version=0)

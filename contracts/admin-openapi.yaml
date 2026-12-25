@@ -1,0 +1,258 @@
+openapi: 3.1.0
+info:
+  title: AIE Journal 運営API
+  version: 0.1.0
+  description: 運営者本人の運転実績を対象とする。原稿や審査操作の詳細は対象外。
+servers:
+  - url: /api/admin
+paths:
+  /desk:
+    get:
+      operationId: getAdminDesk
+      summary: 運営画面の現在の状態を取得する
+      description: 日付の指定は受け付けない。手動運転の基準時刻は manual_now。
+      security:
+        - Operator: []
+      responses:
+        '200':
+          description: 未設定時や停止時など、運転実績のない応答では insights を省略する。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Desk' }
+        '401': { description: 認証が必要 }
+        '403': { description: 本人以外のアクセス、許可の失効、許可されていない操作 }
+        '409': { description: 運転状態が変化したため再確認が必要 }
+        default: { description: 要求が不正、または運営データを取得できない }
+components:
+  securitySchemes:
+    Operator: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Count: { type: integer, minimum: 0 }
+    Measurement:
+      description: 未測定または未確定なら null。測定した結果の0とは区別する。
+      type: [integer, 'null']
+      minimum: 0
+    Desk:
+      description: 運転実績部分のみを規定する。原稿・出典・審査等の項目も同じ応答に含まれる。
+      type: object
+      required: [metrics]
+      properties:
+        metrics: { $ref: '#/components/schemas/Metrics' }
+        insights: { $ref: '#/components/schemas/Insights' }
+        early: { type: boolean }
+        preview: { type: boolean }
+        manual_day: { type: string, format: date }
+        manual_now: { type: string, format: date-time }
+        shared_daily: { type: boolean }
+      if:
+        required: [shared_daily]
+        properties: { shared_daily: { const: true } }
+      then:
+        required: [manual_day, manual_now]
+    Metrics:
+      type: object
+      additionalProperties: false
+      required: [views, answers, published, last_monitor, monitor_day, spent_micro_usd]
+      properties:
+        views: { $ref: '#/components/schemas/Count' }
+        answers: { $ref: '#/components/schemas/Count' }
+        published: { $ref: '#/components/schemas/Count' }
+        spent_micro_usd: { $ref: '#/components/schemas/Count' }
+        last_monitor: { type: string }
+        monitor_day: { type: string, format: date }
+        web_days:
+          type: object
+          propertyNames: { format: date }
+          additionalProperties: { $ref: '#/components/schemas/Measurement' }
+    Insights:
+      type: object
+      additionalProperties: false
+      required: [days, visible_total, quality]
+      properties:
+        days:
+          description: 配信日の昇順。手動運転で開始前の日を含めない。
+          type: array
+          maxItems: 7
+          items: { $ref: '#/components/schemas/Day' }
+        visible_total: { $ref: '#/components/schemas/Count' }
+        quality: { $ref: '#/components/schemas/Quality' }
+    Day:
+      type: object
+      additionalProperties: false
+      required: [day, state, monitor, received, eligible, related, held, drafts, approved,
+                 published, visible, features, edited, questions, approved_questions, seconds, cost]
+      properties:
+        day: { type: string, format: date }
+        state: { type: [string, 'null'] }
+        monitor: { type: [string, 'null'] }
+        monitor_note: { type: string }
+        awaiting_primary: { type: boolean }
+        zero_reason: { type: string }
+        received: { $ref: '#/components/schemas/Measurement' }
+        eligible: { $ref: '#/components/schemas/Measurement' }
+        related: { $ref: '#/components/schemas/Measurement' }
+        held: { $ref: '#/components/schemas/Measurement' }
+        drafts: { $ref: '#/components/schemas/Measurement' }
+        approved: { $ref: '#/components/schemas/Measurement' }
+        published: { $ref: '#/components/schemas/Measurement' }
+        visible: { $ref: '#/components/schemas/Measurement' }
+        features: { $ref: '#/components/schemas/Count' }
+        edited: { $ref: '#/components/schemas/Measurement' }
+        questions: { $ref: '#/components/schemas/Measurement' }
+        approved_questions: { $ref: '#/components/schemas/Measurement' }
+        seconds: { $ref: '#/components/schemas/Measurement' }
+        cost:
+          description: 配信分の推定額（マイクロ米ドル）
+          $ref: '#/components/schemas/Measurement'
+        generation_summary: { type: string }
+        check_error_summary: { type: string }
+        validation_summary: { type: string }
+        durability_dated_count: { $ref: '#/components/schemas/Count' }
+        pipeline: { $ref: '#/components/schemas/Pipeline' }
+        funnel: { $ref: '#/components/schemas/Funnel' }
+        discovery: { $ref: '#/components/schemas/Discovery' }
+        discovery_stops: { $ref: '#/components/schemas/DiscoveryStops' }
+        route_outcomes:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/RouteOutcome' }
+        search_counts:
+          type: object
+          additionalProperties: false
+          properties:
+            ja: { $ref: '#/components/schemas/Search' }
+            en: { $ref: '#/components/schemas/Search' }
+        fact_replay:
+          type: object
+          additionalProperties: false
+          required: [drafts, approved, published]
+          properties:
+            drafts: { $ref: '#/components/schemas/Count' }
+            approved: { $ref: '#/components/schemas/Count' }
+            published: { $ref: '#/components/schemas/Measurement' }
+    RouteOutcome:
+      type: object
+      additionalProperties: false
+      required: [status, count, reason]
+      properties:
+        status: { enum: [DONE, EMPTY, HELD, PENDING, PARTIAL] }
+        count: { $ref: '#/components/schemas/Measurement' }
+        reason: { type: string }
+    Search:
+      type: object
+      additionalProperties: false
+      required: [reported]
+      properties:
+        reported: { $ref: '#/components/schemas/Count' }
+        completed: { $ref: '#/components/schemas/Count' }
+        requested: { $ref: '#/components/schemas/Count' }
+        cap: { $ref: '#/components/schemas/Count' }
+    Pipeline:
+      type: object
+      additionalProperties: false
+      required: [excluded, selection_hold, deferred, generation_hold, judge_hold, validation_hold, check_error, passed, repaired, repaired_passed, previous]
+      properties:
+        excluded: { $ref: '#/components/schemas/Count' }
+        selection_hold: { $ref: '#/components/schemas/Count' }
+        deferred: { $ref: '#/components/schemas/Count' }
+        generation_hold: { $ref: '#/components/schemas/Count' }
+        judge_hold: { $ref: '#/components/schemas/Count' }
+        validation_hold: { $ref: '#/components/schemas/Count' }
+        check_error: { $ref: '#/components/schemas/Count' }
+        passed: { $ref: '#/components/schemas/Count' }
+        repaired: { $ref: '#/components/schemas/Count' }
+        repaired_passed: { $ref: '#/components/schemas/Count' }
+        previous: { $ref: '#/components/schemas/Count' }
+    Funnel:
+      type: object
+      additionalProperties: false
+      required: [fetched, in_window, duplicates, merged, evidence, fresh, generated, checked, drafted, judge_hold, validation_hold]
+      properties:
+        fetched: { $ref: '#/components/schemas/Measurement' }
+        in_window: { $ref: '#/components/schemas/Measurement' }
+        duplicates: { $ref: '#/components/schemas/Measurement' }
+        merged: { $ref: '#/components/schemas/Measurement' }
+        evidence: { $ref: '#/components/schemas/Measurement' }
+        fresh: { $ref: '#/components/schemas/Measurement' }
+        generated: { $ref: '#/components/schemas/Measurement' }
+        checked: { $ref: '#/components/schemas/Measurement' }
+        drafted: { $ref: '#/components/schemas/Measurement' }
+        judge_hold: { $ref: '#/components/schemas/Measurement' }
+        validation_hold: { $ref: '#/components/schemas/Measurement' }
+    Discovery:
+      type: object
+      additionalProperties: false
+      required: [merged, fresh, evidence, drafted]
+      properties:
+        merged: { $ref: '#/components/schemas/Measurement' }
+        fresh: { $ref: '#/components/schemas/Measurement' }
+        evidence: { $ref: '#/components/schemas/Measurement' }
+        drafted: { $ref: '#/components/schemas/Measurement' }
+    DiscoveryStops:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        利用許可・資料の確認待ち: { type: integer, minimum: 1 }
+        同日・同名の発表を確認: { type: integer, minimum: 1 }
+        Hub・公式発表との対応を確認: { type: integer, minimum: 1 }
+        公式リンク候補・資料の確認待ち: { type: integer, minimum: 1 }
+        公式発表のリンク未特定: { type: integer, minimum: 1 }
+        Hub・既出または初検出の対象外: { type: integer, minimum: 1 }
+        Hub・登録企業の新着を確認: { type: integer, minimum: 1 }
+        Hub・その他の新着を確認: { type: integer, minimum: 1 }
+        自動照合の取得先上限: { type: integer, minimum: 1 }
+        複数の許可に一致: { type: integer, minimum: 1 }
+        資料と一致せず: { type: integer, minimum: 1 }
+        既出・対象外: { type: integer, minimum: 1 }
+        出典未確定: { type: integer, minimum: 1 }
+        鮮度切れ: { type: integer, minimum: 1 }
+        原稿作成の許可・対象外: { type: integer, minimum: 1 }
+        照合不通過: { type: integer, minimum: 1 }
+        選定対象外: { type: integer, minimum: 1 }
+        作成枠の上限: { type: integer, minimum: 1 }
+        原稿作成保留: { type: integer, minimum: 1 }
+        選定の入力上限: { type: integer, minimum: 1 }
+        選定の出力上限: { type: integer, minimum: 1 }
+        原稿生成の出力上限: { type: integer, minimum: 1 }
+        照合の出力上限: { type: integer, minimum: 1 }
+        選定に進まず: { type: integer, minimum: 1 }
+        一覧上限で内訳未確定: { type: integer, minimum: 1 }
+    Matrix:
+      type: object
+      additionalProperties: false
+      required: [tp, tn, fp, fn]
+      properties:
+        tp: { $ref: '#/components/schemas/Count' }
+        tn: { $ref: '#/components/schemas/Count' }
+        fp: { $ref: '#/components/schemas/Count' }
+        fn: { $ref: '#/components/schemas/Count' }
+    Paired:
+      type: object
+      additionalProperties: false
+      required: [count, fixed, introduced, persistent]
+      properties:
+        count: { $ref: '#/components/schemas/Count' }
+        fixed: { $ref: '#/components/schemas/Count' }
+        introduced: { $ref: '#/components/schemas/Count' }
+        persistent: { $ref: '#/components/schemas/Count' }
+    Quality:
+      type: object
+      additionalProperties: false
+      required: [tp, tn, fp, fn, paired, before, after, profiles, measured, seconds, edits, field_counts]
+      properties:
+        tp: { $ref: '#/components/schemas/Count' }
+        tn: { $ref: '#/components/schemas/Count' }
+        fp: { $ref: '#/components/schemas/Count' }
+        fn: { $ref: '#/components/schemas/Count' }
+        paired: { $ref: '#/components/schemas/Paired' }
+        before: { $ref: '#/components/schemas/Matrix' }
+        after: { $ref: '#/components/schemas/Matrix' }
+        profiles:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/Matrix' }
+        measured: { $ref: '#/components/schemas/Count' }
+        seconds: { $ref: '#/components/schemas/Count' }
+        edits: { $ref: '#/components/schemas/Count' }
+        field_counts:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/Count' }

@@ -48,7 +48,7 @@ def save_source(store, body):
     )
 
 
-def dashboard(store, clock, *, daily_only=False):
+def dashboard(store, clock, *, shared_start=None):
     now = clock.now().astimezone(JST)
     binding = store.get("SETUP", "READY")
     stats = list(store.query("STATS", ""))
@@ -115,7 +115,7 @@ def dashboard(store, clock, *, daily_only=False):
     if enabled:
         desk = Desk(store, clock, active(store, now))
         articles = desk.admin() + quality.samples(desk)
-        result["insights"] = insights(store, now, desk.permit.grant)
+        result["insights"] = insights(store, now, desk.permit.grant, first_day=shared_start)
         desk.check(desk.now())
         result["inspection"], reviews = inspection.dashboard(desk)
         if result.get("discovery_enabled"):
@@ -129,7 +129,7 @@ def dashboard(store, clock, *, daily_only=False):
             desk.check(desk.now())
         result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
         reader = desk
-        if early and not daily_only:
+        if early and shared_start is None:
             from pjt03.operations.products import PublishedDesk
 
             reader = PublishedDesk(store, clock, desk.permit, os.environ["OWNER_SUB"])
