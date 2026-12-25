@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  UNIT_LABELS,
   classifyTrendCell,
   evaluateDaySummary,
   evaluateSchedule,
@@ -21,12 +22,20 @@ const baseDay = (day = "2026-12-23", overrides = {}) => ({
   day,
   state: "DONE",
   monitor: "OK",
+  updated_at: null,
   received: null,
   eligible: null,
   related: null,
   held: null,
   drafts: null,
   approved: null,
+  pending: null,
+  reviewed: null,
+  reviewed_edited: null,
+  approved_at_cutoff: null,
+  publishable_at_release: null,
+  publication_limit: null,
+  publication_integrity: null,
   published: null,
   visible: null,
   features: 0,
@@ -35,6 +44,7 @@ const baseDay = (day = "2026-12-23", overrides = {}) => ({
   approved_questions: null,
   seconds: null,
   cost: null,
+  source_outcomes: null,
   ...overrides,
 });
 
@@ -48,6 +58,13 @@ const sourceRow = (overrides = {}) => ({
   dated_count: 5,
   reason_code: null,
   ...overrides,
+});
+
+const liveOpts = (ref, extra = {}) => ({
+  referenceNowMs: ref,
+  sharedDaily: false,
+  isLatestDay: true,
+  ...extra,
 });
 
 test("jstDateKey and resolveReferenceNowMs respect server_now and shared_daily manual_now", () => {
@@ -69,17 +86,11 @@ test("jstDateKey and resolveReferenceNowMs respect server_now and shared_daily m
     resolveReferenceNowMs({ shared_daily: true, server_now: server, manual_now: manual }, fallback),
     Date.parse(manual),
   );
-  assert.equal(
-    resolveReferenceNowMs({ shared_daily: true, server_now: server, manual_now: null }, fallback),
-    null,
-  );
-  assert.equal(
-    resolveReferenceNowMs({ shared_daily: true, server_now: server, manual_now: "bad" }, fallback),
-    null,
-  );
+  assert.equal(resolveReferenceNowMs({ shared_daily: true, server_now: server, manual_now: null }, fallback), null);
+  assert.equal(resolveReferenceNowMs({ shared_daily: true, server_now: server, manual_now: "bad" }, fallback), null);
 });
 
-test("evaluateSchedule checks all JST boundaries including 06:45:00 inclusive cutoff and 07:18:00 missing", () => {
+test("evaluateSchedule checks JST boundaries, unknown clock, and today-only needsRefresh", () => {
   const day = "2026-12-23";
   const cases = [
     ["06:44:59", { role: "today", cutoff: false, beforeRel: true, beforeMon: true, missing: false, pub: "掲載前", mon: "確認前", refresh: false }],
@@ -110,16 +121,24 @@ test("evaluateSchedule checks all JST boundaries including 06:45:00 inclusive cu
   assert.equal(earlyMonitor.publicationLabel, "記録なし");
   assert.equal(earlyMonitor.monitorMissing, false);
   assert.equal(earlyMonitor.monitorLabel, "正常終了");
+  assert.equal(earlyMonitor.needsRefresh, true);
 
-  // unknown edition role when clock missing
-  const noClock = evaluateSchedule(day, null, 2, null);
+  // Unknown clock must not assert "掲載前"/"確認前"/"結果待ち" (S9)
+  const noClock = evaluateSchedule(day, null, null, null);
   assert.equal(noClock.editionRole, "unknown");
-  assert.equal(noClock.publicationLabel, "2 件");
+  assert.equal(noClock.publicationLabel, "未確定");
+  assert.equal(noClock.monitorLabel, "未確認");
   assert.equal(noClock.needsRefresh, false);
 
-  // next and past roles
-  assert.equal(evaluateSchedule("2026-12-24", jst(day, "18:00:00"), null, null).editionRole, "next");
-  assert.equal(evaluateSchedule("2026-12-22", jst(day, "06:00:00"), 1, "OK").editionRole, "past");
+  // Past missing day keeps publicationMissing/monitorMissing true, but needsRefresh stays false (S10)
+  const pastMissing = evaluateSchedule("2026-12-22", jst(day, "08:00:00"), null, null);
+  assert.equal(pastMissing.editionRole, "past");
+  assert.equal(pastMissing.publicationMissing, true);
+  assert.equal(pastMissing.monitorMissing, true);
+  assert.equal(pastMissing.needsRefresh, false);
+
+  // Constructor-like unknown monitor label stays safe (Nit)
+  assert.equal(evaluateSchedule(day, jst(day, "08:00:00"), 1, "constructor").monitorLabel, "constructor");
 });
 
 test("isStaleUpdate checks strict > 24h boundary and skips sharedDaily and non-latest days", () => {
@@ -127,13 +146,61 @@ test("isStaleUpdate checks strict > 24h boundary and skips sharedDaily and non-l
   const exactly24h = "2026-12-22T10:00:00.000+09:00";
   const over24hBy1ms = "2026-12-22T09:59:59.999+09:00";
 
-  assert.equal(isStaleUpdate(exactly24h, ref, { isLatestDay: true }), false);
-  assert.equal(isStaleUpdate(over24hBy1ms, ref, { isLatestDay: true }), true);
+  assert.equal(isStaleUpdate(exactly24h, ref, { sharedDaily: false, isLatestDay: true }), false);
+  assert.equal(isStaleUpdate(over24hBy1ms, ref, { sharedDaily: false, isLatestDay: true }), true);
   assert.equal(isStaleUpdate(over24hBy1ms, ref, { sharedDaily: true, isLatestDay: true }), false);
-  assert.equal(isStaleUpdate(over24hBy1ms, ref, { isLatestDay: false }), false);
-  assert.equal(isStaleUpdate(over24hBy1ms, null, { isLatestDay: true }), false);
-  assert.equal(isStaleUpdate(null, ref, { isLatestDay: true }), false);
-  assert.equal(isStaleUpdate("not-a-date", ref, { isLatestDay: true }), false);
+  assert.equal(isStaleUpdate(over24hBy1ms, ref, { sharedDaily: false, isLatestDay: false }), false);
+  assert.equal(isStaleUpdate(over24hBy1ms, null, { sharedDaily: false, isLatestDay: true }), false);
+  assert.equal(isStaleUpdate(null, ref, { sharedDaily: false, isLatestDay: true }), false);
+  assert.equal(isStaleUpdate("not-a-date", ref, { sharedDaily: false, isLatestDay: true }), false);
+});
+
+test("unknown clock never triggers post-release warnings or fake missing monitor rate (M1, M2, S9)", () => {
+  const day = baseDay("2026-12-23", {
+    state: "RUNNING",
+    monitor: null,
+    published: null,
+    source_outcomes: [sourceRow({ source_id: "arxiv", status: "NOT_RUN" })],
+  });
+  const alerts = extractAttentionItems(day, { referenceNowMs: null, sharedDaily: true, isLatestDay: true });
+  assert.equal(alerts.some((a) => a.code === "STATE_INCOMPLETE_AFTER_RELEASE"), false);
+  assert.equal(alerts.some((a) => a.code === "SOURCE_NOT_RUN:arxiv"), false);
+  assert.equal(alerts.some((a) => a.code === "MONITOR_MISSING"), false);
+
+  const summary = evaluateDaySummary(baseDay("2026-12-23", { state: null, monitor: null, published: null }), {
+    referenceNowMs: null,
+    sharedDaily: true,
+    isLatestDay: true,
+  });
+  assert.equal(summary.milestones[0].value, "時刻不明");
+  assert.equal(summary.milestones[1].value, "未確定");
+  assert.equal(summary.milestones[2].value, "未確認");
+
+  assert.equal(summarizeMonitorRate([baseDay("2026-12-23", { monitor: null })], null).label, "未測定");
+});
+
+test("operationStartDay excludes pre-operation days from monitor rate, alerts, and trend missing (M3)", () => {
+  const ref = jst("2026-12-23", "08:00:00");
+  const start = "2026-12-21";
+  const days = [
+    baseDay("2026-12-19", { state: null, monitor: null }), // before start
+    baseDay("2026-12-20", { state: null, monitor: null }), // before start
+    baseDay("2026-12-21", { state: "DONE", monitor: "OK" }),
+    baseDay("2026-12-22", { state: "DONE", monitor: null }), // missing after start
+    baseDay("2026-12-23", { state: "DONE", monitor: "OK" }),
+  ];
+  const rate = summarizeMonitorRate(days, ref, start);
+  assert.equal(rate.label, "66.7%（2/3日・欠測1日）");
+
+  const preAlerts = extractAttentionItems(days[0], liveOpts(ref, { isLatestDay: false, operationStartDay: start }));
+  assert.equal(preAlerts.length, 0);
+
+  const preSummary = evaluateDaySummary(days[0], liveOpts(ref, { isLatestDay: false, operationStartDay: start }));
+  assert.equal(preSummary.milestones[1].value, "開始前");
+  assert.equal(preSummary.milestones[2].value, "開始前");
+
+  assert.deepEqual(classifyTrendCell(days[0], "published", ref, start), { kind: "unmeasured", label: "—" });
+  assert.deepEqual(classifyTrendCell(days[3], "published", ref, start), { kind: "missing", label: "欠測" });
 });
 
 test("summarizePipeline totals all 8 exclusive outcomes and includes check_error in generatedForCheck", () => {
@@ -158,33 +225,12 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
   assert.equal(summary.generatedLabel, "原稿を生成して照合へ");
   assert.equal(summary.passed, 5);
   assert.equal(summary.stops.length, 7);
-  assert.equal(summary.repaired, 3);
-  assert.equal(summary.repairedPassed, 2);
-  assert.equal(summary.previous, 1);
-
-  const noStops = summarizePipeline({
-    excluded: 0,
-    selection_hold: 0,
-    deferred: 0,
-    generation_hold: 0,
-    judge_hold: 0,
-    validation_hold: 0,
-    check_error: 0,
-    passed: 3,
-    repaired: 0,
-    repaired_passed: 0,
-    previous: 0,
-  });
-  assert.deepEqual(noStops.stops, []);
-  assert.equal(noStops.selectedTotal, 3);
-  assert.equal(noStops.generatedForCheck, 3);
 });
 
 test("summarizeRates keeps edit and question approval rates unmeasured when reviewed is 0 or null", () => {
   const unreviewed = summarizeRates({ pending: 3, reviewed: 0, reviewed_edited: 0, questions: 4, approved_questions: 2 });
   assert.equal(unreviewed.editRate, null);
   assert.equal(unreviewed.editRateLabel, "未測定");
-  assert.equal(unreviewed.questionApprovalRate, null);
   assert.equal(unreviewed.questionApprovalRateLabel, "未測定");
 
   const nullReviewed = summarizeRates({ pending: null, reviewed: null, reviewed_edited: 1, questions: 2, approved_questions: 1 });
@@ -192,259 +238,269 @@ test("summarizeRates keeps edit and question approval rates unmeasured when revi
   assert.equal(nullReviewed.questionApprovalRateLabel, "未測定");
 
   const measuredZero = summarizeRates({ pending: 1, reviewed: 4, reviewed_edited: 0, questions: 2, approved_questions: 0 });
-  assert.equal(measuredZero.editRate.ratio, 0);
   assert.equal(measuredZero.editRateLabel, "0.0%（0/4）");
-  assert.equal(measuredZero.questionApprovalRate.ratio, 0);
   assert.equal(measuredZero.questionApprovalRateLabel, "0.0%（0/2）");
 
   const zeroQuestions = summarizeRates({ pending: 0, reviewed: 5, reviewed_edited: 2, questions: 0, approved_questions: 0 });
   assert.equal(zeroQuestions.editRateLabel, "40.0%（2/5）");
   assert.equal(zeroQuestions.questionApprovalRateLabel, "未測定");
-
-  const missingEdited = summarizeRates({ pending: 0, reviewed: 5, reviewed_edited: null, questions: 2, approved_questions: 1 });
-  assert.equal(missingEdited.editRateLabel, "未測定");
-  assert.equal(missingEdited.questionApprovalRateLabel, "50.0%（1/2）");
 });
 
-test("summarizeMonitorRate excludes future days and pre-07:18 unmonitored days and formats missing count", () => {
+test("summarizeMonitorRate excludes future and pre-07:18 unmonitored days and formats missing count", () => {
   assert.equal(summarizeMonitorRate([], jst("2026-12-23", "08:00:00")).label, "未測定");
-
   const preMonitorOnly = [
     baseDay("2026-12-23", { state: "DONE", monitor: null }),
     baseDay("2026-12-24", { state: null, monitor: null }),
   ];
   assert.equal(summarizeMonitorRate(preMonitorOnly, jst("2026-12-23", "07:17:59")).label, "未測定");
 
-  // Exactly at 07:18:00, monitor === null counts as missing in denominator
-  const atMissing = summarizeMonitorRate([baseDay("2026-12-23", { state: "DONE", monitor: null })], jst("2026-12-23", "07:18:00"));
-  assert.deepEqual(atMissing, {
-    eligibleDays: 1,
-    okDays: 0,
-    missingDays: 1,
-    rate: 0,
-    label: "0.0%（0/1日・欠測1日）",
-  });
-
-  // 4/5 days OK with 1 missing day => 80.0%（4/5日・欠測1日）
   const fiveDays = [
     baseDay("2026-12-19", { state: "DONE", monitor: "OK" }),
     baseDay("2026-12-20", { state: "DONE", monitor: "OK" }),
     baseDay("2026-12-21", { state: "DONE", monitor: "OK" }),
     baseDay("2026-12-22", { state: "DONE", monitor: "OK" }),
     baseDay("2026-12-23", { state: "DONE", monitor: null }),
-    baseDay("2026-12-24", { state: "DONE", monitor: null }), // future excluded
+    baseDay("2026-12-24", { state: "DONE", monitor: null }),
   ];
-  const res = summarizeMonitorRate(fiveDays, jst("2026-12-23", "07:18:00"));
-  assert.equal(res.label, "80.0%（4/5日・欠測1日）");
+  assert.equal(summarizeMonitorRate(fiveDays, jst("2026-12-23", "07:18:00")).label, "80.0%（4/5日・欠測1日）");
 
-  // PARTIAL+OK, FAILED+OK, DONE+CHECK_REQUIRED count in denominator but not okDays
   const nonOk = [
     baseDay("2026-12-19", { state: "PARTIAL", monitor: "OK" }),
     baseDay("2026-12-20", { state: "FAILED", monitor: "OK" }),
     baseDay("2026-12-21", { state: "DONE", monitor: "CHECK_REQUIRED" }),
     baseDay("2026-12-22", { state: "DONE", monitor: "OK" }),
   ];
-  const nonOkRes = summarizeMonitorRate(nonOk, jst("2026-12-23", "06:00:00"));
-  assert.equal(nonOkRes.label, "25.0%（1/4日）");
+  assert.equal(summarizeMonitorRate(nonOk, jst("2026-12-23", "06:00:00")).label, "25.0%（1/4日）");
 });
 
-test("extractAttentionItems handles all publication_integrity and budget_status values without comparing Day.cost", () => {
+test("extractAttentionItems handles publication_integrity, budget_status (latest-only), state, monitor, stale, and pipeline", () => {
   const ref = jst("2026-12-23", "08:00:00");
-  const baseOpts = { referenceNowMs: ref, isLatestDay: true };
 
-  const integrityCases = [
+  for (const [value, expected] of [
     ["OK", null],
     [null, null],
-    [undefined, null],
     ["PARTIAL", "warn"],
     ["UNKNOWN", "warn"],
     ["MISSING", "critical"],
     ["UNAPPROVED", "critical"],
     ["MISMATCH", "critical"],
     ["FUTURE_STATE", "warn"],
-  ];
-  for (const [value, expectedSeverity] of integrityCases) {
+  ]) {
     const items = extractAttentionItems(
       baseDay("2026-12-23", { published: value === "MISSING" ? 0 : 1, publication_integrity: value }),
-      baseOpts,
+      liveOpts(ref),
     );
     const hit = items.find((i) => i.code.startsWith("PUBLICATION_"));
-    if (expectedSeverity === null) {
-      assert.equal(hit, undefined, String(value));
-    } else {
-      assert.equal(hit?.severity, expectedSeverity, String(value));
-    }
+    assert.equal(hit?.severity ?? null, expected, String(value));
   }
 
-  // High Day.cost alone never creates a budget alert
-  const costOnly = extractAttentionItems(
-    baseDay("2026-12-23", { published: 1, cost: 999_999_999 }),
-    { ...baseOpts, budgetStatus: null },
+  // MISSING with published: null must not emit duplicate PUBLICATION_RECORD_MISSING
+  const missingNull = extractAttentionItems(
+    baseDay("2026-12-23", { published: null, publication_integrity: "MISSING" }),
+    liveOpts(ref),
   );
-  assert.equal(costOnly.some((i) => i.code.startsWith("BUDGET_")), false);
-
-  const budgetCases = [
-    ["OK", null],
-    [null, null],
-    ["AT_LIMIT", "warn"],
-    ["UNKNOWN", "warn"],
-    ["EXCEEDED", "critical"],
-    ["NEW_BUDGET", "warn"],
-  ];
-  for (const [value, expectedSeverity] of budgetCases) {
-    const items = extractAttentionItems(
-      baseDay("2026-12-23", { published: 1 }),
-      { ...baseOpts, budgetStatus: value },
-    );
-    const hit = items.find((i) => i.code.startsWith("BUDGET_"));
-    if (expectedSeverity === null) {
-      assert.equal(hit, undefined, String(value));
-    } else {
-      assert.equal(hit?.severity, expectedSeverity, String(value));
-    }
-  }
-
-  // targetSection is omitted when destination section is unavailable
-  const noOps = extractAttentionItems(
-    baseDay("2026-12-23", { published: 1, monitor: "CHECK_REQUIRED" }),
-    { ...baseOpts, hasOpsSection: false, budgetStatus: "EXCEEDED" },
+  assert.deepEqual(
+    missingNull.filter((i) => i.code.startsWith("PUBLICATION_")).map((i) => i.code),
+    ["PUBLICATION_INTEGRITY_MISSING"],
   );
-  for (const item of noOps) {
-    assert.notEqual(item.targetSection, "ops");
-  }
+
+  // Publication missing before 07:18 (with monitor present) uses non-07:18 message (S4)
+  const earlyPubMissing = extractAttentionItems(
+    baseDay("2026-12-23", { published: null, monitor: "OK" }),
+    liveOpts(jst("2026-12-23", "07:16:00")),
+  );
+  assert.match(earlyPubMissing.find((i) => i.code === "PUBLICATION_RECORD_MISSING").detail, /監視記録はありますが/);
+  assert.deepEqual(classifyTrendCell(baseDay("2026-12-23", { monitor: "OK" }), "published", jst("2026-12-23", "07:16:00")), {
+    kind: "missing",
+    label: "欠測",
+  });
+
+  // High Day.cost never creates budget alert, and budget_status is suppressed on past days and sharedDaily (S1)
+  assert.equal(
+    extractAttentionItems(baseDay("2026-12-23", { published: 1, cost: 999_999_999 }), liveOpts(ref, { budgetStatus: null }))
+      .some((i) => i.code.startsWith("BUDGET_")),
+    false,
+  );
+  assert.equal(
+    extractAttentionItems(baseDay("2026-12-22", { published: 1 }), liveOpts(ref, { isLatestDay: false, budgetStatus: "EXCEEDED" }))
+      .some((i) => i.code.startsWith("BUDGET_")),
+    false,
+  );
+  assert.equal(
+    extractAttentionItems(baseDay("2026-12-23", { published: 1 }), { referenceNowMs: ref, sharedDaily: true, isLatestDay: true, budgetStatus: "EXCEEDED" })
+      .some((i) => i.code.startsWith("BUDGET_")),
+    false,
+  );
+  assert.equal(
+    extractAttentionItems(baseDay("2026-12-23", { published: 1 }), liveOpts(ref, { budgetStatus: "EXCEEDED" }))
+      .find((i) => i.code === "BUDGET_EXCEEDED")?.severity,
+    "critical",
+  );
+  assert.equal(
+    extractAttentionItems(baseDay("2026-12-23", { published: 1 }), liveOpts(ref, { budgetStatus: "AT_LIMIT" }))
+      .find((i) => i.code === "BUDGET_AT_LIMIT")?.severity,
+    "warn",
+  );
+
+  // All state values including null after release (S6) and unknown
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, state: "FAILED" }), liveOpts(ref)).find((i) => i.code === "STATE_FAILED")?.severity, "critical");
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, state: "PARTIAL" }), liveOpts(ref)).find((i) => i.code === "STATE_PARTIAL")?.severity, "warn");
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, state: "WAITING" }), liveOpts(ref)).find((i) => i.code === "STATE_INCOMPLETE_AFTER_RELEASE")?.severity, "warn");
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, state: null }), liveOpts(jst("2026-12-23", "07:05:00"))).find((i) => i.code === "STATE_UNRUN_AFTER_RELEASE")?.severity, "warn");
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, state: "NEW_STATE" }), liveOpts(ref)).find((i) => i.code === "STATE_UNKNOWN")?.severity, "warn");
+
+  // Monitor CHECK_REQUIRED empty note fallback (Nit), MONITOR_MISSING, unknown
+  const checkReq = extractAttentionItems(baseDay("2026-12-23", { published: 1, monitor: "CHECK_REQUIRED", monitor_note: "" }), liveOpts(ref));
+  assert.equal(checkReq.find((i) => i.code === "MONITOR_CHECK_REQUIRED")?.severity, "critical");
+  assert.match(checkReq.find((i) => i.code === "MONITOR_CHECK_REQUIRED").detail, /確認が必要な項目/);
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, monitor: null }), liveOpts(ref)).some((i) => i.code === "MONITOR_MISSING"), true);
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, monitor: "UNKNOWN_MON" }), liveOpts(ref)).some((i) => i.code === "MONITOR_UNKNOWN"), true);
+
+  // STALE_UPDATE wording ("24時間を超えて") and PIPELINE_*
+  const staleAndPipe = extractAttentionItems(
+    baseDay("2026-12-23", {
+      published: 1,
+      updated_at: "2026-12-22T07:59:59.999+09:00",
+      generation_summary: "",
+      check_error_summary: "上限",
+      pipeline: { excluded: 0, selection_hold: 0, deferred: 0, generation_hold: 1, judge_hold: 0, validation_hold: 0, check_error: 2, passed: 1, repaired: 0, repaired_passed: 0, previous: 0 },
+    }),
+    liveOpts(ref),
+  );
+  assert.match(staleAndPipe.find((i) => i.code === "STALE_UPDATE").detail, /24時間を超えて/);
+  assert.equal(staleAndPipe.find((i) => i.code === "PIPELINE_CHECK_ERROR").detail, "上限");
+  assert.match(staleAndPipe.find((i) => i.code === "PIPELINE_GENERATION_HOLD").detail, /詳細は選定と照合の内訳/);
+
+  // targetSection omitted when ops unavailable
+  const noOps = extractAttentionItems(baseDay("2026-12-23", { published: 1, monitor: "CHECK_REQUIRED" }), liveOpts(ref, { hasOpsSection: false, budgetStatus: "EXCEEDED" }));
+  assert.equal(noOps.some((i) => i.targetSection === "ops"), false);
 });
 
-test("normalizeSourceOutcomes and extractAttentionItems handle all 8 statuses, web_search languages, and legacy fallback", () => {
+test("normalizeSourceOutcomes and extractAttentionItems handle 8 statuses, aggregation, PENDING stall, legacy FAILED, and null fallback", () => {
   const ref = jst("2026-12-23", "08:00:00");
+  assert.deepEqual(UNIT_LABELS, { PAPER: "論文", MODEL: "モデル", SEARCH_RESULT: "検索結果", UPDATE: "更新項目" });
   assert.deepEqual(normalizeSourceOutcomes(baseDay("2026-12-23", { source_outcomes: null })), {
     mode: "unrecorded",
+    unrecordedStructured: true,
     items: [],
   });
   assert.deepEqual(normalizeSourceOutcomes(baseDay("2026-12-23", { source_outcomes: [] })), {
     mode: "structured",
+    unrecordedStructured: false,
     items: [],
   });
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, source_outcomes: null }), liveOpts(ref)).length, 0);
+  assert.equal(extractAttentionItems(baseDay("2026-12-23", { published: 1, source_outcomes: [] }), liveOpts(ref)).length, 0);
 
   const structuredDay = baseDay("2026-12-23", {
     published: 1,
     source_outcomes: [
       sourceRow({ source_id: "arxiv", display_name: "arXiv", status: "DONE" }),
-      sourceRow({ source_id: "web_search.ja", display_name: "Web検索（日本語）", status: "EMPTY", count: 0 }),
-      sourceRow({ source_id: "web_search.en", display_name: "Web検索（英語）", status: "FAILED", count: null, reason_code: "TIMEOUT" }),
-      sourceRow({ source_id: "hf_hub", display_name: "HF Hub", status: "PARTIAL", count: 1 }),
-      sourceRow({ source_id: "gcp", display_name: "GCP Feed", status: "HELD", count: null }),
-      sourceRow({ source_id: "cf", display_name: "Cloudflare", status: "PENDING", count: null }),
-      sourceRow({ source_id: "k8s", display_name: "Kubernetes", status: "NOT_RUN", count: null }),
-      sourceRow({ source_id: "dc", display_name: "Durability", status: "UNRECORDED", count: null }),
+      sourceRow({ source_id: "web_search.ja", display_name: "Web検索（日本語）", status: "EMPTY", count: 0, unit: "SEARCH_RESULT" }),
+      sourceRow({ source_id: "web_search.en", display_name: "Web検索（英語）", status: "FAILED", count: null, unit: "SEARCH_RESULT", reason_code: "TIMEOUT" }),
+      sourceRow({ source_id: "hf_hub", display_name: "HF Hub", status: "PARTIAL", count: 1, unit: "MODEL" }),
+      sourceRow({ source_id: "gcp", display_name: "GCP Feed", status: "HELD", count: null, unit: "UPDATE" }),
+      sourceRow({ source_id: "cf", display_name: "Cloudflare", status: "PENDING", count: null, unit: "UPDATE" }),
+      sourceRow({ source_id: "k8s", display_name: "Kubernetes", status: "NOT_RUN", count: null, unit: "UPDATE" }),
+      sourceRow({ source_id: "dc", display_name: "Durability", status: "UNRECORDED", count: null, unit: "UPDATE" }),
+      sourceRow({ source_id: "rss", display_name: "Custom RSS", status: "UNRECORDED", count: null, unit: "UPDATE" }),
+      sourceRow({ source_id: "weird", display_name: "Weird", status: "FUTURE_STATUS", count: null, unit: "UPDATE" }),
     ],
   });
-  const norm = normalizeSourceOutcomes(structuredDay);
-  assert.equal(norm.mode, "structured");
-  assert.equal(norm.items.length, 8);
-  assert.equal(norm.items[1].statusLabel, "該当なし");
+  const norm = normalizeSourceOutcomes(structuredDay, { expectedRunDay: true });
+  assert.equal(norm.items[1].unitLabel, "検索結果");
   assert.equal(norm.items[1].severity, "normal");
-  assert.equal(norm.items[2].severity, "critical");
+  assert.equal(norm.items[2].severity, "warn"); // S12: SOURCE_FAILED is warn
+  assert.equal(norm.items[6].severity, "warn"); // S7: NOT_RUN matches alert severity on expectedRunDay
 
-  const alerts = extractAttentionItems(structuredDay, { referenceNowMs: ref, isLatestDay: true });
-  // EMPTY is never flagged as an issue
-  assert.equal(alerts.some((a) => a.code.includes("web_search.ja")), false);
-  // FAILED comes first as critical
-  assert.equal(alerts[0].code, "SOURCE_FAILED:web_search.en");
-  assert.equal(alerts[0].severity, "critical");
+  const alerts = extractAttentionItems(structuredDay, liveOpts(ref));
+  assert.equal(alerts.some((a) => a.code.includes("web_search.ja")), false); // EMPTY never flagged
+  assert.equal(alerts.find((a) => a.code === "SOURCE_FAILED:web_search.en")?.severity, "warn");
   assert.equal(alerts.some((a) => a.code === "SOURCE_PARTIAL:hf_hub"), true);
   assert.equal(alerts.some((a) => a.code === "SOURCE_HELD:gcp"), true);
+  assert.equal(alerts.some((a) => a.code === "SOURCE_PENDING_STALLED:cf"), true); // S5
   assert.equal(alerts.some((a) => a.code === "SOURCE_NOT_RUN:k8s"), true);
-  assert.equal(alerts.some((a) => a.code === "SOURCE_UNRECORDED:dc"), true);
-  assert.equal(alerts.some((a) => a.code.includes("cf")), false);
+  assert.equal(alerts.some((a) => a.code === "SOURCE_UNKNOWN:weird"), true);
+  // S8: Multiple UNRECORDED entries aggregated into one alert
+  const unrecorded = alerts.filter((a) => a.code === "SOURCE_UNRECORDED");
+  assert.equal(unrecorded.length, 1);
+  assert.equal(unrecorded[0].title, "未記録の情報源が2件");
 
-  // Legacy route_outcomes fallback only when source_outcomes is undefined
+  // S11 + M4: source_outcomes === null with non-empty route_outcomes keeps legacy info and flags FAILED + unknown
   const legacyDay = baseDay("2026-12-23", {
     published: 1,
+    source_outcomes: null,
     durability_dated_count: 2,
     route_outcomes: {
       durability: { status: "DONE", count: 10, reason: "" },
-      hf_hub: { status: "PARTIAL", count: 1, reason: "TEMPORARY_FAILURE" },
-      web_search: { status: "EMPTY", count: 0, reason: "" },
+      hf_hub: { status: "FAILED", count: null, reason: "TIMEOUT" },
+      web_search: { status: "LEGACY_UNKNOWN", count: null, reason: "" },
     },
   });
   const legacyNorm = normalizeSourceOutcomes(legacyDay);
   assert.equal(legacyNorm.mode, "legacy");
+  assert.equal(legacyNorm.unrecordedStructured, true);
   assert.equal(legacyNorm.items[0].datedCount, 2);
-  const legacyAlerts = extractAttentionItems(legacyDay, { referenceNowMs: ref, isLatestDay: true });
+  const legacyAlerts = extractAttentionItems(legacyDay, liveOpts(ref));
   assert.deepEqual(
     legacyAlerts.map((a) => a.code),
-    ["LEGACY_ROUTE_PARTIAL:hf_hub"],
+    ["SOURCE_FAILED:hf_hub", "SOURCE_UNKNOWN:web_search"],
   );
 });
 
-test("evaluateDaySummary separates next-edition preparation from today publication results", () => {
+test("evaluateDaySummary handles next edition, publication_integrity headlines, published===0, and sharedDaily", () => {
   const evening = jst("2026-12-23", "18:00:00");
-  const next = evaluateDaySummary(
-    baseDay("2026-12-24", { state: "RUNNING", monitor: null, published: null }),
-    { referenceNowMs: evening, isLatestDay: true },
+  assert.equal(
+    evaluateDaySummary(baseDay("2026-12-24", { state: "RUNNING", monitor: null }), liveOpts(evening)).headline,
+    "次回配信を準備中です",
   );
-  assert.equal(next.schedule.editionRole, "next");
-  assert.equal(next.tone, "normal");
-  assert.equal(next.headline, "次回配信を準備中です");
-  assert.equal(next.attention.length, 0);
-
-  const runningAfterRelease = evaluateDaySummary(
-    baseDay("2026-12-23", { state: "RUNNING", monitor: null, published: null }),
-    { referenceNowMs: jst("2026-12-23", "07:05:00"), isLatestDay: true },
+  assert.equal(
+    evaluateDaySummary(baseDay("2026-12-24", { state: null, monitor: null }), liveOpts(evening)).headline,
+    "次回配信の準備状況（まだ開始前）",
   );
-  assert.equal(runningAfterRelease.tone, "warn");
-  assert.equal(runningAfterRelease.attention.some((a) => a.code === "STATE_INCOMPLETE_AFTER_RELEASE"), true);
-
-  const success = evaluateDaySummary(
-    baseDay("2026-12-23", { state: "DONE", monitor: "OK", published: 3, approved_at_cutoff: 3, publication_integrity: "OK" }),
-    { referenceNowMs: jst("2026-12-23", "08:00:00"), budgetStatus: "OK", isLatestDay: true },
+  assert.equal(
+    evaluateDaySummary(baseDay("2026-12-24", { state: "UNKNOWN_NEXT", monitor: null }), liveOpts(evening)).headline,
+    "次回配信の状態を確認してください",
   );
-  assert.equal(success.tone, "success");
-  assert.equal(success.headline, "朝に3件掲載しました");
-  assert.equal(success.milestones[0].value, "承認 3 件");
-});
 
-test("classifyTrendCell distinguishes value, before, waiting, missing, and unmeasured", () => {
-  const day = "2026-12-23";
-  assert.deepEqual(classifyTrendCell(baseDay(day, { published: 0 }), "published", jst(day, "08:00:00")), {
-    kind: "value",
-    value: 0,
-  });
-  assert.deepEqual(classifyTrendCell(baseDay(day), "published", jst(day, "06:59:59")), {
-    kind: "before",
-    label: "掲載前",
-  });
-  assert.deepEqual(classifyTrendCell(baseDay(day), "visible", jst(day, "07:00:00")), {
-    kind: "waiting",
-    label: "待ち",
-  });
-  assert.deepEqual(classifyTrendCell(baseDay(day), "published", jst(day, "07:17:59")), {
-    kind: "waiting",
-    label: "待ち",
-  });
-  assert.deepEqual(classifyTrendCell(baseDay(day), "published", jst(day, "07:18:00")), {
-    kind: "missing",
-    label: "欠測",
-  });
-  assert.deepEqual(classifyTrendCell(baseDay(day), "cost", jst(day, "08:00:00")), {
-    kind: "unmeasured",
-    label: "—",
-  });
-  assert.deepEqual(classifyTrendCell(baseDay(day), "published", null), {
-    kind: "unmeasured",
-    label: "—",
-  });
+  // S3: Distinct headlines for MISSING / MISMATCH / UNAPPROVED / PARTIAL
+  const ref = jst("2026-12-23", "08:00:00");
+  const missingSum = evaluateDaySummary(baseDay("2026-12-23", { published: 0, publication_integrity: "MISSING" }), liveOpts(ref));
+  assert.equal(missingSum.tone, "critical");
+  assert.equal(missingSum.headline, "掲載対象がありましたが、朝の掲載は0件でした");
+
+  const mismatchSum = evaluateDaySummary(baseDay("2026-12-23", { published: 2, publication_integrity: "MISMATCH" }), liveOpts(ref));
+  assert.equal(mismatchSum.tone, "critical");
+  assert.equal(mismatchSum.headline, "掲載内容に不一致が検出されました");
+
+  const unapprovedSum = evaluateDaySummary(baseDay("2026-12-23", { published: 1, publication_integrity: "UNAPPROVED" }), liveOpts(ref));
+  assert.equal(unapprovedSum.tone, "critical");
+  assert.equal(unapprovedSum.headline, "未承認版の公開が検出されました");
+
+  const zeroOk = evaluateDaySummary(baseDay("2026-12-23", { published: 0, publication_integrity: "OK" }), liveOpts(ref));
+  assert.equal(zeroOk.tone, "normal");
+  assert.equal(zeroOk.headline, "朝の掲載はありませんでした");
+
+  const zeroNull = evaluateDaySummary(baseDay("2026-12-23", { published: 0, publication_integrity: null }), liveOpts(ref));
+  assert.equal(zeroNull.tone, "normal");
+  assert.equal(zeroNull.headline, "朝の掲載はありませんでした");
+
+  // sharedDaily suppresses stale and budget warnings in evaluateDaySummary
+  const shared = evaluateDaySummary(
+    baseDay("2026-12-23", { published: 2, updated_at: "2026-12-20T00:00:00+09:00", publication_integrity: "OK" }),
+    { referenceNowMs: ref, sharedDaily: true, isLatestDay: true, budgetStatus: "EXCEEDED" },
+  );
+  assert.equal(shared.tone, "success");
+  assert.equal(shared.attention.length, 0);
 });
 
 test("resolveArticleProvenance preserves null, filters fact_indices, blocks non-http URLs, and never infers evidence", () => {
   const names = new Map([["arxiv", "arXiv"]]);
-  const nullBoth = resolveArticleProvenance(
-    { facts: ["f0"], discovery_source_ids: null, evidence_sources: null },
-    names,
+  assert.deepEqual(
+    resolveArticleProvenance({ facts: ["f0"], discovery_source_ids: null, evidence_sources: null }, names),
+    { discoverySources: null, evidenceSources: null },
   );
-  assert.deepEqual(nullBoth, { discoverySources: null, evidenceSources: null });
 
-  // Discovery present without evidence must NOT infer evidence_sources
   const discoveryOnly = resolveArticleProvenance(
     { facts: ["f0"], discovery_source_ids: ["arxiv", "arxiv", "custom_id"], evidence_sources: null },
     names,

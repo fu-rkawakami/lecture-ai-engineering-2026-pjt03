@@ -1,44 +1,40 @@
-import type { AdminDay, AdminPipeline, AdminRouteOutcome, TrendMetricKey } from "./insights-model";
+import type {
+  AdminDay,
+  AdminEvidenceSource,
+  AdminPipeline,
+  AdminRouteOutcome,
+  AdminSourceOutcome,
+  TrendMetricKey,
+} from "./insights-model";
 
-export type DayState = "RUNNING" | "WAITING" | "DONE" | "PARTIAL" | "FAILED" | null;
-export type MonitorState = "OK" | "CHECK_REQUIRED" | null;
-export type PublicationIntegrity =
-  | "OK"
-  | "PARTIAL"
-  | "MISSING"
-  | "UNAPPROVED"
-  | "MISMATCH"
-  | "UNKNOWN"
-  | null;
+export type DayState = AdminDay["state"];
+export type MonitorState = AdminDay["monitor"];
+export type PublicationIntegrity = AdminDay["publication_integrity"];
 export type BudgetStatus = "OK" | "AT_LIMIT" | "EXCEEDED" | "UNKNOWN" | null;
-export type SourceOutcomeStatus =
-  | "DONE"
-  | "EMPTY"
-  | "PARTIAL"
-  | "HELD"
-  | "FAILED"
-  | "PENDING"
-  | "NOT_RUN"
-  | "UNRECORDED";
+export type SourceOutcomeStatus = AdminSourceOutcome["status"];
+export type SourceOutcomeUnit = AdminSourceOutcome["unit"];
 
-export type SourceOutcome = {
-  source_id: string;
-  display_name: string;
+export type SourceOutcome = Omit<AdminSourceOutcome, "status" | "unit"> & {
   status: SourceOutcomeStatus | (string & {});
-  count: number | null;
-  unit: string;
-  reached: number | null;
-  dated_count: number | null;
-  reason_code: string | null;
+  unit: SourceOutcomeUnit | (string & {});
 };
 
-export type ArticleEvidenceSource = {
-  display_name: string;
-  url: string | null;
-  fact_indices: number[];
-};
+export type ArticleEvidenceSource = AdminEvidenceSource;
 
-export type InsightsEvalDay = Omit<AdminDay, "state" | "monitor"> & {
+type EvalOverrideKeys =
+  | "state"
+  | "monitor"
+  | "updated_at"
+  | "pending"
+  | "reviewed"
+  | "reviewed_edited"
+  | "approved_at_cutoff"
+  | "publishable_at_release"
+  | "publication_limit"
+  | "publication_integrity"
+  | "source_outcomes";
+
+export type InsightsEvalDay = Omit<AdminDay, EvalOverrideKeys> & {
   state: string | null;
   monitor: string | null;
   updated_at?: string | null;
@@ -75,6 +71,7 @@ export type ScheduleEvaluation = {
   monitorMissing: boolean;
   publicationLabel: string;
   monitorLabel: string;
+  /** True only for today's edition when expected morning records are missing (avoids permanent true on past days). */
   needsRefresh: boolean;
 };
 
@@ -97,6 +94,7 @@ export type NormalizedSourceItem = {
   severity: SourceSeverity;
   count: number | null;
   unit: string;
+  unitLabel: string;
   reached: number | null;
   datedCount: number | null;
   reasonCode: string | null;
@@ -104,6 +102,7 @@ export type NormalizedSourceItem = {
 
 export type NormalizedSourceOutcomes = {
   mode: "structured" | "unrecorded" | "legacy" | "none";
+  unrecordedStructured: boolean;
   items: NormalizedSourceItem[];
 };
 
@@ -151,37 +150,60 @@ export type ArticleProvenance = {
   evidenceSources: ResolvedEvidenceSource[] | null;
 };
 
+export type DayEvalOptions = {
+  referenceNowMs: number | null;
+  budgetStatus?: string | null;
+  sharedDaily: boolean;
+  isLatestDay: boolean;
+  hasOpsSection?: boolean;
+  operationStartDay?: string | null;
+};
+
 const JST_OFFSET_MS = 9 * 3600_000;
 const DAY_MS = 86_400_000;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-const DAY_STATE_LABELS: Record<string, string> = {
+const DAY_STATE_LABELS = {
   RUNNING: "処理中",
   WAITING: "再開待ち",
   DONE: "完了",
   PARTIAL: "一部未完了",
   FAILED: "失敗",
-};
+} satisfies Record<NonNullable<DayState>, string>;
 
-const MONITOR_STATE_LABELS: Record<string, string> = {
+const MONITOR_STATE_LABELS = {
   OK: "正常終了",
   CHECK_REQUIRED: "要確認",
-};
+} satisfies Record<NonNullable<MonitorState>, string>;
 
-const SOURCE_STATUS_META: Record<string, { label: string; severity: SourceSeverity }> = {
+const SOURCE_STATUS_META = {
   DONE: { label: "取得済み", severity: "normal" },
   EMPTY: { label: "該当なし", severity: "normal" },
   PARTIAL: { label: "一部取得", severity: "warn" },
   HELD: { label: "保留", severity: "warn" },
-  FAILED: { label: "取得失敗", severity: "critical" },
+  FAILED: { label: "取得失敗", severity: "warn" },
   PENDING: { label: "待機中", severity: "normal" },
   NOT_RUN: { label: "未実行", severity: "normal" },
   UNRECORDED: { label: "未記録", severity: "warn" },
-};
+} satisfies Record<SourceOutcomeStatus, { label: string; severity: SourceSeverity }>;
+
+export const UNIT_LABELS = {
+  PAPER: "論文",
+  MODEL: "モデル",
+  SEARCH_RESULT: "検索結果",
+  UPDATE: "更新項目",
+} satisfies Record<SourceOutcomeUnit, string>;
+
+const hasOwn = <T extends object>(obj: T, key: string): key is keyof T & string =>
+  Object.hasOwn(obj, key);
+
+const nonEmpty = (value?: string | null): string | null =>
+  typeof value === "string" && value.length > 0 ? value : null;
 
 const parseIsoMs = (value?: string | null): number | null => {
-  if (typeof value !== "string" || value.length === 0) return null;
-  const parsed = Date.parse(value);
+  const text = nonEmpty(value);
+  if (text === null) return null;
+  const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? parsed : null;
 };
 
@@ -191,16 +213,29 @@ const parseDayBoundaryMs = (day: string, clock: string): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
-const monitorStatusLabel = (monitor: string): string =>
-  MONITOR_STATE_LABELS[monitor] ?? (monitor || "記録なし");
+const isBeforeStart = (day: string, operationStartDay?: string | null): boolean =>
+  typeof operationStartDay === "string" &&
+  ISO_DATE_RE.test(operationStartDay) &&
+  ISO_DATE_RE.test(day) &&
+  day < operationStartDay;
 
-const dayStateLabel = (state?: string | null): string =>
-  state ? DAY_STATE_LABELS[state] ?? state : "未実行";
+const monitorStatusLabel = (monitor: string): string =>
+  hasOwn(MONITOR_STATE_LABELS, monitor) ? MONITOR_STATE_LABELS[monitor] : nonEmpty(monitor) ?? "記録なし";
+
+const dayStateLabel = (state?: string | null): string => {
+  const text = nonEmpty(state);
+  if (text === null) return "未実行";
+  return hasOwn(DAY_STATE_LABELS, text) ? DAY_STATE_LABELS[text] : text;
+};
+
+const unitLabelOf = (unit: string): string =>
+  hasOwn(UNIT_LABELS, unit) ? UNIT_LABELS[unit] : unit;
 
 const isValidHttpUrl = (value: string | null): value is string => {
-  if (typeof value !== "string" || value.length === 0) return false;
+  const text = nonEmpty(value);
+  if (text === null) return false;
   try {
-    const parsed = new URL(value);
+    const parsed = new URL(text);
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
@@ -273,18 +308,22 @@ export function evaluateSchedule(
       ? `${published.toLocaleString("ja-JP")} 件`
       : publicationMissing
         ? "記録なし"
-        : isBeforeRelease
-          ? "掲載前"
-          : "結果待ち";
+        : !hasClock
+          ? "未確定"
+          : isBeforeRelease
+            ? "掲載前"
+            : "結果待ち";
 
   const monitorLabel =
     monitor !== null
       ? monitorStatusLabel(monitor)
       : monitorMissing
         ? "記録なし"
-        : isBeforeMonitor
-          ? "確認前"
-          : "結果待ち";
+        : !hasClock
+          ? "未確認"
+          : isBeforeMonitor
+            ? "確認前"
+            : "結果待ち";
 
   return {
     editionRole,
@@ -296,16 +335,16 @@ export function evaluateSchedule(
     monitorMissing,
     publicationLabel,
     monitorLabel,
-    needsRefresh: publicationMissing || monitorMissing,
+    needsRefresh: editionRole === "today" && (publicationMissing || monitorMissing),
   };
 }
 
 export function isStaleUpdate(
   updatedAt: string | null | undefined,
   referenceNowMs: number | null,
-  opts: { sharedDaily?: boolean; isLatestDay: boolean },
+  opts: { sharedDaily: boolean; isLatestDay: boolean },
 ): boolean {
-  if (opts.sharedDaily === true || !opts.isLatestDay) return false;
+  if (opts.sharedDaily || !opts.isLatestDay) return false;
   if (referenceNowMs === null || !Number.isFinite(referenceNowMs)) return false;
   const updatedMs = parseIsoMs(updatedAt);
   if (updatedMs === null) return false;
@@ -383,6 +422,7 @@ export function summarizeRates(
 export function summarizeMonitorRate(
   days: readonly Pick<InsightsEvalDay, "day" | "state" | "monitor">[],
   referenceNowMs: number | null,
+  operationStartDay?: string | null,
 ): {
   eligibleDays: number;
   okDays: number;
@@ -391,15 +431,19 @@ export function summarizeMonitorRate(
   label: string;
 } {
   const hasRef = referenceNowMs !== null && Number.isFinite(referenceNowMs);
-  const refDate = hasRef ? jstDateKey(referenceNowMs) : "";
+  if (!hasRef) {
+    return { eligibleDays: 0, okDays: 0, missingDays: 0, rate: null, label: "未測定" };
+  }
+  const refDate = jstDateKey(referenceNowMs);
   let eligibleDays = 0;
   let okDays = 0;
   let missingDays = 0;
 
   for (const d of days) {
-    if (hasRef && d.day > refDate) continue;
+    if (isBeforeStart(d.day, operationStartDay)) continue;
+    if (d.day > refDate) continue;
     const missingMs = parseDayBoundaryMs(d.day, "07:18:00");
-    if (hasRef && missingMs !== null && referenceNowMs < missingMs && d.monitor === null) continue;
+    if (missingMs !== null && referenceNowMs < missingMs && d.monitor === null) continue;
     eligibleDays += 1;
     if (d.state === "DONE" && d.monitor === "OK") {
       okDays += 1;
@@ -422,15 +466,27 @@ export function summarizeMonitorRate(
   return { eligibleDays, okDays, missingDays, rate, label };
 }
 
+const sourceMetaFor = (
+  status: string,
+  expectedRunDay: boolean,
+): { label: string; severity: SourceSeverity } => {
+  if (!hasOwn(SOURCE_STATUS_META, status)) {
+    return { label: nonEmpty(status) ?? "未確認", severity: "warn" };
+  }
+  const base = SOURCE_STATUS_META[status];
+  if (expectedRunDay && (status === "NOT_RUN" || status === "PENDING")) {
+    return { label: base.label, severity: "warn" };
+  }
+  return base;
+};
+
 const mapLegacyRoute = (
   sourceId: string,
   row: AdminRouteOutcome,
+  expectedRunDay: boolean,
   durabilityDatedCount?: number,
 ): NormalizedSourceItem => {
-  const meta = SOURCE_STATUS_META[row.status] ?? {
-    label: row.status || "未確認",
-    severity: "warn" as const,
-  };
+  const meta = sourceMetaFor(row.status, expectedRunDay);
   return {
     sourceId,
     displayName: sourceId,
@@ -439,29 +495,27 @@ const mapLegacyRoute = (
     severity: meta.severity,
     count: row.count,
     unit: "",
+    unitLabel: "",
     reached: null,
     datedCount:
       sourceId === "durability" && typeof durabilityDatedCount === "number"
         ? durabilityDatedCount
         : null,
-    reasonCode: row.reason || null,
+    reasonCode: nonEmpty(row.reason),
   };
 };
 
 export function normalizeSourceOutcomes(
   d: Pick<InsightsEvalDay, "source_outcomes" | "route_outcomes" | "durability_dated_count">,
+  opts?: { expectedRunDay?: boolean },
 ): NormalizedSourceOutcomes {
-  if (d.source_outcomes === null) {
-    return { mode: "unrecorded", items: [] };
-  }
-  if (Array.isArray(d.source_outcomes)) {
+  const expectedRunDay = opts?.expectedRunDay === true;
+  if (d.source_outcomes != null) {
     return {
       mode: "structured",
+      unrecordedStructured: false,
       items: d.source_outcomes.map((row) => {
-        const meta = SOURCE_STATUS_META[row.status] ?? {
-          label: row.status || "未確認",
-          severity: "warn" as const,
-        };
+        const meta = sourceMetaFor(row.status, expectedRunDay);
         return {
           sourceId: row.source_id,
           displayName: row.display_name,
@@ -470,35 +524,40 @@ export function normalizeSourceOutcomes(
           severity: meta.severity,
           count: row.count,
           unit: row.unit,
+          unitLabel: unitLabelOf(row.unit),
           reached: row.reached,
           datedCount: row.dated_count,
-          reasonCode: row.reason_code,
+          reasonCode: nonEmpty(row.reason_code),
         };
       }),
     };
   }
+  const unrecordedStructured = d.source_outcomes === null;
   const legacyEntries = d.route_outcomes ? Object.entries(d.route_outcomes) : [];
   if (legacyEntries.length > 0) {
     return {
       mode: "legacy",
-      items: legacyEntries.map(([id, row]) => mapLegacyRoute(id, row, d.durability_dated_count)),
+      unrecordedStructured,
+      items: legacyEntries.map(([id, row]) =>
+        mapLegacyRoute(id, row, expectedRunDay, d.durability_dated_count),
+      ),
     };
   }
-  return { mode: "none", items: [] };
+  if (unrecordedStructured) {
+    return { mode: "unrecorded", unrecordedStructured: true, items: [] };
+  }
+  return { mode: "none", unrecordedStructured: false, items: [] };
 }
 
-export function extractAttentionItems(
-  d: InsightsEvalDay,
-  opts: {
-    referenceNowMs: number | null;
-    budgetStatus?: string | null;
-    sharedDaily?: boolean;
-    isLatestDay: boolean;
-    hasOpsSection?: boolean;
-  },
-): AttentionItem[] {
+export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions): AttentionItem[] {
+  const beforeStart = isBeforeStart(d.day, opts.operationStartDay);
   const schedule = evaluateSchedule(d.day, opts.referenceNowMs, d.published, d.monitor);
-  const sources = normalizeSourceOutcomes(d);
+  const releasePassed =
+    !beforeStart && schedule.editionRole !== "unknown" && !schedule.isBeforeRelease;
+  const expectedRunDay =
+    !beforeStart && (d.state === "DONE" || d.state === "PARTIAL" || releasePassed);
+
+  const sources = normalizeSourceOutcomes(d, { expectedRunDay });
   const hasSourcesSection = sources.items.length > 0;
   const hasPipelineSection = d.pipeline != null;
   const hasOpsSection = opts.hasOpsSection !== false;
@@ -577,7 +636,8 @@ export function extractAttentionItems(
     );
   }
 
-  const budget = opts.budgetStatus;
+  // Budget status reflects the real JST date, so attach it only on the latest day of live runs.
+  const budget = opts.isLatestDay && !opts.sharedDaily ? opts.budgetStatus : null;
   if (budget === "EXCEEDED") {
     push(
       "BUDGET_EXCEEDED",
@@ -616,11 +676,7 @@ export function extractAttentionItems(
     push("STATE_FAILED", "critical", "日次処理が失敗", "収集・選定・原稿作成の処理が失敗しました。", "pipeline");
   } else if (d.state === "PARTIAL") {
     push("STATE_PARTIAL", "warn", "日次処理が一部未完了", "収集または選定・生成の一部が完了していません。", "pipeline");
-  } else if (
-    (d.state === "RUNNING" || d.state === "WAITING") &&
-    schedule.editionRole !== "next" &&
-    !schedule.isBeforeRelease
-  ) {
+  } else if ((d.state === "RUNNING" || d.state === "WAITING") && releasePassed) {
     push(
       "STATE_INCOMPLETE_AFTER_RELEASE",
       "warn",
@@ -628,11 +684,15 @@ export function extractAttentionItems(
       `現在の状態は「${dayStateLabel(d.state)}」です。`,
       "pipeline",
     );
-  } else if (
-    typeof d.state === "string" &&
-    d.state.length > 0 &&
-    !Object.hasOwn(DAY_STATE_LABELS, d.state)
-  ) {
+  } else if (d.state === null && releasePassed) {
+    push(
+      "STATE_UNRUN_AFTER_RELEASE",
+      "warn",
+      "掲載開始時刻を過ぎても処理未記録",
+      "収集・作成処理の実行記録を確認できません。",
+      "pipeline",
+    );
+  } else if (typeof d.state === "string" && d.state.length > 0 && !hasOwn(DAY_STATE_LABELS, d.state)) {
     push("STATE_UNKNOWN", "warn", "日次処理の状態を確認", `未定義の状態（${d.state}）を受信しました。`, "pipeline");
   }
 
@@ -641,10 +701,10 @@ export function extractAttentionItems(
       "MONITOR_CHECK_REQUIRED",
       "critical",
       "日次監視で要確認",
-      d.monitor_note ?? "朝の監視で確認が必要な項目がありました。",
+      nonEmpty(d.monitor_note) ?? "朝の監視で確認が必要な項目がありました。",
       "ops",
     );
-  } else if (schedule.monitorMissing) {
+  } else if (!beforeStart && schedule.monitorMissing) {
     push(
       "MONITOR_MISSING",
       "warn",
@@ -655,19 +715,16 @@ export function extractAttentionItems(
   } else if (
     typeof d.monitor === "string" &&
     d.monitor.length > 0 &&
-    !Object.hasOwn(MONITOR_STATE_LABELS, d.monitor)
+    !hasOwn(MONITOR_STATE_LABELS, d.monitor)
   ) {
     push("MONITOR_UNKNOWN", "warn", "監視状態を確認", `未定義の監視状態（${d.monitor}）を受信しました。`, "ops");
   }
 
-  if (schedule.publicationMissing && integrity !== "MISSING") {
-    push(
-      "PUBLICATION_RECORD_MISSING",
-      "warn",
-      "朝の掲載記録なし",
-      "07:18を過ぎても朝の掲載結果を確認できません。",
-      "ops",
-    );
+  if (!beforeStart && schedule.publicationMissing && integrity !== "MISSING") {
+    const missingDetail = schedule.isMissingConfirmed
+      ? "07:18を過ぎても朝の掲載結果を確認できません。"
+      : "監視記録はありますが、朝の掲載記録を確認できません。";
+    push("PUBLICATION_RECORD_MISSING", "warn", "朝の掲載記録なし", missingDetail, "ops");
   }
 
   if (isStaleUpdate(d.updated_at, opts.referenceNowMs, { sharedDaily: opts.sharedDaily, isLatestDay: opts.isLatestDay })) {
@@ -675,26 +732,23 @@ export function extractAttentionItems(
       "STALE_UPDATE",
       "warn",
       "更新が24時間を超えて停止",
-      "最新の運転記録の更新時刻から24時間以上経過しています。",
+      "最新の運転記録の更新時刻から24時間を超えて経過しています。",
       "ops",
     );
   }
 
-  if (sources.mode === "structured") {
-    const expectedRunDay =
-      d.state === "DONE" ||
-      d.state === "PARTIAL" ||
-      (schedule.editionRole !== "next" && !schedule.isBeforeRelease);
+  if (sources.mode === "structured" || sources.mode === "legacy") {
+    const unrecordedNames: string[] = [];
     for (const row of sources.items) {
       if (row.status === "FAILED") {
         push(
           `SOURCE_FAILED:${row.sourceId}`,
-          "critical",
+          "warn",
           `${row.displayName}で取得失敗`,
           row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の取得に失敗しました。",
           "sources",
         );
-      } else if (row.status === "PARTIAL" || row.status === "HELD" || row.status === "UNRECORDED") {
+      } else if (row.status === "PARTIAL" || row.status === "HELD") {
         push(
           `SOURCE_${row.status}:${row.sourceId}`,
           "warn",
@@ -702,6 +756,8 @@ export function extractAttentionItems(
           row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の状態を確認してください。",
           "sources",
         );
+      } else if (row.status === "UNRECORDED") {
+        unrecordedNames.push(row.displayName);
       } else if (row.status === "NOT_RUN" && expectedRunDay) {
         push(
           `SOURCE_NOT_RUN:${row.sourceId}`,
@@ -710,27 +766,32 @@ export function extractAttentionItems(
           "対象配信日で未実行が確認されました。",
           "sources",
         );
-      } else if (!Object.hasOwn(SOURCE_STATUS_META, row.status)) {
+      } else if (row.status === "PENDING" && expectedRunDay) {
+        push(
+          `SOURCE_PENDING_STALLED:${row.sourceId}`,
+          "warn",
+          `${row.displayName}が待機中のまま`,
+          "処理完了または掲載開始時刻を過ぎても取得が完了していません。",
+          "sources",
+        );
+      } else if (!hasOwn(SOURCE_STATUS_META, row.status)) {
         push(
           `SOURCE_UNKNOWN:${row.sourceId}`,
           "warn",
           `${row.displayName}の状態を確認`,
-          `未定義の状態（${row.status}）を受信しました。`,
+          `未定義の状態（${row.status || "空文字"}）を受信しました。`,
           "sources",
         );
       }
     }
-  } else if (sources.mode === "legacy") {
-    for (const row of sources.items) {
-      if (row.status === "PARTIAL" || row.status === "HELD") {
-        push(
-          `LEGACY_ROUTE_${row.status}:${row.sourceId}`,
-          "warn",
-          `${row.displayName}が${row.statusLabel}`,
-          row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の状態を確認してください。",
-          "sources",
-        );
-      }
+    if (unrecordedNames.length > 0) {
+      push(
+        "SOURCE_UNRECORDED",
+        "warn",
+        `未記録の情報源が${unrecordedNames.length}件`,
+        `対象: ${unrecordedNames.join("、")}`,
+        "sources",
+      );
     }
   }
 
@@ -740,7 +801,7 @@ export function extractAttentionItems(
         "PIPELINE_CHECK_ERROR",
         "warn",
         `照合・再修正が未完了 ${d.pipeline.check_error}件`,
-        d.check_error_summary ?? "詳細は選定と照合の内訳を確認してください。",
+        nonEmpty(d.check_error_summary) ?? "詳細は選定と照合の内訳を確認してください。",
         "pipeline",
       );
     }
@@ -749,7 +810,7 @@ export function extractAttentionItems(
         "PIPELINE_GENERATION_HOLD",
         "warn",
         `生成保留 ${d.pipeline.generation_hold}件`,
-        d.generation_summary ?? "詳細は選定と照合の内訳を確認してください。",
+        nonEmpty(d.generation_summary) ?? "詳細は選定と照合の内訳を確認してください。",
         "pipeline",
       );
     }
@@ -760,16 +821,8 @@ export function extractAttentionItems(
   return [...criticalItems, ...warnItems];
 }
 
-export function evaluateDaySummary(
-  d: InsightsEvalDay,
-  opts: {
-    referenceNowMs: number | null;
-    budgetStatus?: string | null;
-    sharedDaily?: boolean;
-    isLatestDay: boolean;
-    hasOpsSection?: boolean;
-  },
-): DaySummaryEvaluation {
+export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): DaySummaryEvaluation {
+  const beforeStart = isBeforeStart(d.day, opts.operationStartDay);
   const schedule = evaluateSchedule(d.day, opts.referenceNowMs, d.published, d.monitor);
   const attention = extractAttentionItems(d, opts);
   const hasCritical = attention.some((item) => item.severity === "critical");
@@ -779,7 +832,7 @@ export function evaluateDaySummary(
     ? "critical"
     : hasWarn
       ? "warn"
-      : d.published !== null && d.published > 0 && d.publication_integrity !== "PARTIAL"
+      : d.published !== null && d.published > 0
         ? "success"
         : "normal";
 
@@ -794,15 +847,26 @@ export function evaluateDaySummary(
             ? "次回配信の準備が一部未完了です"
             : d.state === "RUNNING" || d.state === "WAITING"
               ? "次回配信を準備中です"
-              : "次回配信の準備状況（まだ開始前）";
+              : d.state === null
+                ? "次回配信の準備状況（まだ開始前）"
+                : "次回配信の状態を確認してください";
   } else if (d.publication_integrity === "UNAPPROVED") {
     headline = "未承認版の公開が検出されました";
+  } else if (d.publication_integrity === "MISMATCH") {
+    headline = "掲載内容に不一致が検出されました";
+  } else if (d.publication_integrity === "MISSING") {
+    headline = "掲載対象がありましたが、朝の掲載は0件でした";
+  } else if (d.publication_integrity === "PARTIAL") {
+    headline =
+      d.published !== null
+        ? `一部のみ掲載しました（${d.published.toLocaleString("ja-JP")}件）`
+        : "一部のみ掲載されました";
   } else if (d.published !== null) {
     headline =
       d.published === 0
         ? "朝の掲載はありませんでした"
         : `朝に${d.published.toLocaleString("ja-JP")}件掲載しました`;
-  } else if (schedule.publicationMissing) {
+  } else if (!beforeStart && schedule.publicationMissing) {
     headline = "朝の掲載結果を確認できません";
   } else if (d.state === "FAILED") {
     headline = "原稿作成の処理が失敗しました";
@@ -821,33 +885,42 @@ export function evaluateDaySummary(
   const cutoffValue =
     d.approved_at_cutoff != null
       ? `承認 ${d.approved_at_cutoff.toLocaleString("ja-JP")} 件`
-      : schedule.isCutoffPassed
-        ? "締切経過（未記録）"
-        : "締切前";
+      : schedule.editionRole === "unknown"
+        ? "時刻不明"
+        : schedule.isCutoffPassed
+          ? "締切経過（未記録）"
+          : "締切前";
 
   const milestones: MilestoneItem[] = [
     { label: "06:45 締切", value: cutoffValue },
-    { label: "07:00 掲載", value: schedule.publicationLabel },
-    { label: "07:15 監視", value: schedule.monitorLabel },
+    { label: "07:00 掲載", value: beforeStart ? "開始前" : schedule.publicationLabel },
+    { label: "07:15 監視", value: beforeStart ? "開始前" : schedule.monitorLabel },
   ];
 
   return { schedule, attention, tone, headline, milestones };
 }
 
 export function classifyTrendCell(
-  d: Pick<InsightsEvalDay, "day" | TrendMetricKey>,
+  d: Pick<InsightsEvalDay, "day" | "monitor" | TrendMetricKey>,
   key: TrendMetricKey,
   referenceNowMs: number | null,
+  operationStartDay?: string | null,
 ): TrendCellClassification {
   const value = d[key];
   if (value != null) {
     return { kind: "value", value };
+  }
+  if (isBeforeStart(d.day, operationStartDay)) {
+    return { kind: "unmeasured", label: "—" };
   }
   if (
     (key === "published" || key === "visible") &&
     referenceNowMs !== null &&
     Number.isFinite(referenceNowMs)
   ) {
+    if (key === "published" && d.monitor !== null) {
+      return { kind: "missing", label: "欠測" };
+    }
     const releaseMs = parseDayBoundaryMs(d.day, "07:00:00");
     const missingMs = parseDayBoundaryMs(d.day, "07:18:00");
     if (releaseMs !== null && missingMs !== null) {
@@ -868,7 +941,7 @@ export function resolveArticleProvenance(
   sourceDisplayNames?: ReadonlyMap<string, string>,
 ): ArticleProvenance {
   let discoverySources: ResolvedDiscoverySource[] | null = null;
-  if (Array.isArray(article.discovery_source_ids)) {
+  if (article.discovery_source_ids != null) {
     const seen = new Set<string>();
     discoverySources = [];
     for (const id of article.discovery_source_ids) {
@@ -879,7 +952,7 @@ export function resolveArticleProvenance(
   }
 
   let evidenceSources: ResolvedEvidenceSource[] | null = null;
-  if (Array.isArray(article.evidence_sources)) {
+  if (article.evidence_sources != null) {
     const maxIndex = article.facts.length;
     evidenceSources = article.evidence_sources.map((src) => {
       const uniqueIndices = new Set<number>();
