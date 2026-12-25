@@ -125,7 +125,7 @@ export function Claims({ item, active, select, fields, idPrefix }: {
             >
               <b>
                 主張 {i + 1}　{c.field && fields[c.field]}
-                {flags.length > 0 && <span>要確認</span>}
+                {flags.length > 0 && <span>要照合</span>}
               </b>
               <span>{c.text}</span>
               <span className={ui.verdict}>

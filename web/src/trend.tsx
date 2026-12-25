@@ -48,15 +48,15 @@ const missing = (key: Key) => (key === "visible" ? "配信・追加なし" : "�
 
 const breakdown = (d: TrendDay, key: Key) => {
   if (key === "visible") {
-    if (d.visible === null) return d.published === null ? "" : `朝の掲載 ${count(d.published)}`;
+    if (d.visible == null) return d.published == null ? "" : `朝の掲載 ${count(d.published)}`;
     const regular = Math.max(0, d.visible - d.features);
-    if (d.visible === 0 && d.features === 0 && (d.published === null || d.published === 0)) return "";
+    if (d.visible === 0 && d.features === 0 && (d.published == null || d.published === 0)) return "";
     const parts = [`通常 ${count(regular)}`, `手動追加 ${count(d.features)}`];
-    if (d.published !== null && d.published !== regular) parts.push(`朝の掲載 ${count(d.published)}`);
+    if (d.published != null && d.published !== regular) parts.push(`朝の掲載 ${count(d.published)}`);
     return parts.join("・");
   }
   if (key === "published") {
-    if (d.visible === null || (d.published === 0 && d.visible === 0 && d.features === 0)) return "";
+    if (d.visible == null || (d.published === 0 && d.visible === 0 && d.features === 0)) return "";
     return d.features > 0
       ? `現在公開中 ${count(d.visible)}・うち手動追加 ${count(d.features)}`
       : `現在公開中 ${count(d.visible)}`;
@@ -78,7 +78,7 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
   const selectedVal = selected ? selected[key] : null;
   const selectedDetail = selected ? breakdown(selected, key) : "";
   const zeroNotes = isPub && selected === null
-    ? list.filter((d) => d.zero_reason && (d[key] === 0 || d[key] === null))
+    ? list.filter((d) => d.zero_reason && (d[key] === 0 || d[key] == null))
     : [];
 
   return (
@@ -90,31 +90,33 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
           </button>
         ))}
       </div>
-      {hasValues ? (
-        <>
-          <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
-            {list.map((d,i) => {
-              const v = d[key];
-              const h = v === null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
-              const desc = d.day + " " + metric.label + " " + (v === null ? missing(key) : metric.full(v));
-              return (
-                <li key={d.day}>
-                  <button type="button" aria-label={desc} aria-pressed={hover === i}
-                    onClick={() => setHover(i)} onFocus={() => setHover(i)} onMouseEnter={() => setHover(i)}>
-                    <span>{v === null ? "—" : v === 0 ? "0" : metric.fmt(v)}</span>
-                    <span className={ui.bar}><i style={{height:h+"%"}} /></span>
-                    <time dateTime={d.day}>{md(d.day)}</time>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-          <div aria-live="polite">
+      {hasValues && (
+        <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
+          {list.map((d,i) => {
+            const v = d[key];
+            const h = v == null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
+            const desc = d.day + " " + metric.label + " " + (v == null ? missing(key) : metric.full(v));
+            return (
+              <li key={d.day}>
+                <button type="button" aria-label={desc} aria-pressed={hover === i}
+                  onClick={() => setHover(i)} onFocus={() => setHover(i)} onMouseEnter={() => setHover(i)}>
+                  <span>{v == null ? "—" : v === 0 ? "0" : metric.fmt(v)}</span>
+                  <span className={ui.bar}><i style={{height:h+"%"}} /></span>
+                  <time dateTime={d.day}>{md(d.day)}</time>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <div aria-live="polite">
+        {hasValues ? (
+          <>
             <p className={ui.note}>
               {selected === null
                 ? "日付を選ぶと詳しい値や内訳を表示します。"
                 : selected.day + "　" + metric.label + "　" +
-                  (selectedVal === null ? missing(key) : metric.full(selectedVal)) +
+                  (selectedVal == null ? missing(key) : metric.full(selectedVal)) +
                   (selectedDetail ? `（${selectedDetail}）` : "")}
             </p>
             {selected && isPub && selected.zero_reason && (
@@ -125,11 +127,11 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
                 {md(d.day)}（0件）：{d.zero_reason}
               </p>
             ))}
-          </div>
-        </>
-      ) : (
-        <p className={ui.note}>{metric.label}の記録はまだありません。</p>
-      )}
+          </>
+        ) : (
+          <p className={ui.note}>{metric.label}の記録はまだありません。</p>
+        )}
+      </div>
     </section>
   );
 }

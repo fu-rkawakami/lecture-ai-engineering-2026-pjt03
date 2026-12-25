@@ -1300,7 +1300,9 @@ def check_shared_daily_insights(page, early_desk):
         expect(trend.get_by_role("list", name="選定前の素材の推移").locator("li")).to_have_count(1)
         visible_btn.click()
         expect(trend.locator("ol")).to_have_count(0)
-        expect(trend).to_contain_text("現在公開中の記録はまだありません。")
+        expect(trend.locator('[aria-live="polite"]')).to_contain_text(
+            "現在公開中の記録はまだありません。"
+        )
         received_btn.click()
         expect(trend.get_by_role("list", name="選定前の素材の推移").locator("li")).to_have_count(1)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1338,8 +1340,8 @@ def check_shared_daily_insights(page, early_desk):
                         eligible=5,
                         related=4,
                         held=0,
-                        drafts=4,
-                        approved=3,
+                        drafts=5,
+                        approved=4,
                         published=2,
                         visible=1,
                         edited=0,
@@ -1354,9 +1356,9 @@ def check_shared_daily_insights(page, early_desk):
                             merged=8,
                             evidence=6,
                             fresh=5,
-                            generated=5,
-                            checked=5,
-                            drafted=5,
+                            generated=4,
+                            checked=4,
+                            drafted=3,
                             judge_hold=0,
                             validation_hold=0,
                         ),
@@ -1383,7 +1385,7 @@ def check_shared_daily_insights(page, early_desk):
                 "この配信分で現在公開中",
             ]
         )
-        expect(totals.locator("dd")).to_have_text(["5 件", "4 件", "3 件", "2 件", "1 件"])
+        expect(totals.locator("dd")).to_have_text(["3 件", "5 件", "4 件", "2 件", "1 件"])
         sources = page.get_by_role("region", name="情報源別の取得結果")
         intake = page.get_by_role("region", name="初回集計")
         expect(sources).to_be_visible()
@@ -1528,7 +1530,34 @@ def check_shared_daily_insights(page, early_desk):
         expect(result).not_to_contain_text("初日の実績はまだありません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-        # 7. sharedDaily で7日到達時の「直近の7配信日」「7日推移」への切替
+        # 7. sharedDaily で6日（< 7境界）から7日到達時の「直近の7配信日」「7日推移」への切替
+        early_desk.update(
+            manual_day="2026-12-23",
+            manual_now="2026-12-23T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 6,
+                "days": [
+                    empty_shared_day(
+                        f"2026-12-{18 + i:02d}",
+                        state="DONE",
+                        monitor="OK",
+                        published=1,
+                        visible=1,
+                        drafts=1,
+                        approved=1,
+                    )
+                    for i in range(6)
+                ],
+            },
+        )
+        refresh.click()
+        expect(page.get_by_role("heading", name="開始からの配信日（6日）")).to_be_visible()
+        expect(page.get_by_role("region", name="配信日の推移")).to_be_visible()
+        expect(page.get_by_role("region", name="7日推移")).to_have_count(0)
+        expect(page.get_by_role("list", name="現在公開中の推移").locator("li")).to_have_count(6)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
         early_desk.update(
             manual_day="2026-12-24",
             manual_now="2026-12-24T08:00:00+09:00",
@@ -1555,9 +1584,10 @@ def check_shared_daily_insights(page, early_desk):
         expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
         expect(page.get_by_role("list", name="現在公開中の7日推移").locator("li")).to_have_count(7)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    finally:
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
         refresh.click()
+    finally:
+        early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
 
 
 def check_shared_daily(page, posts, confirmations, early_desk):
@@ -2563,6 +2593,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             page.get_by_role("button", name="主張 1 を開く", exact=True).click()
             claim_btn = page.get_by_role("button", name="主張 1", exact=True)
             expect(claim_btn).to_be_focused()
+            expect(claim_btn).to_contain_text("要照合")
             expect(claim_btn).to_have_attribute("aria-expanded", "true")
             expect(page.locator('li[data-current="true"]')).to_have_text("A test.")
             claim_btn.click()
