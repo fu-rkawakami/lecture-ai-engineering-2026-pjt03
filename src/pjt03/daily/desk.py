@@ -1,10 +1,11 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
 from datetime import date, datetime, time, timedelta
+from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, millis, morning_times
-from pjt03.common.config import OperationsLedger
+from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality
 from pjt03.daily.approval import (
@@ -86,6 +87,60 @@ def _view(row, private=False):
 
 def _flags(row):
     return review_flags(row["evidence"]["claims"], row["evidence"]["facts"])
+
+
+def _safe_https_url(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or "\\" in value
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+        ):
+            return None
+    except ValueError:
+        return None
+    return value
+
+
+def _lead_facts_binding(source, url, facts, source_version, original_title):
+    return digest(encoded(["lead-facts-v1", source, url, facts, source_version, original_title]))
+
+
+def _evidence_sources(row, view):
+    marker = row.get("lead_facts_binding")
+    facts = view.get("facts")
+    source = view.get("source")
+    url = view.get("url")
+    if (
+        type(marker) is not str
+        or not isinstance(facts, list)
+        or not facts
+        or any(not isinstance(fact, str) for fact in facts)
+        or not isinstance(source, str)
+        or not source.strip()
+        or marker
+        != _lead_facts_binding(
+            source, url, facts, view.get("source_version"), view.get("original_title")
+        )
+    ):
+        return None
+    return [
+        dict(
+            display_name=source,
+            url=_safe_https_url(url),
+            fact_indices=list(range(len(facts))),
+        )
+    ]
 
 
 class Desk:
@@ -210,7 +265,18 @@ class Desk:
         self.store.commit(*rows, **conditions)
         return True
 
-    def enqueue(self, day, event, record, *, release=None, related=(), night=False, initial=False):
+    def enqueue(
+        self,
+        day,
+        event,
+        record,
+        *,
+        release=None,
+        related=(),
+        night=False,
+        initial=False,
+        source_ids=None,
+    ):
         self.check(self.now())
         story = event.lead
         eid = event.event_id
@@ -297,6 +363,20 @@ class Desk:
             row["carry_until"] = extra
             if not early.carry_deadline(row):
                 row.pop("carry_until")
+        if source_ids is not None:
+            from .source_outcomes import valid_ids
+
+            validated = valid_ids(source_ids)
+            if validated is not None:
+                row["discovery_source_ids"] = validated
+        if evidence["facts"]:
+            row["lead_facts_binding"] = _lead_facts_binding(
+                item["source"],
+                item["url"],
+                evidence["facts"],
+                evidence["source_version"],
+                evidence["original_title"],
+            )
         row["proof_binding"] = proof_binding(row)
         self._commit(row, *related)
         return True
@@ -474,8 +554,23 @@ class Desk:
                 and row["state"] in ("READY", "APPROVED", "HELD")
                 and self.now() < minute(date.fromisoformat(row["due"]), 6, 45)
             )
-            if self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(row):
+            expired = self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(
+                row
+            )
+            if expired:
                 view.update(facts=[], original_title="審査期限終了")
+            if (
+                expired
+                or view.get("expired")
+                or (row.get("retired_hash") and not view.get("facts"))
+            ):
+                view["discovery_source_ids"] = None
+                view["evidence_sources"] = None
+            else:
+                from .source_outcomes import valid_ids
+
+                view["discovery_source_ids"] = valid_ids(row.get("discovery_source_ids"))
+                view["evidence_sources"] = _evidence_sources(row, view)
             return view
 
         items = [

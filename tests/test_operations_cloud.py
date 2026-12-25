@@ -76,7 +76,9 @@ def test_approved_feature_can_resume_but_not_after_withdrawal(job):
     assert handler.request(event, "select", {})[1].find(b"gemini-marble") >= 0
     assert not desk.store.get("NEWS", event.event_id)
     desk.clock.advance(900)
-    (again,), resumed = updates.collect(desk, DAY, journal)
+    metrics = {}
+    (again,), resumed = updates.collect(desk, DAY, journal, metrics=metrics)
+    assert metrics == {"cloud_obtained": 1, "cloud_held": 0}
     assert event == again
     assert resumed[event.event_id].rights == handler.rights
     journal.runs.get.assert_called_once_with(cloud.FEED, (cloud.FEED,), kind="rss")
@@ -104,8 +106,10 @@ def test_replay_rejects_modified_cache(job):
     cached = desk.store.get("CACHE", f"CLOUD_NOTES#{DAY}")
     cached["rows"][0]["facts"] = ["Unverified content."]
     desk.store.commit(cached)
+    metrics = {}
     with pytest.raises(Hold, match="EVIDENCE_CHANGED"):
-        updates.collect(desk, DAY, journal)
+        updates.collect(desk, DAY, journal, metrics=metrics)
+    assert metrics == {"cloud_obtained": 1, "cloud_held": 0}
     assert journal.runs.get.call_count == 1
 
 
@@ -794,5 +798,20 @@ def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, i
         assert questions.endswith("Trial regions only.")
     night = desk.store.get("NIGHT", day.isoformat())
     assert supply.measured(night) == dict(papers=0, products=1, assisted=0)
+    assert draft["discovery_source_ids"] == ["cloud_notes"]
+    assert night["source_reached"] == {"cloud_notes": 1}
+    assert night["source_outcomes"]["cloud_notes"]["count"] == 1
     assert not call(isolated, "v1/news")["items"]
     assert sum(c.args[0] == cloud.FEED for c in get.call_args_list) == 1
+
+
+def test_cloud_unreserved_does_not_fetch(job, monkeypatch):
+    desk, journal = job
+    register(desk)
+    desk.clock.advance(3600)
+    monkeypatch.setattr(journal, "reserve_endpoint", lambda *a, **kw: False)
+    metrics = {}
+    with pytest.raises(Hold, match="INTERVAL"):
+        updates.collect(desk, DAY, journal, metrics=metrics)
+    assert metrics == {"cloud_not_run": True}
+    journal.runs.get.assert_not_called()

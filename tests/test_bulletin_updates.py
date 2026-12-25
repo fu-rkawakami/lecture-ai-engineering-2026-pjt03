@@ -355,6 +355,9 @@ def test_independent_end_to_end_without_papers(job, isolated, monkeypatch, outco
     assert updates._attempted(desk.store, DAY + timedelta(days=1), {draft["id"]}) == {draft["id"]}
     night = desk.store.get("NIGHT", DAY.isoformat())
     assert night["bulletin_matched"] == 1 and night["bulletin_failure"]
+    assert draft["discovery_source_ids"] == ["bulletin.workers"]
+    assert night["source_reached"] == {"bulletin.workers": 1}
+    assert night["source_outcomes"]["bulletin.gateway"]["status"] == "FAILED"
     assert supply.measured(night) == dict(papers=0, products=1, assisted=0)
     if outcome != "waiting":
         call(
@@ -707,3 +710,14 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         (changed,) = call(isolated, "admin/desk")["articles"]
         assert changed["state"] == "READY" and changed["title"] != ready["title"]
     assert not call(isolated, "v1/news")["items"]
+
+
+def test_unreserved_source_is_not_a_failed_fetch(edition, monkeypatch):
+    desk, journal = edition
+    register(desk, "workers")
+    monkeypatch.setattr(journal, "reserve_endpoint", lambda *a, **kw: False)
+    for _ in range(2):
+        metrics = {}
+        updates.collect(desk, DAY, journal, [], metrics=metrics)
+        assert metrics["bulletin_not_run"] == ["workers"]
+    journal.runs.get.assert_not_called()

@@ -31,7 +31,7 @@ export interface components {
         Count: number;
         /** @description 未測定または未確定なら null。測定した結果の0とは区別する。 */
         Measurement: number | null;
-        /** @description 運転実績部分のみを規定する。原稿・出典・審査等の項目も同じ応答に含まれる。 */
+        /** @description 運転実績と原稿の出典を規定する。審査等の項目も同じ応答に含まれる。 */
         Desk: {
             metrics: components["schemas"]["Metrics"];
             insights?: components["schemas"]["Insights"];
@@ -58,6 +58,8 @@ export interface components {
             manual_now?: string;
             /** @description 共有日次ロジックによる手動運転か。 */
             shared_daily?: boolean;
+            /** @description 審査対象の原稿一覧。閲覧権限と保持期限に従い、表示可能な情報のみを返す。 */
+            articles: components["schemas"]["DeskArticle"][];
         };
         Metrics: {
             views: components["schemas"]["Count"];
@@ -193,6 +195,39 @@ export interface components {
                 approved: components["schemas"]["Count"];
                 published: components["schemas"]["Measurement"];
             };
+            /** @description 当日有効な情報源の取得結果一覧。日英検索は web_search.ja と web_search.en に分け、有効な言語のみを返す。対象一覧を復元できない旧記録は null、対象がないと確認できた日は []。 */
+            source_outcomes: components["schemas"]["SourceOutcome"][] | null;
+        };
+        SourceOutcome: {
+            source_id: string;
+            display_name: string;
+            /** @enum {string} */
+            status: "DONE" | "EMPTY" | "PARTIAL" | "HELD" | "FAILED" | "PENDING" | "NOT_RUN" | "UNRECORDED";
+            /** @description 取得数。未測定・未確定なら null。測定した結果の0（EMPTY）とは区別する。 */
+            count: components["schemas"]["Measurement"];
+            /** @enum {string} */
+            unit: "PAPER" | "MODEL" | "SEARCH_RESULT" | "UPDATE";
+            /** @description 初回の確認待ちに到達した関連原稿数。複数経路間では合算しない。未測定・未確定なら null。 */
+            reached: components["schemas"]["Measurement"];
+            /** @description 日付を確認できた取得項目数。未測定・未確定なら null。 */
+            dated_count: components["schemas"]["Measurement"];
+            /** @description サーバーが許可した定型理由コード。自由文や生のエラーは返さない。該当なし・未記録なら null。 */
+            reason_code: string | null;
+        };
+        /** @description 既存の原稿項目は開いたまま許容し、出典関連付けの2項目のみを規定する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。 */
+        DeskArticle: {
+            /** @description 発見経路の source_id 一覧（複数可）。旧記録で追跡できない場合は null。 */
+            discovery_source_ids: string[] | null;
+            /** @description 既存の facts 配列への0始まり添字で対応付ける根拠出典一覧。旧記録で追跡できない場合は null。 */
+            evidence_sources: components["schemas"]["EvidenceSource"][] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        EvidenceSource: {
+            display_name: string;
+            url: string | null;
+            /** @description 既存の facts 配列への0始まり添字。 */
+            fact_indices: components["schemas"]["Count"][];
         };
         RouteOutcome: {
             /** @enum {unknown} */

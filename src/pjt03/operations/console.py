@@ -48,6 +48,10 @@ def save_source(store, body):
     )
 
 
+def _article_defaults(items):
+    return [{"discovery_source_ids": None, "evidence_sources": None, **item} for item in items]
+
+
 def dashboard(store, clock, *, shared_start=None, server_clock=None):
     now = utc(clock.now()).astimezone(JST)
     real_now = now if server_clock is None else utc(server_clock.now()).astimezone(JST)
@@ -102,7 +106,7 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
         from pjt03.operations.preview import available
 
         if items := available(store, clock):
-            result.update(preview=True, articles=items)
+            result.update(preview=True, articles=_article_defaults(items))
         return result
     enabled = (
         "paused" not in binding and "revoked" not in binding and millis(now) < binding["until"]
@@ -137,7 +141,9 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
 
                 articles.extend(release_edit.samples(desk))
             desk.check(desk.now())
-        result.update(articles=articles, reviews=reviews[:100], review_count=len(reviews))
+        result.update(
+            articles=_article_defaults(articles), reviews=reviews[:100], review_count=len(reviews)
+        )
         reader = desk
         if early and shared_start is None:
             from pjt03.operations.products import PublishedDesk

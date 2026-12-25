@@ -115,6 +115,7 @@ def test_label_revision_counts_denominators_and_privacy(env):
         publishable_at_release=None,
         publication_limit=None,
         publication_integrity=None,
+        source_outcomes=None,
     )
     assert result["quality"] == dict(
         tp=1,

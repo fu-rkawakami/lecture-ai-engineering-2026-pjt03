@@ -9,7 +9,16 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.common.rehearsal import policy_day
-from pjt03.daily import early, funnel, pipeline, quality, route_outcomes, supply
+from pjt03.daily import (
+    early,
+    funnel,
+    pipeline,
+    quality,
+    route_outcomes,
+    source_links,
+    source_outcomes,
+    supply,
+)
 from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
 from pjt03.daily.desk import Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
@@ -110,6 +119,7 @@ def _night(desk, day):
                 revalidate=lambda: _permit_active(store, permit, desk.clock),
             )
 
+        links = {}
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.discovery import collect_releases, discover, finish_batch
 
@@ -119,18 +129,26 @@ def _night(desk, day):
                 gate = minute(day - timedelta(days=1), early.EDITORIAL.hour, early.EDITORIAL.minute)
                 if desk.now() < gate:
                     raise Pause("AWAITING_PRIMARY", millis(gate))
-            products, calls = collect_releases(desk, day, events)
+            products, calls, links = collect_releases(desk, day, events)
+            if not binding.get("discovery_plan"):
+                links = {event.event_id: ["arxiv"] for event in events}
+                run["source_outcomes"] = {
+                    "arxiv": source_outcomes.papers(len(events), events.source_failure, events.held)
+                }
             if permit.purpose == "early" and binding.get("discovery_plan"):
                 from pjt03.operations import bulletin_updates, cloud_updates, discovery
 
                 if cloud_updates.scope(binding, day):
+                    run.pop("cloud_not_run", None)
                     try:
                         journal = discovery._journal(
                             store, desk.clock, day, permit, binding["discovery_plan"]
                         )
-                        notes, senders = cloud_updates.collect(desk, day, journal)
+                        notes, senders = cloud_updates.collect(desk, day, journal, metrics=run)
+                        links.update({event.event_id: ["cloud_notes"] for event in notes})
                         products.extend(notes)
                         calls.update(senders)
+                        run.pop("cloud_failure", None)
                         run["cloud_matched"] = len(notes)
                     except Hold, ValueError, OSError:
                         run["cloud_failure"] = True
@@ -140,10 +158,13 @@ def _night(desk, day):
                             store, desk.clock, day, permit, binding["discovery_plan"]
                         )
                         items, senders, counts = bulletin_updates.collect(
-                            desk, day, journal, products
+                            desk, day, journal, products, metrics=run
                         )
+                        for eid, sender in senders.items():
+                            links[eid] = source_links.lookup({}, eid, sender.rights)
                         products.extend(items)
                         calls.update(senders)
+                        run.pop("bulletin_failure", None)
                         run["bulletin_matched"] = len(items)
                         run["bulletin_counts"] = counts
                         if -1 in counts.values():
@@ -237,6 +258,8 @@ def _night(desk, day):
 
         arrivals = {r["sk"]: r["night_pass"].get("origin") for r in resumed}
 
+        arrived_sources = {r["sk"]: r.get("discovery_source_ids") for r in resumed}
+
         def checkpoint(row):
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
@@ -248,8 +271,12 @@ def _night(desk, day):
                     release_info["selection_rule"] = "fast-mode-k11"
             else:
                 release_info = None
-            if not desk.enqueue(day, event, row, release=release_info, night=True, initial=True):
+            ids = links.get(event.event_id)
+            if not desk.enqueue(
+                day, event, row, release=release_info, night=True, initial=True, source_ids=ids
+            ):
                 return
+            arrived_sources[event.event_id] = ids
             arrivals[event.event_id] = supply.origin(release_info)
             if tally:
                 tally.drafted.add(row["event_id"])
@@ -388,6 +415,8 @@ def _night(desk, day):
             technical=failures,
             reason=events.source_failure,
         )
+        if type(store.settings) is OperationsLedger:
+            run["source_reached"] = source_links.reached(arrived_sources)
         if permit.purpose == "early":
             run["initial_supply"] = supply.freeze(arrivals)
             run["unsafe_counts"] = pipeline.unsafe_counts(rows, checked)

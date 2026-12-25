@@ -35,7 +35,18 @@ def night(desk, day=DAY, state="DONE"):
     desk.store.commit(dict(pk="NIGHT", sk=day.isoformat(), state=state, grant=desk.permit.grant))
 
 
-def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None, deadline=None):
+def queue(
+    desk,
+    key,
+    *,
+    age=24,
+    strength="強",
+    body=None,
+    claim_text=None,
+    deadline=None,
+    source_ids=None,
+    url=None,
+):
     item = sample()
     lead = SimpleNamespace(
         title=item["original_title"],
@@ -43,7 +54,7 @@ def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None, dead
         announcement=SimpleNamespace(issuer=item["source"]),
         published_at=millis(MORNING - timedelta(hours=age)),
         facts=item["facts"],
-        url="https://example.org/" + key,
+        url=url or "https://example.org/" + key,
         version="sample-v1",
     )
     record = dict(
@@ -66,8 +77,8 @@ def queue(desk, key, *, age=24, strength="強", body=None, claim_text=None, dead
         record["proof"]["claims"][0]["text"] = claim_text
     record["article"].update(body or {})
     event = SimpleNamespace(event_id=key, lead=lead)
-    assert desk.enqueue(DAY, event, record)
-    assert not desk.enqueue(DAY, event, record)
+    assert desk.enqueue(DAY, event, record, source_ids=source_ids)
+    assert not desk.enqueue(DAY, event, record, source_ids=source_ids)
 
 
 def _check_demo(store):
@@ -391,3 +402,120 @@ def test_archived_pending_item_cannot_be_approved_or_edited(desk):
         desk.decide("archived", row["revision"], "approve", "退避済み")
     with pytest.raises(Hold, match="PURPOSE_DENIED"):
         edit(desk, "archived", row["revision"], "replace", {}, "退避済み")
+
+
+def test_admin_article_provenance_fields_and_reader_no_leak(desk):
+    night(desk)
+    queue(desk, "new_item", source_ids=["arxiv", "web_search.ja"])
+    queue(desk, "http_item", url="http://example.org/insecure")
+    stored = desk.store.get("NEWS", "new_item")
+    assert stored["discovery_source_ids"] == ["arxiv", "web_search.ja"]
+    assert "lead_facts_binding" in stored
+    assert "discovery_source_ids" not in stored["item"]
+    assert "discovery_source_ids" not in stored["evidence"]
+    assert "lead_facts_binding" not in stored["item"]
+    assert "lead_facts_binding" not in stored["evidence"]
+    assert "discovery_source_ids" not in desk.store.get("NEWS", "http_item")
+
+    views = {v["id"]: v for v in desk.admin()}
+    new_view = views["new_item"]
+    assert new_view["discovery_source_ids"] == ["arxiv", "web_search.ja"]
+    assert new_view["evidence_sources"] == [
+        {
+            "display_name": new_view["source"],
+            "url": new_view["url"],
+            "fact_indices": list(range(len(new_view["facts"]))),
+        }
+    ]
+    http_view = views["http_item"]
+    assert http_view["discovery_source_ids"] is None
+    assert http_view["evidence_sources"] == [
+        {
+            "display_name": http_view["source"],
+            "url": None,
+            "fact_indices": list(range(len(http_view["facts"]))),
+        }
+    ]
+
+    desk.decide("new_item", new_view["version"], "approve", "確認済み")
+    desk.clock.at = MORNING
+    desk.publish()
+    for reader_view in (desk.detail("new_item"), *desk.listing()[0]):
+        assert "discovery_source_ids" not in reader_view
+        assert "evidence_sources" not in reader_view
+        assert "lead_facts_binding" not in reader_view
+
+
+def test_legacy_and_modified_article_provenance_defaults_to_none(desk):
+    queue(desk, "legacy")
+    row = desk.store.get("NEWS", "legacy")
+    row.pop("lead_facts_binding")
+    desk.store.commit(row)
+
+    queue(desk, "stale_facts", source_ids=["arxiv"])
+    row = desk.store.get("NEWS", "stale_facts")
+    row["evidence"]["facts"] = ["差し替えた根拠"]
+    desk.store.commit(row)
+
+    queue(desk, "stale_url", source_ids=["arxiv"])
+    row = desk.store.get("NEWS", "stale_url")
+    row["item"]["url"] = "https://example.org/changed"
+    desk.store.commit(row)
+
+    queue(desk, "bad_ids", source_ids=["arxiv"])
+    row = desk.store.get("NEWS", "bad_ids")
+    row["discovery_source_ids"] = "not-a-list"
+    desk.store.commit(row)
+
+    views = {v["id"]: v for v in desk.admin()}
+    assert views["legacy"]["discovery_source_ids"] is None
+    assert views["legacy"]["evidence_sources"] is None
+    assert views["stale_facts"]["discovery_source_ids"] == ["arxiv"]
+    assert views["stale_facts"]["evidence_sources"] is None
+    assert views["stale_url"]["discovery_source_ids"] == ["arxiv"]
+    assert views["stale_url"]["evidence_sources"] is None
+    assert views["bad_ids"]["discovery_source_ids"] is None
+    assert views["bad_ids"]["evidence_sources"] is not None
+
+
+def test_expired_article_redacts_provenance_fields(desk, monkeypatch):
+    from pjt03.daily.retention import redact_evidence
+
+    queue(desk, "exp_flag", source_ids=["arxiv"])
+    row = desk.store.get("NEWS", "exp_flag")
+    row["expired"] = True
+    desk.store.commit(row)
+
+    queue(desk, "redacted", source_ids=["arxiv"])
+    row = desk.store.get("NEWS", "redacted")
+    redact_evidence(row)
+    assert "lead_facts_binding" not in row and "discovery_source_ids" not in row
+    desk.store.commit(row)
+
+    views = {v["id"]: v for v in desk.admin()}
+    for key in ("exp_flag", "redacted"):
+        assert views[key]["discovery_source_ids"] is None
+        assert views[key]["evidence_sources"] is None
+
+    queue(desk, "window_end", source_ids=["arxiv"])
+    row = desk.store.get("NEWS", "window_end")
+    row["review_until"] = millis(desk.now()) // 1000 + 1
+    desk.store.commit(row)
+    desk.store.commit(dict(pk="SETUP", sk="READY", grant=desk.permit.grant, purpose="daily"))
+    monkeypatch.setattr(desk, "permit", replace(desk.permit, purpose="daily"))
+    monkeypatch.setattr(Permit, "check", lambda self, *args, **kwargs: None)
+    before = {v["id"]: v for v in desk.admin()}["window_end"]
+    assert before["discovery_source_ids"] == ["arxiv"]
+    assert before["evidence_sources"] == [
+        {
+            "display_name": before["source"],
+            "url": before["url"],
+            "fact_indices": list(range(len(before["facts"]))),
+        }
+    ]
+    desk.clock.advance(1)
+    after = {v["id"]: v for v in desk.admin()}["window_end"]
+    assert after["facts"] == []
+    assert after["original_title"] == "審査期限終了"
+    assert after["discovery_source_ids"] is None
+    assert after["evidence_sources"] is None

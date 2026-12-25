@@ -222,6 +222,13 @@ def _scopes(binding, board, day):
         yield key, rule
 
 
+def discovery_scopes(binding, day):
+    """Include opted-in feeds even if a request for the same publisher now exists."""
+    for key, rule in _scopes(binding, {"requests": []}, day):
+        if direct_feed.eligible(rule):
+            yield key, rule
+
+
 def _offers(scopes, items):
     from pjt03.discovery.matching import eligible
 
@@ -277,7 +284,7 @@ def _include(board, req, by_id, refs):
 
 def apply_rules(desk, journal, board, binding, day, cache, *, prior):
     """At cutoff only. Claim once before GET. Persist approvals and board atomically."""
-    from pjt03.discovery.matching import matches
+    from pjt03.discovery.matching import _releases, matches
 
     from .discovery import _approval, _validate, overflow
     from .releases import grant_draft
@@ -384,6 +391,9 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
                 found = matches(rule, unique, body, day, desk.now())
             new_ids = set()
             if discover:
+                if records is None:
+                    records = _releases(rule, body, day, desk.now())
+                attempt(key)["obtained"] = len(records)
                 for match, entry, ref in direct_feed.additions(
                     key, rule, body, day, desk.now(), by_id.values(), scopes, prior, records=records
                 ):

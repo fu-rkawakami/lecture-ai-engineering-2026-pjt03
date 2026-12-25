@@ -58,6 +58,11 @@ def test_new_rss_lead_to_review_and_publication(isolated, monkeypatch):
     assert not call(isolated, "v1/news")["items"]
     (article,) = [r for r in call(isolated, "admin/desk")["articles"] if r["id"] == product["id"]]
     assert article["state"] == "READY"
+    (source_id,) = article["discovery_source_ids"]
+    assert source_id.startswith("official_rss.")
+    night = store.get("NIGHT", DAY)
+    assert night["source_reached"][source_id] == 1
+    assert night["source_outcomes"][source_id]["count"] == 1
     call(
         isolated,
         "admin/decision",

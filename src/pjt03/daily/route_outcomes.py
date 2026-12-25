@@ -68,9 +68,22 @@ def capture(store, run, tally=None):
     """Never treat a disabled route as required or an unobserved one as empty."""
     if not isinstance(store.settings, OperationsLedger):
         return
+    from . import source_outcomes
+
     binding = store.get("SETUP", "READY")
     plan = binding.get("discovery_plan")
     if not plan:
+        previous = (run.get("source_outcomes") or {}).get("arxiv", {})
+        if (
+            binding.get("grant") == run["grant"]
+            and run["state"] in ("WAITING", "FAILED")
+            and previous.get("status") in (None, "PENDING")
+        ):
+            run["source_outcomes"] = {
+                "arxiv": source_outcomes.papers(0, run.get("reason") or "UNKNOWN")
+                if run["state"] == "FAILED"
+                else dict(status="PENDING")
+            }
         return
     from pjt03.operations.discovery import BOARD
 
@@ -96,6 +109,7 @@ def capture(store, run, tally=None):
         if type(dated) is int and type(count) is int and 0 <= dated <= count:
             run["durability_dated_count"] = dated
         run["route_plan"] = fingerprint
+        source_outcomes.capture(run, board, binding)
         funnel.capture(run, board, tally)
         if board.get("progress"):
             run["discovery_progress"] = board["progress"]
@@ -107,6 +121,12 @@ def capture(store, run, tally=None):
     ):
         run.pop("durability_dated_count", None)
         run.pop("route_plan", None)
+        run.pop("source_outcomes", None)
+        if binding.get("grant") == run["grant"]:
+            # The plan identifies expected sources, never import counts from another board.
+            missing = {"sk": run["sk"]}
+            source_outcomes.capture(missing, {}, binding)
+            run["source_outcomes"] = missing["source_outcomes"]
         run.pop("discovery_progress", None)
         run.pop("funnel", None)
         run["route_outcomes"] = {r: _summary({}) for r in plan["routes"]}

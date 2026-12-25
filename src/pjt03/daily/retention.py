@@ -179,5 +179,7 @@ def redact_evidence(row):
         encoded([row["evidence"]["original_title"], row["evidence"]["facts"]])
     )
     row["evidence"].update(facts=[], original_title="審査期限終了")
+    row.pop("lead_facts_binding", None)
+    row.pop("discovery_source_ids", None)
     row.pop("rewrite_note", None)
     row.pop("previous", None)

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AIE Journal 運営API
-  version: 0.2.0
-  description: 運営者本人の運転実績を対象とする。原稿や審査操作の詳細は対象外。
+  version: 0.3.0
+  description: 運営者本人の運転実績と原稿の出典を対象とする。審査操作の詳細は対象外。
 servers:
   - url: /api/admin
 paths:
@@ -36,9 +36,9 @@ components:
       type: [integer, 'null']
       minimum: 0
     Desk:
-      description: 運転実績部分のみを規定する。原稿・出典・審査等の項目も同じ応答に含まれる。
+      description: 運転実績と原稿の出典を規定する。審査等の項目も同じ応答に含まれる。
       type: object
-      required: [metrics, server_now, control]
+      required: [metrics, server_now, control, articles]
       properties:
         metrics: { $ref: '#/components/schemas/Metrics' }
         insights: { $ref: '#/components/schemas/Insights' }
@@ -67,6 +67,10 @@ components:
         shared_daily:
           description: 共有日次ロジックによる手動運転か。
           type: boolean
+        articles:
+          description: 審査対象の原稿一覧。閲覧権限と保持期限に従い、表示可能な情報のみを返す。
+          type: array
+          items: { $ref: '#/components/schemas/DeskArticle' }
       if:
         required: [shared_daily]
         properties: { shared_daily: { const: true } }
@@ -120,7 +124,8 @@ components:
       required: [day, state, monitor, updated_at, received, eligible, related, held, drafts,
                  approved, pending, reviewed, reviewed_edited, approved_at_cutoff,
                  publishable_at_release, publication_limit, publication_integrity,
-                 published, visible, features, edited, questions, approved_questions, seconds, cost]
+                 published, visible, features, edited, questions, approved_questions, seconds, cost,
+                 source_outcomes]
       properties:
         day: { type: string, format: date }
         state:
@@ -206,6 +211,60 @@ components:
             drafts: { $ref: '#/components/schemas/Count' }
             approved: { $ref: '#/components/schemas/Count' }
             published: { $ref: '#/components/schemas/Measurement' }
+        source_outcomes:
+          description: 当日有効な情報源の取得結果一覧。日英検索は web_search.ja と web_search.en に分け、有効な言語のみを返す。対象一覧を復元できない旧記録は null、対象がないと確認できた日は []。
+          type: [array, 'null']
+          items: { $ref: '#/components/schemas/SourceOutcome' }
+    SourceOutcome:
+      type: object
+      additionalProperties: false
+      required: [source_id, display_name, status, count, unit, reached, dated_count, reason_code]
+      properties:
+        source_id: { type: string, minLength: 1 }
+        display_name: { type: string, minLength: 1 }
+        status:
+          type: string
+          enum: [DONE, EMPTY, PARTIAL, HELD, FAILED, PENDING, NOT_RUN, UNRECORDED]
+        count:
+          description: 取得数。未測定・未確定なら null。測定した結果の0（EMPTY）とは区別する。
+          $ref: '#/components/schemas/Measurement'
+        unit:
+          type: string
+          enum: [PAPER, MODEL, SEARCH_RESULT, UPDATE]
+        reached:
+          description: 初回の確認待ちに到達した関連原稿数。複数経路間では合算しない。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        dated_count:
+          description: 日付を確認できた取得項目数。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        reason_code:
+          description: サーバーが許可した定型理由コード。自由文や生のエラーは返さない。該当なし・未記録なら null。
+          type: [string, 'null']
+    DeskArticle:
+      description: 既存の原稿項目は開いたまま許容し、出典関連付けの2項目のみを規定する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。
+      type: object
+      additionalProperties: true
+      required: [discovery_source_ids, evidence_sources]
+      properties:
+        discovery_source_ids:
+          description: 発見経路の source_id 一覧（複数可）。旧記録で追跡できない場合は null。
+          type: [array, 'null']
+          items: { type: string, minLength: 1 }
+        evidence_sources:
+          description: 既存の facts 配列への0始まり添字で対応付ける根拠出典一覧。旧記録で追跡できない場合は null。
+          type: [array, 'null']
+          items: { $ref: '#/components/schemas/EvidenceSource' }
+    EvidenceSource:
+      type: object
+      additionalProperties: false
+      required: [display_name, url, fact_indices]
+      properties:
+        display_name: { type: string, minLength: 1 }
+        url: { type: [string, 'null'] }
+        fact_indices:
+          description: 既存の facts 配列への0始まり添字。
+          type: array
+          items: { $ref: '#/components/schemas/Count' }
     RouteOutcome:
       type: object
       additionalProperties: false

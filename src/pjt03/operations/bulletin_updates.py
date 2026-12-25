@@ -358,7 +358,7 @@ def _attempted(store, day, candidates):
     return prior
 
 
-def collect(desk, day, journal, existing):
+def collect(desk, day, journal, existing, *, metrics=None):
     store = desk.store
     desk.check(desk.now())
     binding = store.get("SETUP", "READY")
@@ -377,17 +377,21 @@ def collect(desk, day, journal, existing):
     marker = store.get("BULLETINS", day.isoformat())
     if marker:
         counts = dict(marker.get("counts", {}))
-        return (*_resume(desk, day, binding, marker, counts=counts), counts)
+        result = _resume(desk, day, binding, marker, counts=counts)
+        if metrics is not None:
+            metrics["bulletin_not_run"] = marker.get("not_run", [])
+        return (*result, counts)
     # A completed snapshot can still be read on the 27th. New GETs end on the 26th.
     if desk.now() >= minute(LAST, 0):
         raise Hold("WINDOW_CLOSED")
     marker = dict(pk="BULLETINS", sk=day.isoformat(), state="STARTED", grant=desk.permit.grant)
     store.commit(marker, active_grant=desk.permit.grant, setup_revision=binding["revision"])
-    groups, counts = {}, {}
+    groups, counts, not_run = {}, {}, []
     for name, item in grants.items():
         endpoint = item["rule"]["feed"]
         try:
             if not journal.reserve_endpoint(endpoint, 3600, setup_revision=binding["revision"]):
+                not_run.append(name)
                 raise Hold("INTERVAL")
             desk.check(desk.now())
             if store.get("SETUP", "READY")["revision"] != binding["revision"]:
@@ -438,6 +442,7 @@ def collect(desk, day, journal, existing):
         snapshot=snapshot,
         checksum=digest(encoded(rows)),
         counts=counts,
+        not_run=not_run,
         ids=[r["rights"]["event"] for r in rows],
     )
     parts = _cache_parts(snapshot, rows, millis(minute(day, 7, 15)) // 1000)
@@ -446,4 +451,6 @@ def collect(desk, day, journal, existing):
         raise Hold("INVALID_PERMISSION")
     desk.check(desk.now())
     store.commit(binding, marker, *parts)
+    if metrics is not None:
+        metrics["bulletin_not_run"] = not_run
     return (*_resume(desk, day, binding, marker, counts=counts), counts)

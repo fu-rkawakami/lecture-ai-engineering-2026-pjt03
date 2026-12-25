@@ -10,6 +10,9 @@ export type AdminDiscovery = components["schemas"]["Discovery"];
 export type AdminDiscoveryStops = components["schemas"]["DiscoveryStops"];
 export type AdminRouteOutcome = components["schemas"]["RouteOutcome"];
 export type AdminSearch = components["schemas"]["Search"];
+export type AdminSourceOutcome = components["schemas"]["SourceOutcome"];
+export type AdminDeskArticle = components["schemas"]["DeskArticle"];
+export type AdminEvidenceSource = components["schemas"]["EvidenceSource"];
 export type AdminQuality = components["schemas"]["Quality"];
 
 export type DiscoveryStopKey = keyof AdminDiscoveryStops;
@@ -115,6 +118,14 @@ const DAY_ACTIVITY_CHECKS: Record<DayActivityField, (d: AdminDay) => boolean> = 
   route_outcomes: (d) => !!d.route_outcomes && Object.keys(d.route_outcomes).length > 0,
   search_counts: (d) => !!(d.search_counts?.ja || d.search_counts?.en),
   fact_replay: (d) => !!d.fact_replay,
+  source_outcomes: (d) =>
+    Array.isArray(d.source_outcomes) &&
+    d.source_outcomes.some(
+      (outcome) =>
+        hasNonEmptyText(outcome?.status) &&
+        outcome.status !== "NOT_RUN" &&
+        outcome.status !== "UNRECORDED",
+    ),
 };
 
 const DAY_ACTIVITY_CHECK_LIST = Object.values(DAY_ACTIVITY_CHECKS);
