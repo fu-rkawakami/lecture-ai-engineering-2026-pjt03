@@ -5,11 +5,12 @@ import { activeFeatures, reviewRows, type FeatureBatch } from "./review-queue";
 import { Explanation, FeatureReview } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import { repairLabel, type Draft, type ReviewRecord, type Send } from "./review-model";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Discovery, type DiscoveryReport } from "./discovery";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel } from "./insights";
+import { resolveReferenceNowMs } from "./insights-eval";
 import type { AdminDesk } from "./insights-model";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
@@ -290,8 +291,8 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
-function ReviewQueue({ desk, batch, send, daily }: {
-  desk?: Desk; batch?: FeatureBatch | null; send: Send; daily: boolean;
+function ReviewQueue({ desk, batch, send, daily, sourceDisplayNames }: {
+  desk?: Desk; batch?: FeatureBatch | null; send: Send; daily: boolean; sourceDisplayNames?: ReadonlyMap<string, string>;
 }) {
   const rows = reviewRows(desk?.articles ?? [], batch);
   const partial = !desk || batch === null;
@@ -303,7 +304,7 @@ function ReviewQueue({ desk, batch, send, daily }: {
       <ReviewList rows={rows} send={send} partial={partial}>
         {(row, submit) => row.kind === "feature"
           ? <FeatureReview row={row} send={submit} />
-          : <DailyReview sharedDaily={desk?.shared_daily} item={row.item} send={submit} daily={daily} />}
+          : <DailyReview sharedDaily={desk?.shared_daily} item={row.item} send={submit} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
       </ReviewList>
     </section>
   );
@@ -350,7 +351,10 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     const data = await admin<Omit<Desk, "snapshot">>(endpoint);
     // Do not mix a previous session's review controls with a different desk.
     if ((data.shared_daily === true) !== sharedDaily) throw 403;
-    if (!sharedDaily) return { ...data, snapshot };
+    if (!sharedDaily) {
+      const ref = resolveReferenceNowMs(data, snapshot);
+      return { ...data, snapshot: ref ?? snapshot };
+    }
     const virtual = Date.parse(data.manual_now ?? "");
     if (!data.manual_day || !Number.isFinite(virtual)) throw 403;
     return { ...data, snapshot: virtual };
@@ -490,6 +494,17 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   }, []);
 
   const control = desk?.manual_day ? null : desk?.control;
+  const sourceDisplayNames = useMemo(() => {
+    const map = new Map<string, string>(routeNames);
+    map.set("web_search.ja", "Web検索（日本語）");
+    map.set("web_search.en", "Web検索（英語）");
+    for (const day of desk?.insights?.days ?? []) {
+      for (const src of day.source_outcomes ?? []) {
+        map.set(src.source_id, src.display_name);
+      }
+    }
+    return map;
+  }, [desk?.insights?.days]);
   // The newest edition can be tomorrow. Match the server's JST monitoring day.
   const monitor = desk?.metrics.last_monitor;
   const target = monitor === "CHECK_REQUIRED" && desk?.insights?.days.find(
@@ -660,6 +675,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                 <>
                   {desk.insights && <Performance data={desk.insights} snapshot={desk.snapshot}
                     sharedDaily={sharedDaily}
+                    budgetStatus={desk.metrics.budget_status}
+                    onRefresh={() => void refresh()}
                     selection={reportDay} choose={day => setReportDay({day})}
                     openTab={t => {
                       setReportDay({day: ""});
@@ -701,7 +718,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} batch={batch} send={send} sourceDisplayNames={sourceDisplayNames} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
                 </>
               )}
               {section === "情報源" && (

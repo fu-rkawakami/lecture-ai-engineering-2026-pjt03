@@ -11,7 +11,8 @@
 .split {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5%;row-gap:22px;margin:24px 0}
 .pairs div {display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;border-bottom:1px solid #dce4ed;padding:9px 0;font-size:15px}
 .pairs dd {font-weight:600}
-.group h3,.matrix caption {text-align:left;font:600 16px/1.5 sans-serif;padding-bottom:10px;border-bottom:2px solid var(--ink)}
+.group {scroll-margin-top: 18px; margin: 18px 0}
+.group h3,.matrix caption {text-align:left;font:700 16px/1.5 sans-serif;padding-bottom:9px;border-bottom:2px solid #425c76}
 .matrix {width:100%;text-align:center;border-collapse:collapse}
 .matrix th {padding:10px 4px}
 .matrix th,.matrix td {border-bottom:1px solid var(--color-line)}
@@ -23,6 +24,11 @@
 .switches button[aria-pressed=true] {color:#154f8e;background:var(--highlight)}
 .report ol.plot {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));list-style:none;margin:0;padding:0}
 .plot button {display:grid;text-align:center;width:100%;font-weight:600;gap:6px;font-size:14px}
+.plot button[data-cell="missing"] .plotLabel {color:#a12814;font-weight:700}
+.plot button[data-cell="waiting"] .plotLabel {color:#87450a}
+.plot button[data-cell="before"] .plotLabel,
+.plot button[data-cell="unmeasured"] .plotLabel {color:var(--muted);font-weight:500}
+.plotLabel {white-space:nowrap;font-size:13px}
 .plot time {color:var(--muted);font-weight:400}
 .bar {height:116px;border-bottom:1px solid var(--color-line);display:flex;align-items:flex-end}
 .bar i {width:60%;max-width:56px;margin-inline:auto;border-radius:3px 3px 0 0;background:var(--sky)}
@@ -30,6 +36,7 @@
 @media(max-width:700px){
  .split {grid-template-columns:1fr;row-gap:14px}
  .plot button {font-size:clamp(10px,3vw,14px);letter-spacing:-.04em}
+ .plotLabel {font-size:clamp(10px,2.5vw,12px)}
  .switches button {font-size:13px}
 }
 .steps {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:5%}
@@ -50,58 +57,144 @@
   padding: 17px 21px 14px; border-radius: 3px 8px 8px 3px;
 }
 .result[data-tone="success"] {--mark: #106349; --wash: #eef8f4}
-.result[data-tone="attention"] {--mark: #87450a; --wash: #fff7e9}
-.lead, .milestones, .milestones div, .totals, .totals div, .sequence div {
+.result[data-tone="warn"], .result[data-tone="attention"] {--mark: #87450a; --wash: #fff7e9}
+.result[data-tone="critical"] {--mark: #9f1d1d; --wash: #fdf2f2}
+.lead, .milestones, .milestones div, .sequence div {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .lead, .sequence div {justify-content: space-between}
-.lead > div {flex: 1 1 310px}
-.lead h3 {color: var(--mark); font: 700 20px/1.5 sans-serif}
-.lead p {margin: 4px 0 0; font-size: 15px; line-height: 1.6}
-.lead .editionDate {margin: 0 0 2px; font-size: 13px; font-weight: 650; color: #485b70}
+.lead > div {flex: 1 1 260px; min-width: 0}
+.lead h3 {color: var(--mark); font: 700 20px/1.5 sans-serif; overflow-wrap: anywhere}
+.lead p {margin: 4px 0 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere}
+.lead .editionDate {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 2px; font-size: 13px; font-weight: 650; color: #485b70;
+}
+.roleBadge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px;
+  background: #dde8f6; color: #174f91; font-size: 12px; font-weight: 700;
+}
+.leadActions {display: flex; flex-wrap: wrap; gap: 8px}
 .lead button {
   color: var(--mark); background: #fff; border: 1px solid; border-radius: 6px;
   font-size: 14px; font-weight: 650; min-height: 44px; padding: 6px 14px;
 }
 .lead button:hover {text-decoration: underline}
-.milestones, .totals {font-size: 14px; gap: 5px 28px; line-height: 1.6}
-.milestones {padding-top: 11px; margin-top: 13px; border-top: 1px solid #ccd7e1}
-.milestones dt, .totals dt {color: #485b70}
-.milestones dd, .totals dd {font-weight: 650}
-.totals {padding: 14px 0}
-.sources {margin: 12px 0 18px}
+.milestones {font-size: 14px; gap: 5px 28px; line-height: 1.6; padding-top: 11px; margin-top: 13px; border-top: 1px solid #ccd7e1}
+.milestones dt {color: #485b70}
+.milestones dd {font-weight: 650}
+
+.attention {margin: 14px 0 6px}
+.attention h3 {font: 700 15px/1.5 sans-serif; margin: 0 0 6px; color: #3a4c5e}
+.attentionList {list-style: none; margin: 0; padding: 0; border-top: 1px solid #dce4ed}
+.attentionItem {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 14px;
+  padding: 10px 12px; border-bottom: 1px solid #dce4ed; border-left: 3px solid #b65610;
+  background: #fffaf2; flex-wrap: wrap;
+}
+.attentionItem[data-severity="critical"] {border-left-color: #9f1d1d; background: #fdf4f4}
+.attentionBody {flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere}
+.attentionTitle {display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 14px; font-weight: 700}
+.attentionItem p {margin: 2px 0 0; font-size: 13px; line-height: 1.55; color: #485b70}
+.severityBadge {
+  display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: #f4dec0; color: #733807;
+}
+.attentionItem[data-severity="critical"] .severityBadge {background: #f8d2d2; color: #8c1717}
+.attentionJump {
+  align-self: center; font-size: 13px; font-weight: 650; color: #17589e;
+  background: #fff; border: 1px solid #b6c8dc; border-radius: 5px;
+  padding: 6px 12px; min-height: 44px; white-space: nowrap;
+}
+.attentionJump:hover {text-decoration: underline}
+.lead button[data-alert="critical"] {color: #9f1d1d; border-color: #9f1d1d; background: #fdf2f2}
+
+.kpis {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0 20px; margin: 14px 0 6px; padding: 12px 0;
+  border-top: 1px solid #ccd7e1; border-bottom: 1px solid #ccd7e1;
+}
+.kpis > div {min-width: 0; padding: 4px 0}
+.kpis dt {font-size: 13px; color: #485b70; font-weight: 600}
+.kpis dd {font-size: 20px; font-weight: 700; margin: 2px 0 0; line-height: 1.35; overflow-wrap: anywhere}
+.kpis > div > dd.kpiSub {display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin: 3px 0 0; line-height: 1.45}
+
+.sources {scroll-margin-top: 18px; margin: 18px 0}
 .sources h3 {font: 700 16px/1.55 sans-serif; border-bottom: 2px solid #425c76; padding: 0 0 9px}
-.sources .pairs div {align-items: baseline; line-height: 1.55; padding: 9px 0; overflow-wrap: anywhere}
-.sources .pairs dd {text-align: right}
+.sourceList {list-style: none; margin: 0; padding: 0}
+.sourceRow {
+  display: grid; grid-template-columns: minmax(0, 1.3fr) auto minmax(0, 1fr);
+  align-items: baseline; gap: 6px 14px; padding: 10px 0;
+  border-bottom: 1px solid #dce4ed; font-size: 14px; line-height: 1.5;
+}
+.sourceName {font-weight: 650; min-width: 0; overflow-wrap: anywhere}
+.sourceBadge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: #e7eef6; color: #2f465e; white-space: nowrap;
+}
+.sourceBadge[data-severity="warn"] {background: #f9e6c9; color: #7c4009}
+.sourceBadge[data-severity="critical"] {background: #f8d2d2; color: #8c1717}
+.sourceBadge[data-status="EMPTY"] {background: #eef2f6; color: #526273}
+.sourceBadge[data-status="DONE"] {background: #e3f3ec; color: #106349}
+.sourceCounts {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px;
+  font-weight: 600; text-align: right; min-width: 0; overflow-wrap: anywhere;
+}
+.sourceMeta {grid-column: 1 / -1; font-size: 13px; color: var(--muted); overflow-wrap: anywhere}
 .sources .note {margin: 8px 0 4px}
 .sources details {border: none}
 .sources summary {color: #17589e; font-size: 14px; padding: 10px 0}
-.intake {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 5%; margin-top: 12px}
-.intake > div:only-of-type, .intake > .note {grid-column: 1 / -1}
-.intake > .note {margin: 10px 0 16px}
-.intake h3 {font: 700 16px/1.55 sans-serif; border-bottom: 2px solid #425c76; padding: 0 0 9px}
-.sequence div, .intake .pairs div {
-  align-items: baseline; flex-wrap: nowrap; line-height: 1.55; padding: 10px 0;
-  font-size: 15px; border-bottom: 1px solid #dce4ed;
+.sources .pairs div {align-items: baseline; line-height: 1.55; padding: 9px 0; overflow-wrap: anywhere}
+.sources .pairs dd {text-align: right}
+
+.flowGrid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 16px; margin: 12px 0; padding: 10px 0; border-bottom: 1px solid #dce4ed;
 }
+.flowGrid > div {min-width: 0}
+.flowGrid dt {font-size: 13px; color: #485b70}
+.flowGrid dd {font-size: 20px; font-weight: 700; color: #174f91; margin-top: 2px}
+
+.intake {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 5%; margin-top: 10px}
+.intake > div:only-of-type, .intake > .note {grid-column: 1 / -1}
+.intake > .note {margin: 10px 0 6px}
+.intake h3 {font: 700 15px/1.55 sans-serif; border-bottom: 1px solid #9db0c4; padding: 0 0 7px}
+.sequence div, .intake .pairs div {
+  align-items: baseline; flex-wrap: nowrap; line-height: 1.55; padding: 9px 0;
+  font-size: 14px; border-bottom: 1px solid #dce4ed; gap: 8px;
+}
+.intake dt {min-width: 0; overflow-wrap: anywhere}
 .intake dd {white-space: nowrap; font-weight: 650}
 .sequence dd {color: #174f91}
 .sequence div[data-stop=true] {color: #834409; font-weight: 600; background: #fff6e9; padding-inline: 9px}
 .sequence div[data-stop=true] dd {color: inherit}
-.diagnostics summary {cursor: pointer; padding: 12px 0; font-size: 15px; min-height: 44px}
+.diagnostics details {scroll-margin-top: 18px}
+.diagnostics summary {cursor: pointer; padding: 12px 0; font-size: 15px; min-height: 44px; font-weight: 600}
 .intake details {border: none}
-.intake summary {color: #17589e; font-size: 14px; padding: 10px 0}
+.intake summary {color: #17589e; font-size: 14px; padding: 10px 0; font-weight: 600}
 .report :is(button,summary,select):focus-visible {outline: 2px solid #145da8; outline-offset: 2px}
 .diagnostics .split {margin: 0}
 .diagnostics > details[open] {padding-bottom: 10px}
+
 @media(max-width:700px) {
   .report .heading h2 {font-size: 19px}
   .heading select {padding-inline: 8px}
   .result {padding: 12px 14px}
   .lead h3 {font-size: 18px}
-  .milestones, .totals {display: grid; grid-template-columns: 1fr}
-  .milestones div, .totals div {justify-content: space-between}
+  .milestones {display: grid; grid-template-columns: 1fr}
+  .milestones div {justify-content: space-between}
+  .kpis {grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px}
+  .kpis dd {font-size: 18px}
+  .sourceRow {grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px}
+  .sourceCounts {grid-column: 1 / -1; justify-content: flex-start; text-align: left}
+  .flowGrid {grid-template-columns: 1fr; gap: 6px}
+  .flowGrid > div {display: flex; justify-content: space-between; align-items: baseline}
+  .flowGrid dd {font-size: 17px}
   .intake {grid-template-columns: 1fr; margin-top: 2px}
   .intake > div + div {margin-top: 15px}
-  .sequence div, .intake .pairs div {font-size: 14px}
+}
+@media(max-width:380px) {
+  .kpis {grid-template-columns: 1fr}
+  .kpis > div {display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px}
+  .kpis > div > dd.kpiSub {flex-basis: 100%; margin: 0}
 }

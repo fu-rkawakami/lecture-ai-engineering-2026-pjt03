@@ -8,6 +8,7 @@ import {
 import { CloudAttribution } from "./cloud-notes";
 import { sourceKinds } from "./source-footer";
 import { sourceUrl } from "./source-url";
+import { resolveArticleProvenance } from "./insights-eval";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
 import { ChangePreview, Claims, History, duration, prompts, sourcesFor, useReviewClock } from "./review";
@@ -154,7 +155,7 @@ function HoldFindings({ item }: { item: Draft }) {
   );
 }
 
-export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; send: Send; daily: boolean; sharedDaily?: boolean }) {
+export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames }: { item: Draft; send: Send; daily: boolean; sharedDaily?: boolean; sourceDisplayNames?: ReadonlyMap<string, string> }) {
   const uid = useId();
   const q = item.question;
   const [checked, setChecked] = useState(false);
@@ -168,6 +169,7 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
   const audit = item.state === "AUDIT";
   const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
   const source = sourceUrl(item.url);
+  const provenance = resolveArticleProvenance(item, sourceDisplayNames);
   const position = slotStatus(item);
   const origin = item.fact_replay ? "製品ニュース・事実補完" : item.release_granted ? "製品ニュース" : "論文";
   const canEdit = item.editable === true && !audit;
@@ -292,6 +294,59 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
           )}
           <CloudAttribution urls={[item.url]} />
           <Explanation>出典版　{item.source_version}</Explanation>
+          {(item.discovery_source_ids !== undefined || item.evidence_sources !== undefined) && (
+            <dl className={ui.provenance} aria-label="発見経路と根拠の出典">
+              {item.discovery_source_ids !== undefined && (
+                <div>
+                  <dt>発見経路</dt>
+                  <dd>
+                    {provenance.discoverySources == null
+                      ? "記録なし"
+                      : provenance.discoverySources.length > 0
+                        ? provenance.discoverySources.map((s) => s.label).join("・")
+                        : "該当なし"}
+                  </dd>
+                </div>
+              )}
+              {item.evidence_sources !== undefined && (
+                <div>
+                  <dt>根拠の出典</dt>
+                  <dd>
+                    {provenance.evidenceSources == null ? (
+                      "記録なし"
+                    ) : provenance.evidenceSources.length > 0 ? (
+                      <ul className={ui.evidenceList}>
+                        {provenance.evidenceSources.map((src, idx) => (
+                          <li key={idx}>
+                            {src.url ? (
+                              <a
+                                href={src.url}
+                                rel="noopener noreferrer"
+                                referrerPolicy="no-referrer"
+                                target="_blank"
+                                className="text-accent underline"
+                              >
+                                <bdi>{src.displayName}</bdi>
+                              </a>
+                            ) : (
+                              <bdi>{src.displayName}</bdi>
+                            )}
+                            {src.factIndices.length > 0 && (
+                              <span className={ui.factRefs}>
+                                （出典 {src.factIndices.map((n) => n + 1).join("・")}）
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      "該当なし"
+                    )}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          )}
           <ol>
             {item.facts.map((fact, i) => (
               <li key={i} className={ui.fact} data-current={matched.includes(i)}>{fact}</li>
