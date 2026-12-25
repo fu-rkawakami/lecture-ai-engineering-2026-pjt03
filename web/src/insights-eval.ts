@@ -1,6 +1,7 @@
 import type {
   AdminDay,
   AdminEvidenceSource,
+  AdminMetrics,
   AdminPipeline,
   AdminRouteOutcome,
   AdminSourceOutcome,
@@ -10,7 +11,7 @@ import type {
 export type DayState = AdminDay["state"];
 export type MonitorState = AdminDay["monitor"];
 export type PublicationIntegrity = AdminDay["publication_integrity"];
-export type BudgetStatus = "OK" | "AT_LIMIT" | "EXCEEDED" | "UNKNOWN" | null;
+export type BudgetStatus = AdminMetrics["budget_status"];
 export type SourceOutcomeStatus = AdminSourceOutcome["status"];
 export type SourceOutcomeUnit = AdminSourceOutcome["unit"];
 
@@ -21,7 +22,8 @@ export type SourceOutcome = Omit<AdminSourceOutcome, "status" | "unit"> & {
 
 export type ArticleEvidenceSource = AdminEvidenceSource;
 
-type EvalOverrideKeys =
+type EvalOverrideKeys = keyof Pick<
+  AdminDay,
   | "state"
   | "monitor"
   | "updated_at"
@@ -32,7 +34,8 @@ type EvalOverrideKeys =
   | "publishable_at_release"
   | "publication_limit"
   | "publication_integrity"
-  | "source_outcomes";
+  | "source_outcomes"
+>;
 
 export type InsightsEvalDay = Omit<AdminDay, EvalOverrideKeys> & {
   state: string | null;
@@ -63,6 +66,7 @@ export type RateSummary = {
 
 export type ScheduleEvaluation = {
   editionRole: EditionRole;
+  isBeforeOperationStart: boolean;
   isCutoffPassed: boolean;
   isBeforeRelease: boolean;
   isBeforeMonitor: boolean;
@@ -121,6 +125,8 @@ export type MilestoneItem = {
 
 export type DaySummaryEvaluation = {
   schedule: ScheduleEvaluation;
+  sources: NormalizedSourceOutcomes;
+  expectedRunDay: boolean;
   attention: AttentionItem[];
   tone: BannerTone;
   headline: string;
@@ -157,6 +163,7 @@ export type DayEvalOptions = {
   isLatestDay: boolean;
   hasOpsSection?: boolean;
   operationStartDay?: string | null;
+  legacyDisplayNames?: ReadonlyMap<string, string>;
 };
 
 const JST_OFFSET_MS = 9 * 3600_000;
@@ -273,7 +280,9 @@ export function evaluateSchedule(
   referenceNowMs: number | null,
   published: number | null,
   monitor: string | null,
+  operationStartDay?: string | null,
 ): ScheduleEvaluation {
+  const isBeforeOperationStart = isBeforeStart(day, operationStartDay);
   const cutoffMs = parseDayBoundaryMs(day, "06:45:00");
   const releaseMs = parseDayBoundaryMs(day, "07:00:00");
   const monitorMs = parseDayBoundaryMs(day, "07:15:00");
@@ -300,33 +309,39 @@ export function evaluateSchedule(
   const isBeforeMonitor = hasClock && referenceNowMs < monitorMs;
   const isMissingConfirmed = hasClock && referenceNowMs >= missingMs;
 
-  const publicationMissing = published === null && (isMissingConfirmed || monitor !== null);
-  const monitorMissing = monitor === null && isMissingConfirmed;
+  const publicationMissing =
+    !isBeforeOperationStart && published === null && (isMissingConfirmed || monitor !== null);
+  const monitorMissing = !isBeforeOperationStart && monitor === null && isMissingConfirmed;
 
   const publicationLabel =
     published !== null
       ? `${published.toLocaleString("ja-JP")} 件`
-      : publicationMissing
-        ? "記録なし"
-        : !hasClock
-          ? "未確定"
-          : isBeforeRelease
-            ? "掲載前"
-            : "結果待ち";
+      : isBeforeOperationStart
+        ? "開始前"
+        : publicationMissing
+          ? "記録なし"
+          : !hasClock
+            ? "未確定"
+            : isBeforeRelease
+              ? "掲載前"
+              : "結果待ち";
 
   const monitorLabel =
     monitor !== null
       ? monitorStatusLabel(monitor)
-      : monitorMissing
-        ? "記録なし"
-        : !hasClock
-          ? "未確認"
-          : isBeforeMonitor
-            ? "確認前"
-            : "結果待ち";
+      : isBeforeOperationStart
+        ? "開始前"
+        : monitorMissing
+          ? "記録なし"
+          : !hasClock
+            ? "未確認"
+            : isBeforeMonitor
+              ? "確認前"
+              : "結果待ち";
 
   return {
     editionRole,
+    isBeforeOperationStart,
     isCutoffPassed,
     isBeforeRelease,
     isBeforeMonitor,
@@ -335,7 +350,8 @@ export function evaluateSchedule(
     monitorMissing,
     publicationLabel,
     monitorLabel,
-    needsRefresh: editionRole === "today" && (publicationMissing || monitorMissing),
+    needsRefresh:
+      !isBeforeOperationStart && editionRole === "today" && (publicationMissing || monitorMissing),
   };
 }
 
@@ -485,11 +501,12 @@ const mapLegacyRoute = (
   row: AdminRouteOutcome,
   expectedRunDay: boolean,
   durabilityDatedCount?: number,
+  legacyDisplayNames?: ReadonlyMap<string, string>,
 ): NormalizedSourceItem => {
   const meta = sourceMetaFor(row.status, expectedRunDay);
   return {
     sourceId,
-    displayName: sourceId,
+    displayName: legacyDisplayNames?.get(sourceId) ?? sourceId,
     status: row.status,
     statusLabel: meta.label,
     severity: meta.severity,
@@ -507,7 +524,7 @@ const mapLegacyRoute = (
 
 export function normalizeSourceOutcomes(
   d: Pick<InsightsEvalDay, "source_outcomes" | "route_outcomes" | "durability_dated_count">,
-  opts?: { expectedRunDay?: boolean },
+  opts?: { expectedRunDay?: boolean; legacyDisplayNames?: ReadonlyMap<string, string> },
 ): NormalizedSourceOutcomes {
   const expectedRunDay = opts?.expectedRunDay === true;
   if (d.source_outcomes != null) {
@@ -539,7 +556,7 @@ export function normalizeSourceOutcomes(
       mode: "legacy",
       unrecordedStructured,
       items: legacyEntries.map(([id, row]) =>
-        mapLegacyRoute(id, row, expectedRunDay, d.durability_dated_count),
+        mapLegacyRoute(id, row, expectedRunDay, d.durability_dated_count, opts?.legacyDisplayNames),
       ),
     };
   }
@@ -549,15 +566,40 @@ export function normalizeSourceOutcomes(
   return { mode: "none", unrecordedStructured: false, items: [] };
 }
 
+export function isExpectedRunDay(
+  d: Pick<InsightsEvalDay, "day" | "state" | "published" | "monitor">,
+  opts: Pick<DayEvalOptions, "referenceNowMs" | "operationStartDay">,
+): boolean {
+  const schedule = evaluateSchedule(
+    d.day,
+    opts.referenceNowMs,
+    d.published,
+    d.monitor,
+    opts.operationStartDay,
+  );
+  if (schedule.isBeforeOperationStart) return false;
+  const releasePassed = schedule.editionRole !== "unknown" && !schedule.isBeforeRelease;
+  return d.state === "DONE" || d.state === "PARTIAL" || releasePassed;
+}
+
 export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions): AttentionItem[] {
-  const beforeStart = isBeforeStart(d.day, opts.operationStartDay);
-  const schedule = evaluateSchedule(d.day, opts.referenceNowMs, d.published, d.monitor);
+  const schedule = evaluateSchedule(
+    d.day,
+    opts.referenceNowMs,
+    d.published,
+    d.monitor,
+    opts.operationStartDay,
+  );
+  const beforeStart = schedule.isBeforeOperationStart;
   const releasePassed =
     !beforeStart && schedule.editionRole !== "unknown" && !schedule.isBeforeRelease;
   const expectedRunDay =
     !beforeStart && (d.state === "DONE" || d.state === "PARTIAL" || releasePassed);
 
-  const sources = normalizeSourceOutcomes(d, { expectedRunDay });
+  const sources = normalizeSourceOutcomes(d, {
+    expectedRunDay,
+    legacyDisplayNames: opts.legacyDisplayNames,
+  });
   const hasSourcesSection = sources.items.length > 0;
   const hasPipelineSection = d.pipeline != null;
   const hasOpsSection = opts.hasOpsSection !== false;
@@ -606,8 +648,10 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
     push(
       "PUBLICATION_INTEGRITY_MISSING",
       "critical",
-      "朝の掲載が0件",
-      "掲載対象が1件以上ありましたが、確定した掲載件数が0件でした。",
+      d.published === 0 ? "朝の掲載が0件" : "朝の掲載結果を確認できません",
+      d.published === 0
+        ? "掲載対象が1件以上ありましたが、確定した掲載件数が0件でした。"
+        : "掲載対象が1件以上ありましたが、朝の掲載結果を確認できません。",
       "review",
     );
   } else if (integrity === "PARTIAL") {
@@ -822,8 +866,19 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
 }
 
 export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): DaySummaryEvaluation {
-  const beforeStart = isBeforeStart(d.day, opts.operationStartDay);
-  const schedule = evaluateSchedule(d.day, opts.referenceNowMs, d.published, d.monitor);
+  const schedule = evaluateSchedule(
+    d.day,
+    opts.referenceNowMs,
+    d.published,
+    d.monitor,
+    opts.operationStartDay,
+  );
+  const beforeStart = schedule.isBeforeOperationStart;
+  const expectedRunDay = isExpectedRunDay(d, opts);
+  const sources = normalizeSourceOutcomes(d, {
+    expectedRunDay,
+    legacyDisplayNames: opts.legacyDisplayNames,
+  });
   const attention = extractAttentionItems(d, opts);
   const hasCritical = attention.some((item) => item.severity === "critical");
   const hasWarn = attention.some((item) => item.severity === "warn");
@@ -850,12 +905,17 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
               : d.state === null
                 ? "次回配信の準備状況（まだ開始前）"
                 : "次回配信の状態を確認してください";
+  } else if (beforeStart && d.published === null && d.state === null && d.drafts === null) {
+    headline = "運転開始前の配信日です";
   } else if (d.publication_integrity === "UNAPPROVED") {
     headline = "未承認版の公開が検出されました";
   } else if (d.publication_integrity === "MISMATCH") {
     headline = "掲載内容に不一致が検出されました";
   } else if (d.publication_integrity === "MISSING") {
-    headline = "掲載対象がありましたが、朝の掲載は0件でした";
+    headline =
+      d.published === 0
+        ? "掲載対象がありましたが、朝の掲載は0件でした"
+        : "掲載対象がありましたが、朝の掲載結果を確認できません";
   } else if (d.publication_integrity === "PARTIAL") {
     headline =
       d.published !== null
@@ -866,7 +926,7 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
       d.published === 0
         ? "朝の掲載はありませんでした"
         : `朝に${d.published.toLocaleString("ja-JP")}件掲載しました`;
-  } else if (!beforeStart && schedule.publicationMissing) {
+  } else if (schedule.publicationMissing) {
     headline = "朝の掲載結果を確認できません";
   } else if (d.state === "FAILED") {
     headline = "原稿作成の処理が失敗しました";
@@ -878,6 +938,8 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     headline = `日次原稿を${d.approved.toLocaleString("ja-JP")}件承認済みです`;
   } else if (d.drafts === 0) {
     headline = "日次原稿はまだありません";
+  } else if (d.drafts && d.approved === 0) {
+    headline = `日次原稿${d.drafts.toLocaleString("ja-JP")}件のうち、承認済みは0件です`;
   } else {
     headline = "日次原稿の結果を確認してください";
   }
@@ -885,19 +947,21 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
   const cutoffValue =
     d.approved_at_cutoff != null
       ? `承認 ${d.approved_at_cutoff.toLocaleString("ja-JP")} 件`
-      : schedule.editionRole === "unknown"
-        ? "時刻不明"
-        : schedule.isCutoffPassed
-          ? "締切経過（未記録）"
-          : "締切前";
+      : beforeStart
+        ? "開始前"
+        : schedule.editionRole === "unknown"
+          ? "時刻不明"
+          : schedule.isCutoffPassed
+            ? "締切経過（未記録）"
+            : "締切前";
 
   const milestones: MilestoneItem[] = [
     { label: "06:45 締切", value: cutoffValue },
-    { label: "07:00 掲載", value: beforeStart ? "開始前" : schedule.publicationLabel },
-    { label: "07:15 監視", value: beforeStart ? "開始前" : schedule.monitorLabel },
+    { label: "07:00 掲載", value: schedule.publicationLabel },
+    { label: "07:15 監視", value: schedule.monitorLabel },
   ];
 
-  return { schedule, attention, tone, headline, milestones };
+  return { schedule, sources, expectedRunDay, attention, tone, headline, milestones };
 }
 
 export function classifyTrendCell(
@@ -913,14 +977,14 @@ export function classifyTrendCell(
   if (isBeforeStart(d.day, operationStartDay)) {
     return { kind: "unmeasured", label: "—" };
   }
+  if (key === "published" && d.monitor !== null) {
+    return { kind: "missing", label: "欠測" };
+  }
   if (
     (key === "published" || key === "visible") &&
     referenceNowMs !== null &&
     Number.isFinite(referenceNowMs)
   ) {
-    if (key === "published" && d.monitor !== null) {
-      return { kind: "missing", label: "欠測" };
-    }
     const releaseMs = parseDayBoundaryMs(d.day, "07:00:00");
     const missingMs = parseDayBoundaryMs(d.day, "07:18:00");
     if (releaseMs !== null && missingMs !== null) {

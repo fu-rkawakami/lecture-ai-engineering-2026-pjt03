@@ -56,6 +56,8 @@ export type Draft = Partial<StoryBody> & {
   url: string;
   facts: string[];
   source_version: string;
+  discovery_source_ids?: string[] | null;
+  evidence_sources?: { display_name: string; url: string | null; fact_indices: number[] }[] | null;
   claims: {
     field?: string;
     kind: string;

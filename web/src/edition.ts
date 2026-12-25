@@ -22,7 +22,7 @@ type Edition = Pick<
 export function morning(d: Edition, snapshot: number) {
   const start = Date.parse(d.day + "T07:00:00+09:00");
   const before = snapshot < start;
-  const overdue = snapshot >= start + 16 * 60_000;
+  const overdue = snapshot >= start + 18 * 60_000;
   const noIssue = d.published === null;
   const missing = noIssue && (overdue || d.monitor !== null);
   return {

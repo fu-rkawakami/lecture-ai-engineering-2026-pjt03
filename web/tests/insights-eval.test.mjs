@@ -196,11 +196,37 @@ test("operationStartDay excludes pre-operation days from monitor rate, alerts, a
   assert.equal(preAlerts.length, 0);
 
   const preSummary = evaluateDaySummary(days[0], liveOpts(ref, { isLatestDay: false, operationStartDay: start }));
+  assert.equal(preSummary.schedule.isBeforeOperationStart, true);
+  assert.equal(preSummary.schedule.publicationMissing, false);
+  assert.equal(preSummary.schedule.monitorMissing, false);
+  assert.equal(preSummary.schedule.needsRefresh, false);
+  assert.equal(preSummary.headline, "運転開始前の配信日です");
+  assert.equal(preSummary.milestones[0].value, "開始前");
   assert.equal(preSummary.milestones[1].value, "開始前");
   assert.equal(preSummary.milestones[2].value, "開始前");
 
+  // Pre-start day with actual published value keeps real value instead of "開始前" (Should-1)
+  const preWithPub = evaluateDaySummary(
+    baseDay("2026-12-20", { state: "DONE", monitor: null, published: 2 }),
+    liveOpts(ref, { isLatestDay: false, operationStartDay: start }),
+  );
+  assert.equal(preWithPub.headline, "朝に2件掲載しました");
+  assert.equal(preWithPub.milestones[1].value, "2 件");
+  assert.equal(preWithPub.milestones[2].value, "開始前");
+
+  // Tomorrow operationStartDay on today past 07:18 keeps needsRefresh false (Should-1)
+  const tomorrowStart = evaluateSchedule("2026-12-23", ref, null, null, "2026-12-24");
+  assert.equal(tomorrowStart.needsRefresh, false);
+  assert.equal(tomorrowStart.publicationLabel, "開始前");
+
   assert.deepEqual(classifyTrendCell(days[0], "published", ref, start), { kind: "unmeasured", label: "—" });
   assert.deepEqual(classifyTrendCell(days[3], "published", ref, start), { kind: "missing", label: "欠測" });
+
+  // Unknown clock with monitor present still marks published missing (Nit-1)
+  assert.deepEqual(classifyTrendCell(baseDay("2026-12-23", { monitor: "OK" }), "published", null), {
+    kind: "missing",
+    label: "欠測",
+  });
 });
 
 test("summarizePipeline totals all 8 exclusive outcomes and includes check_error in generatedForCheck", () => {
@@ -469,6 +495,32 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
   assert.equal(missingSum.tone, "critical");
   assert.equal(missingSum.headline, "掲載対象がありましたが、朝の掲載は0件でした");
 
+  // MISSING with published === null must not assert "0件" (Should-3)
+  const missingNullSum = evaluateDaySummary(baseDay("2026-12-23", { published: null, publication_integrity: "MISSING" }), liveOpts(ref));
+  assert.equal(missingNullSum.tone, "critical");
+  assert.equal(missingNullSum.headline, "掲載対象がありましたが、朝の掲載結果を確認できません");
+  assert.equal(missingNullSum.attention.find((i) => i.code === "PUBLICATION_INTEGRITY_MISSING").title, "朝の掲載結果を確認できません");
+
+  // DaySummaryEvaluation includes normalized sources consistent with attention severity (Should-2)
+  const evalWithNotRun = evaluateDaySummary(
+    baseDay("2026-12-23", { published: 1, source_outcomes: [sourceRow({ source_id: "k8s", status: "NOT_RUN" })] }),
+    liveOpts(ref),
+  );
+  assert.equal(evalWithNotRun.expectedRunDay, true);
+  assert.equal(evalWithNotRun.sources.items[0].severity, "warn");
+
+  // legacyDisplayNames maps raw legacy IDs to friendly display names (Nit-5)
+  const evalLegacyNamed = evaluateDaySummary(
+    baseDay("2026-12-23", {
+      published: 1,
+      source_outcomes: null,
+      route_outcomes: { hf_hub: { status: "PARTIAL", count: 1, reason: "" } },
+    }),
+    liveOpts(ref, { legacyDisplayNames: new Map([["hf_hub", "Hugging Face Hub"]]) }),
+  );
+  assert.equal(evalLegacyNamed.sources.items[0].displayName, "Hugging Face Hub");
+  assert.match(evalLegacyNamed.attention[0].title, /Hugging Face Hub/);
+
   const mismatchSum = evaluateDaySummary(baseDay("2026-12-23", { published: 2, publication_integrity: "MISMATCH" }), liveOpts(ref));
   assert.equal(mismatchSum.tone, "critical");
   assert.equal(mismatchSum.headline, "掲載内容に不一致が検出されました");
@@ -484,6 +536,12 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
   const zeroNull = evaluateDaySummary(baseDay("2026-12-23", { published: 0, publication_integrity: null }), liveOpts(ref));
   assert.equal(zeroNull.tone, "normal");
   assert.equal(zeroNull.headline, "朝の掲載はありませんでした");
+
+  const draftsNoApproval = evaluateDaySummary(
+    baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, approved: 0 }),
+    liveOpts(jst("2026-12-23", "06:30:00")),
+  );
+  assert.equal(draftsNoApproval.headline, "日次原稿2件のうち、承認済みは0件です");
 
   // sharedDaily suppresses stale and budget warnings in evaluateDaySummary
   const shared = evaluateDaySummary(

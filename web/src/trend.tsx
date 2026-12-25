@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { classifyTrendCell } from "./insights-eval";
 import {
   hasMetricData,
   initialTrendMetric,
@@ -12,7 +13,7 @@ type Key = TrendMetricKey;
 
 type TrendDay = Pick<
   AdminDay,
-  "day" | "visible" | "features" | "received" | "published" | "seconds" | "cost"
+  "day" | "monitor" | "visible" | "features" | "received" | "published" | "seconds" | "cost"
 > & { zero_reason?: string | null };
 
 const count = (v: number) => `${v.toLocaleString("ja-JP")}件`;
@@ -44,7 +45,12 @@ const md = (s: string) => {
   return m && d ? `${Number(m)}/${Number(d)}` : s;
 };
 
-const missing = (key: Key) => (key === "visible" ? "配信・追加なし" : "未測定");
+const missingDetail = (key: Key, kind: "before" | "waiting" | "missing" | "unmeasured") => {
+  if (kind === "before") return "掲載前";
+  if (kind === "waiting") return "結果待ち";
+  if (kind === "missing") return "欠測（記録なし）";
+  return key === "visible" ? "配信・追加なし" : "未測定";
+};
 
 const breakdown = (d: TrendDay, key: Key) => {
   if (key === "visible") {
@@ -64,7 +70,15 @@ const breakdown = (d: TrendDay, key: Key) => {
   return "";
 };
 
-export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; sharedDaily?: boolean }) {
+export function Trend({
+  days,
+  sharedDaily,
+  referenceNowMs,
+}: {
+  days: readonly TrendDay[];
+  sharedDaily?: boolean;
+  referenceNowMs?: number | null;
+}) {
   const [chosenKey, setChosenKey] = useState<Key | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const list = days.slice(-7);
@@ -73,9 +87,10 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
   const compact = !!sharedDaily && list.length < 7;
   const hasValues = hasMetricData(list, key);
   const max = list.reduce((a, d) => Math.max(a, d[key] ?? 0), 0);
+  const refMs = referenceNowMs ?? null;
   const selected = hover !== null && hover < list.length ? list[hover] : null;
   const isPub = key === "visible" || key === "published";
-  const selectedVal = selected ? selected[key] : null;
+  const selectedCell = selected ? classifyTrendCell(selected, key, refMs) : null;
   const selectedDetail = selected ? breakdown(selected, key) : "";
   const zeroNotes = isPub && selected === null
     ? list.filter((d) => d.zero_reason && (d[key] === 0 || d[key] == null))
@@ -93,14 +108,21 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
       {hasValues && (
         <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
           {list.map((d,i) => {
-            const v = d[key];
-            const h = v == null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
-            const desc = d.day + " " + metric.label + " " + (v == null ? missing(key) : metric.full(v));
+            const cell = classifyTrendCell(d, key, refMs);
+            const v = cell.kind === "value" ? cell.value : null;
+            const h = v == null ? 0 : v === 0 ? 1 : max > 0 ? Math.max(3, v / max * 100) : 1;
+            const cellLabel = cell.kind === "value"
+              ? (v === 0 ? "0" : metric.fmt(v!))
+              : cell.label;
+            const descText = cell.kind === "value"
+              ? metric.full(cell.value)
+              : missingDetail(key, cell.kind);
+            const desc = d.day + " " + metric.label + " " + descText;
             return (
               <li key={d.day}>
-                <button type="button" aria-label={desc} aria-pressed={hover === i}
+                <button type="button" aria-label={desc} aria-pressed={hover === i} data-cell={cell.kind}
                   onClick={() => setHover(i)} onFocus={() => setHover(i)} onMouseEnter={() => setHover(i)}>
-                  <span>{v == null ? "—" : v === 0 ? "0" : metric.fmt(v)}</span>
+                  <span className={ui.plotLabel}>{cellLabel}</span>
                   <span className={ui.bar}><i style={{height:h+"%"}} /></span>
                   <time dateTime={d.day}>{md(d.day)}</time>
                 </button>
@@ -113,10 +135,12 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
         {hasValues ? (
           <>
             <p className={ui.note}>
-              {selected === null
+              {selected === null || selectedCell === null
                 ? "日付を選ぶと詳しい値や内訳を表示します。"
                 : selected.day + "　" + metric.label + "　" +
-                  (selectedVal == null ? missing(key) : metric.full(selectedVal)) +
+                  (selectedCell.kind === "value"
+                    ? metric.full(selectedCell.value)
+                    : missingDetail(key, selectedCell.kind)) +
                   (selectedDetail ? `（${selectedDetail}）` : "")}
             </p>
             {selected && isPub && selected.zero_reason && (
