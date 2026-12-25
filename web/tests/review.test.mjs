@@ -348,6 +348,14 @@ const emptyDay = (day = "2026-12-18", overrides = {}) => ({
   approved_questions: null,
   seconds: null,
   cost: null,
+  updated_at: null,
+  pending: null,
+  reviewed: null,
+  reviewed_edited: null,
+  approved_at_cutoff: null,
+  publishable_at_release: null,
+  publication_limit: null,
+  publication_integrity: null,
   ...overrides,
 });
 
@@ -491,4 +499,37 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
   assert.equal(shouldShowTrend([], false), false);
   assert.equal(shouldShowTrend([base], false), true);
   assert.equal(shouldShowTrend([base], undefined), true);
+});
+
+test("BE-1 DAY_ACTIVITY_CHECKS ignores updated_at and publication_limit alone while preserving measured zeros", () => {
+  const inactive = [
+    emptyDay(),
+    emptyDay("2026-12-18", { updated_at: "2026-12-18T07:00:00+09:00" }),
+    emptyDay("2026-12-18", { publication_limit: 5 }),
+    emptyDay("2026-12-18", { publication_limit: 0 }),
+    emptyDay("2026-12-18", { updated_at: "2026-12-18T07:15:00+09:00", publication_limit: 5 }),
+    emptyDay("2026-12-18", { publication_integrity: "" }),
+  ];
+  for (const day of inactive) {
+    assert.equal(hasDayActivity(day), false, JSON.stringify(day));
+    assert.equal(isInitialEmptySharedDay([day], day, true, false), true, JSON.stringify(day));
+  }
+
+  for (const key of [
+    "pending",
+    "reviewed",
+    "reviewed_edited",
+    "approved_at_cutoff",
+    "publishable_at_release",
+  ]) {
+    const measuredZero = emptyDay("2026-12-18", { [key]: 0 });
+    assert.equal(hasDayActivity(measuredZero), true, key);
+    assert.equal(isInitialEmptySharedDay([measuredZero], measuredZero, true, false), false, key);
+  }
+
+  for (const status of ["OK", "PARTIAL", "MISSING", "UNAPPROVED", "MISMATCH", "UNKNOWN"]) {
+    const day = emptyDay("2026-12-18", { publication_integrity: status });
+    assert.equal(hasDayActivity(day), true, status);
+    assert.equal(isInitialEmptySharedDay([day], day, true, false), false, status);
+  }
 });

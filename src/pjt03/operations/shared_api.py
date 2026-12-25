@@ -21,13 +21,15 @@ def _count(store, day, article, metric):
     raise Conflict
 
 
-def _admin(store, clock, method, path, query, event, flags):
+def _admin(store, clock, method, path, query, event, flags, *, server_clock):
     if query or not path.startswith("/api/admin/"):
         api.deny()
     name = path.removeprefix("/api/admin/")
     if method == "GET":
         if name == "desk":
-            result = console.dashboard(store, clock, shared_start=manual.START)
+            result = console.dashboard(
+                store, clock, shared_start=manual.START, server_clock=server_clock
+            )
             return dict(result, control=None, **flags)
         if name == "products/desk":
             return dict(items=[], version=0)
@@ -60,7 +62,7 @@ def _route(run, store, clock, permit, subject, operator, method, path, query, ev
         private_features=True,
     )
     if operator:
-        result = _admin(store, clock, method, path, query, event, flags)
+        result = _admin(store, clock, method, path, query, event, flags, server_clock=run.clock)
     elif method == "GET" and path == "/api/v1/session" and not query:
         result = dict(role="operator", **flags)
     elif path.startswith("/api/v1/") and not path.startswith("/api/v1/trial"):

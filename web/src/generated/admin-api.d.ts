@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * 運営画面の現在の状態を取得する
-         * @description 日付の指定は受け付けない。手動運転の基準時刻は manual_now。
+         * @description 日付の指定は受け付けない。server_now はサーバーの実現在時刻（JST）、手動運転（shared_daily）の業務時刻は manual_now。 配信時刻はいずれも JST 基準で 06:45 締切（当該時刻を含む）、07:00 掲載（07:05・07:10 再試行）、 07:15 監視（07:18 以降も未記録なら欠落）。
          */
         get: operations["getAdminDesk"];
         put?: never;
@@ -35,12 +35,28 @@ export interface components {
         Desk: {
             metrics: components["schemas"]["Metrics"];
             insights?: components["schemas"]["Insights"];
+            /**
+             * Format: date-time
+             * @description サーバーの実現在時刻（JST・ISO 8601）。手動運転（shared_daily）を含む全応答で必須。
+             */
+            server_now: string;
+            /** @description 運転制御と予算上限。未設定時や手動運転時は null。停止中でも設定済みなら含みうる。limit_micro_usd 以外の項目も許可する。 */
+            control: ({
+                /** @description 予算上限（マイクロ米ドル） */
+                limit_micro_usd: components["schemas"]["Count"];
+            } & {
+                [key: string]: unknown;
+            }) | null;
             early?: boolean;
             preview?: boolean;
             /** Format: date */
             manual_day?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description 手動運転（shared_daily）の業務時刻（JST・ISO 8601）。
+             */
             manual_now?: string;
+            /** @description 共有日次ロジックによる手動運転か。 */
             shared_daily?: boolean;
         };
         Metrics: {
@@ -48,6 +64,11 @@ export interface components {
             answers: components["schemas"]["Count"];
             published: components["schemas"]["Count"];
             spent_micro_usd: components["schemas"]["Count"];
+            /**
+             * @description 実際の JST 当日の合計および各プロバイダ枠に基づく予算状態。AT_LIMIT は予約額を含めて上限到達、EXCEEDED は確定支出のみで上限超過、UNKNOWN は判定不能。手動運転、制御情報なし、または上限0の場合は null。
+             * @enum {string|null}
+             */
+            budget_status: "OK" | "AT_LIMIT" | "EXCEEDED" | "UNKNOWN" | null;
             last_monitor: string;
             /** Format: date */
             monitor_day: string;
@@ -100,8 +121,21 @@ export interface components {
         Day: {
             /** Format: date */
             day: string;
-            state: string | null;
-            monitor: string | null;
+            /**
+             * @description 配信日向けの収集・作成処理の状態。未記録・不明なら null。
+             * @enum {string|null}
+             */
+            state: "RUNNING" | "WAITING" | "DONE" | "PARTIAL" | "FAILED" | null;
+            /**
+             * @description 配信日朝の動作確認結果。JST 07:15 に実行し、07:18 以降も未記録なら欠落として扱う。未確認・未記録なら null。
+             * @enum {string|null}
+             */
+            monitor: "OK" | "CHECK_REQUIRED" | null;
+            /**
+             * Format: date-time
+             * @description 当該配信日の最後に記録された運用イベント時刻（JST・ISO 8601）。未記録・不明なら null。単独では活動有無を示さない。
+             */
+            updated_at: string | null;
             monitor_note?: string;
             awaiting_primary?: boolean;
             zero_reason?: string;
@@ -111,7 +145,26 @@ export interface components {
             held: components["schemas"]["Measurement"];
             drafts: components["schemas"]["Measurement"];
             approved: components["schemas"]["Measurement"];
+            /** @description 現在審査可能な原稿（READY）の件数。未測定・未確定なら null。 */
+            pending: components["schemas"]["Measurement"];
+            /** @description 運営者が承認または却下した固有原稿の件数（自動失効を除く）。差し戻し後は pending と重複し得るため合算しない。未測定・未確定なら null。 */
+            reviewed: components["schemas"]["Measurement"];
+            /** @description reviewed のうち編集された原稿の件数。未測定・未確定なら null。 */
+            reviewed_edited: components["schemas"]["Measurement"];
+            /** @description 06:45:00 JST までに承認され、締切時点で失効していない原稿数。掲載処理で確定し、それまでに取り下げ・再承認で無効になった版は含めない。未測定・未確定なら null。 */
+            approved_at_cutoff: components["schemas"]["Measurement"];
+            /** @description 実際の掲載実行時点（遅延実行・再試行を含む）で、件数上限の適用前に掲載条件を満たした承認済み版の件数。未測定・未確定なら null。 */
+            publishable_at_release: components["schemas"]["Measurement"];
+            /** @description 朝の掲載件数上限。未設定・未確定なら null。単独では活動有無を示さない。 */
+            publication_limit: components["schemas"]["Measurement"];
+            /**
+             * @description 掲載記録と期待する承認済み ID・版の整合性区分（現在の表示件数との比較ではない）。OK は期待する ID・版と完全一致（0件を含む）、PARTIAL はその真部分集合、MISSING は期待ありに対し掲載0件が確定、UNAPPROVED は未承認の版を含む、MISMATCH はその他の順序・上限不一致、UNKNOWN は新形式の証跡が不完全、null は記録なしまたは従来形式。
+             * @enum {string|null}
+             */
+            publication_integrity: "OK" | "PARTIAL" | "MISSING" | "UNAPPROVED" | "MISMATCH" | "UNKNOWN" | null;
+            /** @description 朝の掲載処理で確定した掲載件数。JST 07:00 に実行し、07:05・07:10 に再試行する。掲載0件確定の 0 と未記録・未確定の null を区別し、現在の表示件数（visible）とは別指標とする。 */
             published: components["schemas"]["Measurement"];
+            /** @description 認証済み読者画面で現在表示中の当該配信日の記事件数。朝の確定掲載件数（published）とは区別する。未確定なら null。 */
             visible: components["schemas"]["Measurement"];
             features: components["schemas"]["Count"];
             edited: components["schemas"]["Measurement"];

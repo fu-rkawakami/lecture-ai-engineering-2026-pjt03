@@ -6,7 +6,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from pjt03.administration.policy import public_url
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, millis, utc
 from pjt03.daily import quality
 from pjt03.daily.desk import Desk
 from pjt03.daily.export import operations_input
@@ -15,11 +15,11 @@ from pjt03.daily.revision import edit
 from pjt03.editorial.selection import Hold, exact
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import inspection, trial
+from pjt03.operations.budget_status import daily_budget_status, provider_ceilings
 from pjt03.operations.insights import attach_visibility, insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.allocations import breakdown, provider_limit, supplement
-from pjt03.run_control.costs import PROVIDER_LIMITS
+from pjt03.run_control.allocations import breakdown
 
 
 def save_source(store, body):
@@ -48,8 +48,9 @@ def save_source(store, body):
     )
 
 
-def dashboard(store, clock, *, shared_start=None):
-    now = clock.now().astimezone(JST)
+def dashboard(store, clock, *, shared_start=None, server_clock=None):
+    now = utc(clock.now()).astimezone(JST)
+    real_now = now if server_clock is None else utc(server_clock.now()).astimezone(JST)
     binding = store.get("SETUP", "READY")
     stats = list(store.query("STATS", ""))
     last = store.get("MONITOR", now.date().isoformat())
@@ -61,8 +62,10 @@ def dashboard(store, clock, *, shared_start=None):
         last_monitor=last.get("state", "本日未確認"),
         monitor_day=now.date().isoformat(),
         spent_micro_usd=total.get("spent_micro_usd", 0),
+        budget_status=None,
     )
     result = dict(
+        server_now=real_now.isoformat(),
         articles=[],
         reviews=[],
         metrics=metrics,
@@ -112,10 +115,17 @@ def dashboard(store, clock, *, shared_start=None):
         limit_micro_usd=binding["limit"],
         live=live(),
     )
+    if shared_start is None:
+        metrics["budget_status"] = daily_budget_status(
+            binding["limit"], total, day=now.date().isoformat()
+        )
     if enabled:
         desk = Desk(store, clock, active(store, now))
-        articles = desk.admin() + quality.samples(desk)
-        result["insights"] = insights(store, now, desk.permit.grant, first_day=shared_start)
+        admin_rows = desk.admin()
+        articles = admin_rows + quality.samples(desk)
+        result["insights"] = insights(
+            store, now, desk.permit.grant, first_day=shared_start, admin_rows=admin_rows
+        )
         desk.check(desk.now())
         result["inspection"], reviews = inspection.dashboard(desk)
         if result.get("discovery_enabled"):
@@ -152,7 +162,7 @@ def api_costs(store, clock):
 
     current = {}
     total = line(limit)
-    providers = {name: line(min(limit, cap)) for name, cap in PROVIDER_LIMITS.items()}
+    providers = {name: line(cap) for name, cap in provider_ceilings(limit).items()}
     for n in range(1, today.day + 1):
         day = today.replace(day=n)
         row = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
@@ -160,9 +170,8 @@ def api_costs(store, clock):
             continue
         if day == today:
             current = row
-            providers["google"]["ceiling"] = min(
-                limit, provider_limit(row, "google") + supplement(row)[0]
-            )
+            for name, cap in provider_ceilings(limit, row).items():
+                providers[name]["ceiling"] = cap
         for name, amounts in [("total", total), *providers.items()]:
             if name == "total":
                 spent, held = row["spent_micro_usd"], row["reserved_micro_usd"]

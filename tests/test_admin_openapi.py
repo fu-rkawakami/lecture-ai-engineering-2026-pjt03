@@ -1,5 +1,6 @@
 """Compare operator API responses from fictional ledgers with the generated client's contract."""
 
+from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
 
@@ -44,6 +45,10 @@ def test_desk_initial_and_active(env, contract):
     desk = call(env, "admin/desk")
     contract.validate(desk)
     assert len(desk["insights"]["days"]) == 7
+    call(env, "admin/control", dict(enabled=False, revision=2))
+    paused = call(env, "admin/desk")
+    contract.validate(paused)
+    assert not paused["control"]["enabled"] and paused["metrics"]["budget_status"] == "OK"
     del desk["insights"]["days"][0]["published"]
     assert not contract.is_valid(desk)
 
@@ -137,3 +142,69 @@ def test_all_initial_stop_categories_reach_desk(env, contract):
     stops["選定の入力上限"] = 1
     stops["private"] = 1
     assert not contract.is_valid(desk)
+
+
+def test_be1_fresh_desk_validation(env, contract):
+    start(env)
+    base = call(env, "admin/desk")
+    contract.validate(base)
+    enums = ("state", "monitor", "publication_integrity")
+    counts = (
+        "pending",
+        "reviewed",
+        "reviewed_edited",
+        "approved_at_cutoff",
+        "publishable_at_release",
+        "publication_limit",
+    )
+    ok = deepcopy(base)
+    ok["control"] = {"limit_micro_usd": 0, "enabled": False}
+    ok["metrics"]["budget_status"] = None
+    for k in (*enums, "updated_at", *counts):
+        ok["insights"]["days"][0][k] = None
+    contract.validate(ok)
+
+    def reject(mutate):
+        sample = deepcopy(base)
+        mutate(sample)
+        assert not contract.is_valid(sample)
+
+    reject(lambda s: s["metrics"].update(budget_status="BAD"))
+    for k in enums:
+        reject(lambda s, k=k: s["insights"]["days"][0].update({k: "BAD"}))
+    for k in ("server_now", "control"):
+        reject(lambda s, k=k: s.pop(k))
+    reject(lambda s: s["metrics"].pop("budget_status"))
+    for k in (*enums, "updated_at", *counts):
+        reject(lambda s, k=k: s["insights"]["days"][0].pop(k))
+    for t in ("2026-12-23T07:00:00Z", "2026-12-23T07:00:00+00:00", "2026-12-23T07:00:00"):
+        reject(lambda s, t=t: s.update(server_now=t))
+        reject(lambda s, t=t: s["insights"]["days"][0].update(updated_at=t))
+    for k in counts:
+        for v in (-1, 1.5, "0", True):
+            reject(lambda s, k=k, v=v: s["insights"]["days"][0].update({k: v}))
+    for c in (
+        {},
+        {"limit_micro_usd": -1},
+        {"limit_micro_usd": None},
+        {"limit_micro_usd": "1"},
+        {"limit_micro_usd": True},
+    ):
+        reject(lambda s, c=c: s.update(control=c))
+
+
+def test_shared_daily_then_constraints(isolated, contract):
+    isolated[1].at += timedelta(days=8)
+    shared_run.start(*isolated, "owner")
+    base = call(isolated, "admin/desk")
+    contract.validate(base)
+    for mutate in (
+        lambda s: s.update(control={"limit_micro_usd": 1}),
+        lambda s: s["metrics"].update(budget_status="OK"),
+        lambda s: s.update(manual_now="2026-12-18T00:00:00Z"),
+        lambda s: s.pop("manual_now"),
+        lambda s: s.pop("manual_day"),
+    ):
+        sample = deepcopy(base)
+        mutate(sample)
+        assert not contract.is_valid(sample)

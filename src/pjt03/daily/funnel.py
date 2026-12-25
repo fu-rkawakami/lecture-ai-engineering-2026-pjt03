@@ -138,15 +138,41 @@ def counts(run):
     if isinstance(progress, dict) and progress.get("day") == run.get("sk"):
         # Historic 'evidence' was actually eligible for selection, not all material.
         data.update({k: progress.get(k) for k in ("merged", "fresh", "drafted")})
+    clean = {k: v if type(v := data.get(k)) is int and v >= 0 else None for k in _FIELDS}
     if stages := measured(run):
         assessed = stages["passed"] + stages["judge_hold"] + stages["validation_hold"]
-        data.setdefault("generated", assessed + stages["check_error"])
+        clean["generated"] = assessed + stages["check_error"]
+        clean["drafted"] = stages["passed"]
         # Legacy check errors can include a failed rewrite after a real verdict.
         # Without a per-event tally, that overlap cannot be reconstructed.
-        if not stages["check_error"] or stages["repaired"] == stages["repaired_passed"]:
-            data.setdefault("checked", assessed)
-        data.update(judge_hold=stages["judge_hold"], validation_hold=stages["validation_hold"])
-    return {k: v if type(v := data.get(k)) is int and v >= 0 else None for k in _FIELDS}
+        clean["checked"] = (
+            assessed
+            if not stages["check_error"] or stages["repaired"] == stages["repaired_passed"]
+            else None
+        )
+        clean["judge_hold"] = stages["judge_hold"]
+        clean["validation_hold"] = stages["validation_hold"]
+    else:
+        generated, checked, drafted = clean["generated"], clean["checked"], clean["drafted"]
+        outcomes = (drafted, clean["judge_hold"], clean["validation_hold"])
+        known = sum(v for v in outcomes if v is not None)
+        if (
+            (generated is not None and checked is not None and checked > generated)
+            or (generated is not None and known > generated)
+            or (checked is not None and known > checked)
+        ):
+            clean["generated"] = clean["checked"] = clean["drafted"] = None
+            clean["judge_hold"] = clean["validation_hold"] = None
+    in_window, merged = clean["in_window"], clean["merged"]
+    if merged is not None and clean["fresh"] is not None and clean["fresh"] > merged:
+        clean["merged"] = clean["fresh"] = clean["duplicates"] = None
+    elif in_window is None or merged is None:
+        clean["duplicates"] = None
+    elif merged > in_window:
+        clean["merged"] = clean["duplicates"] = None
+    elif clean["duplicates"] != in_window - merged:
+        clean["duplicates"] = None
+    return clean
 
 
 def processing(run, day):
