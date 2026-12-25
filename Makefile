@@ -42,7 +42,7 @@ test:
 
 .PHONY: check-contract check-web reader verify-reader
 check-contract:
-	$(RUN) python -m pytest -q tests/test_openapi.py tests/test_reader.py tests/test_reader_http.py
+	$(RUN) python -m pytest -q tests/test_openapi.py tests/test_admin_openapi.py tests/test_reader.py tests/test_reader_http.py
 	npm --prefix web run check
 
 check-web: check-contract

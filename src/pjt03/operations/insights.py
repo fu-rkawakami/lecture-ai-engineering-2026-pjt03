@@ -1,7 +1,7 @@
 """Operator-only counts for the seven-day dashboard and the fixed early reporting period."""
 
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, millis, utc
@@ -42,7 +42,10 @@ _DISCOVERY_STOPS = (
     "選定対象外",
     "作成枠の上限",
     "原稿作成保留",
+    "選定の入力上限",
+    "選定の出力上限",
     "原稿生成の出力上限",
+    "照合の出力上限",
     "選定に進まず",
     "一覧上限で内訳未確定",
 )
@@ -221,11 +224,13 @@ def monitor_note(reason, night):
     }.get(reason, "監視の詳しい理由は記録から確認できません。")
 
 
-def insights(store: Store, now: datetime, grant: str) -> dict:
+def insights(store: Store, now: datetime, grant: str, *, first_day: date | None = None) -> dict:
     """Attribute drafts to their scheduled issue and published counts to the actual issue."""
     local = utc(now).astimezone(JST)
     last = early.issue_date(local, store.settings.purpose)
-    dates = [(last - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    # Only the shared manual run has a known start. Keep later gaps visible for monitoring.
+    window = (last - timedelta(days=i) for i in range(6, -1, -1))
+    dates = [day.isoformat() for day in window if first_day is None or day >= first_day]
 
     return aggregate(store, dates, grant)
 
