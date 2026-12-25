@@ -15,6 +15,7 @@ def test_submission_index_and_removed_history(tmp_path):
         result = subprocess.run([sys.executable, SCRIPT], cwd=tmp_path, capture_output=True)
         assert result.returncode == expected
         assert b"secret_patterns=" in result.stdout and not result.stderr
+        assert b"AGENTS.override.md" not in result.stdout
         assert b"private.json" not in result.stdout and b"sk-" not in result.stdout
 
     git("init")
@@ -23,6 +24,18 @@ def test_submission_index_and_removed_history(tmp_path):
     git("add", ".")
     git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
     check(0)
+    (tmp_path / ".gitignore").write_bytes((SCRIPT.parents[1] / ".gitignore").read_bytes())
+    for relative in ("AGENTS.override.md", "web/AGENTS.override.md"):
+        private = tmp_path / relative
+        private.parent.mkdir(exist_ok=True)
+        private.write_text("fixture")
+        git("check-ignore", "--quiet", relative)
+        git("add", "-f", relative)
+        check(1)
+        private.unlink()
+        git("add", "-u")
+        check(0)
+    (tmp_path / ".gitignore").unlink()
     base = readme.read_text()
     for heading, expected in [
         ("### 特に評価してほしいポイント", 0),
