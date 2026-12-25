@@ -320,7 +320,9 @@ test("reserve hint belongs only to a new, eligible, still open daily draft", () 
 import {
   DISCOVERY_STOP_KEYS,
   hasDayActivity,
+  hasMetricData,
   hasTrendData,
+  initialTrendMetric,
   isInitialEmptySharedDay,
   shouldShowTrend,
   validDiscoveryStops,
@@ -403,6 +405,13 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
   const activityCases = [
     { state: "DONE" },
     { monitor: "OK" },
+    { monitor_note: "要確認" },
+    { zero_reason: "承認なし" },
+    { awaiting_primary: true },
+    { generation_summary: "上限" },
+    { check_error_summary: "失敗" },
+    { validation_summary: "検査" },
+    { durability_dated_count: 0 },
     { published: 0 },
     { visible: 0 },
     { drafts: 0 },
@@ -411,6 +420,9 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
     { eligible: 0 },
     { related: 0 },
     { held: 0 },
+    { edited: 0 },
+    { questions: 0 },
+    { approved_questions: 0 },
     { seconds: 0 },
     { cost: 0 },
     { features: 1 },
@@ -418,12 +430,29 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
     { discovery: { merged: null, fresh: null, evidence: null, drafted: null } },
     { pipeline: { excluded: 0, selection_hold: 0, deferred: 0, generation_hold: 0, judge_hold: 0, validation_hold: 0, check_error: 0, passed: 0, repaired: 0, repaired_passed: 0, previous: 0 } },
     { route_outcomes: { hf_hub: { status: "EMPTY", count: 0, reason: "" } } },
+    { search_counts: { ja: { reported: 1 } } },
+    { search_counts: { en: { reported: 1 } } },
     { discovery_stops: { "鮮度切れ": 1 } },
     { fact_replay: { drafts: 0, approved: 0, published: null } },
   ];
   for (const overrides of activityCases) {
     assert.equal(hasDayActivity(emptyDay("2026-12-18", overrides)), true, JSON.stringify(overrides));
   }
+
+  const inactiveCases = [
+    { discovery_stops: {} },
+    { discovery_stops: { "未知の理由": 3, "鮮度切れ": 0 } },
+    { route_outcomes: {} },
+    { search_counts: {} },
+    { awaiting_primary: false },
+    { zero_reason: "" },
+  ];
+  for (const overrides of inactiveCases) {
+    assert.equal(hasDayActivity(emptyDay("2026-12-18", overrides)), false, JSON.stringify(overrides));
+  }
+  const omitted = { day: "2026-12-18", features: 0 };
+  assert.equal(hasDayActivity(omitted), false);
+  assert.equal(hasTrendData([omitted]), false);
 
   assert.equal(isInitialEmptySharedDay([base], base, true, false), true);
   assert.equal(isInitialEmptySharedDay([base], base, true, undefined), true);
@@ -439,6 +468,8 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
   assert.equal(shouldShowTrend([], true), false);
   assert.equal(hasTrendData([base]), false);
   assert.equal(shouldShowTrend([base], true), false);
+  assert.equal(initialTrendMetric([]), "visible");
+  assert.equal(initialTrendMetric([base]), "visible");
 
   const nonTrendActivity = emptyDay("2026-12-18", { state: "DONE", drafts: 0 });
   assert.equal(hasTrendData([nonTrendActivity]), false);
@@ -446,9 +477,16 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
 
   for (const key of ["visible", "published", "received", "seconds", "cost"]) {
     const day = emptyDay("2026-12-18", { [key]: 0 });
+    assert.equal(hasMetricData([day], key), true, key);
     assert.equal(hasTrendData([day]), true, key);
     assert.equal(shouldShowTrend([day], true), true, key);
+    assert.equal(initialTrendMetric([day]), key, key);
   }
+  assert.equal(hasMetricData([emptyDay("2026-12-18", { received: 5 })], "visible"), false);
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { received: 5 })]), "received");
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { published: 0, received: 5 })]), "published");
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { seconds: 10, cost: 5 })]), "seconds");
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { cost: 0 })]), "cost");
 
   assert.equal(shouldShowTrend([], false), false);
   assert.equal(shouldShowTrend([base], false), true);

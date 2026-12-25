@@ -1,16 +1,18 @@
 "use client";
 import { useState } from "react";
-import type { AdminDay } from "./insights-model";
+import {
+  hasMetricData,
+  initialTrendMetric,
+  type AdminDay,
+  type TrendMetricKey,
+} from "./insights-model";
 import ui from "./insights.module.css";
 
-type Key = "visible" | "published" | "received" | "seconds" | "cost";
+type Key = TrendMetricKey;
 
-type TrendDay = Omit<
-  Pick<
-    AdminDay,
-    "day" | "visible" | "features" | "zero_reason" | "received" | "published" | "seconds" | "cost"
-  >,
-  "zero_reason"
+type TrendDay = Pick<
+  AdminDay,
+  "day" | "visible" | "features" | "received" | "published" | "seconds" | "cost"
 > & { zero_reason?: string | null };
 
 const count = (v: number) => `${v.toLocaleString("ja-JP")}件`;
@@ -63,11 +65,13 @@ const breakdown = (d: TrendDay, key: Key) => {
 };
 
 export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; sharedDaily?: boolean }) {
-  const [key, setKey] = useState<Key>("visible");
+  const [chosenKey, setChosenKey] = useState<Key | null>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const metric = METRICS.find((m) => m.key === key) ?? METRICS[0];
   const list = days.slice(-7);
+  const key: Key = chosenKey ?? initialTrendMetric(list);
+  const metric = METRICS.find((m) => m.key === key) ?? METRICS[0];
   const compact = !!sharedDaily && list.length < 7;
+  const hasValues = hasMetricData(list, key);
   const max = list.reduce((a, d) => Math.max(a, d[key] ?? 0), 0);
   const selected = hover !== null && hover < list.length ? list[hover] : null;
   const isPub = key === "visible" || key === "published";
@@ -81,45 +85,51 @@ export function Trend({ days, sharedDaily }: { days: readonly TrendDay[]; shared
     <section aria-label={compact ? "配信日の推移" : "7日推移"}>
       <div role="group" aria-label="表示指標" className={ui.switches}>
         {METRICS.map(m => (
-          <button key={m.key} type="button" aria-pressed={key === m.key} onClick={() => setKey(m.key)}>
+          <button key={m.key} type="button" aria-pressed={key === m.key} onClick={() => { setChosenKey(m.key); setHover(null); }}>
             {m.label}
           </button>
         ))}
       </div>
-      <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
-        {list.map((d,i) => {
-          const v = d[key];
-          const h = v === null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
-          const desc = d.day + " " + metric.label + " " + (v === null ? missing(key) : metric.full(v));
-          return (
-            <li key={d.day}>
-              <button type="button" aria-label={desc} aria-pressed={hover === i}
-                onClick={() => setHover(i)} onFocus={() => setHover(i)} onMouseEnter={() => setHover(i)}>
-                <span>{v === null ? "—" : v === 0 ? "0" : metric.fmt(v)}</span>
-                <span className={ui.bar}><i style={{height:h+"%"}} /></span>
-                <time dateTime={d.day}>{md(d.day)}</time>
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-      <div aria-live="polite">
-        <p className={ui.note}>
-          {selected === null
-            ? "日付を選ぶと詳しい値や内訳を表示します。"
-            : selected.day + "　" + metric.label + "　" +
-              (selectedVal === null ? missing(key) : metric.full(selectedVal)) +
-              (selectedDetail ? `（${selectedDetail}）` : "")}
-        </p>
-        {selected && isPub && selected.zero_reason && (
-          <p className={ui.note}>{selected.zero_reason}</p>
-        )}
-        {zeroNotes.map((d) => (
-          <p key={d.day} className={ui.note}>
-            {md(d.day)}（0件）：{d.zero_reason}
-          </p>
-        ))}
-      </div>
+      {hasValues ? (
+        <>
+          <ol aria-label={compact ? metric.label + "の推移" : metric.label + "の7日推移"} className={ui.plot}>
+            {list.map((d,i) => {
+              const v = d[key];
+              const h = v === null ? 0 : v === 0 ? 1 : Math.max(3, v / max * 100);
+              const desc = d.day + " " + metric.label + " " + (v === null ? missing(key) : metric.full(v));
+              return (
+                <li key={d.day}>
+                  <button type="button" aria-label={desc} aria-pressed={hover === i}
+                    onClick={() => setHover(i)} onFocus={() => setHover(i)} onMouseEnter={() => setHover(i)}>
+                    <span>{v === null ? "—" : v === 0 ? "0" : metric.fmt(v)}</span>
+                    <span className={ui.bar}><i style={{height:h+"%"}} /></span>
+                    <time dateTime={d.day}>{md(d.day)}</time>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <div aria-live="polite">
+            <p className={ui.note}>
+              {selected === null
+                ? "日付を選ぶと詳しい値や内訳を表示します。"
+                : selected.day + "　" + metric.label + "　" +
+                  (selectedVal === null ? missing(key) : metric.full(selectedVal)) +
+                  (selectedDetail ? `（${selectedDetail}）` : "")}
+            </p>
+            {selected && isPub && selected.zero_reason && (
+              <p className={ui.note}>{selected.zero_reason}</p>
+            )}
+            {zeroNotes.map((d) => (
+              <p key={d.day} className={ui.note}>
+                {md(d.day)}（0件）：{d.zero_reason}
+              </p>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className={ui.note}>{metric.label}の記録はまだありません。</p>
+      )}
     </section>
   );
 }

@@ -46,7 +46,7 @@ const DISCOVERY_STOP_MAP: Record<DiscoveryStopKey, true> = {
 export const DISCOVERY_STOP_KEYS = Object.keys(DISCOVERY_STOP_MAP) as DiscoveryStopKey[];
 
 export function validDiscoveryStops(
-  stops?: AdminDiscoveryStops | Record<string, unknown>,
+  stops?: AdminDiscoveryStops | Record<string, unknown> | null,
 ): [DiscoveryStopKey, number][] {
   if (!stops || typeof stops !== "object") return [];
   const entries: [DiscoveryStopKey, number, number][] = [];
@@ -60,39 +60,69 @@ export function validDiscoveryStops(
   return entries.map(([key, value]) => [key, value]);
 }
 
+export type TrendMetricKey = "visible" | "published" | "received" | "seconds" | "cost";
+
+export const TREND_METRIC_KEYS: readonly TrendMetricKey[] = [
+  "visible",
+  "published",
+  "received",
+  "seconds",
+  "cost",
+];
+
+const hasNonEmptyText = (value?: string | null) => typeof value === "string" && value.length > 0;
+
+// Every Day field except the `day` identifier participates in activity detection.
 export function hasDayActivity(d: AdminDay): boolean {
   return (
-    d.state !== null ||
-    d.monitor !== null ||
-    d.published !== null ||
-    d.visible !== null ||
-    d.drafts !== null ||
-    d.approved !== null ||
-    d.received !== null ||
-    d.eligible !== null ||
-    d.related !== null ||
-    d.held !== null ||
-    d.seconds !== null ||
-    d.cost !== null ||
-    d.features > 0 ||
+    hasNonEmptyText(d.state) ||
+    hasNonEmptyText(d.monitor) ||
+    hasNonEmptyText(d.monitor_note) ||
+    hasNonEmptyText(d.zero_reason) ||
+    hasNonEmptyText(d.generation_summary) ||
+    hasNonEmptyText(d.check_error_summary) ||
+    hasNonEmptyText(d.validation_summary) ||
+    d.awaiting_primary === true ||
+    d.published != null ||
+    d.visible != null ||
+    d.drafts != null ||
+    d.approved != null ||
+    d.received != null ||
+    d.eligible != null ||
+    d.related != null ||
+    d.held != null ||
+    d.edited != null ||
+    d.questions != null ||
+    d.approved_questions != null ||
+    d.seconds != null ||
+    d.cost != null ||
+    d.durability_dated_count != null ||
+    (d.features != null && d.features > 0) ||
     !!d.funnel ||
     !!d.discovery ||
     !!d.pipeline ||
-    !!d.route_outcomes ||
-    !!d.discovery_stops ||
-    !!d.fact_replay
+    !!d.fact_replay ||
+    (!!d.route_outcomes && Object.keys(d.route_outcomes).length > 0) ||
+    !!(d.search_counts?.ja || d.search_counts?.en) ||
+    validDiscoveryStops(d.discovery_stops).length > 0
   );
 }
 
-export function hasTrendData(days: readonly AdminDay[]): boolean {
-  return days.some(
-    (d) =>
-      d.visible !== null ||
-      d.published !== null ||
-      d.received !== null ||
-      d.seconds !== null ||
-      d.cost !== null,
-  );
+export function hasMetricData(
+  days: readonly Pick<AdminDay, TrendMetricKey>[],
+  key: TrendMetricKey,
+): boolean {
+  return days.some((d) => d[key] != null);
+}
+
+export function initialTrendMetric(
+  days: readonly Pick<AdminDay, TrendMetricKey>[],
+): TrendMetricKey {
+  return TREND_METRIC_KEYS.find((k) => hasMetricData(days, k)) ?? "visible";
+}
+
+export function hasTrendData(days: readonly Pick<AdminDay, TrendMetricKey>[]): boolean {
+  return TREND_METRIC_KEYS.some((k) => hasMetricData(days, k));
 }
 
 export function isInitialEmptySharedDay(
@@ -104,6 +134,9 @@ export function isInitialEmptySharedDay(
   return sharedDaily === true && days.length === 1 && !hasDayActivity(d) && !missing;
 }
 
-export function shouldShowTrend(days: readonly AdminDay[], sharedDaily?: boolean): boolean {
+export function shouldShowTrend(
+  days: readonly Pick<AdminDay, TrendMetricKey>[],
+  sharedDaily?: boolean,
+): boolean {
   return !sharedDaily ? days.length > 0 : days.length > 0 && hasTrendData(days);
 }

@@ -157,7 +157,7 @@ function CollectionResults({ report }: { report: Collection }) {
   </section>;
 }
 
-type Desk = AdminDesk & {
+type LocalDeskFields = {
   collections?: Collection[];
   snapshot: number;
   articles: Draft[];
@@ -169,6 +169,8 @@ type Desk = AdminDesk & {
   reviews: ReviewRecord[];
   product_holds?: ReviewRecord[];
 };
+
+type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
 
 // Paused deliveries can still have reader totals without a daily report.
 const hasPerformance = (desk?: Desk) =>

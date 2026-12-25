@@ -1257,7 +1257,72 @@ def check_shared_daily_insights(page, early_desk):
         expect(page.get_by_text("初回で確認待ちに到達")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-        # 2. 実績1日＋新構造（情報源別先出し・Web検索折りたたみ・指標分離）
+        # 2. 初日1件のみで朝の確認時刻超過（missing=true）
+        early_desk.update(
+            manual_day="2026-12-18",
+            manual_now="2026-12-18T07:16:00+09:00",
+            insights={**orig_insights, "visible_total": 0, "days": [empty_shared_day("2026-12-18")]},
+        )
+        refresh.click()
+        expect(picker).to_have_value("2026-12-18")
+        expect(result).to_have_attribute("data-tone", "attention")
+        for text in ("朝の掲載結果を確認できません", "朝の記録が揃っていません。", "記録なし"):
+            expect(result).to_contain_text(text)
+        expect(result).not_to_contain_text("初日の実績はまだありません")
+        expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
+        expect(page.get_by_role("region", name="7日推移")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 3. 初日の収集済み・掲載前（データのある指標を初期選択し、空指標は空状態表示）
+        early_desk.update(
+            manual_day="2026-12-18",
+            manual_now="2026-12-18T06:30:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 0,
+                "days": [
+                    empty_shared_day(
+                        "2026-12-18", state="DONE", received=5, eligible=3, drafts=1, approved=0
+                    )
+                ],
+            },
+        )
+        refresh.click()
+        expect(result).to_have_attribute("data-tone", "normal")
+        expect(result).to_contain_text("日次原稿1件のうち、承認済みは0件です")
+        expect(result).to_contain_text("掲載前")
+        trend = page.get_by_role("region", name="配信日の推移")
+        expect(trend).to_be_visible()
+        received_btn = trend.get_by_role("button", name="選定前の素材", exact=True)
+        visible_btn = trend.get_by_role("button", name="現在公開中", exact=True)
+        expect(received_btn).to_have_attribute("aria-pressed", "true")
+        expect(visible_btn).to_have_attribute("aria-pressed", "false")
+        expect(trend.get_by_role("list", name="選定前の素材の推移").locator("li")).to_have_count(1)
+        visible_btn.click()
+        expect(trend.locator("ol")).to_have_count(0)
+        expect(trend).to_contain_text("現在公開中の記録はまだありません。")
+        received_btn.click()
+        expect(trend.get_by_role("list", name="選定前の素材の推移").locator("li")).to_have_count(1)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 4. days: [] の空状態
+        early_desk.update(
+            manual_day="2026-12-18",
+            manual_now="2026-12-18T06:30:00+09:00",
+            insights={**orig_insights, "visible_total": 0, "days": []},
+        )
+        refresh.click()
+        empty_state = page.get_by_role("region", name="配信実績の空状態")
+        expect(empty_state).to_be_visible()
+        expect(empty_state).to_contain_text(
+            "配信日の記録はまだありません。初回の収集・選定や掲載が実行されると表示されます。"
+        )
+        expect(page.get_by_label("配信日", exact=True)).to_have_count(0)
+        expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
+        expect(page.get_by_role("region", name="7日推移")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 5. 実績1日＋新構造（情報源別先出し・Web検索折りたたみ・指標分離の厳密な値検証）
         early_desk.update(
             manual_day="2026-12-19",
             manual_now="2026-12-19T08:00:00+09:00",
@@ -1269,13 +1334,13 @@ def check_shared_daily_insights(page, early_desk):
                         "2026-12-19",
                         state="DONE",
                         monitor="OK",
-                        received=5,
-                        eligible=3,
-                        related=2,
+                        received=6,
+                        eligible=5,
+                        related=4,
                         held=0,
-                        drafts=2,
-                        approved=1,
-                        published=1,
+                        drafts=4,
+                        approved=3,
+                        published=2,
                         visible=1,
                         edited=0,
                         questions=1,
@@ -1287,11 +1352,11 @@ def check_shared_daily_insights(page, early_desk):
                             in_window=10,
                             duplicates=0,
                             merged=8,
-                            evidence=4,
-                            fresh=3,
-                            generated=2,
-                            checked=2,
-                            drafted=2,
+                            evidence=6,
+                            fresh=5,
+                            generated=5,
+                            checked=5,
+                            drafted=5,
                             judge_hold=0,
                             validation_hold=0,
                         ),
@@ -1307,15 +1372,18 @@ def check_shared_daily_insights(page, early_desk):
         refresh.click()
         expect(picker).to_have_value("2026-12-19")
         expect(result).to_have_attribute("data-tone", "success")
-        expect(result).to_contain_text("朝に1件掲載しました")
-        for label in (
-            "初回で確認待ちに到達",
-            "日次原稿（補完・却下含む現在値）",
-            "承認済み（掲載含む現在値）",
-            "朝の掲載",
-            "この配信分で現在公開中",
-        ):
-            expect(page.get_by_text(label, exact=True).first).to_be_visible()
+        expect(result).to_contain_text("朝に2件掲載しました")
+        totals = page.locator("dl").filter(has_text="初回で確認待ちに到達")
+        expect(totals.locator("dt")).to_have_text(
+            [
+                "初回で確認待ちに到達",
+                "日次原稿（補完・却下含む現在値）",
+                "承認済み（掲載含む現在値）",
+                "朝の掲載",
+                "この配信分で現在公開中",
+            ]
+        )
+        expect(totals.locator("dd")).to_have_text(["5 件", "4 件", "3 件", "2 件", "1 件"])
         sources = page.get_by_role("region", name="情報源別の取得結果")
         intake = page.get_by_role("region", name="初回集計")
         expect(sources).to_be_visible()
@@ -1332,7 +1400,7 @@ def check_shared_daily_insights(page, early_desk):
         expect(trend.get_by_role("list", name="現在公開中の推移").locator("li")).to_have_count(1)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-        # 3. 開始後の欠測・監視警告・掲載0件・掲載前の区別 ＋ 追加3分類表示・未知キー/0除外
+        # 6. 開始後の欠測・監視警告・掲載0件・掲載前の区別 ＋ 追加3分類表示・未知キー/0除外
         early_desk.update(
             manual_day="2026-12-21",
             manual_now="2026-12-21T18:03:00+09:00",
@@ -1421,10 +1489,12 @@ def check_shared_daily_insights(page, early_desk):
         for text in (
             "朝の掲載はありませんでした",
             "承認済みの原稿がありませんでした。",
-            "0 件",
             "正常終了",
         ):
             expect(result).to_contain_text(text)
+        expect(result.locator("dl div").filter(has_text="7:00 掲載").locator("dd")).to_have_text(
+            "0 件"
+        )
         for label, value in (
             ("選定の入力上限", "5 件"),
             ("選定の出力上限", "4 件"),
@@ -1456,6 +1526,34 @@ def check_shared_daily_insights(page, early_desk):
         for text in ("朝の掲載結果を確認できません", "朝の記録が揃っていません。", "記録なし"):
             expect(result).to_contain_text(text)
         expect(result).not_to_contain_text("初日の実績はまだありません")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 7. sharedDaily で7日到達時の「直近の7配信日」「7日推移」への切替
+        early_desk.update(
+            manual_day="2026-12-24",
+            manual_now="2026-12-24T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 7,
+                "days": [
+                    empty_shared_day(
+                        f"2026-12-{18 + i:02d}",
+                        state="DONE",
+                        monitor="OK",
+                        published=1,
+                        visible=1,
+                        drafts=1,
+                        approved=1,
+                    )
+                    for i in range(7)
+                ],
+            },
+        )
+        refresh.click()
+        expect(page.get_by_role("heading", name="直近の7配信日")).to_be_visible()
+        expect(page.get_by_role("region", name="7日推移")).to_be_visible()
+        expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
+        expect(page.get_by_role("list", name="現在公開中の7日推移").locator("li")).to_have_count(7)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)

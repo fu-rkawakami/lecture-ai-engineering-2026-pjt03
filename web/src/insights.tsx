@@ -136,7 +136,7 @@ export function ReaderUsage({views, answers, early, sharedDaily}: {
 }
 
 function SourceOutcomes({d}:{d: Day}) {
-  if (!d.route_outcomes && !d.search_counts) return null;
+  const routeRows = d.route_outcomes ? Object.entries(d.route_outcomes) : [];
   const searchRows = d.search_counts
     ? ([["ja","日本語"],["en","英語"]] as const).flatMap(([lang,label]): [string,string][] => {
         const stats = d.search_counts?.[lang];
@@ -147,16 +147,19 @@ function SourceOutcomes({d}:{d: Day}) {
         return [[`Web検索の操作数・${label}`, `報告 ${stats.reported} 件${done}${limits}`]];
       })
     : [];
+  if (routeRows.length === 0 && searchRows.length === 0) return null;
   return <section className={ui.sources} aria-label="情報源別の取得結果">
     <h3>情報源別の取得結果</h3>
-    {d.route_outcomes && <Pairs rows={Object.entries(d.route_outcomes).map(([id,row]) => [
-      names.get(id) ?? id,
-      [routeStates.get(row.status) ?? "未確認", row.count===null ? "" :
-        id === "durability" ? "全期間 " + count(row.count) +
-          (d.durability_dated_count === undefined ? "" : "　直近 " + count(d.durability_dated_count)) : count(row.count),
-        row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
-    ])}/>}
-    <p className={ui.note}>各情報源の取得件数（更新項目・候補単位）には、ほかの情報源と重複する候補も含みます。</p>
+    {routeRows.length > 0 && <>
+      <Pairs rows={routeRows.map(([id,row]) => [
+        names.get(id) ?? id,
+        [routeStates.get(row.status) ?? "未確認", row.count===null ? "" :
+          id === "durability" ? "全期間 " + count(row.count) +
+            (d.durability_dated_count === undefined ? "" : "　直近 " + count(d.durability_dated_count)) : count(row.count),
+          row.reason ? reason(row.reason) : ""].filter(Boolean).join("　"),
+      ])}/>
+      <p className={ui.note}>各情報源の取得件数（更新項目・候補単位）には、ほかの情報源と重複する候補も含みます。</p>
+    </>}
     {searchRows.length > 0 && <details>
       <summary>Web検索の操作詳細</summary>
       <Pairs rows={searchRows}/>
@@ -224,7 +227,7 @@ function EditionResult({d, snapshot, openTab, showSources}: {
   const explain = d.zero_reason || (d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
   const tone = timing.refresh || d.monitor === "CHECK_REQUIRED" || ["FAILED","PARTIAL"].includes(d.state ?? "")
     ? "attention" : d.published ? "success" : "normal";
-  const link = d.drafts ? "原稿" : showSources && (d.awaiting_primary || d.discovery_stops) ? "情報源" : null;
+  const link = d.drafts ? "原稿" : showSources && (d.awaiting_primary || validDiscoveryStops(d.discovery_stops).length > 0) ? "情報源" : null;
   return <section className={ui.result} aria-label="配信の状況" data-tone={tone}>
     <div className={ui.lead}>
       <div aria-live="polite">

@@ -1,22 +1,17 @@
 import type { StageCounts } from "./discovery";
 import type { AdminDay } from "./insights-model";
 
-type Edition = Omit<
-  Pick<
-    AdminDay,
-    | "day"
-    | "published"
-    | "monitor"
-    | "state"
-    | "drafts"
-    | "approved"
-    | "awaiting_primary"
-    | "zero_reason"
-    | "funnel"
-    | "received"
-    | "eligible"
-  >,
-  "zero_reason" | "funnel"
+type Edition = Pick<
+  AdminDay,
+  | "day"
+  | "published"
+  | "monitor"
+  | "state"
+  | "drafts"
+  | "approved"
+  | "awaiting_primary"
+  | "received"
+  | "eligible"
 > & {
   zero_reason?: string | null;
   funnel?: StageCounts;
