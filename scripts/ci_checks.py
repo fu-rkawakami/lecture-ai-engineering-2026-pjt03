@@ -76,7 +76,7 @@ def detect(base: str, head: str) -> dict[str, bool]:
             capture_output=True,
             check=False,
         )
-    except OSError, subprocess.SubprocessError:
+    except OSError:
         return _all_checks()
 
     if proc.returncode != 0:

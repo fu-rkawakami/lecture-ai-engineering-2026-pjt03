@@ -1,3 +1,4 @@
+import ast
 import runpy
 import subprocess
 from pathlib import Path
@@ -162,3 +163,9 @@ def test_ci_gate(overrides: dict[str, str], ok: bool) -> None:
         check=False,
     )
     assert (proc.returncode == 0) is ok
+
+
+@pytest.mark.parametrize("script", ("ci_checks.py", "check_submission.py"))
+def test_runner_scripts_parse_on_py312(script: str) -> None:
+    path = Path(__file__).resolve().parent.parent / "scripts" / script
+    ast.parse(path.read_text(encoding="utf-8"), filename=str(path), feature_version=(3, 12))
