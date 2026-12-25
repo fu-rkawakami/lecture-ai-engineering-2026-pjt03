@@ -58,6 +58,7 @@
 .lead > div {flex: 1 1 310px}
 .lead h3 {color: var(--mark); font: 700 20px/1.5 sans-serif}
 .lead p {margin: 4px 0 0; font-size: 15px; line-height: 1.6}
+.lead .editionDate {margin: 0 0 2px; font-size: 13px; font-weight: 650; color: #485b70}
 .lead button {
   color: var(--mark); background: #fff; border: 1px solid; border-radius: 6px;
   font-size: 14px; font-weight: 650; min-height: 44px; padding: 6px 14px;
@@ -68,6 +69,13 @@
 .milestones dt, .totals dt {color: #485b70}
 .milestones dd, .totals dd {font-weight: 650}
 .totals {padding: 14px 0}
+.sources {margin: 12px 0 18px}
+.sources h3 {font: 700 16px/1.55 sans-serif; border-bottom: 2px solid #425c76; padding: 0 0 9px}
+.sources .pairs div {align-items: baseline; line-height: 1.55; padding: 9px 0; overflow-wrap: anywhere}
+.sources .pairs dd {text-align: right}
+.sources .note {margin: 8px 0 4px}
+.sources details {border: none}
+.sources summary {color: #17589e; font-size: 14px; padding: 10px 0}
 .intake {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 5%; margin-top: 12px}
 .intake > div:only-of-type, .intake > .note {grid-column: 1 / -1}
 .intake > .note {margin: 10px 0 16px}

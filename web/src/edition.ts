@@ -1,17 +1,20 @@
 import type { StageCounts } from "./discovery";
+import type { AdminDay } from "./insights-model";
 
-type Edition = {
-  day: string;
-  published: number | null;
-  monitor: string | null;
-  state: string | null;
-  drafts: number | null;
-  approved: number | null;
-  awaiting_primary?: boolean;
+type Edition = Pick<
+  AdminDay,
+  | "day"
+  | "published"
+  | "monitor"
+  | "state"
+  | "drafts"
+  | "approved"
+  | "awaiting_primary"
+  | "received"
+  | "eligible"
+> & {
   zero_reason?: string | null;
   funnel?: StageCounts;
-  received: number | null;
-  eligible: number | null;
 };
 
 // Compare the snapshot with the Japanese distribution clock, even on overseas devices.

@@ -316,3 +316,179 @@ test("reserve hint belongs only to a new, eligible, still open daily draft", () 
     assert.equal(reserveLabel({ ...item, ...excluded }), "");
   }
 });
+
+import {
+  DISCOVERY_STOP_KEYS,
+  hasDayActivity,
+  hasMetricData,
+  hasTrendData,
+  initialTrendMetric,
+  isInitialEmptySharedDay,
+  shouldShowTrend,
+  validDiscoveryStops,
+} from "../src/insights-model.ts";
+
+const ADDED_STOP_KEYS = ["選定の入力上限", "選定の出力上限", "照合の出力上限"];
+
+const emptyDay = (day = "2026-12-18", overrides = {}) => ({
+  day,
+  state: null,
+  monitor: null,
+  received: null,
+  eligible: null,
+  related: null,
+  held: null,
+  drafts: null,
+  approved: null,
+  published: null,
+  visible: null,
+  features: 0,
+  edited: null,
+  questions: null,
+  approved_questions: null,
+  seconds: null,
+  cost: null,
+  ...overrides,
+});
+
+test("validDiscoveryStops covers all 25 categories, sorts stably, and drops invalid or unknown entries", () => {
+  assert.equal(DISCOVERY_STOP_KEYS.length, 25);
+  assert.equal(new Set(DISCOVERY_STOP_KEYS).size, 25);
+  for (const key of ADDED_STOP_KEYS) {
+    assert.ok(DISCOVERY_STOP_KEYS.includes(key), key);
+  }
+
+  const allPositive = Object.fromEntries(DISCOVERY_STOP_KEYS.map((key) => [key, 2]));
+  allPositive[ADDED_STOP_KEYS[1]] = 5;
+  allPositive[ADDED_STOP_KEYS[0]] = 5;
+  allPositive[ADDED_STOP_KEYS[2]] = 3;
+  const sorted = validDiscoveryStops(allPositive);
+  assert.equal(sorted.length, 25);
+  assert.deepEqual(sorted.slice(0, 3), [
+    [ADDED_STOP_KEYS[0], 5],
+    [ADDED_STOP_KEYS[1], 5],
+    [ADDED_STOP_KEYS[2], 3],
+  ]);
+  assert.deepEqual(
+    sorted.slice(3).map(([key]) => key),
+    DISCOVERY_STOP_KEYS.filter((key) => !ADDED_STOP_KEYS.includes(key)),
+  );
+
+  const mixed = {
+    "選定の入力上限": 4,
+    "選定の出力上限": 0,
+    "照合の出力上限": 2,
+    "鮮度切れ": -1,
+    "既出・対象外": -5,
+    "出典未確定": 1.5,
+    "選定対象外": Number.NaN,
+    "作成枠の上限": Number.POSITIVE_INFINITY,
+    "原稿作成保留": "2",
+    "照合不通過": null,
+    "選定に進まず": undefined,
+    "未知の停止理由": 9,
+    private: 4,
+  };
+  assert.deepEqual(validDiscoveryStops(mixed), [
+    ["選定の入力上限", 4],
+    ["照合の出力上限", 2],
+  ]);
+  assert.deepEqual(validDiscoveryStops(undefined), []);
+  assert.deepEqual(validDiscoveryStops(null), []);
+  assert.deepEqual(validDiscoveryStops({}), []);
+});
+
+test("sharedDaily empty-day and empty-trend helpers distinguish initial empty state from activity", () => {
+  const base = emptyDay();
+  assert.equal(hasDayActivity(base), false);
+
+  const activityCases = [
+    { state: "DONE" },
+    { monitor: "OK" },
+    { monitor_note: "要確認" },
+    { zero_reason: "承認なし" },
+    { awaiting_primary: true },
+    { generation_summary: "上限" },
+    { check_error_summary: "失敗" },
+    { validation_summary: "検査" },
+    { durability_dated_count: 0 },
+    { published: 0 },
+    { visible: 0 },
+    { drafts: 0 },
+    { approved: 0 },
+    { received: 0 },
+    { eligible: 0 },
+    { related: 0 },
+    { held: 0 },
+    { edited: 0 },
+    { questions: 0 },
+    { approved_questions: 0 },
+    { seconds: 0 },
+    { cost: 0 },
+    { features: 1 },
+    { funnel: { fetched: null, in_window: null, duplicates: null, merged: null, evidence: null, fresh: null, generated: null, checked: null, drafted: null, judge_hold: null, validation_hold: null } },
+    { discovery: { merged: null, fresh: null, evidence: null, drafted: null } },
+    { pipeline: { excluded: 0, selection_hold: 0, deferred: 0, generation_hold: 0, judge_hold: 0, validation_hold: 0, check_error: 0, passed: 0, repaired: 0, repaired_passed: 0, previous: 0 } },
+    { route_outcomes: { hf_hub: { status: "EMPTY", count: 0, reason: "" } } },
+    { search_counts: { ja: { reported: 1 } } },
+    { search_counts: { en: { reported: 1 } } },
+    { discovery_stops: { "鮮度切れ": 1 } },
+    { fact_replay: { drafts: 0, approved: 0, published: null } },
+  ];
+  for (const overrides of activityCases) {
+    assert.equal(hasDayActivity(emptyDay("2026-12-18", overrides)), true, JSON.stringify(overrides));
+  }
+
+  const inactiveCases = [
+    { discovery_stops: {} },
+    { discovery_stops: { "未知の理由": 3, "鮮度切れ": 0 } },
+    { route_outcomes: {} },
+    { search_counts: {} },
+    { awaiting_primary: false },
+    { zero_reason: "" },
+  ];
+  for (const overrides of inactiveCases) {
+    assert.equal(hasDayActivity(emptyDay("2026-12-18", overrides)), false, JSON.stringify(overrides));
+  }
+  const omitted = { day: "2026-12-18", features: 0 };
+  assert.equal(hasDayActivity(omitted), false);
+  assert.equal(hasTrendData([omitted]), false);
+
+  assert.equal(isInitialEmptySharedDay([base], base, true, false), true);
+  assert.equal(isInitialEmptySharedDay([base], base, true, undefined), true);
+  assert.equal(isInitialEmptySharedDay([base], base, false, false), false);
+  assert.equal(isInitialEmptySharedDay([base], base, undefined, false), false);
+  assert.equal(isInitialEmptySharedDay([base], base, true, true), false);
+  assert.equal(isInitialEmptySharedDay([base, emptyDay("2026-12-19")], base, true, false), false);
+  for (const active of [{ state: "DONE" }, { published: 0 }, { drafts: 0 }]) {
+    const day = emptyDay("2026-12-18", active);
+    assert.equal(isInitialEmptySharedDay([day], day, true, false), false, JSON.stringify(active));
+  }
+
+  assert.equal(shouldShowTrend([], true), false);
+  assert.equal(hasTrendData([base]), false);
+  assert.equal(shouldShowTrend([base], true), false);
+  assert.equal(initialTrendMetric([]), "visible");
+  assert.equal(initialTrendMetric([base]), "visible");
+
+  const nonTrendActivity = emptyDay("2026-12-18", { state: "DONE", drafts: 0 });
+  assert.equal(hasTrendData([nonTrendActivity]), false);
+  assert.equal(shouldShowTrend([nonTrendActivity], true), false);
+
+  for (const key of ["visible", "published", "received", "seconds", "cost"]) {
+    const day = emptyDay("2026-12-18", { [key]: 0 });
+    assert.equal(hasMetricData([day], key), true, key);
+    assert.equal(hasTrendData([day]), true, key);
+    assert.equal(shouldShowTrend([day], true), true, key);
+    assert.equal(initialTrendMetric([day]), key, key);
+  }
+  assert.equal(hasMetricData([emptyDay("2026-12-18", { received: 5 })], "visible"), false);
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { received: 5 })]), "received");
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { published: 0, received: 5 })]), "published");
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { seconds: 10, cost: 5 })]), "seconds");
+  assert.equal(initialTrendMetric([emptyDay("2026-12-18", { cost: 0 })]), "cost");
+
+  assert.equal(shouldShowTrend([], false), false);
+  assert.equal(shouldShowTrend([base], false), true);
+  assert.equal(shouldShowTrend([base], undefined), true);
+});
