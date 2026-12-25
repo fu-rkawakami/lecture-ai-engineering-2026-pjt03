@@ -113,10 +113,11 @@ def save_hold(desk, day, event, row, sender):
 
 def _open(desk, day):
     night = desk.store.get("NIGHT", day.isoformat())
+    # Match the review queue limit rather than the daily publication cap.
     return (
         night.get("state") in ("DONE", "PARTIAL")
         and night.get("grant") == desk.permit.grant
-        and occupied(desk.rows(), day.isoformat()) < desk.issue_limit(day)
+        and occupied(desk.rows(), day.isoformat()) < desk.review_limit(day)
     )
 
 

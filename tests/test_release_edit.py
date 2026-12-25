@@ -200,3 +200,65 @@ def test_check_requires_the_current_lease_and_time_to_finish(isolated, review):
         release_edit.validate_request(*args, entry["revision"])
     assert exc.value.reason == "WINDOW_CLOSED"
     assert calls == before
+
+
+def test_release_edit_uses_review_limit_not_issue_limit(isolated, review, monkeypatch):
+    from pjt03.daily.desk import Desk
+    from pjt03.operations.runtime import active
+    from pjt03.operations.shared_run import Scoped
+
+    store, clock = isolated
+    item, calls, _, _, send = review
+    worker = Desk(store, clock, active(store, clock.now()))
+    day = early.issue_date(clock.now(), "early")
+    # Apply the later five-slot publication policy to the synthetic edition.
+    monkeypatch.setattr("pjt03.daily.desk.policy_day", lambda _: early.LAST.date())
+    assert worker.review_limit(day) == worker.issue_limit(day) == 5
+    monkeypatch.setattr(store, "review_limit", Scoped.review_limit, raising=False)
+    assert worker.issue_limit(day) == 5 and worker.review_limit(day) == 20
+
+    # Use actual NEWS rows so the same limit applies before and after the check.
+    def add(count):
+        store.commit(
+            *[
+                dict(
+                    pk="NEWS",
+                    sk=f"draft-{n}",
+                    state="READY",
+                    grant=worker.permit.grant,
+                    due=str(day),
+                )
+                for n in count
+            ]
+        )
+
+    add(range(17))
+    assert release_edit.samples(worker)[0]["editable"]
+    add(range(17, 21))
+    assert not release_edit.samples(worker)[0]["editable"]
+    with pytest.raises(Hold, match="DRAFT_LIMIT"):
+        edit(isolated, item, title="修正した見出し")
+
+    def change(n, state):
+        row = store.get("NEWS", f"draft-{n}")
+        row["state"] = state
+        store.commit(row)
+
+    change(20, "REJECTED")
+    assert not release_edit.samples(worker)[0]["editable"]
+    change(19, "REJECTED")
+    assert release_edit.samples(worker)[0]["editable"]
+    before = calls[:]
+    title = item["title"].removesuffix("の検証")
+    edit(isolated, item, title=title)
+    monkeypatch.setattr(models, "send_once", send)
+    clock.advance(900)
+    change(19, "READY")
+    assert release_edit.recheck(worker, day) is None
+    assert release_edit.samples(worker)[0]["state"] == "RECHECK"
+    assert calls == before
+    change(19, "REJECTED")
+    assert release_edit.recheck(worker, day) == {"state": "READY"}
+    assert release_edit.occupied(worker.rows(), str(day)) == 20
+    assert calls == before + ["check"] and not call(isolated, "v1/news")["items"]
+    assert worker.issue_limit(day) == 5
