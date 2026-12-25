@@ -47,10 +47,10 @@ def plan(paths: list[str]) -> dict[str, bool]:
         if path.startswith("web/"):
             needed["web"] = True
             continue
-        if path.startswith(("src/", "tests/")):
+        if path.startswith("tests/"):
             needed["python"] = True
             continue
-        if path.startswith("infra/"):
+        if path.startswith(("src/", "infra/")):
             needed["python"] = True
             needed["infra"] = True
             continue

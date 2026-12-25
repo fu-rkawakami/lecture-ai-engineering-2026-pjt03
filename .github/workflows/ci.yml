@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 env:
@@ -149,7 +150,7 @@ jobs:
         run: npm --prefix web run build
 
   gate:
-    name: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && 'Branch Submission Gate' || 'CI Gate' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI Gate' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && 'Branch Submission Gate' || 'CI Gate') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: always() && (github.event_name != 'push' || github.ref == 'refs/heads/main')

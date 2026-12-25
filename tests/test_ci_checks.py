@@ -42,12 +42,13 @@ SHARED = (
         (["web/src/App.tsx"], WEB),
         (["web/tests/app.test.ts"], WEB),
         (["docs/a.md", "web/index.html"], WEB),
-        (["src/app.py"], PY),
+        (["src/app.py"], PY_INFRA),
         (["tests/test_app.py"], PY),
-        (["docs/a.md", "src/app.py"], PY),
+        (["docs/a.md", "src/app.py"], PY_INFRA),
         (["infra/main.tf"], PY_INFRA),
         (["src/app.py", "infra/main.tf"], PY_INFRA),
-        (["src/app.py", "web/src/App.tsx"], PY_WEB),
+        (["src/app.py", "web/src/App.tsx"], ALL),
+        (["tests/test_app.py", "web/src/App.tsx"], PY_WEB),
         (["infra/main.tf", "web/src/App.tsx"], ALL),
         (["docs/a.md", "web/src/generated/types.ts"], ALL),
         *(([p], ALL) for p in SHARED),
@@ -94,7 +95,12 @@ def test_detect_git_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     # Delete.
     _git(repo, "checkout", "--detach", base)
     (repo / "src" / "keep.py").unlink()
-    assert detect(base, _commit(repo, "delete src")) == PY
+    assert detect(base, _commit(repo, "delete src")) == PY_INFRA
+    # Mixed (src + web -> all).
+    _git(repo, "checkout", "--detach", base)
+    (repo / "src" / "keep.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "web" / "mixed.ts").write_text("export const c = 3;\n", encoding="utf-8")
+    assert detect(base, _commit(repo, "mixed src and web")) == ALL
     # Cross-directory rename (web -> docs) must count both old and new paths.
     _git(repo, "checkout", "--detach", base)
     (repo / "docs").mkdir()
@@ -110,15 +116,12 @@ def test_detect_git_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_detect_git_error_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _ = _init_repo(tmp_path)
     monkeypatch.chdir(repo)
-    try:
-        result = detect("missing-base", "missing-head")
-    except subprocess.CalledProcessError:
-        return
-    assert result == ALL
+    assert detect("missing-base", "missing-head") == ALL
 
 
 _CI_YML = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
-_GATE_STEP = yaml.safe_load(_CI_YML.read_text(encoding="utf-8"))["jobs"]["gate"]["steps"][0]
+_WORKFLOW = yaml.load(_CI_YML.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+_GATE_STEP = _WORKFLOW["jobs"]["gate"]["steps"][0]
 _GATE_RUN = _GATE_STEP["run"]
 _GATE_OK = {
     "PLAN_RESULT": "success",
@@ -165,6 +168,19 @@ def test_ci_gate(overrides: dict[str, str], ok: bool) -> None:
         check=False,
     )
     assert (proc.returncode == 0) is ok
+
+
+def test_ci_workflow_contract() -> None:
+    pr_types = _WORKFLOW["on"]["pull_request"]["types"]
+    assert len(pr_types) == 4
+    assert set(pr_types) == {"opened", "synchronize", "reopened", "edited"}
+    gate = _WORKFLOW["jobs"]["gate"]
+    assert "always()" in gate["if"]
+    assert len(gate["needs"]) == 5
+    assert set(gate["needs"]) == {"plan", "submission", "check", "infra", "web"}
+    assert "github.event_name == 'workflow_dispatch' && 'Manual CI Gate'" in gate["name"]
+    assert "'CI Gate'" in gate["name"]
+    assert "'Branch Submission Gate'" in gate["name"]
 
 
 @pytest.mark.parametrize("script", ("ci_checks.py", "check_submission.py"))
