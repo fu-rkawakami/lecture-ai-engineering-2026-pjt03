@@ -110,8 +110,24 @@ def test_early_four_routes_wait_for_owner_then_rank_and_publish(isolated, monkey
     assert not after["can_draft"]
     product = next(i for i in after["items"] if i["url"] == URL)
     assert product["reason"] == "DRAFT_REVIEW" and product["verified"]
-    drafts = call(isolated, "admin/desk")["articles"]
+    desk = call(isolated, "admin/desk")
+    drafts = desk["articles"]
     assert len(drafts) == 2
+    outcomes = {r["source_id"]: r for r in desk["insights"]["days"][-1]["source_outcomes"]}
+    paper, release = sorted(drafts, key=lambda d: d["id"] == product["id"])
+    assert paper["discovery_source_ids"] == ["arxiv"]
+    assert release["discovery_source_ids"] == ["durability", "web_search.en", "web_search.ja"]
+    for draft in drafts:
+        assert draft["evidence_sources"] == [
+            dict(
+                display_name=draft["source"],
+                url=draft["url"],
+                fact_indices=list(range(len(draft["facts"]))),
+            )
+        ]
+        for source in draft["discovery_source_ids"]:
+            assert outcomes[source]["reached"] == 1
+    assert outcomes["hf_hub"]["reached"] == 0
     assert not call(isolated, "v1/news")["items"]
     for draft in drafts:
         call(
@@ -139,6 +155,10 @@ def test_early_four_routes_wait_for_owner_then_rank_and_publish(isolated, monkey
     clock.advance(900)
     assert wake(isolated) == "OK"
     assert not store.get("NEWS", product["id"])["evidence"]["facts"]
+    expired = call(isolated, "admin/desk")
+    assert all(d["evidence_sources"] is None for d in expired["articles"])
+    day = next(d for d in expired["insights"]["days"] if d["day"] == "2026-12-17")
+    assert day["source_outcomes"] == list(outcomes.values())
     assert get.call_count == 4 and search.call_count == 2
 
 
@@ -460,3 +480,45 @@ def test_product_premise_summary_and_replacement(monkeypatch):
     assert "premise_summary" not in review and "premise_check" not in item
     assert update("DRAFT_REVIEW", diag) == []
     assert "check_origin" not in item
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_initial_reached_survives_interrupted_enqueue(isolated, monkeypatch, legacy):
+    from pjt03.daily.calls import Pause
+    from pjt03.daily.desk import Desk
+
+    store, clock = isolated
+    _, _, search = services(isolated, monkeypatch)
+    assert wake(isolated) == "WAITING"
+    request_draft(isolated, call(isolated, "admin/discovery"))
+    clock.at = early.START.replace(hour=18, minute=3)
+    enqueue = Desk.enqueue
+
+    def interrupt(self, *args, **kwargs):
+        if legacy:
+            kwargs.pop("source_ids", None)
+        assert enqueue(self, *args, **kwargs)
+        raise Pause("TIME_SLICE")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Desk, "enqueue", interrupt)
+        assert wake(isolated) == "WAITING"
+    assert len(call(isolated, "admin/desk")["articles"]) == 1
+    clock.advance(900)
+    assert wake(isolated) == "DONE"
+    assert search.call_count == 2
+    night = store.get("NIGHT", "2026-12-17")
+    if legacy:
+        dashboard = call(isolated, "admin/desk")
+        outcomes = dashboard["insights"]["days"][-1]["source_outcomes"]
+        assert all(row["reached"] is None for row in outcomes)
+    assert night.get("source_reached") == (
+        None
+        if legacy
+        else {
+            "arxiv": 1,
+            "durability": 1,
+            "web_search.ja": 1,
+            "web_search.en": 1,
+        }
+    )

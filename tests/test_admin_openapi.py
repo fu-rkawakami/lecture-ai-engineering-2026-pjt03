@@ -208,3 +208,59 @@ def test_shared_daily_then_constraints(isolated, contract):
         sample = deepcopy(base)
         mutate(sample)
         assert not contract.is_valid(sample)
+
+
+def test_sources_and_article_validation(env, contract):
+    store, _ = env
+    start(env)
+    base = call(env, "admin/desk")
+    day = base["insights"]["days"][-1]
+    assert day["source_outcomes"] is None
+    store.commit(
+        dict(
+            pk="NIGHT",
+            sk=day["day"],
+            grant=store.get("SETUP", "READY")["grant"],
+            state="DONE",
+            source_outcomes={
+                "web_search.ja": dict(status="DONE", count=2),
+                "web_search.en": dict(status="HELD", reason="untrusted detail"),
+            },
+            source_reached={"web_search.ja": 1},
+        )
+    )
+    result = call(env, "admin/desk")
+    ja, en = result["insights"]["days"][-1]["source_outcomes"]
+    assert ja["reached"] == 1 and en["reason_code"] is None
+    assert "untrusted detail" not in str(result)
+    result["articles"] = [
+        dict(
+            id="a",
+            facts=["f0", "f1"],
+            discovery_source_ids=["web_search.ja"],
+            evidence_sources=[dict(display_name="Source", url=None, fact_indices=[0, 1])],
+        )
+    ]
+    contract.validate(result)
+    for change in [
+        lambda s: s.pop("articles"),
+        lambda s: s["articles"][0].pop("discovery_source_ids"),
+        lambda s: s["articles"][0].pop("evidence_sources"),
+        lambda s: s["articles"][0]["evidence_sources"][0].update(fact_indices=[-1]),
+        lambda s: s["insights"]["days"][-1].pop("source_outcomes"),
+    ]:
+        sample = deepcopy(result)
+        change(sample)
+        assert not contract.is_valid(sample)
+    for bad in [
+        dict(status="BAD"),
+        dict(unit="ITEM"),
+        dict(count=-1),
+        dict(dated_count=1.5),
+        dict(reached=True),
+        dict(reason_code=1),
+        dict(raw="hidden"),
+    ]:
+        sample = deepcopy(result)
+        sample["insights"]["days"][-1]["source_outcomes"][0].update(bad)
+        assert not contract.is_valid(sample)

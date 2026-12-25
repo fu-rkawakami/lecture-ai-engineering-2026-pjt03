@@ -41,6 +41,10 @@ def test_unconfirmed_is_not_empty(env, updates):
     run = setup_board(store, None if updates is None else rows, **(updates or {}))
     capture(store, run)
     assert run["state"] == "PARTIAL"
+    assert set(run["source_outcomes"]) == {"arxiv", "web_search.ja", "web_search.en", "hf_hub"}
+    assert all(
+        r["status"] == "UNRECORDED" and r["count"] is None for r in run["source_outcomes"].values()
+    )
     assert run["route_outcomes"] == {
         r: dict(status="PENDING", count=None, reason="UNCONFIRMED") for r in PLAN["routes"]
     }
@@ -152,3 +156,14 @@ def test_no_plan_does_not_require_optional_routes(env):
     run = dict(pk="NIGHT", sk=DAY, grant="g", state="DONE")
     capture(store, run)
     assert run["state"] == "DONE" and "route_outcomes" not in run
+    run.update(state="WAITING")
+    capture(store, run)
+    assert run["source_outcomes"]["arxiv"]["status"] == "PENDING"
+    run.update(state="FAILED", reason="STALE_ISSUE")
+    capture(store, run)
+    assert run["source_outcomes"]["arxiv"]["status"] == "FAILED"
+    assert run["source_outcomes"]["arxiv"]["count"] is None
+    for status, count in (("EMPTY", 0), ("DONE", 3)):
+        run["source_outcomes"] = {"arxiv": dict(status=status, count=count)}
+        capture(store, run)
+        assert run["source_outcomes"]["arxiv"] == dict(status=status, count=count)

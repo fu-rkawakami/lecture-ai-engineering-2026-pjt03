@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import EPOCH, JST, millis, utc
-from pjt03.daily import early, funnel, pipeline
+from pjt03.daily import early, funnel, pipeline, source_outcomes
 from pjt03.daily.approval import approved_attachment
 from pjt03.daily.publication import publication_metrics
 from pjt03.daily.quality import first_draft_id
@@ -438,6 +438,7 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
             daily.update(_day_review_metrics(drafts[day], pending_ids, measured))
             daily["updated_at"] = _updated_at(night, issue, monitor, drafts[day])
             daily.update(publication_metrics(issue))
+            daily["source_outcomes"] = source_outcomes.display(night)
             # Keep the frozen initial funnel and historical totals intact.
             replay = [row for row in drafts[day] if early.is_fact_replay(row)]
             if replay:

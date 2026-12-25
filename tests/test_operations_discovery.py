@@ -598,3 +598,111 @@ def test_selection_limits_are_not_generation_failures():
         "照合の出力上限": 1,
     }
     assert result["drafted"] == 0
+
+
+def test_search_snapshot_overlap():
+    from types import SimpleNamespace
+
+    from pjt03.discovery.board import token
+    from pjt03.discovery.pipeline import Batch, reference
+    from pjt03.discovery.runs import Result
+    from pjt03.discovery.types import Hit
+
+    shared_ja = Hit("web_search", "https://example.org/r1", "発表1", "https://example.org/r1")
+    shared_en = Hit("web_search", "https://example.org/r1", "Rel 1", "https://example.org/r1")
+    paper_hit = Hit(
+        "web_search",
+        "https://arxiv.org/abs/2702.00001",
+        "Paper",
+        "https://arxiv.org/abs/2702.00001",
+    )
+    en_only = Hit("web_search", "https://example.org/r2", "Rel 2", "https://example.org/r2")
+    durability_hit = Hit("durability", "d1", "Other", "https://example.org/d1")
+    assert reference(shared_ja) == reference(shared_en)
+
+    paper_ref = reference(paper_hit)
+    shared_ref = reference(shared_ja)
+    en_only_ref = reference(en_only)
+    batch = Batch(
+        results=(
+            Result("durability", "releases", "DONE", 1, items=(durability_hit,)),
+            Result("web_search", "ja", "DONE", 1, items=(shared_ja, shared_ja, paper_hit)),
+            Result("web_search", "en", "DONE", 2, items=(shared_en, en_only)),
+        ),
+        events=(
+            SimpleNamespace(event_id="paper-matched", routes=("arxiv", "web_search")),
+            SimpleNamespace(event_id="paper-only", routes=("arxiv",)),
+            SimpleNamespace(event_id="product-1", routes=("durability", "web_search")),
+        ),
+        held={},
+        references={
+            "paper-matched": (("arxiv", "HIT#a#1"), paper_ref),
+            "paper-only": (("arxiv", "HIT#b#1"),),
+            "product-1": (reference(durability_hit), en_only_ref),
+        },
+        paper_holds=0,
+    )
+    snap = discovery._search_snapshot(batch, dict(routes=["durability", "web_search"]))
+    assert set(snap) == {"search_results", "search_refs", "paper_search"}
+    assert snap["search_results"] == {
+        "ja": dict(status="DONE", count=2, reason=""),
+        "en": dict(status="DONE", count=2, reason=""),
+    }
+    assert snap["search_refs"] == {
+        token(shared_ref): ["en", "ja"],
+        token(paper_ref): ["ja"],
+        token(en_only_ref): ["en"],
+    }
+    assert snap["paper_search"] == {"paper-matched": ["ja"]}
+
+
+def test_search_snapshot_empty_held_and_missing():
+    from pjt03.discovery.pipeline import Batch
+    from pjt03.discovery.runs import Result
+
+    batch = Batch(
+        results=(
+            Result("web_search", "ja", "EMPTY", 1),
+            Result("web_search", "en", "HELD", 2, reason="BUDGET_BLOCKED"),
+        ),
+        events=(),
+        held={},
+        references={},
+        paper_holds=0,
+    )
+    plan = dict(routes=["web_search"])
+    assert discovery._search_snapshot(batch, plan) == dict(
+        search_results={
+            "ja": dict(status="EMPTY", count=0, reason=""),
+            "en": dict(status="HELD", count=None, reason="BUDGET_BLOCKED"),
+        },
+        search_refs={},
+        paper_search={},
+    )
+    partial = Batch(
+        results=(Result("web_search", "en", "HELD", 2, reason="UNKNOWN_DETAIL"),),
+        events=(),
+        held={},
+        references={},
+        paper_holds=0,
+    )
+    assert discovery._search_snapshot(partial, plan)["search_results"] == {
+        "ja": dict(status="UNRECORDED", count=None, reason=""),
+        "en": dict(status="HELD", count=None, reason="UNCONFIRMED"),
+    }
+
+
+def test_search_snapshot_disabled():
+    from pjt03.discovery.pipeline import Batch
+    from pjt03.discovery.runs import Result
+    from pjt03.discovery.types import Hit
+
+    hit = Hit("web_search", "https://example.org/r1", "Rel 1", "https://example.org/r1")
+    batch = Batch(
+        results=(Result("web_search", "ja", "DONE", 1, items=(hit,)),),
+        events=(),
+        held={},
+        references={},
+        paper_holds=0,
+    )
+    assert discovery._search_snapshot(batch, dict(routes=["durability", "hf_hub"])) == {}

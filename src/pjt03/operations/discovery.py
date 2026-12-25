@@ -1,6 +1,7 @@
 """Optional daily discovery. Only the night job makes network requests."""
 
 import re
+from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
@@ -14,7 +15,8 @@ from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
 from pjt03.daily.early import issue_date, opening
 from pjt03.daily.harvest import DAILY_START, Harvest, HarvestError
-from pjt03.discovery.board import project, token
+from pjt03.daily.route_outcomes import recorded_outcome
+from pjt03.discovery.board import _status, project, token
 from pjt03.discovery.pipeline import Approval, Batch, Journal, reference
 from pjt03.discovery.primary import Primary, safe_get
 from pjt03.discovery.publishers import RESEARCH_POSTS, publication_key
@@ -163,6 +165,47 @@ def overflow(journal, board, day):
     return [dict(i, reviewable=True) for i in items], refs
 
 
+def _search_snapshot(batch, plan):
+    if "web_search" not in plan["routes"]:
+        return {}
+    search_results = {}
+    ref_langs = defaultdict(set)
+    for lang in REQUESTS["web_search"]:
+        rows = [r for r in batch.results if r.route == "web_search" and r.slot == lang]
+        if not rows:
+            search_results[lang] = dict(status="UNRECORDED", count=None, reason="")
+            continue
+        refs = {reference(hit) for r in rows for hit in r.items if hit.route == "web_search"}
+        for ref in refs:
+            ref_langs[ref].add(lang)
+        search_results[lang] = recorded_outcome(
+            dict(
+                status=_status(rows),
+                count=len(refs),
+                reason=next((r.reason for r in rows if r.reason), ""),
+            )
+        )
+    paper_search = {}
+    for event in batch.events:
+        if "arxiv" not in event.routes:
+            continue
+        langs = sorted(
+            {
+                lang
+                for ref in batch.references.get(event.event_id, ())
+                if ref[0] == "web_search"
+                for lang in ref_langs.get(ref, ())
+            }
+        )
+        if langs:
+            paper_search[event.event_id] = langs
+    return dict(
+        search_results=search_results,
+        search_refs={token(ref): sorted(langs) for ref, langs in sorted(ref_langs.items())},
+        paper_search=paper_search,
+    )
+
+
 def discover(desk, day, papers):
     from .bulletin_updates import scopes as bulletin_scopes
     from .cloud_updates import scope as cloud_scope
@@ -221,7 +264,13 @@ def discover(desk, day, papers):
         plan=digest(encoded(plan)),
         refresh_papers=bool(error),
         expires_at=min(plan["until"], millis(minute(day, 6, 45))) // 1000,
+        **_search_snapshot(batch, plan),
     )
+    if not error:
+        row.update(papers_obtained=len(events), papers_held=getattr(events, "held", 0))
+        failure = getattr(events, "source_failure", "")
+        if failure in _PAPER_FAILURES:
+            row["papers_failed"] = failure
     if existing:
         if not _current(existing, binding, plan, desk.now()):
             raise Hold("PERMISSION_CHANGED")
@@ -714,10 +763,10 @@ def collect_releases(desk, day, papers):
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, desk.now())
     if not plan:
-        return [], {}
+        return [], {}, {}
     board = store.get(BOARD, day.isoformat())
     if not _current(board, binding, plan, desk.now()):
-        return [], {}
+        return [], {}, {}
     cutoff = _deadline(day, desk.permit.purpose)
     if desk.now() < cutoff and (
         any(i["reviewable"] for i in board["view"]["items"])
@@ -788,7 +837,16 @@ def collect_releases(desk, day, papers):
         briefs, senders = collect(desk, day, board, prior)
         products.extend(briefs)
         calls.update(senders)
-    return products, calls
+    from pjt03.daily.source_links import lookup
+
+    links = {e.event_id: lookup(board, e.event_id, None) for e in papers}
+    links.update(
+        {
+            eid: lookup(board, eid, sender.rights, rules=binding.get("feed_rules", {}))
+            for eid, sender in calls.items()
+        }
+    )
+    return products, calls, links
 
 
 def _outcome(board, req, status, result=None):

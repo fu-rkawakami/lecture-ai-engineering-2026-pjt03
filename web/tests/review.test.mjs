@@ -356,6 +356,7 @@ const emptyDay = (day = "2026-12-18", overrides = {}) => ({
   publishable_at_release: null,
   publication_limit: null,
   publication_integrity: null,
+  source_outcomes: null,
   ...overrides,
 });
 
@@ -532,4 +533,57 @@ test("BE-1 DAY_ACTIVITY_CHECKS ignores updated_at and publication_limit alone wh
     assert.equal(hasDayActivity(day), true, status);
     assert.equal(isInitialEmptySharedDay([day], day, true, false), false, status);
   }
+});
+
+const sourceOutcome = (source_id, status, overrides = {}) => ({
+  source_id,
+  display_name: source_id,
+  status,
+  count: null,
+  unit: source_id.startsWith("web_search.") ? "SEARCH_RESULT" : "PAPER",
+  reached: null,
+  dated_count: null,
+  reason_code: null,
+  ...overrides,
+});
+
+test("BE-2 DAY_ACTIVITY_CHECKS ignores NOT_RUN/UNRECORDED only and keeps EMPTY and missing warnings", () => {
+  const inactive = [
+    emptyDay("2026-12-18", { source_outcomes: null }),
+    emptyDay("2026-12-18", { source_outcomes: [] }),
+    emptyDay("2026-12-18", { source_outcomes: [sourceOutcome("web_search.ja", "NOT_RUN")] }),
+    emptyDay("2026-12-18", { source_outcomes: [sourceOutcome("web_search.en", "UNRECORDED")] }),
+    emptyDay("2026-12-18", {
+      updated_at: "2026-12-18T07:15:00+09:00",
+      publication_limit: 5,
+      source_outcomes: [
+        sourceOutcome("web_search.ja", "NOT_RUN"),
+        sourceOutcome("web_search.en", "UNRECORDED"),
+      ],
+    }),
+    emptyDay("2026-12-18", { source_outcomes: [sourceOutcome("arxiv", "")] }),
+  ];
+  for (const day of inactive) {
+    assert.equal(hasDayActivity(day), false, JSON.stringify(day));
+    assert.equal(isInitialEmptySharedDay([day], day, true, false), true, JSON.stringify(day));
+    assert.equal(isInitialEmptySharedDay([day], day, true, true), false, JSON.stringify(day));
+  }
+
+  for (const status of ["DONE", "EMPTY", "PARTIAL", "HELD", "FAILED", "PENDING"]) {
+    const count = status === "EMPTY" ? 0 : null;
+    const day = emptyDay("2026-12-18", {
+      source_outcomes: [sourceOutcome("arxiv", status, { count })],
+    });
+    assert.equal(hasDayActivity(day), true, status);
+    assert.equal(isInitialEmptySharedDay([day], day, true, false), false, status);
+  }
+
+  const mixed = emptyDay("2026-12-18", {
+    source_outcomes: [
+      sourceOutcome("web_search.ja", "NOT_RUN"),
+      sourceOutcome("web_search.en", "EMPTY", { count: 0 }),
+    ],
+  });
+  assert.equal(hasDayActivity(mixed), true);
+  assert.equal(isInitialEmptySharedDay([mixed], mixed, true, false), false);
 });

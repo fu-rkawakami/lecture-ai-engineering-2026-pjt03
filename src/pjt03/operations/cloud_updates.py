@@ -183,7 +183,7 @@ def _event(key, rule, day, row):
     return auth, Event(auth.event_id, (story,), routes=("cloud_notes",))
 
 
-def _resume(desk, day, key, rule, marker, *, comparison=False):
+def _resume(desk, day, key, rule, marker, *, comparison=False, metrics=None):
     # A marker without its matching short-lived snapshot is never a fresh start.
     if (
         marker.get("grant") != desk.permit.grant
@@ -191,6 +191,8 @@ def _resume(desk, day, key, rule, marker, *, comparison=False):
         or marker.get("state") != "DONE"
     ):
         raise Hold("CLOUD_UNCONFIRMED")
+    if metrics is not None and "obtained" in marker:
+        metrics.update(cloud_obtained=marker["obtained"], cloud_held=marker["held"])
     cached = desk.store.get("CACHE", marker["snapshot"])
     rows = cached.get("rows")
     if (
@@ -220,7 +222,7 @@ def _resume(desk, day, key, rule, marker, *, comparison=False):
     return events, calls
 
 
-def collect(desk, day, journal, *, recovery_title=None, supplement=False):
+def collect(desk, day, journal, *, recovery_title=None, supplement=False, metrics=None):
     """One GET per issue. Bind the exact paragraph set and never send a full feed."""
     store = desk.store
     desk.check(desk.now())
@@ -249,10 +251,12 @@ def collect(desk, day, journal, *, recovery_title=None, supplement=False):
         if not garden or marker or not _empty_issue(desk, day, key, binding):
             raise Hold("PURPOSE_DENIED")
     if marker:
-        return _resume(desk, day, key, rule, marker)
+        return _resume(desk, day, key, rule, marker, metrics=metrics)
     if not journal.reserve_endpoint(
         cloud.FEED, rule["interval"], setup_revision=binding["revision"]
     ):
+        if metrics is not None:
+            metrics["cloud_not_run"] = True
         raise Hold("INTERVAL")
     marker = dict(pk=pk, sk=day.isoformat(), rule=key, state="FETCHING", grant=desk.permit.grant)
     store.commit(marker, active_grant=desk.permit.grant, setup_revision=binding["revision"])
@@ -315,6 +319,7 @@ def collect(desk, day, journal, *, recovery_title=None, supplement=False):
     marker.update(
         state="DONE",
         matched=len(rows),
+        obtained=len(notes),
         held=held,
         ids=ids,
         snapshot=snapshot,
@@ -326,7 +331,7 @@ def collect(desk, day, journal, *, recovery_title=None, supplement=False):
     # Atomic revision checks on both SETUP and the reservation. A withdrawn rule
     # cannot be reinserted by a worker that read it before the GET.
     store.commit(binding, marker, cached)
-    return _resume(desk, day, key, rule, marker)
+    return _resume(desk, day, key, rule, marker, metrics=metrics)
 
 
 def _empty_issue(desk, day, key, binding):
