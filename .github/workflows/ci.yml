@@ -2,9 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 env:
@@ -15,20 +13,67 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: Local Checks & Submission
+  plan:
+    name: Detect Changes
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.plan.outputs.python }}
+      infra: ${{ steps.plan.outputs.infra }}
+      web: ${{ steps.plan.outputs.web }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Compute check plan
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 scripts/ci_checks.py >> "$GITHUB_OUTPUT"
+          else
+            printf 'python=true\ninfra=true\nweb=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  submission:
+    name: Verify Submission
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Verify submission
+        run: python3 scripts/check_submission.py
+
+  check:
+    name: Local Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install uv and Python 3.14
         run: |
@@ -43,13 +88,12 @@ jobs:
       - name: Run local checks
         run: make check-local
 
-      - name: Verify submission
-        run: make verify-submission
-
   infra:
     name: Terraform Mock Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    needs: plan
+    if: needs.plan.outputs.infra == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -79,6 +123,8 @@ jobs:
     name: Web Check & Build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    needs: plan
+    if: needs.plan.outputs.web == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -101,3 +147,56 @@ jobs:
         env:
           NEXT_PUBLIC_PJT03_OPERATIONS: "1"
         run: npm --prefix web run build
+
+  gate:
+    name: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && 'Branch Submission Gate' || 'CI Gate' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: always() && (github.event_name != 'push' || github.ref == 'refs/heads/main')
+    needs: [plan, submission, check, infra, web]
+    steps:
+      - name: Verify required checks
+        shell: bash
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SUBMISSION_RESULT: ${{ needs.submission.result }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          INFRA_RESULT: ${{ needs.infra.result }}
+          WEB_RESULT: ${{ needs.web.result }}
+          NEED_PYTHON: ${{ needs.plan.outputs.python }}
+          NEED_INFRA: ${{ needs.plan.outputs.infra }}
+          NEED_WEB: ${{ needs.plan.outputs.web }}
+        run: |
+          set -euo pipefail
+          check_suite() {
+            name="$1"
+            need="$2"
+            result="$3"
+            if [ "$need" = "true" ]; then
+              expected="success"
+            elif [ "$need" = "false" ]; then
+              expected="skipped"
+            else
+              echo "Invalid plan flag for $name: '$need'" >&2
+              return 1
+            fi
+            if [ "$result" != "$expected" ]; then
+              echo "$name expected '$expected' (need=$need), got '$result'" >&2
+              return 1
+            fi
+          }
+
+          if [ "$PLAN_RESULT" != "success" ]; then
+            echo "plan expected 'success', got '$PLAN_RESULT'" >&2
+            exit 1
+          fi
+          if [ "$SUBMISSION_RESULT" != "success" ]; then
+            echo "submission expected 'success', got '$SUBMISSION_RESULT'" >&2
+            exit 1
+          fi
+
+          failed=0
+          check_suite "check" "$NEED_PYTHON" "$CHECK_RESULT" || failed=1
+          check_suite "infra" "$NEED_INFRA" "$INFRA_RESULT" || failed=1
+          check_suite "web" "$NEED_WEB" "$WEB_RESULT" || failed=1
+          exit "$failed"
