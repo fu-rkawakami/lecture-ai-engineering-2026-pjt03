@@ -117,7 +117,7 @@
 .kpis > div {min-width: 0; padding: 4px 0}
 .kpis dt {font-size: 13px; color: #485b70; font-weight: 600}
 .kpis dd {font-size: 20px; font-weight: 700; margin: 2px 0 0; line-height: 1.35; overflow-wrap: anywhere}
-.kpiSub {display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-top: 3px; line-height: 1.45}
+.kpis > div > dd.kpiSub {display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin: 3px 0 0; line-height: 1.45}
 
 .sources {scroll-margin-top: 18px; margin: 18px 0}
 .sources h3 {font: 700 16px/1.55 sans-serif; border-bottom: 2px solid #425c76; padding: 0 0 9px}
@@ -196,5 +196,5 @@
 @media(max-width:380px) {
   .kpis {grid-template-columns: 1fr}
   .kpis > div {display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px}
-  .kpis .kpiSub {flex-basis: 100%; margin-top: 0}
+  .kpis > div > dd.kpiSub {flex-basis: 100%; margin: 0}
 }

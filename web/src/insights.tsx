@@ -71,9 +71,9 @@ const fields: Record<string, string> = {
   answer: "正解",
   rationale: "設問解説",
 };
-const ratio = (n: number | null, d: number | null) =>
-  n === null || !d ? "未測定" : (100 * n / d).toFixed(1) + "%（" + n + "/" + d + "）";
-const money = (n: number | null) => (n === null ? "未確定" : "$" + (n / 1e6).toFixed(6));
+const ratio = (n: number | null | undefined, d: number | null | undefined) =>
+  n == null || !d ? "未測定" : (100 * n / d).toFixed(1) + "%（" + n + "/" + d + "）";
+const money = (n: number | null | undefined) => (n == null ? "未確定" : "$" + (n / 1e6).toFixed(6));
 const visibleSummary = (d: Day, publicationMissing: boolean) => {
   if (d.visible == null) return publicationMissing ? "記録なし" : "配信・追加なし";
   const total = d.visible.toLocaleString("ja-JP") + " 件";
@@ -442,7 +442,8 @@ const targetLabels: Record<AttentionTarget, string> = {
 
 const snapshotClock = (ms: number): string | null => {
   if (!Number.isFinite(ms)) return null;
-  return new Date(ms + 9 * 3600_000).toISOString().slice(11, 16);
+  const iso = new Date(ms + 9 * 3600_000).toISOString();
+  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))} ${iso.slice(11, 16)}`;
 };
 
 export function ReportHeading({
