@@ -71,41 +71,48 @@ export const TREND_METRIC_KEYS: readonly TrendMetricKey[] = [
 ];
 
 const hasNonEmptyText = (value?: string | null) => typeof value === "string" && value.length > 0;
+const hasValue = (value: unknown) => value != null;
 
-// Every Day field except the `day` identifier participates in activity detection.
+type DayActivityField = Exclude<keyof AdminDay, "day">;
+
+// Compile-time exhaustive map: adding a field to AdminDay forces an explicit activity check here.
+const DAY_ACTIVITY_CHECKS: Record<DayActivityField, (d: AdminDay) => boolean> = {
+  state: (d) => hasNonEmptyText(d.state),
+  monitor: (d) => hasNonEmptyText(d.monitor),
+  monitor_note: (d) => hasNonEmptyText(d.monitor_note),
+  awaiting_primary: (d) => d.awaiting_primary === true,
+  zero_reason: (d) => hasNonEmptyText(d.zero_reason),
+  received: (d) => hasValue(d.received),
+  eligible: (d) => hasValue(d.eligible),
+  related: (d) => hasValue(d.related),
+  held: (d) => hasValue(d.held),
+  drafts: (d) => hasValue(d.drafts),
+  approved: (d) => hasValue(d.approved),
+  published: (d) => hasValue(d.published),
+  visible: (d) => hasValue(d.visible),
+  features: (d) => d.features != null && d.features > 0,
+  edited: (d) => hasValue(d.edited),
+  questions: (d) => hasValue(d.questions),
+  approved_questions: (d) => hasValue(d.approved_questions),
+  seconds: (d) => hasValue(d.seconds),
+  cost: (d) => hasValue(d.cost),
+  generation_summary: (d) => hasNonEmptyText(d.generation_summary),
+  check_error_summary: (d) => hasNonEmptyText(d.check_error_summary),
+  validation_summary: (d) => hasNonEmptyText(d.validation_summary),
+  durability_dated_count: (d) => hasValue(d.durability_dated_count),
+  pipeline: (d) => !!d.pipeline,
+  funnel: (d) => !!d.funnel,
+  discovery: (d) => !!d.discovery,
+  discovery_stops: (d) => validDiscoveryStops(d.discovery_stops).length > 0,
+  route_outcomes: (d) => !!d.route_outcomes && Object.keys(d.route_outcomes).length > 0,
+  search_counts: (d) => !!(d.search_counts?.ja || d.search_counts?.en),
+  fact_replay: (d) => !!d.fact_replay,
+};
+
+const DAY_ACTIVITY_CHECK_LIST = Object.values(DAY_ACTIVITY_CHECKS);
+
 export function hasDayActivity(d: AdminDay): boolean {
-  return (
-    hasNonEmptyText(d.state) ||
-    hasNonEmptyText(d.monitor) ||
-    hasNonEmptyText(d.monitor_note) ||
-    hasNonEmptyText(d.zero_reason) ||
-    hasNonEmptyText(d.generation_summary) ||
-    hasNonEmptyText(d.check_error_summary) ||
-    hasNonEmptyText(d.validation_summary) ||
-    d.awaiting_primary === true ||
-    d.published != null ||
-    d.visible != null ||
-    d.drafts != null ||
-    d.approved != null ||
-    d.received != null ||
-    d.eligible != null ||
-    d.related != null ||
-    d.held != null ||
-    d.edited != null ||
-    d.questions != null ||
-    d.approved_questions != null ||
-    d.seconds != null ||
-    d.cost != null ||
-    d.durability_dated_count != null ||
-    (d.features != null && d.features > 0) ||
-    !!d.funnel ||
-    !!d.discovery ||
-    !!d.pipeline ||
-    !!d.fact_replay ||
-    (!!d.route_outcomes && Object.keys(d.route_outcomes).length > 0) ||
-    !!(d.search_counts?.ja || d.search_counts?.en) ||
-    validDiscoveryStops(d.discovery_stops).length > 0
-  );
+  return DAY_ACTIVITY_CHECK_LIST.some((check) => check(d));
 }
 
 export function hasMetricData(
