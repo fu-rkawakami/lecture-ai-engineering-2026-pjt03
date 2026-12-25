@@ -1,5 +1,5 @@
 import { draftStatus, reserveLabel, slotStatus } from "./review-queue";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
 import {
@@ -134,7 +134,7 @@ function HoldFindings({ item }: { item: Draft }) {
     ["DATE_ROLE_MISMATCH", "開始日や締切日など、日付の用途が出典と一致しません"],
   ]);
   return (
-    <section className={styles.note} aria-label="製品原稿の再照合">
+    <section className={styles.note} data-tone={item.state === "RECHECK" ? "action" : "stop"} aria-label="製品原稿の再照合">
       <strong>{item.state === "RECHECK" ? "修正稿の再照合待ち" : "照合で確認が必要な箇所"}</strong>
       {counts && (
         <p>AI修正前後の指摘（文・項目・種類別の推定）　解消 {counts.resolved}件　継続 {counts.persisting}件　新規 {counts.added}件</p>
@@ -155,6 +155,7 @@ function HoldFindings({ item }: { item: Draft }) {
 }
 
 export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; send: Send; daily: boolean; sharedDaily?: boolean }) {
+  const uid = useId();
   const q = item.question;
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
@@ -171,7 +172,18 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
   const origin = item.fact_replay ? "製品ニュース・事実補完" : item.release_granted ? "製品ニュース" : "論文";
   const canEdit = item.editable === true && !audit;
   const canRewrite = item.returnable === true && !audit;
-  const rewriteTooLong = Array.from(reason.trim()).length > 300;
+  const reasonLength = Array.from(reason.trim()).length;
+  const rewriteTooLong = reasonLength > 300;
+  function openClaim(claimNumber: number) {
+    const index = claimNumber - 1;
+    if (index < 0 || index >= item.claims.length) return;
+    setSelected(index);
+    window.requestAnimationFrame(() => {
+      const target = document.getElementById(`${uid}-claim-${index}`);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+    });
+  }
   const actions: [string, string][] = [];
   if (audit) actions.push(["assess", "判定を記録"]);
   if (item.state === "READY" && !item.approval_closed && !item.expired) {
@@ -200,21 +212,21 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <ReviewSummary
         status={draftStatus(item)} title={item.title} primary={item.primary}
-        origin={origin} position={position} reserve={reserve}
+        origin={origin} position={position} reserve={reserve} flagCount={item.flags?.length ?? 0}
         date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />
-      {position && (item.state === "READY" || item.publication_closed) && <p className={styles.note}>{position}</p>}
+      {position && (item.state === "READY" || item.publication_closed) && <p className={styles.note} data-tone="action">{position}</p>}
       {item.state === "PUBLISHED" && item.question_scheduled_for && (
         <p className={styles.note}>設問は承認済みです。{item.question_scheduled_for} 朝7時の更新で追加予定です。</p>
       )}
       {item.state === "PUBLISHED" && item.question_missed_on && (
-        <p className={styles.note}>{item.question_missed_on} の更新で設問を反映できませんでした。記事のみ掲載しています。</p>
+        <p className={styles.note} data-tone="action">{item.question_missed_on} の更新で設問を反映できませんでした。記事のみ掲載しています。</p>
       )}
       {Boolean(scheduleQuestion) && (
         <p className={styles.note}>記事のみ掲載中です。審査期限内に設問を承認すると、翌朝の更新でこの記事に追加されます。</p>
       )}
       {item.approval_day && !item.approval_closed && (
-        <p className={styles.note}>
+        <p className={styles.note} data-tone={reserve || item.carried || item.fact_replay ? "action" : undefined}>
           {reserve && <><strong>{item.approval_day}分には別の承認済み原稿があります。</strong><br /></>}
           {item.carried && "前回の締切を過ぎた原稿です。"}
           {item.approval_day} 6時45分までに承認すると、当日朝の掲載候補になります。
@@ -233,7 +245,7 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
       {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。{sharedDaily ? "次の手動処理" : "定期処理"}で改稿・再照合します。承認するまで掲載されません。</p>}
       {item.release_hold && <HoldFindings item={item} />}
-      {item.issue && !item.findings?.length && <p className={styles.note}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
+      {item.issue && !item.findings?.length && <p className={styles.note} data-tone={item.state === "HELD" ? "stop" : "action"}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
       {!q && item.question_issue && (
         <p className={styles.note}>
           設問なし　{item.question_issue === "NO_TOPIC" ? "出題に使える講義の論点が見つかりませんでした。"
@@ -243,11 +255,19 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
         </p>
       )}
       {item.last_reason && <p className={styles.note}>直近の理由　{item.last_reason}</p>}
-      {(item.flags ?? []).map((flag) => (
-        <p className={styles.note} key={flag.code + flag.claim}>
-          主張 {flag.claim}　{prompts[flag.code] ?? flag.code}を確認してください。
-        </p>
-      ))}
+      {(item.flags ?? []).map((flag) => {
+        const hasClaim = flag.claim >= 1 && flag.claim <= item.claims.length;
+        return (
+          <div className={`${styles.note} ${styles.flagNote}`} data-tone="action" key={flag.code + ":" + flag.claim}>
+            <span>主張 {flag.claim}　{prompts[flag.code] ?? flag.code}を確認してください。</span>
+            {hasClaim && (
+              <button type="button" className={styles.flagJump} onClick={() => openClaim(flag.claim)}>
+                主張 {flag.claim} を開く
+              </button>
+            )}
+          </div>
+        );
+      })}
       <div className={styles.columns}>
         <section>
           <ReviewContent article={item} question={q} primary={item.primary} selection={item} />
@@ -279,7 +299,7 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
           </ol>
         </section>
       </div>
-      <Claims item={item} active={selected} select={setSelected} fields={articleFields} />
+      <Claims item={item} active={selected} select={setSelected} fields={articleFields} idPrefix={uid} />
       {item.auto_repair && (
         <p>初稿で{repairLabel(item.auto_repair)}を検出し、AIが修正しました。第2版は再照合を通過しています。</p>
       )}
@@ -314,7 +334,7 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
         <Editor item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
       )}
       {(editingArticle || editingQuestion) && (
-        <p className={styles.note}>未保存の変更があります。先に変更を保存するか、元に戻してください。</p>
+        <p className={styles.note} data-tone="action">未保存の変更があります。先に変更を保存するか、元に戻してください。</p>
       )}
       {actions.length > 0 && (
         <div className={styles.decision}>
@@ -333,11 +353,18 @@ export function DailyReview({ item, send, daily, sharedDaily }: { item: Draft; s
               maxLength={2000}
               rows={2}
               value={reason}
+              aria-describedby={canRewrite ? `${uid}-rewrite-count` : undefined}
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
           {canRewrite && (
-            <p className={styles.note}>
+            <p id={`${uid}-rewrite-count`} className={styles.charCount} data-over={rewriteTooLong || undefined}>
+              <span>差し戻し用の文字数（300字以内）</span>
+              <b>{reasonLength} / 300字</b>
+            </p>
+          )}
+          {canRewrite && (
+            <p className={styles.note} data-tone={rewriteTooLong ? "stop" : undefined}>
               差し戻す場合は、元の出典をもとに直す点を300字以内で入力してください。AIによる改稿は1記事1回、配信当日6時30分までに依頼してください。個人情報・秘密情報は入力しないでください。
               {rewriteTooLong && <strong role="alert">300字を超えるため差し戻せません。</strong>}
             </p>

@@ -95,11 +95,12 @@ export function sourcesFor(item: Draft, index: number | null) {
     c.premise_ids.flatMap((id) => item.claims[id]?.evidence ?? []))];
 }
 
-export function Claims({ item, active, select, fields }: {
+export function Claims({ item, active, select, fields, idPrefix }: {
   item: Draft;
   active: number | null;
   select: (index: number | null) => void;
   fields: Record<string, string>;
+  idPrefix?: string;
 }) {
   if (!item.claims.length) return null;
   return (
@@ -115,8 +116,13 @@ export function Claims({ item, active, select, fields }: {
         const flags = (item.flags ?? []).filter((flag) => flag.claim === i + 1);
         return (
           <div className={ui.claim} key={i}>
-            <button type="button" aria-label={"主張 " + (i + 1)} aria-expanded={selected}
-              onClick={() => select(selected ? null : i)}>
+            <button
+              id={idPrefix ? `${idPrefix}-claim-${i}` : undefined}
+              type="button"
+              aria-label={"主張 " + (i + 1)}
+              aria-expanded={selected}
+              onClick={() => select(selected ? null : i)}
+            >
               <b>
                 主張 {i + 1}　{c.field && fields[c.field]}
                 {flags.length > 0 && <span>要確認</span>}
