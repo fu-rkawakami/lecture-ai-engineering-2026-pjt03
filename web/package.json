@@ -6,7 +6,7 @@
     "generate:admin": "openapi-typescript ../contracts/admin-openapi.yaml --array-length -o src/generated/admin-api.d.ts",
     "generate": "sh -c 'npm run generate:reader -- \"$@\" && npm run generate:admin -- \"$@\"' --",
     "check:generated": "npm run generate -- --check",
-    "check": "npm run check:generated && tsc --noEmit && node --test tests/reader.test.mjs tests/review.test.mjs",
+    "check": "npm run check:generated && tsc --noEmit && node --test tests/reader.test.mjs tests/review.test.mjs tests/insights-eval.test.mjs",
     "build": "next build --webpack",
     "dev": "next dev --hostname 127.0.0.1"
   },
