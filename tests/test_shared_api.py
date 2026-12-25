@@ -1,5 +1,6 @@
 """Shared daily HTTP routes on a frozen date, with a separate real clock and ledger."""
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -203,14 +204,22 @@ def test_shared_edit_requests_recheck_without_sending(isolated, draft):
 
 
 def test_shared_approval_morning_and_answer_receipts(isolated, draft):
+    before = call(isolated, "admin/desk")
+    before_day = before["insights"]["days"][-1]
+    assert before_day["day"] == "2026-12-18"
+    assert before_day["pending"] == 1 and before_day["reviewed"] == 0
+    assert before["metrics"]["budget_status"] is None
     assert save(isolated, draft, "approve_both")["ok"]
+    approved_day = call(isolated, "admin/desk")["insights"]["days"][-1]
+    assert approved_day["day"] == "2026-12-18"
+    assert approved_day["pending"] == 0 and approved_day["reviewed"] == 1
     with pytest.raises(Hold):
         save(isolated, draft, "approve_both")
     assert not call(isolated, "v1/news")["items"]
     run = manual.current(*isolated, "owner")
     shared_run.move(run, minute(run.day, 7))
     run = manual.current(*isolated, "owner")
-    Desk(*shared_run.session(run)).publish()
+    issue = Desk(*shared_run.session(run)).publish()
     page = call(isolated, "v1/news")
     assert page["issue_day"] == "2026-12-18" and page["today_count"] == 1
     key = draft["id"]
@@ -234,7 +243,30 @@ def test_shared_approval_morning_and_answer_receipts(isolated, draft):
     desk = call(isolated, "admin/desk")
     metrics = desk["metrics"]
     assert metrics["answers"] == metrics["views"] == metrics["published"] == 1
-    assert desk["insights"]["days"][-1]["approved_questions"] == 1
+    day = desk["insights"]["days"][-1]
+    assert day["day"] == "2026-12-18"
+    assert day["approved_questions"] == 1
+    assert day["approved_at_cutoff"] == 1
+    assert day["publishable_at_release"] == 1
+    assert type(day["publication_limit"]) is int and day["publication_limit"] > 0
+    assert day["publication_integrity"] == "OK"
+    assert day["published"] == 1
+    assert desk["manual_now"] == "2026-12-18T07:00:00+09:00"
+    assert datetime.fromisoformat(desk["server_now"]) == run.clock.now()
+    assert datetime.fromisoformat(desk["server_now"]) != datetime.fromisoformat(desk["manual_now"])
+    assert metrics["budget_status"] is None
+    assert issue["seals"]
+    serialized = json.dumps(desk, ensure_ascii=False)
+    assert "publication_snapshot" not in serialized
+    assert all(
+        seal not in serialized
+        for seal in issue["seals"] + issue["publication_snapshot"]["approved"]
+    )
+    assert not {"seal", "seals", "proof_binding"}.intersection(desk)
+    assert not {"seal", "seals", "proof_binding"}.intersection(day)
+    assert all(
+        not {"seal", "seals", "proof_binding"}.intersection(article) for article in desk["articles"]
+    )
     assert call(isolated, "probe/news", user="probe")["items"] == []
     run.clock.advance(900)
     with pytest.raises(ApiError) as expired:

@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 from uuid import uuid4
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import JST, millis, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
@@ -118,6 +118,7 @@ class Run:
         # Manual morning counts belong to their original collection, never to daily metrics.
         dates = [d for d in dates if self.get("NIGHT", d) or any(self.query("ISSUE", d))]
         result = dict(
+            server_now=utc(self.clock.now()).astimezone(JST).isoformat(),
             manual_day=self.day.isoformat(),
             collections=reports(self),
             early=True,
@@ -132,6 +133,7 @@ class Run:
                 spent_micro_usd=0,
                 last_monitor="本日未確認",
                 monitor_day=self.day.isoformat(),
+                budget_status=None,
             ),
         )
         if dates:

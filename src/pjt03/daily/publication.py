@@ -4,11 +4,15 @@ from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
 
 from pjt03.common.clock import millis, morning_times
+from pjt03.common.config import digest, encoded
 from pjt03.daily.approval import approved_attachment, is_approved, question_approval
 from pjt03.daily.early import MAX_AGE, is_fact_replay, publication_age
 from pjt03.editorial.selection import ISSUE_LIMIT, publication_rank
 
 ISSUE = "ISSUE"
+_SNAPSHOT = "publication_snapshot"
+_SNAPSHOT_VERSION = 1
+_METRICS = ("approved_at_cutoff", "publishable_at_release", "publication_limit")
 
 
 def _rank(row, scheduled_at):
@@ -30,10 +34,77 @@ def _expires_at(row, day) -> int:
     return min(aged_out, row.get("deadline") or aged_out)
 
 
+def _is_nonneg_int(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _version_token(grant: str, day: str, event_id: str, seal: str) -> str:
+    return digest(encoded(["publication-version-v1", grant, day, event_id, seal]))
+
+
+def _snapshot_digest(grant, day, cutoff, snapshot):
+    return digest(encoded(["publication-snapshot-v1", grant, day, cutoff, snapshot]))
+
+
+def publication_metrics(issue):
+    """Compare the issued versions with the original selection, independent of later edits."""
+    empty = dict.fromkeys((*_METRICS, "publication_integrity"))
+    if not issue or _SNAPSHOT not in issue:
+        return empty
+    unknown = dict(empty, publication_integrity="UNKNOWN")
+    saved = issue[_SNAPSHOT]
+    if not isinstance(saved, dict) or saved.get("version") != _SNAPSHOT_VERSION:
+        return unknown
+    snapshot = saved.copy()
+    signature = snapshot.pop("digest", None)
+    grant, day, cutoff = issue.get("grant"), issue.get("sk"), issue.get("cutoff")
+    if not isinstance(grant, str) or not isinstance(day, str) or type(cutoff) is not int:
+        return unknown
+    counts = {field: snapshot.get(field) for field in _METRICS}
+    approved, expected = snapshot.get("approved"), snapshot.get("expected")
+    if (
+        not all(_is_nonneg_int(v) for v in counts.values())
+        or not isinstance(approved, list)
+        or not isinstance(expected, list)
+        or not all(isinstance(v, str) for v in approved + expected)
+        or not len(set(approved)) == len(approved) == counts["approved_at_cutoff"]
+        or counts["publishable_at_release"] > len(approved)
+        or len(expected) != min(counts["publishable_at_release"], counts["publication_limit"])
+        or not set(expected).issubset(approved)
+        or len(set(expected)) != len(expected)
+        or signature != _snapshot_digest(grant, day, cutoff, snapshot)
+    ):
+        return unknown
+
+    ids, seals = issue.get("ids"), issue.get("seals")
+    if (
+        not isinstance(ids, list)
+        or not isinstance(seals, list)
+        or len(ids) != len(seals)
+        or not all(isinstance(v, str) for v in ids + seals)
+    ):
+        return dict(counts, publication_integrity="UNKNOWN")
+    published = [_version_token(grant, day, k, seal) for k, seal in zip(ids, seals, strict=True)]
+    ranked = iter(expected)
+    if set(published).difference(approved):
+        status = "UNAPPROVED"
+    elif published == expected:
+        status = "OK"
+    elif not published:
+        status = "MISSING"
+    elif len(published) < len(expected) and all(token in ranked for token in published):
+        status = "PARTIAL"
+    else:
+        status = "MISMATCH"
+    return dict(counts, publication_integrity=status)
+
+
 def prepare_issue(
     rows: Iterable[dict], night: dict, now: datetime, grant: str, *, limit: int = ISSUE_LIMIT
 ) -> tuple[dict, list]:
     """Consume eligible row snapshots. Persist the returned changes together or not at all."""
+    if not _is_nonneg_int(limit):
+        raise ValueError("limit must be a nonnegative int")
     day = now.date()
     key = day.isoformat()
     release, close = morning_times(day)
@@ -44,6 +115,7 @@ def prepare_issue(
     attachment_end = millis(release + timedelta(minutes=15))
     ready = []
     attachments = []
+    approved_tokens: set[str] = set()
     pending = stale = candidates = 0
     for row in rows:
         if attachment := approved_attachment(row):
@@ -83,6 +155,22 @@ def prepare_issue(
         ):
             continue
         expires_at = _expires_at(row, day)
+        approved_at = row.get("approved_at")
+        try:
+            approved_valid = (
+                row["state"] == "APPROVED"
+                and type(row.get("sk")) is str
+                and type(approved_at) is int
+                and approved_at <= cutoff < expires_at
+                and is_approved(row)
+            )
+        except KeyError, TypeError, ValueError, AttributeError:
+            # An unusable historic version must not block the rest of the morning issue.
+            if row["published_at"] <= at < expires_at:
+                raise
+            approved_valid = False
+        if approved_valid:
+            approved_tokens.add(_version_token(grant, key, row["sk"], row["seal"]))
         if at < row["published_at"]:
             recheck_at = min(recheck_at, row["published_at"])
             stale += 1
@@ -91,7 +179,7 @@ def prepare_issue(
             stale += 1
             continue
         recheck_at = min(recheck_at, expires_at)
-        if row["state"] != "APPROVED" or row["approved_at"] > cutoff or not is_approved(row):
+        if not approved_valid:
             pending += 1
         else:
             ready.append(row)
@@ -108,6 +196,17 @@ def prepare_issue(
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
     partial = night.get("state") != "DONE" or night.get("grant") != grant
+    expected = [_version_token(grant, key, r["sk"], r["seal"]) for r in selected]
+    approved = sorted(approved_tokens)
+    snapshot = dict(
+        version=_SNAPSHOT_VERSION,
+        approved_at_cutoff=len(approved),
+        publishable_at_release=len(ready),
+        publication_limit=limit,
+        expected=expected,
+        approved=approved,
+    )
+    snapshot["digest"] = _snapshot_digest(grant, key, cutoff, snapshot)
     issue = dict(
         pk=ISSUE,
         _recheck_at=recheck_at,  # consumed before the transaction, never persisted
@@ -122,6 +221,7 @@ def prepare_issue(
         stale=stale,
         carry=len(ready) - len(selected) - replay_overflow - age_overflow,
         partial=partial,
+        publication_snapshot=snapshot,
     )
     if age_overflow:
         issue["age_overflow"] = age_overflow

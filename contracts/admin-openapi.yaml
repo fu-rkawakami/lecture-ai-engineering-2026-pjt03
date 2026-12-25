@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AIE Journal 運営API
-  version: 0.1.0
+  version: 0.2.0
   description: 運営者本人の運転実績を対象とする。原稿や審査操作の詳細は対象外。
 servers:
   - url: /api/admin
@@ -10,7 +10,10 @@ paths:
     get:
       operationId: getAdminDesk
       summary: 運営画面の現在の状態を取得する
-      description: 日付の指定は受け付けない。手動運転の基準時刻は manual_now。
+      description: >-
+        日付の指定は受け付けない。server_now はサーバーの実現在時刻（JST）、手動運転（shared_daily）の業務時刻は manual_now。
+        配信時刻はいずれも JST 基準で 06:45 締切（当該時刻を含む）、07:00 掲載（07:05・07:10 再試行）、
+        07:15 監視（07:18 以降も未記録なら欠落）。
       security:
         - Operator: []
       responses:
@@ -35,29 +38,64 @@ components:
     Desk:
       description: 運転実績部分のみを規定する。原稿・出典・審査等の項目も同じ応答に含まれる。
       type: object
-      required: [metrics]
+      required: [metrics, server_now, control]
       properties:
         metrics: { $ref: '#/components/schemas/Metrics' }
         insights: { $ref: '#/components/schemas/Insights' }
+        server_now:
+          description: サーバーの実現在時刻（JST・ISO 8601）。手動運転（shared_daily）を含む全応答で必須。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
+        control:
+          description: 運転制御と予算上限。未設定時や手動運転時は null。停止中でも設定済みなら含みうる。limit_micro_usd 以外の項目も許可する。
+          type: [object, 'null']
+          required: [limit_micro_usd]
+          additionalProperties: true
+          properties:
+            limit_micro_usd:
+              description: 予算上限（マイクロ米ドル）
+              $ref: '#/components/schemas/Count'
         early: { type: boolean }
         preview: { type: boolean }
         manual_day: { type: string, format: date }
-        manual_now: { type: string, format: date-time }
-        shared_daily: { type: boolean }
+        manual_now:
+          description: 手動運転（shared_daily）の業務時刻（JST・ISO 8601）。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
+        shared_daily:
+          description: 共有日次ロジックによる手動運転か。
+          type: boolean
       if:
         required: [shared_daily]
         properties: { shared_daily: { const: true } }
       then:
-        required: [manual_day, manual_now]
+        required: [manual_day, manual_now, control, metrics]
+        properties:
+          control: { type: 'null' }
+          metrics:
+            type: object
+            required: [budget_status]
+            properties:
+              budget_status: { type: 'null' }
+          manual_now:
+            type: string
+            format: date-time
+            pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
     Metrics:
       type: object
       additionalProperties: false
-      required: [views, answers, published, last_monitor, monitor_day, spent_micro_usd]
+      required: [views, answers, published, last_monitor, monitor_day, spent_micro_usd, budget_status]
       properties:
         views: { $ref: '#/components/schemas/Count' }
         answers: { $ref: '#/components/schemas/Count' }
         published: { $ref: '#/components/schemas/Count' }
         spent_micro_usd: { $ref: '#/components/schemas/Count' }
+        budget_status:
+          description: 実際の JST 当日の合計および各プロバイダ枠に基づく予算状態。AT_LIMIT は予約額を含めて上限到達、EXCEEDED は確定支出のみで上限超過、UNKNOWN は判定不能。手動運転、制御情報なし、または上限0の場合は null。
+          type: [string, 'null']
+          enum: [OK, AT_LIMIT, EXCEEDED, UNKNOWN, null]
         last_monitor: { type: string }
         monitor_day: { type: string, format: date }
         web_days:
@@ -79,12 +117,25 @@ components:
     Day:
       type: object
       additionalProperties: false
-      required: [day, state, monitor, received, eligible, related, held, drafts, approved,
+      required: [day, state, monitor, updated_at, received, eligible, related, held, drafts,
+                 approved, pending, reviewed, reviewed_edited, approved_at_cutoff,
+                 publishable_at_release, publication_limit, publication_integrity,
                  published, visible, features, edited, questions, approved_questions, seconds, cost]
       properties:
         day: { type: string, format: date }
-        state: { type: [string, 'null'] }
-        monitor: { type: [string, 'null'] }
+        state:
+          description: 配信日向けの収集・作成処理の状態。未記録・不明なら null。
+          type: [string, 'null']
+          enum: [RUNNING, WAITING, DONE, PARTIAL, FAILED, null]
+        monitor:
+          description: 配信日朝の動作確認結果。JST 07:15 に実行し、07:18 以降も未記録なら欠落として扱う。未確認・未記録なら null。
+          type: [string, 'null']
+          enum: [OK, CHECK_REQUIRED, null]
+        updated_at:
+          description: 当該配信日の最後に記録された運用イベント時刻（JST・ISO 8601）。未記録・不明なら null。単独では活動有無を示さない。
+          type: [string, 'null']
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
         monitor_note: { type: string }
         awaiting_primary: { type: boolean }
         zero_reason: { type: string }
@@ -94,8 +145,34 @@ components:
         held: { $ref: '#/components/schemas/Measurement' }
         drafts: { $ref: '#/components/schemas/Measurement' }
         approved: { $ref: '#/components/schemas/Measurement' }
-        published: { $ref: '#/components/schemas/Measurement' }
-        visible: { $ref: '#/components/schemas/Measurement' }
+        pending:
+          description: 現在審査可能な原稿（READY）の件数。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        reviewed:
+          description: 運営者が承認または却下した固有原稿の件数（自動失効を除く）。差し戻し後は pending と重複し得るため合算しない。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        reviewed_edited:
+          description: reviewed のうち編集された原稿の件数。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        approved_at_cutoff:
+          description: 06:45:00 JST までに承認され、締切時点で失効していない原稿数。掲載処理で確定し、それまでに取り下げ・再承認で無効になった版は含めない。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        publishable_at_release:
+          description: 実際の掲載実行時点（遅延実行・再試行を含む）で、件数上限の適用前に掲載条件を満たした承認済み版の件数。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
+        publication_limit:
+          description: 朝の掲載件数上限。未設定・未確定なら null。単独では活動有無を示さない。
+          $ref: '#/components/schemas/Measurement'
+        publication_integrity:
+          description: 掲載記録と期待する承認済み ID・版の整合性区分（現在の表示件数との比較ではない）。OK は期待する ID・版と完全一致（0件を含む）、PARTIAL はその真部分集合、MISSING は期待ありに対し掲載0件が確定、UNAPPROVED は未承認の版を含む、MISMATCH はその他の順序・上限不一致、UNKNOWN は新形式の証跡が不完全、null は記録なしまたは従来形式。
+          type: [string, 'null']
+          enum: [OK, PARTIAL, MISSING, UNAPPROVED, MISMATCH, UNKNOWN, null]
+        published:
+          description: 朝の掲載処理で確定した掲載件数。JST 07:00 に実行し、07:05・07:10 に再試行する。掲載0件確定の 0 と未記録・未確定の null を区別し、現在の表示件数（visible）とは別指標とする。
+          $ref: '#/components/schemas/Measurement'
+        visible:
+          description: 認証済み読者画面で現在表示中の当該配信日の記事件数。朝の確定掲載件数（published）とは区別する。未確定なら null。
+          $ref: '#/components/schemas/Measurement'
         features: { $ref: '#/components/schemas/Count' }
         edited: { $ref: '#/components/schemas/Measurement' }
         questions: { $ref: '#/components/schemas/Measurement' }

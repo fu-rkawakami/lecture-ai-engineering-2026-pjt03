@@ -4,9 +4,10 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import JST, millis, utc
+from pjt03.common.clock import EPOCH, JST, millis, utc
 from pjt03.daily import early, funnel, pipeline
 from pjt03.daily.approval import approved_attachment
+from pjt03.daily.publication import publication_metrics
 from pjt03.daily.quality import first_draft_id
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
 
@@ -19,6 +20,9 @@ _OUTCOMES = {
 }
 _EDITS = {"edit_article", "edit_question", "ai_rewrite"}
 _FIELDS = FIELDS.keys() | BODY_LABELS.keys() | QUIZ.keys() | {"related_note"}
+_STATES = frozenset({"RUNNING", "WAITING", "DONE", "PARTIAL", "FAILED"})
+_MONITORS = frozenset({"OK", "CHECK_REQUIRED"})
+_REVIEW_ACTIONS = frozenset({"approve", "approve_both", "reject"})
 
 
 # Only fixed snapshot categories can reach the historic dashboard.
@@ -51,6 +55,103 @@ _DISCOVERY_STOPS = (
 )
 
 
+def _allow(value, allowed):
+    return value if type(value) is str and value in allowed else None
+
+
+def _logs(row):
+    logs = row.get("operator_log")
+    return logs if isinstance(logs, list | tuple) else ()
+
+
+def _has_edit(row):
+    return any(isinstance(entry, dict) and entry.get("action") in _EDITS for entry in _logs(row))
+
+
+def _is_reviewed(row):
+    return row.get("state") in ("APPROVED", "PUBLISHED") or any(
+        isinstance(entry, dict) and entry.get("action") in _REVIEW_ACTIONS for entry in _logs(row)
+    )
+
+
+def _is_false_or_absent(row, key):
+    value = row.get(key)
+    return value is None or value is False
+
+
+def _pending_ids(admin_rows):
+    if admin_rows is None:
+        return None
+    return {
+        row["id"]
+        for row in admin_rows
+        if isinstance(row, dict)
+        and type(row.get("id")) is str
+        and row["id"]
+        and row.get("state") == "READY"
+        and _is_false_or_absent(row, "approval_closed")
+        and _is_false_or_absent(row, "expired")
+    }
+
+
+def _day_review_metrics(rows, pending_ids, measured):
+    if not measured:
+        return dict(pending=None, reviewed=None, reviewed_edited=None)
+    reviewed = reviewed_edited = 0
+    for row in rows:
+        if _is_reviewed(row):
+            reviewed += 1
+            reviewed_edited += int(_has_edit(row))
+    candidates = {
+        row["sk"]
+        for row in rows
+        if row.get("state") == "READY" and not row.get("expired") and "archived_at" not in row
+    }
+    # Without an authorized list we cannot tell which READY rows are still actionable.
+    pending = (None if candidates else 0) if pending_ids is None else len(candidates & pending_ids)
+    return dict(pending=pending, reviewed=reviewed, reviewed_edited=reviewed_edited)
+
+
+def _millis_dt(value):
+    if type(value) is not int or value <= 0:
+        return None
+    try:
+        return (EPOCH + timedelta(milliseconds=value)).astimezone(JST)
+    except OverflowError, ValueError, OSError:
+        return None
+
+
+def _log_dt(value):
+    if type(value) is int:
+        return _millis_dt(value)
+    if type(value) is not str:
+        return None
+    try:
+        dt = utc(datetime.fromisoformat(value)).astimezone(JST)
+    except ValueError, OverflowError:
+        return None
+    return dt if dt > EPOCH else None
+
+
+def _updated_at(night, issue, monitor, rows):
+    stamps = []
+    for value in (
+        night.get("finished"),
+        issue.get("at") if isinstance(issue, dict) else None,
+        monitor.get("at"),
+    ):
+        if (dt := _millis_dt(value)) is not None:
+            stamps.append(dt)
+    for row in rows:
+        for key in ("ready_at", "approved_at", "hidden_at"):
+            if (dt := _millis_dt(row.get(key))) is not None:
+                stamps.append(dt)
+        for entry in _logs(row):
+            if isinstance(entry, dict) and (dt := _log_dt(entry.get("at"))) is not None:
+                stamps.append(dt)
+    return max(stamps).isoformat() if stamps else None
+
+
 def _summary(rows):
     approved = approved_questions = questions = edited = 0
     for row in rows:
@@ -61,7 +162,7 @@ def _summary(rows):
         approved_questions += int(
             accepted and quiz and (row["with_question"] or bool(approved_attachment(row)))
         )
-        edited += int(any(entry["action"] in _EDITS for entry in row.get("operator_log", ())))
+        edited += int(_has_edit(row))
     return dict(
         drafts=len(rows),
         approved=approved,
@@ -224,7 +325,14 @@ def monitor_note(reason, night):
     }.get(reason, "監視の詳しい理由は記録から確認できません。")
 
 
-def insights(store: Store, now: datetime, grant: str, *, first_day: date | None = None) -> dict:
+def insights(
+    store: Store,
+    now: datetime,
+    grant: str,
+    *,
+    first_day: date | None = None,
+    admin_rows=None,
+) -> dict:
     """Attribute drafts to their scheduled issue and published counts to the actual issue."""
     local = utc(now).astimezone(JST)
     last = early.issue_date(local, store.settings.purpose)
@@ -232,7 +340,7 @@ def insights(store: Store, now: datetime, grant: str, *, first_day: date | None 
     window = (last - timedelta(days=i) for i in range(6, -1, -1))
     dates = [day.isoformat() for day in window if first_day is None or day >= first_day]
 
-    return aggregate(store, dates, grant)
+    return aggregate(store, dates, grant, admin_rows=admin_rows)
 
 
 def search_counts(attempts, day):
@@ -261,7 +369,7 @@ def search_counts(attempts, day):
     return result
 
 
-def aggregate(store, dates, grant, *, detail=None):
+def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
     """Use the same labels and issue counts in both views. No client-selected dates."""
 
     def dated(pk):
@@ -278,12 +386,13 @@ def aggregate(store, dates, grant, *, detail=None):
     def by_due(pk):
         result = defaultdict(list)
         for row in store.query(pk, ""):
-            if row.get("grant") == grant and row["due"] in dates:
+            if row.get("grant") == grant and row.get("due") in dates:
                 result[row["due"]].append(row)
         return result
 
     # Held first drafts can be scored but never approved. Keep both populations distinct.
     drafts, scores = by_due("NEWS"), by_due("QA_SCORE")
+    pending_ids = _pending_ids(admin_rows) if not detail else None
 
     zeros = dict.fromkeys(_OUTCOMES.values(), 0)
     quality = dict(
@@ -303,8 +412,9 @@ def aggregate(store, dates, grant, *, detail=None):
         received = night.get("received")
         skipped = night.get("skipped")
         eligible = received - skipped if type(received) is int and type(skipped) is int else None
+        measured = bool(drafts[day]) or night.get("state") in ("DONE", "PARTIAL")
         summary = _summary(drafts[day])
-        if not drafts[day] and night.get("state") not in ("DONE", "PARTIAL"):
+        if not measured:
             summary = dict.fromkeys(summary)
         monitor = monitors.get(day, {})
         attempts = list(store.query("PROBE#" + day, "TRY#")) if night else []
@@ -323,6 +433,11 @@ def aggregate(store, dates, grant, *, detail=None):
             **summary,
         )
         if not detail:
+            daily["state"] = _allow(daily["state"], _STATES)
+            daily["monitor"] = _allow(daily["monitor"], _MONITORS)
+            daily.update(_day_review_metrics(drafts[day], pending_ids, measured))
+            daily["updated_at"] = _updated_at(night, issue, monitor, drafts[day])
+            daily.update(publication_metrics(issue))
             # Keep the frozen initial funnel and historical totals intact.
             replay = [row for row in drafts[day] if early.is_fact_replay(row)]
             if replay:
