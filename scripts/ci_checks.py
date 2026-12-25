@@ -37,6 +37,9 @@ def plan(paths: list[str]) -> dict[str, bool]:
     for path in items:
         if not _is_valid_path(path):
             return _all_checks()
+        if path == "docs/requirements.md":
+            needed["python"] = True
+            continue
         if path == "README.md" or path.startswith("docs/"):
             continue
         if path == "web/src/generated" or path.startswith("web/src/generated/"):

@@ -75,9 +75,9 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | 変更箇所 | 提出検査に加えて実行する検査 |
 | --- | --- |
 | `web/`（下記の生成型を除く） | Web（型の再生成差分・TypeScript・単体試験・運営画面を含む静的ビルド） |
-| `src/`・`tests/` | Python（`make check-local`） |
+| `src/`・`tests/`・`docs/requirements.md`（Python試験が参照） | Python（`make check-local`） |
 | `infra/` | Pythonと基盤（`make test-infra`） |
-| `docs/`・ルートの `README.md` | なし |
+| `docs/`（`docs/requirements.md` を除く）・ルートの `README.md` | なし |
 | `contracts/`・`web/src/generated/`・`config/`・`Makefile`・CI設定など上記以外、差分なし、差分取得失敗 | Python・基盤・Web |
 
 `CI Gate` は変更判定と提出検査の成功を確認し、必要な検査の失敗・中止・予定外のスキップを検出します。ブランチ保護を使う場合の必須チェックは `Verify Submission` と `CI Gate` です。AWSへの配置、実モデルの呼び出し、Chromeでの操作試験はCIの対象外です。

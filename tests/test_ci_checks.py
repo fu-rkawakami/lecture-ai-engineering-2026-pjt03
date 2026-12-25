@@ -35,6 +35,8 @@ SHARED = (
     [
         ([], ALL),
         (["docs/guide.md"], NONE),
+        (["docs/requirements.md"], PY),
+        (["docs/requirements.md", "web/index.html"], PY_WEB),
         (["README.md"], NONE),
         (["docs/a.md", "README.md"], NONE),
         (["web/src/App.tsx"], WEB),
