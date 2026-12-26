@@ -223,7 +223,7 @@ F01にはGSIを作らない。`GetItem` と `Query` で元のテーブルを[強
 
 | 属性 | 用途 |
 | --- | --- |
-| `NEWS.freshness_version` | 新規分の `week-v1` にだけ[初回の168時間](06-delivery.md#age-policy)を適用する。版なしは72時間を維持する。 |
+| `NEWS.freshness_version` | 新規分の `week-v1` にだけ[初回と許可済みの翌朝の168時間](06-delivery.md#age-policy)を適用する。版なしは72時間を維持する。 |
 | `ISSUE.age_overflow` | 掲載枠から外れ、翌朝には繰り越し期限を超える件数。 |
 | `DISCOVERY_BOARD.media_attempts[rule_id]` | 媒体規則ごとに取得の試行と結果を記録し、直接収集の参照と許可を照合する。 |
 | `NEWS.release.rights.coverage_key` | 報道と他の出典の重複確認に使う。報道かどうか、提供元、製品、正規化した数値版を含む。既存原稿を変更しない。 |

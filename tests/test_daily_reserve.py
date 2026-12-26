@@ -80,7 +80,7 @@ def test_no_suggestion_for_ineligible_or_unverified_material(isolated, shortlist
         row for row in store.query("NEWS", "") if row["state"] == "READY"
     ]
     expired["expired"] = True
-    stale["published_at"] = stale["carry_until"] * 1000 - early.MAX_AGE - 1
+    stale["published_at"] = stale["carry_until"] * 1000 - 168 * 3600_000 - 1
     altered["proof_binding"] = "invalid"
     urgent["deadline"] = urgent["carry_until"] * 1000
     store.commit(expired, stale, altered, urgent)

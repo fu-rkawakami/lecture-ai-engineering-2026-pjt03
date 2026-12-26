@@ -663,7 +663,7 @@ make verify-daily-papers PAPERS="$PAPERS" REPORT="$REPORT"
 ## 報道の直接収集と鮮度変更の回帰試験
 
 - [複数社の架空RSS](../../tests/test_media_feed.py)で、同じ取得結果から2社分を処理し、承認前は非掲載、承認後は記事ごとに正しい媒体名・リンクを表示し、許可撤回後は非表示になることを確かめる。未確認情報と対象外の提供元を除く。
-- [発表の重複](../../tests/test_report_identity.py)と[鮮度境界](../../tests/test_daily_freshness.py)を別に測る。初回168時間の条件は12月24日以降の新規分に限定し、繰り越しと版なしの原稿は72時間を維持する。
+- [発表の重複](../../tests/test_report_identity.py)と[鮮度境界](../../tests/test_daily_freshness.py)を別に測る。12月24日以降の新版は初回と許可された翌朝に同じ168時間を適用する。版なしの原稿は72時間を維持する。
 - [同じGoogle Cloudの記録での比較](../evaluation/release-replay.md#age-comparison)では候補のある日数と種類数を別々に集計する。
 
 <a name="bulletin-stages"></a>

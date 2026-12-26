@@ -21,14 +21,14 @@ POLICY_ID = "arxiv-cs-ir-early-v1"
 
 # Only newly granted owner drafts. The original due date and morning log stay immutable.
 CARRY_FIRST = date(2026, 12, 20)
-# Legacy grants and every later edition retain the original 72-hour limit.
+# Legacy grants and articles without a valid carry keep the original limit.
 MAX_AGE = 72 * 3600 * 1000
 WEEK_FIRST = date(2026, 12, 24)
 WEEK_VERSION = "week-v1"
 
 
 def freshness_hours(day: date) -> int:
-    """Age budget for new material only, selected by scheduled issue in Japan."""
+    """Age budget selected by the original scheduled issue in Japan."""
     return 168 if policy_day(day) >= WEEK_FIRST else 72
 
 
@@ -42,12 +42,10 @@ def discovery_start(day: date, *, timezone_margin=False) -> date:
 
 
 def publication_age(row, day: date) -> int:
-    if (
-        row.get("freshness_version") == WEEK_VERSION
-        and row["due"] == day.isoformat()
-        and not is_fact_replay(row)
-    ):
-        return intake_age(day)
+    if row.get("freshness_version") == WEEK_VERSION and not is_fact_replay(row):
+        due = date.fromisoformat(row["due"])
+        if day == due or (day == due + timedelta(days=1) and _valid_carry(row, due)):
+            return intake_age(due)
     return MAX_AGE
 
 
@@ -75,21 +73,28 @@ def carry_deadline(row):
         or not row.get("evidence", {}).get("facts")
     ):
         return None
-    day = date.fromisoformat(row["due"])
-    limit = row["carry_until"]
+    if _valid_carry(row, date.fromisoformat(row["due"])):
+        return row["carry_until"]
+    return None
+
+
+def _valid_carry(row, day):
+    """The same grant must survive approval and the purge of source text."""
+    limit = row.get("carry_until")
+    if not limit:
+        return False
     rights = row.get("release", {}).get("rights")
-    if (
+    max_age = intake_age(day) if row.get("freshness_version") == WEEK_VERSION else MAX_AGE
+    return not (
         limit != carry_limit(day, "early", millis(STOP))
         or limit != row["review_until"] + 86400
         or (
             rights is not None
             and (rights.get("carry_until") != limit or rights["until"] <= limit * 1000)
         )
-        or limit * 1000 > row["published_at"] + MAX_AGE
+        or limit * 1000 > row["published_at"] + max_age
         or (row.get("deadline") and row["deadline"] <= limit * 1000)
-    ):
-        return None
-    return limit
+    )
 
 
 def evidence_end(row):
