@@ -1,5 +1,6 @@
 """Offline smoke test of the operations export with synthetic Cognito and API responses."""
 
+import re
 import sys
 from pathlib import Path
 from time import time
@@ -1626,7 +1627,10 @@ def check_shared_daily_insights(page, early_desk):
         expect(picker).to_have_value("2026-12-22")
         expect(page.get_by_role("heading", name="開始からの配信日（4日）")).to_be_visible()
         expect(result).to_have_attribute("data-tone", "normal")
-        for text in ("次回配信の準備", "次回配信の収集・選定が完了しました", "掲載前", "確認前"):
+        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result).not_to_contain_text("に要対応が")
+        for text in ("次回配信の準備", "掲載前", "確認前"):
             expect(result).to_contain_text(text)
         expect(result).not_to_contain_text("朝の掲載結果を確認できません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1675,6 +1679,77 @@ def check_shared_daily_insights(page, early_desk):
         for text in ("朝の掲載結果を確認できません", "記録なし"):
             expect(result).to_contain_text(text)
         expect(result).not_to_contain_text("初日の実績はまだありません")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 6b. 次回配信表示中に本日分が存在する場合: ボタンは出さず、要対応があるときだけ注意文を表示
+        early_desk.update(
+            manual_day="2026-12-21",
+            manual_now="2026-12-21T18:03:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 1,
+                "days": [
+                    empty_shared_day(
+                        "2026-12-21",
+                        state="DONE",
+                        monitor="OK",
+                        published=1,
+                        visible=1,
+                        drafts=1,
+                        approved=1,
+                    ),
+                    empty_shared_day(
+                        "2026-12-22",
+                        state="DONE",
+                        monitor=None,
+                        published=None,
+                        visible=None,
+                        drafts=2,
+                        pending=2,
+                        approved=0,
+                    ),
+                ],
+            },
+        )
+        refresh.click()
+        expect(picker).to_have_value("2026-12-22")
+        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result).not_to_contain_text("に要対応が")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        early_desk["insights"] = {
+            **early_desk["insights"],
+            "days": [
+                empty_shared_day(
+                    "2026-12-21",
+                    state="DONE",
+                    monitor="CHECK_REQUIRED",
+                    monitor_note="朝の監視で確認が必要です。",
+                    published=1,
+                    visible=1,
+                    drafts=1,
+                    approved=1,
+                ),
+                empty_shared_day(
+                    "2026-12-22",
+                    state="DONE",
+                    monitor=None,
+                    published=None,
+                    visible=None,
+                    drafts=2,
+                    pending=2,
+                    approved=0,
+                ),
+            ],
+        }
+        refresh.click()
+        expect(picker).to_have_value("2026-12-22")
+        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result).to_contain_text(
+            "本日分（2026-12-21）に要対応が 1 件あります。右上の配信日から確認してください。"
+        )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         # 7. sharedDaily で6日（< 7境界）から7日到達時の「直近の7配信日」「7日推移」への切替

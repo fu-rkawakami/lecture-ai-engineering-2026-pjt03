@@ -678,6 +678,11 @@ export function Performance({
                   )}
                 </p>
                 <h3>{summary.headline}</h3>
+                {todayInDays && todayCriticalCount > 0 && (
+                  <p className={ui.todayAlert} role="status">
+                    本日分（{todayInDays}）に要対応が {todayCriticalCount} 件あります。右上の配信日から確認してください。
+                  </p>
+                )}
                 {d.awaiting_primary && !summary.headline.includes("一次資料") && (
                   <p>一次資料の確認を待っています。</p>
                 )}
@@ -688,28 +693,20 @@ export function Performance({
                   </p>
                 )}
               </div>
-              <div className={ui.leadActions}>
-                {todayInDays && (
-                  <button
-                    type="button"
-                    data-alert={todayCriticalCount > 0 ? "critical" : undefined}
-                    onClick={() => choose(todayInDays)}
-                  >
-                    本日分（{todayInDays}）を見る
-                    {todayCriticalCount > 0 && `（要対応 ${todayCriticalCount}件）`}
-                  </button>
-                )}
-                {summary.schedule.needsRefresh && onRefresh && (
-                  <button type="button" onClick={onRefresh}>
-                    最新の結果を取得
-                  </button>
-                )}
-                {tabLink && (
-                  <button type="button" onClick={() => openTab(tabLink)}>
-                    {tabLink === "原稿" ? "原稿一覧へ" : "情報源へ"} →
-                  </button>
-                )}
-              </div>
+              {((summary.schedule.needsRefresh && onRefresh) || tabLink) && (
+                <div className={ui.leadActions}>
+                  {summary.schedule.needsRefresh && onRefresh && (
+                    <button type="button" onClick={onRefresh}>
+                      最新の結果を取得
+                    </button>
+                  )}
+                  {tabLink && (
+                    <button type="button" onClick={() => openTab(tabLink)}>
+                      {tabLink === "原稿" ? "原稿一覧へ" : "情報源へ"} →
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             <dl className={ui.milestones}>
               {summary.milestones.map((m) => (
