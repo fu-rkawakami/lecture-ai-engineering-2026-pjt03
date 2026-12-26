@@ -278,6 +278,7 @@ class Budget:
         comparison: bool = False,
         development: bool = False,
         rewrite_version: int | None = None,
+        correction_version: int | None = None,
         repair_phase: str | None = None,
         retry_truncated: bool = False,
     ) -> Attempt:
@@ -301,6 +302,33 @@ class Budget:
         ):
             raise Hold("ROUTE_DENIED")
         key = digest(encoded([event_id, stage, request_hash if simulated else review_version]))
+        if correction_version is not None:
+            if (
+                type(correction_version) is not int
+                or correction_version < 1
+                or stage != "article"
+                or simulated
+                or comparison is not False
+                or review_version is not None
+                or rewrite_version is not None
+                or repair_phase is not None
+                or self.store.settings != OperationsLedger("early")
+            ):
+                raise Hold("ROUTE_DENIED")
+            row = self.store.get("CACHE", f"RELEASE_HOLD#{day}#{event_id}").get("draft", {})
+            if (
+                row.get("review_version") != correction_version
+                or row.get("lease_until", 0) <= now_ms
+                or row.get("sk") != event_id
+                or row.get("due") != str(day)
+                or not (
+                    row.get("proposal_set", {}).get("state") == "PROPOSING"
+                    or row.get("pending_revision")
+                    and "candidate" not in row
+                )
+            ):
+                raise Hold("REVISION_MISMATCH")
+            key = digest(encoded(["release_generation", event_id, correction_version]))
         if repair_phase is not None:
             if (
                 self.store.settings != OperationsLedger("early")
@@ -472,7 +500,8 @@ class Budget:
         pending = self.store.get(pending_pk, pending_key) or dict(pk=pending_pk, sk=pending_key)
         if pending.get("active"):
             raise Hold("OUTCOME_UNKNOWN")
-        if review_version is not None:
+        if review_version is not None and run["attempt_no"] == 0:
+            # A confirmed no-charge retry belongs to the same review request.
             if pending.get("rechecks", 0) >= 3:
                 raise Hold("RECHECK_LIMIT")
             pending.update(rechecks=pending.get("rechecks", 0) + 1)
@@ -542,6 +571,8 @@ class Budget:
             attempt["development"] = development
         if repair_phase is not None:
             attempt.update(repair_phase=repair_phase, repair_policy=REPAIR_POLICY)
+        if correction_version is not None:
+            attempt["correction_version"] = correction_version
         if rewrite_version is not None:
             attempt["rewrite_version"] = rewrite_version
         if comparison:

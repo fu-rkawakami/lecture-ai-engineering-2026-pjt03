@@ -198,6 +198,16 @@ def dispatch(store, clock, event, operator=False):
             store, clock, "", "monitor", method, path.removeprefix("/api/probe/"), query, event
         )
     sid, role = identity(store, ctx)
+    if operator and path in ("/api/admin/release/proposals", "/api/admin/release/revisions"):
+        headers = event.get("headers", {})
+        origin = headers.get("origin")
+        host = ctx.get("domainName")
+        if (
+            role != "operator"
+            or (origin is not None and (not host or origin != "https://" + host))
+            or headers.get("sec-fetch-site") == "cross-site"
+        ):
+            deny()
     if role == "operator" and store.settings.purpose == "early":
         from pjt03.operations.manual import current
 
@@ -298,7 +308,9 @@ def handle(event, operator):
             return asset(event["rawPath"])
         with closing(client("dynamodb")) as db:
             result = dispatch(Store(db, ledger()), Clock(), event, operator)
-        return response(200, result)
+        from pjt03.operations.correction import Queued
+
+        return response(202 if isinstance(result, Queued) else 200, result)
     except ApiError as exc:
         return response(exc.status, dict(code=exc.code))
     except Hold, Conflict:

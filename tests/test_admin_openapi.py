@@ -466,7 +466,7 @@ def test_correction_post_outcomes(contract, name, phase):
     path = "/release/" + name
     op = contract.schema["paths"][path]["post"]
     assert op["security"] == [{"Operator": []}]
-    assert op["x-implementation-status"] == "planned"
+    assert op["x-implementation-status"] == "implemented"
     assert op["requestBody"]["required"]
     assert {"400", "401", "403", "409", "503"} <= op["responses"].keys()
 
@@ -514,6 +514,7 @@ def test_correction_promoted_article(contract):
         id="d" * 64,
         version=1,
         state="READY",
+        release_hold=False,
         discovery_source_ids=None,
         evidence_sources=None,
         facts=["根拠"],
@@ -530,6 +531,8 @@ def test_correction_promoted_article(contract):
     v.validate(corrected)
     for change in [
         lambda a: a.pop("claims"),
+        lambda a: a.pop("release_hold"),
+        lambda a: a.update(release_hold=True),
         lambda a: a["correction"].update(revision_error_code="WINDOW_CLOSED"),
         lambda a: a["correction"].pop("previous_hold_id"),
         lambda a: a["correction"].update(previous_hold_id="invalid"),
