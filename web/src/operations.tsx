@@ -4,7 +4,14 @@ import { ReviewList } from "./review-list";
 import { activeFeatures, reviewRows, type FeatureBatch } from "./review-queue";
 import { Explanation, FeatureReview } from "./review-panel";
 import { DailyReview } from "./daily-review";
-import { repairLabel, type Draft, type ReviewRecord, type Send } from "./review-model";
+import {
+  CORRECTION_POLL_MS,
+  badRequestErrorMessage,
+  conflictErrorMessage,
+  parseCorrectionErrorBody,
+  shouldPollCorrection,
+} from "./correction-model";
+import { repairLabel, type CorrectionSendResult, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
@@ -193,6 +200,36 @@ async function admin<T>(path: string, body?: object): Promise<T> {
   return r.json();
 }
 
+async function adminCorrection(path: "release/proposals" | "release/revisions", body: object): Promise<
+  | { ok: true; status: 200 | 202; outcome: "queued" | "unchanged"; phase?: "PROPOSING" | "RECHECK"; version?: number }
+  | { ok: false; status: number; code?: string; retry_at?: string | null; retrySameKey?: boolean }
+> {
+  let r: Response;
+  try {
+    r = await fetch("/api/admin/" + path, {
+      method: "POST",
+      headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, status: 0, retrySameKey: true };
+  }
+  const parsed = await r.json().catch(() => null);
+  if (r.status === 200 || r.status === 202) {
+    const obj = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
+    const outcome = obj.outcome === "unchanged" ? "unchanged" : "queued";
+    const phase = obj.phase === "PROPOSING" || obj.phase === "RECHECK" ? obj.phase : undefined;
+    const version = typeof obj.version === "number" ? obj.version : undefined;
+    return { ok: true, status: r.status, outcome, phase, version };
+  }
+  const { code, retry_at } = parseCorrectionErrorBody(parsed);
+  return { ok: false, status: r.status, code, retry_at, retrySameKey: r.status === 503 };
+}
+
 const loadDiscovery = () => admin<DiscoveryReport>("discovery");
 
 function Files({ path, send }: { path: "setup" | "trial" | "resolve"; send: Send }) {
@@ -291,8 +328,14 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
-function ReviewQueue({ desk, batch, send, daily, sourceDisplayNames }: {
-  desk?: Desk; batch?: FeatureBatch | null; send: Send; daily: boolean; sourceDisplayNames?: ReadonlyMap<string, string>;
+function ReviewQueue({ desk, batch, send, sendCorrection, onRefresh, daily, sourceDisplayNames }: {
+  desk?: Desk;
+  batch?: FeatureBatch | null;
+  send: Send;
+  sendCorrection?: SendCorrection;
+  onRefresh?: () => void;
+  daily: boolean;
+  sourceDisplayNames?: ReadonlyMap<string, string>;
 }) {
   const rows = reviewRows(desk?.articles ?? [], batch);
   const partial = !desk || batch === null;
@@ -304,7 +347,7 @@ function ReviewQueue({ desk, batch, send, daily, sourceDisplayNames }: {
       <ReviewList rows={rows} send={send} partial={partial}>
         {(row, submit) => row.kind === "feature"
           ? <FeatureReview row={row} send={submit} />
-          : <DailyReview sharedDaily={desk?.shared_daily} item={row.item} send={submit} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
+          : <DailyReview sharedDaily={desk?.shared_daily} item={row.item} send={submit} sendCorrection={sendCorrection} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
       </ReviewList>
     </section>
   );
@@ -375,6 +418,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
   const [report, setReport] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pollStopped, setPollStopped] = useState(false);
   const locked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -423,6 +467,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
         return "再取得できませんでした。原稿を更新するまで操作を停止しています。";
       }
       setStale(false);
+      setPollStopped(false);
       setDesk(latest);
       setBatch(special && activeFeatures(special));
       if (!latest || (section === "運転実績" && !hasPerformance(latest)) ||
@@ -487,11 +532,119 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     if (!advanced) window.scrollTo(0, 0);
   };
 
+  const sendCorrection: SendCorrection = async (path, payload, confirmText) => {
+    if (locked.current || stale || !window.confirm(confirmText)) return { cancelled: true };
+    let outcome: CorrectionSendResult = { cancelled: true };
+    locked.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      const res = await adminCorrection(path, payload);
+      if (res.ok) {
+        setPollStopped(false);
+        setResults(undefined);
+        setReport("");
+        setCosts(undefined);
+        try {
+          setDesk(await loadDesk());
+          setNotice(
+            res.status === 200
+              ? "全案見送り・追加指示なしのため、原稿は変更されていません。"
+              : res.phase === "PROPOSING"
+                ? "AI修正案の作成を受け付けました。"
+                : "AI改稿・再照合を受け付けました。",
+          );
+        } catch (readError) {
+          if (readError === 401 || readError === 403) {
+            setDesk(undefined);
+            setBatch(undefined);
+            setNotice("受付しました。最新の情報を確認するにはログインし直してください。");
+          } else {
+            setNotice("受付しましたが、再取得できませんでした。「更新」で確認してください。");
+          }
+        }
+        outcome = res;
+      } else {
+        if (res.status === 401 || res.status === 403) {
+          setDesk(undefined);
+          setBatch(undefined);
+          setPollStopped(true);
+          setNotice("操作権限を確認できません。ログインし直してください。");
+        } else if (res.status === 409) {
+          setPollStopped(true);
+          setNotice(conflictErrorMessage(res.code, res.retry_at));
+        } else if (res.status === 400) {
+          setNotice(badRequestErrorMessage(res.code));
+        } else {
+          setNotice("処理結果を確認できません。同じ内容で再試行するか、「更新」で最新状態を確認してください。");
+        }
+        outcome = res;
+      }
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+    return outcome;
+  };
+
   useEffect(() => {
     document.title = "運営画面 | AIE Journal";
     heading.current?.focus({ preventScroll: true });
     void refresh();
   }, []);
+
+  // Poll GET /api/admin/desk at >= 30s only while normal mode has an active AI correction.
+  const pollingActive =
+    !sharedDaily &&
+    !archive &&
+    section === "原稿" &&
+    !stale &&
+    !pollStopped &&
+    shouldPollCorrection(desk?.articles, sharedDaily);
+
+  useEffect(() => {
+    if (!pollingActive) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      if (disposed || document.visibilityState !== "visible") return;
+      timer = window.setTimeout(async () => {
+        if (disposed || document.visibilityState !== "visible") return;
+        if (!locked.current) {
+          try {
+            const latest = await loadDesk();
+            if (!disposed) setDesk(latest);
+          } catch (error) {
+            if (disposed) return;
+            if (error === 401 || error === 403) {
+              setDesk(undefined);
+              setBatch(undefined);
+              setPollStopped(true);
+              setNotice("操作権限を確認できません。ログインし直してください。");
+              return;
+            }
+            if (error === 409) {
+              setPollStopped(true);
+              setNotice(conflictErrorMessage("CHECK_REQUIRED"));
+              return;
+            }
+          }
+        }
+        schedule();
+      }, CORRECTION_POLL_MS);
+    };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "visible") schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [pollingActive]);
 
   const control = desk?.manual_day ? null : desk?.control;
   const sourceDisplayNames = useMemo(() => {
@@ -718,7 +871,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} sourceDisplayNames={sourceDisplayNames} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} batch={batch} send={send} sendCorrection={sendCorrection} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
                 </>
               )}
               {section === "情報源" && (

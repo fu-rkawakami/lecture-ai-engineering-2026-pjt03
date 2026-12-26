@@ -1,4 +1,5 @@
 import type { StoryBody } from "./api";
+import type { AdminCorrection, AdminProposalRequest, AdminRevisionRequest } from "./correction-model";
 import type { AdminEvidenceSource } from "./insights-model";
 
 export type Question = {
@@ -29,6 +30,7 @@ export type Draft = Partial<StoryBody> & {
   slots?: { day: string; limit: number; approved: number; rank?: number };
   publication_closed?: boolean;
   release_hold?: boolean;
+  correction?: AdminCorrection;
   manual_count?: number;
   edit_closed?: boolean;
   findings?: { field: string; position: number; category: string; reason: string }[];
@@ -94,6 +96,17 @@ export type ReviewRecord = {
 };
 
 export type Send = (path: string, payload: object, confirmText: string, onSaved?: () => void) => Promise<void>;
+
+export type CorrectionSendResult =
+  | { cancelled: true }
+  | { ok: true; status: 200 | 202; outcome: "queued" | "unchanged"; phase?: "PROPOSING" | "RECHECK"; version?: number }
+  | { ok: false; status: number; code?: string; retry_at?: string | null; retrySameKey?: boolean };
+
+export type SendCorrection = (
+  path: "release/proposals" | "release/revisions",
+  payload: AdminProposalRequest | AdminRevisionRequest,
+  confirmText: string,
+) => Promise<CorrectionSendResult>;
 
 const baseFields = {
   title: "見出し",

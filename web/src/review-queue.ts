@@ -63,9 +63,14 @@ export function draftStatus(item: Draft): string {
   if (item.expired || item.approval_closed) return "EXPIRED";
   if (item.state === "READY" && item.carried) return "CARRIED";
   if (item.state === "HELD") {
-    // Waiting for a product review slot is temporary. A closed edit window is final.
+    // Waiting for a product review slot or proposal generation is temporary.
     const closed = item.release_hold
-      ? item.edit_closed || (item.manual_count ?? 0) >= 3
+      ? item.correction
+        ? item.correction.manual_count >= 3 ||
+          item.correction.blocked_reason === "WINDOW_CLOSED" ||
+          item.correction.blocked_reason === "RECHECK_LIMIT" ||
+          item.correction.blocked_reason === "PERMISSION_CHANGED"
+        : item.edit_closed || (item.manual_count ?? 0) >= 3
       : item.editable === false && !item.returnable;
     if (closed) return "EDIT_CLOSED";
   }

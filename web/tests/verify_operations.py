@@ -3031,9 +3031,401 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
     page.close()
 
 
+def check_issue11_corrections(chrome, out, width):
+    """Verify Issue #11 correction contract UI, guards, errors, and final approval flow."""
+    hold_id = "c" * 64
+    news_id = "d" * 64
+    set_id = "e" * 64
+    prop_1 = "1" * 64
+    prop_2 = "2" * 64
+    edit_until = "2027-02-09T06:30:00+09:00"
+    approval_until = "2027-02-09T06:45:00+09:00"
+    expires_at = "2027-02-09T06:30:00+09:00"
+
+    base_article = dict(
+        id=hold_id,
+        version=2,
+        date="2027-02-09",
+        state="HELD",
+        release_hold=True,
+        release_granted=True,
+        editable=True,
+        title="架空の要修正記事",
+        summary="従来比40%改善しました。2026年12月20日から一般提供です。",
+        explanation="全リージョンで利用できます。",
+        focus="着眼点",
+        discussion="問い",
+        primary=4,
+        why="理由",
+        strength="強",
+        original_title="Example Runtime 2.4",
+        url=HOME + "release-2-4",
+        facts=[
+            "2026年12月20日にプレビュー版を公開、一般提供は2027年1月15日予定。",
+            "社内テストでは中央値レイテンシを最大35%短縮した。",
+        ],
+        source_version="v1",
+        discovery_source_ids=["web_search.ja"],
+        evidence_sources=[dict(display_name="Example Labs", url=HOME + "release-2-4", fact_indices=[0, 1])],
+        claims=[],
+        flags=[],
+        with_question=False,
+        findings=[
+            dict(
+                field="summary",
+                position=1,
+                category="VALUE_UNMATCHED",
+                reason="数値の条件が異なります。",
+            )
+        ],
+    )
+    proposals = [
+        dict(
+            proposal_id=prop_1,
+            field="summary",
+            position=1,
+            before="従来比40%改善しました。",
+            after="社内テストでは中央値レイテンシを最大35%短縮したと報告しています。",
+            category="数値・単位不一致",
+            reason="",
+            fact_indices=[1],
+        ),
+        dict(
+            proposal_id=prop_2,
+            field="explanation",
+            position=1,
+            before="全リージョンで利用できます。",
+            after="米国東部・東京の2リージョンから段階的に拡大します。",
+            category="考察の前提不足",
+            reason="対象リージョンを出典に合わせてください。",
+            fact_indices=[0],
+        ),
+    ]
+    ready_set = dict(
+        id=set_id,
+        base_version=2,
+        state="READY_TO_REVIEW",
+        items=proposals,
+        error_code=None,
+        retry_at=None,
+        expires_at=expires_at,
+    )
+    passed_article = dict(
+        base_article,
+        id=news_id,
+        version=1,
+        state="READY",
+        release_hold=False,
+        summary="社内テストでは中央値レイテンシを最大35%短縮したと報告しています。2026年12月20日にプレビュー公開。",
+        claims=[dict(kind="fact", text="主張1", verdict="一致", reason="出典2で確認", evidence=[1])],
+        findings=[],
+        correction=dict(
+            phase="IDLE",
+            proposal_set=None,
+            blocked_reason="INVALID_STATE",
+            retry_at=None,
+            edit_until=edit_until,
+            approval_until=approval_until,
+            proposal_count=1,
+            manual_count=1,
+            previous_hold_id=hold_id,
+            last_revision=dict(
+                proposal_set_id=set_id,
+                base_version=2,
+                revised_version=3,
+                prior_body=dict(
+                    title=base_article["title"],
+                    summary=base_article["summary"],
+                    explanation=base_article["explanation"],
+                    focus=base_article["focus"],
+                    discussion=base_article["discussion"],
+                ),
+                decisions=[
+                    dict(proposal_id=prop_1, decision="accept"),
+                    dict(proposal_id=prop_2, decision="skip"),
+                ],
+                proposals=proposals,
+                instruction="語尾を整える",
+                comparison=dict(resolved=1, persisting=0, added=0),
+                revised_at="2027-02-09T06:10:00+09:00",
+            ),
+        ),
+    )
+
+    desk_state = dict(
+        server_now="2027-02-09T06:05:00+09:00",
+        articles=[dict(base_article)],
+        reviews=[],
+        sources=[],
+        metrics=dict(
+            published=0,
+            answers=0,
+            views=0,
+            last_monitor="OK",
+            spent_micro_usd=0,
+            budget_status="OK",
+        ),
+        control=dict(
+            enabled=True,
+            revision=1,
+            source="arXiv cs.CL",
+            until="2027-03-01",
+            limit_micro_usd=10000,
+            live=True,
+        ),
+    )
+    posts = []
+    errors = []
+    prop_attempts = {"count": 0}
+    rev_attempts = {"count": 0}
+
+    def fulfill_desk(route):
+        route.fulfill(json=desk_state)
+
+    def handler(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if req.url.startswith(AUTH + "/oauth2/authorize?"):
+            q = parse_qs(url.query)
+            back = HOME + "?" + urlencode(dict(state=q["state"][0], code="ok"))
+            return route.fulfill(content_type="text/html", body=f'<a href="{back}">Confirm</a>')
+        if req.url == AUTH + "/oauth2/token":
+            return route.fulfill(
+                headers={"Access-Control-Allow-Origin": HOME.rstrip("/")},
+                json=dict(token_type="Bearer", access_token="synthetic", expires_in=900),
+            )
+        if not req.url.startswith(HOME):
+            return route.abort()
+        if url.path == "/owner.json":
+            return route.fulfill(json=dict(login=AUTH, client="synthetic"))
+        if url.path == "/api/v1/session":
+            assert req.headers["authorization"] == "Bearer synthetic"
+            return route.fulfill(json=dict(role="operator", private_features=False))
+        if url.path == "/api/v1/news":
+            return route.fulfill(
+                json=dict(
+                    status="PENDING",
+                    total=0,
+                    issue_day="2027-02-09",
+                    today_count=0,
+                    updated_at=None,
+                    items=[],
+                    next_cursor=None,
+                )
+            )
+        if url.path == "/api/admin/pilot/status":
+            return route.fulfill(json=dict(until=None))
+        if url.path == "/api/admin/desk":
+            return fulfill_desk(route)
+        if url.path == "/api/admin/release/proposals":
+            body = req.post_data_json
+            posts.append((url.path, body))
+            prop_attempts["count"] += 1
+            if prop_attempts["count"] == 1:
+                return route.fulfill(status=503, json=dict(code="UNAVAILABLE"))
+            desk_state["articles"] = [
+                dict(
+                    base_article,
+                    version=3,
+                    correction=dict(
+                        phase="PROPOSING",
+                        proposal_set=dict(
+                            id=set_id,
+                            base_version=2,
+                            state="PROPOSING",
+                            items=[],
+                            error_code=None,
+                            retry_at="2027-02-09T06:06:00+09:00",
+                            expires_at=expires_at,
+                        ),
+                        blocked_reason="IN_PROGRESS",
+                        retry_at="2027-02-09T06:06:00+09:00",
+                        edit_until=edit_until,
+                        approval_until=approval_until,
+                        proposal_count=1,
+                        manual_count=0,
+                    ),
+                )
+            ]
+            return route.fulfill(
+                status=202,
+                json=dict(id=hold_id, version=3, outcome="queued", phase="PROPOSING"),
+            )
+        if url.path == "/api/admin/release/revisions":
+            body = req.post_data_json
+            posts.append((url.path, body))
+            rev_attempts["count"] += 1
+            if rev_attempts["count"] == 1:
+                return route.fulfill(status=400, json=dict(code="INVALID_INSTRUCTION"))
+            if rev_attempts["count"] == 2:
+                return route.fulfill(status=409, json=dict(code="REVISION_MISMATCH"))
+            desk_state["articles"] = [passed_article]
+            return route.fulfill(
+                status=202,
+                json=dict(id=hold_id, version=4, outcome="queued", phase="RECHECK"),
+            )
+        if url.path == "/api/admin/decision":
+            body = req.post_data_json
+            posts.append((url.path, body))
+            desk_state["articles"] = []
+            return route.fulfill(json=dict(ok=True))
+        if url.path.startswith("/api/"):
+            return route.fulfill(status=404, json=dict(code="NOT_FOUND"))
+        path = (out / ("index.html" if url.path == "/" else url.path[1:])).resolve()
+        if not path.is_relative_to(out) or not path.is_file():
+            return route.abort()
+        return route.fulfill(path=path)
+
+    page = chrome.new_page(viewport=dict(width=width, height=900))
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("dialog", lambda d: d.accept())
+    page.route("**/*", handler)
+    page.goto(HOME)
+    page.get_by_text("ログイン →").click()
+    page.get_by_text("Confirm").click()
+    page.get_by_role("button", name="運営画面へ").click()
+    page.get_by_role("group", name="原稿の状態").get_by_role("button", name="要修正").click()
+
+    def ensure_open():
+        card = page.locator("details").filter(has_text="架空の要修正記事").first
+        if card.get_attribute("open") is None:
+            card.locator("summary").first.click()
+
+    # 1. Legacy server without correction field hides AI proposal UI
+    ensure_open()
+    expect(page.get_by_role("button", name="AIに修正案を作らせる")).to_have_count(0)
+    expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
+    assert not posts
+
+    # 2. Switch to correction-enabled article; viewing/refreshing triggers zero POSTs
+    desk_state["articles"] = [
+        dict(
+            base_article,
+            correction=dict(
+                phase="IDLE",
+                proposal_set=None,
+                blocked_reason=None,
+                retry_at=None,
+                edit_until=edit_until,
+                approval_until=approval_until,
+                proposal_count=0,
+                manual_count=0,
+            ),
+        )
+    ]
+    page.get_by_role("button", name="更新", exact=True).click()
+    ensure_open()
+    gen_btn = page.get_by_role("button", name="AIに修正案を作らせる")
+    expect(gen_btn).to_be_visible()
+    assert not posts
+
+    # 3. 503 retry reuses exact same idempotency_key, then 202 enters PROPOSING lock
+    gen_btn.click()
+    expect(page.get_by_text("二重受付を防げます")).to_be_visible()
+    gen_btn.click()
+    expect(page.get_by_text("AI修正案の作成を受け付けました。")).to_be_visible()
+    ensure_open()
+    expect(page.get_by_text("AI修正案を作成中です。")).to_be_visible()
+    assert posts[0][0] == "/api/admin/release/proposals"
+    assert posts[1][0] == "/api/admin/release/proposals"
+    assert posts[0][1]["idempotency_key"] == posts[1][1]["idempotency_key"]
+    expect(page.locator("summary").filter(has_text="原稿を編集")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+    # 4. READY_TO_REVIEW with proposal_count === 3 still allows revisions & direct edit
+    desk_state["articles"] = [
+        dict(
+            base_article,
+            version=3,
+            correction=dict(
+                phase="IDLE",
+                proposal_set=dict(ready_set, base_version=3),
+                blocked_reason=None,
+                retry_at=None,
+                edit_until=edit_until,
+                approval_until=approval_until,
+                proposal_count=3,
+                manual_count=0,
+            ),
+        )
+    ]
+    page.get_by_role("button", name="更新", exact=True).click()
+    ensure_open()
+    expect(page.get_by_text("提案作成 3 / 3回")).to_be_visible()
+    expect(page.get_by_text("理由を表示できません。該当箇所と出典の事実を確認してください。")).to_be_visible()
+    expect(page.get_by_text("出典 2「社内テストでは中央値レイテンシを最大35%短縮した。」")).to_be_visible()
+    expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
+    expect(page.get_by_role("button", name="未判断が 2件あります")).to_be_disabled()
+
+    # All-skip + empty instruction stays disabled
+    page.get_by_role("button", name="すべて見送り").click()
+    expect(page.get_by_role("button", name="変更なしのため実行不可")).to_be_disabled()
+    expect(page.get_by_text("全案見送り・追加指示なしのため")).to_be_visible()
+
+    # Over 300 code points sets aria-invalid
+    inst_box = page.get_by_label("追加の修正指示（任意）")
+    inst_box.fill("あ" * 301)
+    expect(inst_box).to_have_attribute("aria-invalid", "true")
+    expect(page.get_by_text("追加指示が300字を超えています")).to_be_visible()
+
+    # Partial accept + instruction + direct-edit discard warning
+    inst_box.fill("語尾を整える")
+    page.locator(f'input[name$="{prop_1}"][value="accept"]').check()
+    expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
+    page.locator("summary").filter(has_text="原稿を編集").click()
+    expect(page.get_by_text("入力中のAI修正案の採否選択・追加指示は無効になり破棄されます。")).to_be_visible()
+    page.locator("summary").filter(has_text="原稿を編集").click()
+
+    panel = page.get_by_role("region", name="AI修正案と改稿・再照合")
+
+    # 400 INVALID_INSTRUCTION
+    submit_rev = page.get_by_role("button", name="選択した方針で改稿・再照合を依頼")
+    submit_rev.click()
+    expect(panel.get_by_text("追加指示の形式または内容が受け付けられません")).to_be_visible()
+
+    # 409 REVISION_MISMATCH discards old selections and offers reload
+    submit_rev.click()
+    expect(panel.get_by_text("古い選択を破棄したため")).to_be_visible()
+    expect(panel.get_by_role("button", name="最新の状態を取得")).to_be_visible()
+    expect(page.get_by_role("button", name="未判断が 2件あります")).to_be_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+    # Reselect and submit -> passes into new NEWS READY with previous_hold_id & last_revision
+    page.locator(f'input[name$="{prop_1}"][value="accept"]').check()
+    page.locator(f'input[name$="{prop_2}"][value="skip"]').check()
+    inst_box.fill("語尾を整える")
+    page.get_by_role("button", name="選択した方針で改稿・再照合を依頼").click()
+    assert posts[-1][0] == "/api/admin/release/revisions"
+    assert posts[-1][1]["decisions"] == [
+        dict(proposal_id=prop_1, decision="accept"),
+        dict(proposal_id=prop_2, decision="skip"),
+    ]
+
+    page.get_by_role("group", name="原稿の状態").get_by_role("button", name="確認待ち").click()
+    ensure_open()
+    expect(page.get_by_text("AI修正案による改稿内容（最終承認前）")).to_be_visible()
+    expect(page.get_by_text(hold_id)).to_be_visible()
+    expect(page.get_by_text("解消 1件 ／ 継続 0件 ／ 新規 0件")).to_be_visible()
+    expect(page.get_by_text("修正案の採用と掲載承認は別の操作です。")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+    # Final approval sends NEW news_id and version=1 to /api/admin/decision
+    page.get_by_role("button", name="記事を承認").click()
+    expect(page.get_by_text("更新しました。")).to_be_visible()
+    assert posts[-1][0] == "/api/admin/decision"
+    assert posts[-1][1]["id"] == news_id
+    assert posts[-1][1]["version"] == 1
+    assert posts[-1][1]["action"] == "approve"
+    assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=True)
+        for width in (320, 390, 1180):
+            check_issue11_corrections(chrome, Path(sys.argv[1]).resolve(), width)
+            print("issue11", width, "OK")
         for width in (320, 1180):
             check(chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, manual=True)
             print("manual", width, "OK")
