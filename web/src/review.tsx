@@ -15,12 +15,17 @@ export const duration = (total: number) =>
 
 // One open draft at a time (details[name]). Keep the clock in memory until an
 // explicit decision or edit. No activity log, article text or timer goes to disk.
-export function useReviewClock(enabled: boolean) {
+// When liveDisplay is false, callers read time via read() (elapsed/paused stay initial).
+export function useReviewClock(enabled: boolean, liveDisplay = true) {
   const [opened, setOpened] = useState(false);
   const measured = useRef(0);
+  const flushRef = useRef<(() => void) | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [paused, setPaused] = useState(false);
-  const read = () => Math.min(7200, Math.floor(measured.current / 1000));
+  const read = () => {
+    flushRef.current?.();
+    return Math.min(7200, Math.floor(measured.current / 1000));
+  };
 
   useEffect(() => {
     if (!enabled || !opened) return;
@@ -32,28 +37,30 @@ export function useReviewClock(enabled: boolean) {
       if (active) measured.current += Math.max(0, Math.min(now, until) - last);
       last = now;
     }
+    flushRef.current = update;
     function tick() {
       update();
-      setElapsed(read());
-      setPaused(!active || last >= until || read() === 7200);
+      setElapsed(Math.min(7200, Math.floor(measured.current / 1000)));
+      setPaused(!active || last >= until || Math.min(7200, Math.floor(measured.current / 1000)) === 7200);
     }
     function signal() {
       update();
       active = document.visibilityState === "visible" && document.hasFocus();
       until = last + 60_000;
-      tick();
+      if (liveDisplay) tick();
     }
     const events = ["pointerdown", "keydown", "input", "scroll", "focus", "blur"];
     for (const name of events) window.addEventListener(name, signal, { passive: true });
     document.addEventListener("visibilitychange", signal);
-    const interval = window.setInterval(tick, 500);
+    const interval = liveDisplay ? window.setInterval(tick, 500) : null;
     return () => {
       update();
+      flushRef.current = null;
       for (const name of events) window.removeEventListener(name, signal);
       document.removeEventListener("visibilitychange", signal);
-      window.clearInterval(interval);
+      if (interval !== null) window.clearInterval(interval);
     };
-  }, [enabled, opened]);
+  }, [enabled, opened, liveDisplay]);
 
   function onToggle(e: SyntheticEvent<HTMLDetailsElement>) {
     if (e.target === e.currentTarget) setOpened(e.currentTarget.open);
@@ -95,17 +102,31 @@ export function sourcesFor(item: Draft, index: number | null) {
     c.premise_ids.flatMap((id) => item.claims[id]?.evidence ?? []))];
 }
 
-export function Claims({ item, active, select, fields, idPrefix }: {
+export function Claims({ item, active, select, fields, idPrefix, open, onOpenChange }: {
   item: Draft;
   active: number | null;
   select: (index: number | null) => void;
   fields: Record<string, string>;
   idPrefix?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   if (!item.claims.length) return null;
+  const flagCount = item.claims.filter((_, i) =>
+    (item.flags ?? []).some((flag) => flag.claim === i + 1),
+  ).length;
   return (
-    <section className={ui.claims}>
-      <h3>主張ごとの判定</h3>
+    <details
+      className={ui.claims}
+      open={open}
+      onToggle={(e) => {
+        if (e.target === e.currentTarget) onOpenChange(e.currentTarget.open);
+      }}
+    >
+      <summary>
+        主張ごとの判定（{item.claims.length}件
+        {flagCount > 0 ? `・要照合 ${flagCount}件` : ""}）
+      </summary>
       <p className="text-sm text-slate-600">
         {item.facts.length
           ? "主張を選ぶと、判定理由と対応する出典が表示されます。"
@@ -147,7 +168,7 @@ export function Claims({ item, active, select, fields, idPrefix }: {
           </div>
         );
       })}
-    </section>
+    </details>
   );
 }
 

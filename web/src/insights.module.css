@@ -63,7 +63,7 @@
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .lead, .sequence div {justify-content: space-between}
-.lead > div {flex: 1 1 260px; min-width: 0}
+.lead > div:first-child {flex: 1 1 260px; min-width: 0}
 .lead h3 {color: var(--mark); font: 700 20px/1.5 sans-serif; overflow-wrap: anywhere}
 .lead p {margin: 4px 0 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere}
 .lead .editionDate {
@@ -74,7 +74,7 @@
   display: inline-block; padding: 1px 8px; border-radius: 999px;
   background: #dde8f6; color: #174f91; font-size: 12px; font-weight: 700;
 }
-.leadActions {display: flex; flex-wrap: wrap; gap: 8px}
+.leadActions {display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px}
 .lead button {
   color: var(--mark); background: #fff; border: 1px solid; border-radius: 6px;
   font-size: 14px; font-weight: 650; min-height: 44px; padding: 6px 14px;
@@ -107,7 +107,7 @@
   padding: 6px 12px; min-height: 44px; white-space: nowrap;
 }
 .attentionJump:hover {text-decoration: underline}
-.lead button[data-alert="critical"] {color: #9f1d1d; border-color: #9f1d1d; background: #fdf2f2}
+.todayAlert {color: #9f1d1d; font-weight: 650}
 
 .kpis {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));

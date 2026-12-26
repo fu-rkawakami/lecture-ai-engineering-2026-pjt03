@@ -914,13 +914,7 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     } else if (d.awaiting_primary) {
       headline = "次回配信は一次資料の確認待ちです";
     } else if (d.state === "DONE") {
-      const statusParts: string[] = [];
-      if (d.pending != null) statusParts.push(`確認待ち${d.pending.toLocaleString("ja-JP")}件`);
-      if (d.approved != null) statusParts.push(`承認済み${d.approved.toLocaleString("ja-JP")}件`);
-      headline =
-        statusParts.length > 0
-          ? `次回配信の収集・選定が完了しました（${statusParts.join("・")}）`
-          : "次回配信の収集・選定が完了しました";
+      headline = "次回配信の収集・選定が完了しました";
     } else if (d.state === "PARTIAL") {
       headline = "次回配信の準備が一部未完了です";
     } else if (d.state === "RUNNING" || d.state === "WAITING") {

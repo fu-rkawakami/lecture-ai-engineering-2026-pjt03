@@ -1,5 +1,6 @@
 """Offline smoke test of the operations export with synthetic Cognito and API responses."""
 
+import re
 import sys
 from pathlib import Path
 from time import time
@@ -1626,7 +1627,10 @@ def check_shared_daily_insights(page, early_desk):
         expect(picker).to_have_value("2026-12-22")
         expect(page.get_by_role("heading", name="開始からの配信日（4日）")).to_be_visible()
         expect(result).to_have_attribute("data-tone", "normal")
-        for text in ("次回配信の準備", "次回配信の収集・選定が完了しました", "掲載前", "確認前"):
+        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result).not_to_contain_text("に要対応が")
+        for text in ("次回配信の準備", "掲載前", "確認前"):
             expect(result).to_contain_text(text)
         expect(result).not_to_contain_text("朝の掲載結果を確認できません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1675,6 +1679,80 @@ def check_shared_daily_insights(page, early_desk):
         for text in ("朝の掲載結果を確認できません", "記録なし"):
             expect(result).to_contain_text(text)
         expect(result).not_to_contain_text("初日の実績はまだありません")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 6b. 次回配信表示中に本日分が存在する場合: ボタンは出さず、要対応があるときだけ注意文を表示
+        early_desk.update(
+            manual_day="2026-12-21",
+            manual_now="2026-12-21T18:03:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 1,
+                "days": [
+                    empty_shared_day(
+                        "2026-12-21",
+                        state="DONE",
+                        monitor="OK",
+                        published=1,
+                        visible=1,
+                        drafts=1,
+                        approved=1,
+                    ),
+                    empty_shared_day(
+                        "2026-12-22",
+                        state="DONE",
+                        monitor=None,
+                        published=None,
+                        visible=None,
+                        drafts=2,
+                        pending=2,
+                        approved=0,
+                    ),
+                ],
+            },
+        )
+        refresh.click()
+        expect(picker).to_have_value("2026-12-22")
+        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result).not_to_contain_text("に要対応が")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        early_desk["insights"] = {
+            **early_desk["insights"],
+            "days": [
+                empty_shared_day(
+                    "2026-12-21",
+                    state="DONE",
+                    monitor="CHECK_REQUIRED",
+                    monitor_note="朝の監視で確認が必要です。",
+                    published=1,
+                    visible=1,
+                    drafts=1,
+                    approved=1,
+                ),
+                empty_shared_day(
+                    "2026-12-22",
+                    state="DONE",
+                    monitor=None,
+                    published=None,
+                    visible=None,
+                    drafts=2,
+                    pending=2,
+                    approved=0,
+                ),
+            ],
+        }
+        refresh.click()
+        expect(picker).to_have_value("2026-12-22")
+        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result).to_contain_text(
+            "本日分（2026-12-21）に要対応が 1 件あります。配信日の選択欄から確認してください。"
+        )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        picker.select_option("2026-12-21")
+        expect(result).not_to_contain_text("に要対応が")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         # 7. sharedDaily で6日（< 7境界）から7日到達時の「直近の7配信日」「7日推移」への切替
@@ -2766,8 +2844,12 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             draft_summary.click()
             expect(page.get_by_text("原稿作成・掲載の許可を撤回", exact=True)).to_have_count(0)
             expect(page.get_by_text("差し戻し用の文字数", exact=False)).to_have_count(0)
-            page.get_by_role("button", name="主張 1 を開く", exact=True).click()
+            claims_summary = page.get_by_text("主張ごとの判定（1件・要照合 1件）", exact=True)
+            expect(claims_summary).to_be_visible()
             claim_btn = page.get_by_role("button", name="主張 1", exact=True)
+            expect(claim_btn).to_be_hidden()
+            page.get_by_role("button", name="主張 1 を開く", exact=True).click()
+            expect(claim_btn).to_be_visible()
             expect(claim_btn).to_be_focused()
             expect(claim_btn).to_contain_text("要照合")
             expect(claim_btn).to_have_attribute("aria-expanded", "true")
@@ -2776,6 +2858,9 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(claim_btn).to_have_attribute("aria-expanded", "false")
             claim_btn.click()
             expect(page.locator('li[data-current="true"]')).to_have_text("A test.")
+            claims_summary.click()
+            expect(claim_btn).to_be_hidden()
+            expect(page.locator('li[data-current="true"]')).to_have_count(0)
             page.get_by_role("combobox", name="修正前の原稿の事実確認").select_option("correct")
             page.get_by_text("原稿を編集", exact=True).click()
             page.locator('textarea[name="title"]').fill("架空の新版")
@@ -2797,7 +2882,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(page.get_by_text("更新しました。")).to_be_visible()
             path, data = posts[-1]
             review = data.pop("review")
-            assert review["human"] == "correct" and 0 <= review["seconds"] <= 7200
+            assert (
+                review["human"] == "correct"
+                and isinstance(review["seconds"], int)
+                and 0 <= review["seconds"] <= 7200
+            )
             assert path == "/api/admin/decision" and data == dict(
                 id=DRAFT["id"], version=3, action="approve", confirmed=True, reason=""
             )
@@ -2813,24 +2902,30 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                     page.get_by_role("button", name="原稿", exact=True).click()
                 else:
                     expect(tab).to_have_count(0)
-                # A saved revision must remount the review, including the clock and human label.
+                # A saved revision must remount the review, including the hidden clock and human label.
                 page.locator("summary").filter(has_text=DRAFT["title"]).click()
+                draft_details = page.locator("details[name='active-draft'][open]")
+                expect(draft_details).not_to_contain_text("確認時間")
                 human = page.get_by_label("修正前の原稿の事実確認")
                 human.select_option("error")
                 page.get_by_text("原稿を編集", exact=True).click()
                 page.locator('textarea[name="title"]').fill("架空の修正版")
                 page.get_by_label("変更理由").fill("表現を訂正")
-                expect(page.get_by_text("0分00秒", exact=True)).not_to_be_visible()
+                page.wait_for_timeout(1100)
                 early_desk["articles"] = [
                     dict(DRAFT, id="e" * 64, title="架空の修正版", version=4, judge="pass")
                 ]
-                page.get_by_role("button", name="変更を保存", exact=True).click()
+                # Invoke DOM click directly (no pointerdown) so flushRef itself is exercised.
+                page.get_by_role("button", name="変更を保存", exact=True).evaluate("b => b.click()")
                 page.locator("summary").filter(has_text="架空の修正版").click()
                 expect(human).to_have_value("unknown")
-                expect(page.get_by_text("0分00秒", exact=True)).to_be_visible()
+                expect(page.locator("details[name='active-draft'][open]")).not_to_contain_text(
+                    "確認時間"
+                )
                 expect(page.get_by_text("未保存の変更があります", exact=False)).to_have_count(0)
                 assert (
-                    posts[-1][1]["review"]["seconds"] >= 1
+                    isinstance(posts[-1][1]["review"]["seconds"], int)
+                    and posts[-1][1]["review"]["seconds"] >= 1
                     and posts[-1][1]["review"]["human"] == "error"
                 )
                 page.get_by_label("判断の理由").fill("再確認")

@@ -496,13 +496,13 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
     evaluateDaySummary(baseDay("2026-12-24", { state: "UNKNOWN_NEXT", monitor: null }), liveOpts(evening)).headline,
     "次回配信の状態を確認してください",
   );
-  // M2: next edition with DONE must distinguish processing completion from pending/approved counts
+  // Next edition with DONE omits pending/approved counts (already shown in KPI cards)
   assert.equal(
     evaluateDaySummary(
       baseDay("2026-12-24", { state: "DONE", monitor: null, pending: 3, approved: 0 }),
       liveOpts(evening),
     ).headline,
-    "次回配信の収集・選定が完了しました（確認待ち3件・承認済み0件）",
+    "次回配信の収集・選定が完了しました",
   );
   assert.equal(
     evaluateDaySummary(
