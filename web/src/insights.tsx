@@ -17,7 +17,6 @@ import {
 import {
   isInitialEmptySharedDay,
   shouldShowTrend,
-  validDiscoveryStops,
   type AdminDay,
   type AdminInsights,
   type AdminMetrics,
@@ -249,9 +248,13 @@ export function ReaderUsage({
 function SourceOutcomes({
   d,
   sources,
+  open,
+  onOpenChange,
 }: {
   d: Day;
   sources: NormalizedSourceOutcomes;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   const searchRows = d.search_counts
     ? ([
@@ -275,8 +278,13 @@ function SourceOutcomes({
   if (sources.mode === "none" && searchRows.length === 0) return null;
 
   return (
-    <section id="insights-sources" className={ui.sources} aria-label="情報源別の取得結果">
-      <h3 tabIndex={-1}>情報源別の取得結果</h3>
+    <details
+      id="insights-sources"
+      className={ui.sources}
+      open={open}
+      onToggle={(e) => onOpenChange(e.currentTarget.open)}
+    >
+      <summary>情報源別の取得結果</summary>
       {sources.mode === "unrecorded" && (
         <p className={ui.note}>旧記録のため、当日有効な情報源の一覧を確認できません。</p>
       )}
@@ -287,18 +295,18 @@ function SourceOutcomes({
         <>
           <ul className={ui.sourceList}>
             {sources.items.map((row) => {
+              const displayCount =
+                row.sourceId === "durability" && row.datedCount !== null
+                  ? row.datedCount
+                  : row.count;
               const countText =
-                row.count === null
+                displayCount === null
                   ? ""
-                  : row.sourceId === "durability" && row.unitLabel === ""
-                    ? "全期間 " +
-                      count(row.count) +
-                      (row.datedCount !== null
-                        ? "　直近 " + count(row.datedCount)
-                        : "")
-                    : (row.unitLabel ? row.unitLabel + " " : "") + count(row.count);
+                  : (row.unitLabel ? row.unitLabel + " " : "") + count(displayCount);
               const datedText =
-                row.unitLabel !== "" && row.datedCount !== null
+                row.sourceId !== "durability" &&
+                row.unitLabel !== "" &&
+                row.datedCount !== null
                   ? `日付確認済み ${count(row.datedCount)}`
                   : "";
               const reachedText =
@@ -342,93 +350,7 @@ function SourceOutcomes({
           <Pairs rows={searchRows} />
         </details>
       )}
-    </section>
-  );
-}
-
-function Intake({ d }: { d: Day }) {
-  const f = d.funnel;
-  const old = d.discovery;
-  const reasons = validDiscoveryStops(d.discovery_stops);
-  if (!f && !old && !reasons.length) return null;
-  // Older editions carry eligible as discovery.evidence. It is not proof of source availability.
-  const legacy = old && f?.fetched == null && f?.evidence == null;
-  const flow: [string, number | null][] =
-    f && !legacy
-      ? [
-          ["各情報源の取得数（重複含む）", f.fetched],
-          ...(f.in_window != null && f.in_window !== f.fetched
-            ? [["対象期間内", f.in_window] as [string, number]]
-            : []),
-          ["統合後の候補", f.merged],
-          ["出典資料を確認できた候補", f.evidence],
-          ["鮮度の条件を満たす候補", f.fresh],
-          ["生成して照合に進んだ原稿", f.generated],
-          ["照合結果あり（保留含む）", f.checked],
-          ["確認待ちに到達した原稿", f.drafted],
-        ]
-      : old
-        ? [
-            ["統合後の候補", old.merged],
-            ["日時条件を確認", old.fresh],
-            ["選定対象", old.evidence],
-            ["確認待ちに到達した原稿", old.drafted],
-          ]
-        : [];
-  const stop = flow.findIndex(
-    ([, n], i) => n === 0 && i > 0 && (flow[i - 1][1] ?? 0) > 0,
-  );
-  const tail =
-    stop >= 0 && flow.slice(stop + 1).every(([, n]) => n === 0)
-      ? flow.length - stop - 1
-      : 0;
-  const labels: Record<string, string> = {
-    "Hub・その他の新着を確認": "Hubの新着・出典資料待ち（その他）",
-    "Hub・登録企業の新着を確認": "Hubの新着・出典資料待ち（登録企業候補）",
-    "Hub・既出または初検出の対象外": "Hubで確認済み、または新着の対象外",
-    "公式リンク候補・資料の確認待ち": "公式リンク候補あり・資料の確認待ち",
-  };
-  const rows = (from: number, to: number) => (
-    <dl className={ui.sequence}>
-      {flow.slice(from, to).map(([label, n], i) => (
-        <div key={label} data-stop={i + from === stop}>
-          <dt>{label}</dt>
-          <dd>{count(n)}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-  const reasonRows = (list: [string, number][]) => (
-    <Pairs rows={list.map(([label, n]) => [labels[label] ?? label, count(n)])} />
-  );
-  return (
-    <section className={ui.intake} aria-label="初回集計">
-      <div>
-        <h3>収集から原稿作成まで</h3>
-        {rows(0, flow.length - tail)}
-        {tail > 0 && (
-          <details>
-            <summary>以降の{tail}工程はすべて0件</summary>
-            {rows(flow.length - tail, flow.length)}
-          </details>
-        )}
-      </div>
-      {!!reasons.length && (
-        <div>
-          <h3>原稿に進まなかった理由</h3>
-          {reasonRows(reasons.slice(0, 3))}
-          {reasons.length > 3 && (
-            <details>
-              <summary>ほかの理由を表示（{reasons.length - 3}項目）</summary>
-              {reasonRows(reasons.slice(3))}
-            </details>
-          )}
-        </div>
-      )}
-      <p className={ui.note}>
-        初回集計のみ。確認待ちに進んだ後の承認・却下で件数は変わりません。
-      </p>
-    </section>
+    </details>
   );
 }
 
@@ -495,6 +417,7 @@ export function Performance({
   choose: (day: string) => void;
 }) {
   const notice = useRef<HTMLDivElement>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [opsOpen, setOpsOpen] = useState(false);
 
   useEffect(() => {
@@ -535,11 +458,6 @@ export function Performance({
     summary.schedule.publicationMissing || summary.schedule.monitorMissing,
   );
   const showTrend = shouldShowTrend(days, sharedDaily);
-  const hasIntake = !!(
-    d.funnel ||
-    d.discovery ||
-    validDiscoveryStops(d.discovery_stops).length > 0
-  );
   const rates = summarizeRates(d);
   const monitorRate = summarizeMonitorRate(days, snapshot, operationStartDay);
   const todayKey = jstDateKey(snapshot);
@@ -577,18 +495,27 @@ export function Performance({
       notice.current?.scrollIntoView({ block: "start" });
       return;
     }
-    if (target === "ops") {
-      setOpsOpen(true);
+    if (target === "sources") {
+      setSourcesOpen(true);
       window.requestAnimationFrame(() => {
-        const el = document.getElementById("insights-ops");
-        const headingEl = el?.querySelector("summary");
+        const el = document.getElementById("insights-sources");
+        const headingEl = el?.querySelector<HTMLElement>(":scope > summary");
         headingEl?.focus({ preventScroll: true });
         el?.scrollIntoView({ block: "start" });
       });
       return;
     }
-    const id = target === "sources" ? "insights-sources" : "insights-pipeline";
-    const section = document.getElementById(id);
+    if (target === "ops") {
+      setOpsOpen(true);
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById("insights-ops");
+        const headingEl = el?.querySelector<HTMLElement>(":scope > summary");
+        headingEl?.focus({ preventScroll: true });
+        el?.scrollIntoView({ block: "start" });
+      });
+      return;
+    }
+    const section = document.getElementById("insights-pipeline");
     const headingEl = section?.querySelector("h3");
     headingEl?.focus({ preventScroll: true });
     section?.scrollIntoView({ block: "start" });
@@ -760,14 +687,13 @@ export function Performance({
           )}
 
           <div key={d.day} className={ui.diagnostics}>
-            <SourceOutcomes d={d} sources={summary.sources} />
             <StageReport d={d} />
-            {hasIntake && (
-              <details>
-                <summary>参考：製品ニュース探索の詳細（別集計）</summary>
-                <Intake d={d} />
-              </details>
-            )}
+            <SourceOutcomes
+              d={d}
+              sources={summary.sources}
+              open={sourcesOpen}
+              onOpenChange={setSourcesOpen}
+            />
             <details
               id="insights-ops"
               open={opsOpen}

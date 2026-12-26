@@ -93,7 +93,9 @@ DESK = dict(
                 validation_summary="日付の用途 1件" if i == 5 else None,
                 discovery_stops={"利用許可・資料の確認待ち": 38, "鮮度切れ": 1} if i == 5 else None,
                 discovery=dict(merged=41, fresh=3, evidence=2, drafted=2) if i == 5 else None,
+                durability_dated_count=1 if i == 5 else None,
                 route_outcomes=dict(
+                    durability=dict(status="DONE", count=222, reason=""),
                     hf_hub=dict(status="DONE", count=3, reason=""),
                     web_search=dict(status="EMPTY", count=0, reason=""),
                 )
@@ -506,8 +508,13 @@ def check_discovery(page, reads, posts):
     panel = page.get_by_role("region", name="ニュースの発見経路")
     expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
     panel.get_by_role("button", name="再読み込み").click()
-    expect(panel).to_contain_text("全期間 220件　直近 1件")
-    expect(panel).to_contain_text("全期間 218件　直近 0件")
+    durability_route = panel.locator("dl > div").filter(has_text="The Durability Curve")
+    expect(durability_route).to_contain_text("候補 1件")
+    expect(durability_route).to_contain_text("候補 0件")
+    expect(durability_route).not_to_contain_text("全期間")
+    expect(durability_route).not_to_contain_text("直近 ")
+    expect(durability_route).not_to_contain_text("220")
+    expect(durability_route).not_to_contain_text("218")
     toggle = panel.locator("summary").filter(has_text="出典の継続許可")
     toggle.click()
     form = panel.get_by_role("form", name="出典の継続許可を登録")
@@ -1496,6 +1503,16 @@ def check_shared_daily_insights(page, early_desk):
                         ),
                         source_outcomes=[
                             dict(
+                                source_id="durability",
+                                display_name="Durability Curve",
+                                status="DONE",
+                                count=222,
+                                unit="MODEL",
+                                reached=0,
+                                dated_count=1,
+                                reason_code=None,
+                            ),
+                            dict(
                                 source_id="hf_hub",
                                 display_name="Hugging Face Hub",
                                 status="DONE",
@@ -1539,22 +1556,24 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.locator("dl div").filter(has_text="現在公開中").locator("dd")).to_have_text(
             "1 件"
         )
-        sources = page.get_by_role("region", name="情報源別の取得結果")
         stages = page.get_by_role("region", name="選定と照合の内訳")
-        expect(sources).to_be_visible()
+        sources = page.locator("#insights-sources")
         expect(stages).to_be_visible()
-        assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
+        expect(sources).not_to_have_attribute("open", "")
+        assert stages.bounding_box()["y"] < sources.bounding_box()["y"]
+        expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
+        sources.locator(":scope > summary").click()
+        expect(sources).to_have_attribute("open", "")
         expect(sources).to_contain_text("モデル 6 件")
+        expect(sources).to_contain_text("モデル 1 件")
+        expect(sources).not_to_contain_text("222")
+        expect(sources).not_to_contain_text("日付確認済み")
         expect(sources).to_contain_text("確認待ち到達 原稿 3 件")
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_be_hidden()
         sources.get_by_text("Web検索の操作詳細", exact=True).click()
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_contain_text(
             "API指定 4 回、予約 5 回分"
         )
-        page.get_by_text("参考：製品ニュース探索の詳細（別集計）", exact=True).click()
-        intake = page.get_by_role("region", name="初回集計")
-        expect(intake).to_be_visible()
-        assert sources.bounding_box()["y"] < intake.bounding_box()["y"]
         expect(page.get_by_role("heading", name="開始からの配信日（1日）")).to_be_visible()
         trend = page.get_by_role("region", name="配信日の推移")
         expect(trend).to_be_visible()
@@ -1659,18 +1678,7 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_have_text(
             "0 件"
         )
-        page.get_by_text("参考：製品ニュース探索の詳細（別集計）", exact=True).click()
-        intake = page.get_by_role("region", name="初回集計")
-        for label, value in (
-            ("選定の入力上限", "5 件"),
-            ("選定の出力上限", "4 件"),
-            ("照合の出力上限", "3 件"),
-        ):
-            expect(intake).to_contain_text(label + value)
-        intake.get_by_text("ほかの理由を表示（1項目）").click()
-        expect(intake).to_contain_text("鮮度切れ2 件")
-        expect(intake).not_to_contain_text("作成枠の上限")
-        expect(intake).not_to_contain_text("未知の停止理由")
+        expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         picker.select_option("2026-12-19")
@@ -2704,10 +2712,17 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             page.get_by_label("配信日", exact=True).select_option("2027-02-09")
             expect(page.get_by_text("配信実績", exact=True)).to_be_visible()
             expect(page.get_by_text("情報源別の取得結果と検索回数", exact=True)).to_have_count(0)
-            sources = page.get_by_role("region", name="情報源別の取得結果")
-            expect(sources).to_be_visible()
+            sources = page.locator("#insights-sources")
+            expect(sources).not_to_have_attribute("open", "")
             expect(page.get_by_text("一次資料の確認を待っています")).to_be_visible()
+            attention = page.get_by_role("region", name="要確認の項目")
+            expect(attention).to_be_visible()
+            expect(attention).to_contain_text("未記録の情報源が1件")
+            attention.get_by_role("button", name="情報源へ").first.click()
+            expect(sources).to_have_attribute("open", "")
+            expect(sources.locator(":scope > summary")).to_be_focused()
             expect(sources).to_contain_text("論文 5 件")
+            expect(sources).to_contain_text("日付確認済み 5 件")
             expect(sources).to_contain_text("確認待ち到達 原稿 2 件")
             expect(sources).to_contain_text("一部取得")
             expect(sources).to_contain_text("一時的に取得できませんでした。")
@@ -2722,11 +2737,6 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(sources.get_by_text("報告 9 件、完了 8 件", exact=False)).to_contain_text(
                 "API指定 8 回、予約 10 回分"
             )
-            attention = page.get_by_role("region", name="要確認の項目")
-            expect(attention).to_be_visible()
-            expect(attention).to_contain_text("未記録の情報源が1件")
-            attention.get_by_role("button", name="情報源へ").first.click()
-            expect(sources.get_by_role("heading", name="情報源別の取得結果")).to_be_focused()
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
             page.get_by_text("確認時間・修正率・推論費用", exact=True).click()
@@ -2745,32 +2755,23 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(stages).to_contain_text("照合AIが指摘")
             expect(stages).to_contain_text("プログラムの検査で保留")
             expect(stages).to_contain_text("原稿を生成して照合へ4 件")
-            expect(sources).to_be_visible()
-            assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
+            expect(sources).to_have_attribute("open", "")
+            assert stages.bounding_box()["y"] < sources.bounding_box()["y"]
             expect(sources).to_contain_text("Hugging Face Hub")
+            durability_row = sources.locator("li").filter(has_text="The Durability Curve")
+            expect(durability_row).to_contain_text("1 件")
+            expect(durability_row).not_to_contain_text("222")
+            expect(durability_row).not_to_contain_text("全期間")
+            expect(durability_row).not_to_contain_text("直近")
             expect(sources).to_contain_text(
                 "旧記録のため、経路別の確認待ち到達数や一部経路の内訳は記録されていません。"
             )
-            page.get_by_text("参考：製品ニュース探索の詳細（別集計）", exact=True).click()
-            intake = page.get_by_role("region", name="初回集計")
-            expect(intake).to_contain_text("利用許可・資料の確認待ち38 件")
-            expect(intake).to_contain_text("41 件")
-            expect(intake).not_to_contain_text("出典資料を確認できた候補")
+            expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
             day = page.get_by_label("配信日", exact=True)
             day.select_option("2027-02-06")
             result = page.get_by_role("region", name="配信の状況")
             expect(result).to_contain_text("初回の候補50件")
-            page.get_by_text("参考：製品ニュース探索の詳細（別集計）", exact=True).click()
-            intake = page.get_by_role("region", name="初回集計")
-            expect(intake.locator("dd:visible").first).to_have_text("276 件")
-            expect(intake.locator("[data-stop=true]")).to_contain_text(
-                "出典資料を確認できた候補0 件"
-            )
-            expect(intake.get_by_text("鮮度の条件を満たす候補")).to_be_hidden()
-            intake.get_by_text("以降の4工程はすべて0件").press("Enter")
-            expect(intake.get_by_text("鮮度の条件を満たす候補")).to_be_visible()
-            intake.get_by_text("ほかの理由を表示（3項目）").click()
-            expect(intake.get_by_text("既出・対象外", exact=True)).to_be_visible()
+            expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             day.select_option("2027-02-05")
             expect(result).to_contain_text("朝に2件掲載しました")
