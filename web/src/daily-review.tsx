@@ -272,7 +272,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
       {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。{sharedDaily ? "次の手動処理" : "定期処理"}で改稿・再照合します。承認するまで掲載されません。</p>}
       {malformedCorrection && (
         <p className={styles.note} data-tone="stop" role="alert">
-          修正情報の形式が不正なため、安全のためこの原稿の編集・承認操作を停止しています。「更新」で最新状態を再取得してください。
+          修正情報の形式が不正なため、安全のためこの原稿の編集・すべての判断操作を停止しています。「更新」で最新状態を再取得してください。
         </p>
       )}
       {item.release_hold && <HoldFindings item={item} hasCorrection={Boolean(correctionArticle)} />}
@@ -282,7 +282,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
           sendCorrection={sendCorrection}
           sharedDaily={sharedDaily}
           pollStopped={pollStopped}
-          editingDirect={editingArticle || editingQuestion}
+          editingDirect={canEdit && (editingArticle || editingQuestion)}
           onRefresh={onRefresh}
           onUnsentChange={setUnsentProposal}
         />

@@ -328,12 +328,13 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
-function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, onRefresh, daily, sourceDisplayNames }: {
+function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, sourceDisplayNames }: {
   desk?: Desk;
   batch?: FeatureBatch | null;
   send: Send;
   sendCorrection?: SendCorrection;
   pollStopped?: boolean;
+  sharedDaily?: boolean;
   onRefresh?: () => void;
   daily: boolean;
   sourceDisplayNames?: ReadonlyMap<string, string>;
@@ -348,7 +349,7 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, onRefresh
       <ReviewList rows={rows} send={send} partial={partial}>
         {(row, submit) => row.kind === "feature"
           ? <FeatureReview row={row} send={submit} />
-          : <DailyReview sharedDaily={desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
+          : <DailyReview sharedDaily={sharedDaily ?? desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
       </ReviewList>
     </section>
   );
@@ -629,18 +630,20 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
             const latest = await loadDesk();
             if (!disposed && epoch === deskEpoch.current) setDesk(latest);
           } catch (error) {
-            if (disposed || epoch !== deskEpoch.current) return;
-            if (error === 401 || error === 403) {
-              setDesk(undefined);
-              setBatch(undefined);
-              setPollStopped(true);
-              setNotice("操作権限を確認できません。ログインし直してください。");
-              return;
-            }
-            if (error === 409) {
-              setPollStopped(true);
-              setNotice(conflictErrorMessage("CHECK_REQUIRED"));
-              return;
+            if (disposed) return;
+            if (epoch === deskEpoch.current) {
+              if (error === 401 || error === 403) {
+                setDesk(undefined);
+                setBatch(undefined);
+                setPollStopped(true);
+                setNotice("操作権限を確認できません。ログインし直してください。");
+                return;
+              }
+              if (error === 409) {
+                setPollStopped(true);
+                setNotice(conflictErrorMessage("CHECK_REQUIRED"));
+                return;
+              }
             }
           } finally {
             inFlight = false;
@@ -888,7 +891,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} batch={batch} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
                 </>
               )}
               {section === "情報源" && (

@@ -244,7 +244,11 @@ export function CorrectionPanel({
       )}
 
       {c.blocked_reason && (
-        <p className={styles.note} data-tone={c.phase === "PAUSED" || c.blocked_reason === "DRAFT_LIMIT" ? "action" : "stop"}>
+        <p
+          className={styles.note}
+          data-tone={c.phase === "PAUSED" || c.blocked_reason === "DRAFT_LIMIT" ? "action" : "stop"}
+          role={c.phase === "PROPOSING" || c.phase === "RECHECK" ? "status" : undefined}
+        >
           {blockedReasonMessage(c.blocked_reason, c.retry_at ?? pset?.retry_at)}
         </p>
       )}
@@ -276,8 +280,8 @@ export function CorrectionPanel({
       {feedback && (
         <div className={styles.note} data-tone={feedback.tone} role="alert">
           <p>{feedback.text}</p>
-          {(feedback.showReload || feedback.needsReload) && onRefresh && (
-            <Button type="button" variant="outline" onClick={() => { setFeedback(null); onRefresh(); }}>
+          {feedback.showReload && onRefresh && (
+            <Button type="button" variant="outline" onClick={() => onRefresh()}>
               最新の状態を取得
             </Button>
           )}
