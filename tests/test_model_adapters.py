@@ -902,3 +902,117 @@ def test_cli_single_request_through_transport_and_ledger(
     assert len(calls) == 1
     day = run.clock.now().astimezone(cli.JST).date()
     assert cli.Budget(run.store, 100000, 8192, 4096).totals(day, simulated=False) == (cost, 0)
+
+
+def test_explicit_stage_response_format_and_keyword_only():
+    select_fmt = models.response_format(OPENAI_SELECT)
+    check_fmt = models.response_format(OPENAI_CHECK)
+    assert models.response_format(OPENAI_SELECT, stage=None) == select_fmt
+    assert models.response_format(OPENAI_CHECK, stage=None) == check_fmt
+    assert models.response_format(OPENAI_SELECT, stage="select") == select_fmt
+    assert models.response_format(OPENAI_SELECT, stage="check") == check_fmt
+    assert models.response_format(OPENAI_CHECK, stage="check") == check_fmt
+    assert models.response_format(OPENAI_CHECK, stage="article") == {"type": "json_object"}
+    assert models.response_format(OPENAI_SELECT, stage="article") == {"type": "json_object"}
+    assert models.response_format(OPENAI_CHECK, stage="question") == {"type": "json_object"}
+
+    with pytest.raises(TypeError):
+        models.response_format(OPENAI_SELECT, "select")
+    with pytest.raises(TypeError):
+        models._http_request(OPENAI_SELECT, "Return JSON.", "{}", 64, "k", "select")
+    with pytest.raises(TypeError):
+        send_once(OPENAI_SELECT, "Return JSON.", SYNTHETIC_DATA, 64, "select")
+
+
+@pytest.mark.parametrize(
+    ("stage", "route", "json_mode"),
+    [
+        ("select", OPENAI_SELECT, False),
+        ("check", OPENAI_SELECT, False),
+        ("check", OPENAI_CHECK, False),
+        ("article", OPENAI_CHECK, True),
+        ("article", OPENAI_SELECT, True),
+        ("question", OPENAI_CHECK, True),
+    ],
+)
+def test_explicit_stage_openai_transport_and_json_marker(stage, route, json_mode):
+    fake = FakeHTTP(FakeResponse(200, openai_ok('{"ok":true}', model=route.model)))
+    reply = send_once(
+        route,
+        "Draft response.",
+        SYNTHETIC_DATA,
+        256,
+        api_key="test-openai-key",
+        connection_factory=fake,
+        stage=stage,
+    )
+    assert reply.status == 200 and len(fake.calls) == 1
+    sent = json.loads(fake.calls[0]["body"])
+    assert sent["model"] == route.model
+    assert sent["text"]["format"] == models.response_format(route, stage=stage)
+    dev_prompt = sent["input"][0]["content"]
+    if json_mode:
+        assert "JSON" in dev_prompt and dev_prompt.lower().count("json") == 1
+        assert dev_prompt.startswith("Draft response.")
+        # Already marked prompts (including re-encoded prompt) do not duplicate the marker.
+        for marked in (dev_prompt, "Already JSON.", "Already json."):
+            _, body = models._http_request(route, marked, "{}", 256, "k", stage=stage)
+            assert json.loads(body)["input"][0]["content"] == marked
+    else:
+        assert dev_prompt == "Draft response."
+
+
+@pytest.mark.parametrize(
+    ("route", "stage"),
+    [
+        (OPENAI_CHECK, "select"),
+        (OPENAI_SELECT, "question"),
+        (OPENAI_SELECT, "unknown"),
+        (OPENAI_CHECK, ""),
+        (OPENAI_SELECT, 123),
+        (OPENAI_SELECT, []),
+        (HELIUM, "article"),
+        (HELIUM, "select"),
+        (HYDROGEN, "check"),
+        (NOVA, "article"),
+        (NOVA, "question"),
+    ],
+)
+def test_explicit_stage_rejects_disallowed_combinations_before_transport(route, stage):
+    with pytest.raises(ConfigError, match="ROUTE_DENIED"):
+        models.response_format(route, stage=stage)
+    with pytest.raises(ConfigError, match="ROUTE_DENIED"):
+        models._http_request(route, "Return JSON.", "{}", 64, "k", stage=stage)
+
+    if route.provider == "bedrock":
+        calls: list[dict] = []
+        fake_bedrock = SimpleNamespace(
+            converse=lambda **kw: calls.append(kw) or bedrock_ok(),
+            meta=SimpleNamespace(
+                region_name=BEDROCK_REGION,
+                service_model=SimpleNamespace(service_name="bedrock-runtime"),
+            ),
+        )
+        with pytest.raises(ConfigError, match="ROUTE_DENIED"):
+            send_once(
+                route,
+                "Return JSON.",
+                SYNTHETIC_DATA,
+                64,
+                bedrock_client=fake_bedrock,
+                stage=stage,
+            )
+        assert calls == []
+    else:
+        fake = FakeHTTP(FakeResponse(200, openai_ok()))
+        with pytest.raises(ConfigError, match="ROUTE_DENIED"):
+            send_once(
+                route,
+                "Return JSON.",
+                SYNTHETIC_DATA,
+                64,
+                api_key="k",
+                connection_factory=fake,
+                stage=stage,
+            )
+        assert fake.calls == []

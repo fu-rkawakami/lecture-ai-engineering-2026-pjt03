@@ -57,6 +57,11 @@ class Transport:
         self.check()
         if not self.inputs or not self.inputs.send:
             raise Hold("PERMISSION_DENIED")
+        # Also guard tools such as Web search, which use their own transport wrapper.
+        from pjt03.run_control.costs import LUNA, SOL
+
+        if route not in (LUNA, SOL):
+            raise Hold("ROUTE_DENIED")
         reply = self.inputs.send(route, payload)
         if not isinstance(reply, WireReply):
             raise Hold("INVALID_OUTPUT")

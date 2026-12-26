@@ -19,7 +19,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from pjt03.common.config import ConfigError
-from pjt03.run_control.costs import HYDROGEN, NOVA_LITE, ROUTES, Route, Usage
+from pjt03.run_control.costs import HYDROGEN, LUNA, NOVA_LITE, ROUTES, SOL, Route, Usage
 from pjt03.run_control.model_policy import REQUEST_FIELDS, request_issue
 
 CONNECT_TIMEOUT, RESPONSE_SECONDS, MAX_REPLY_BYTES = 10, 120, 1_048_576
@@ -30,6 +30,12 @@ ENDPOINTS = {
     "google": ("generativelanguage.googleapis.com", "/v1beta/interactions"),
 }
 ALLOWED_ROUTES = (*ROUTES.values(), HYDROGEN, NOVA_LITE)
+_OPENAI_STAGE_ROUTES = {
+    "select": (LUNA,),
+    "check": (LUNA, SOL),
+    "article": (SOL, LUNA),
+    "question": (SOL,),
+}
 BEDROCK_CONFIG = Config(
     retries={"total_max_attempts": 1, "mode": "standard"},
     proxies={},
@@ -142,8 +148,22 @@ def _error_code(provider: str, body: dict[str, Any]) -> str:
     return _code(err.get("code")) or _code(err.get("status"))
 
 
-def response_format(route: Route) -> dict:
-    """Constrain both OpenAI stages at the wire. Semantic checks remain mandatory."""
+def response_format(route: Route, *, stage: str | None = None) -> dict:
+    """Constrain OpenAI wire formats by route or explicit rehearsal stage. Semantic checks remain mandatory."""
+    checked = _check_route(route)
+    if stage is None:
+        if checked == LUNA:
+            resolved = "select"
+        elif checked == SOL:
+            resolved = "check"
+        else:
+            raise ConfigError("ROUTE_DENIED")
+    else:
+        if type(stage) is not str or checked not in _OPENAI_STAGE_ROUTES.get(stage, ()):
+            raise ConfigError("ROUTE_DENIED")
+        resolved = stage
+    if resolved in ("article", "question"):
+        return {"type": "json_object"}
 
     def obj(**props):
         return dict(
@@ -155,7 +175,7 @@ def response_format(route: Route) -> dict:
     numbers = {"type": "array", "items": integer}
     optional_num = {"type": ["integer", "null"]}
     optional_text = {"type": ["string", "null"]}
-    if route == ROUTES["select"]:
+    if resolved == "select":
         name = "selection"
         schema = obj(
             primary=optional_num,
@@ -171,7 +191,7 @@ def response_format(route: Route) -> dict:
             nearest_topic=optional_text,
             proximity=optional_text,
         )
-    elif route == ROUTES["check"]:
+    else:
         name = "verification"
         claim = obj(
             sentence=integer,
@@ -183,12 +203,20 @@ def response_format(route: Route) -> dict:
             reason=string,
         )
         schema = obj(reference=string, claims={"type": "array", "items": claim})
-    else:
-        raise ConfigError("ROUTE_DENIED")
     return dict(type="json_schema", name=name, strict=True, schema=schema)
 
 
-def _http_request(route: Route, instruction: str, user_text: str, max_outputs: int, api_key: str):
+def _http_request(
+    route: Route,
+    instruction: str,
+    user_text: str,
+    max_outputs: int,
+    api_key: str,
+    *,
+    stage: str | None = None,
+):
+    if stage is not None and route.provider != "openai":
+        raise ConfigError("ROUTE_DENIED")
     headers = {
         "Content-Type": "application/json; charset=utf-8",
         "Accept": "application/json",
@@ -196,15 +224,19 @@ def _http_request(route: Route, instruction: str, user_text: str, max_outputs: i
         "User-Agent": "PJT03-Model/0.1",
     }
     if route.provider == "openai":
+        fmt = response_format(route, stage=stage)
+        dev_prompt = instruction
+        if fmt["type"] == "json_object" and "json" not in dev_prompt.lower():
+            dev_prompt = f"{dev_prompt}\nReturn JSON."
         headers["Authorization"] = f"Bearer {api_key}"
         obj: dict[str, Any] = {
             "model": route.model,
             "input": [
-                {"role": "developer", "content": instruction},
+                {"role": "developer", "content": dev_prompt},
                 {"role": "user", "content": user_text},
             ],
             "reasoning": {"effort": route.effort},
-            "text": {"format": response_format(route)},
+            "text": {"format": fmt},
             "max_output_tokens": max_outputs,
             "store": False,
             "prompt_cache_options": {"mode": "explicit"},
@@ -341,9 +373,12 @@ def send_once(
     api_key: str | None = None,
     bedrock_client: Any = None,
     connection_factory: Any = None,
+    stage: str | None = None,
 ) -> WireReply:
     """Send one opt-in model request with explicit credentials and no retries."""
     checked = _check_route(route)
+    if stage is not None and checked.provider != "openai":
+        raise ConfigError("ROUTE_DENIED")
     if (
         type(instruction) is not str
         or not instruction.strip()
@@ -384,7 +419,9 @@ def send_once(
         or any(not 0x21 <= ord(c) <= 0x7E for c in api_key)
     ):
         raise ConfigError("CONFIG_INVALID")
-    headers, payload = _http_request(checked, instruction, user_text, max_outputs, api_key)
+    headers, payload = _http_request(
+        checked, instruction, user_text, max_outputs, api_key, stage=stage
+    )
     return _send_http(checked, headers, payload, connection_factory)
 
 

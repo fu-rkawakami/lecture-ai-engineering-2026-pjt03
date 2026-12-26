@@ -44,9 +44,9 @@ def revised_title(item):
 def mock_send(monkeypatch, review, title, override=None):
     _, calls, _, _, send = review
 
-    def wrapped(route, instruction, data, max_outputs, *, api_key):
+    def wrapped(route, instruction, data, max_outputs, *, api_key, **kwargs):
         payload = json.loads(data)
-        reply = send(route, instruction, data, max_outputs, api_key=api_key)
+        reply = send(route, instruction, data, max_outputs, api_key=api_key, **kwargs)
         stage = calls[-1]
         if stage == "check":
             assert "instruction" not in payload and "proposals" not in payload
@@ -468,6 +468,8 @@ def test_scoped_hold_queues_only_in_its_own_ledger(isolated, review, monkeypatch
     assert result["correction"]["proposal_set"]["state"] == "READY_TO_REVIEW", result["correction"]
     assert base.get(*manual.KEY) == marker and review[1] == before + ["article"]
     assert "proposal_set" not in base.get("CACHE", entry["sk"])["draft"]
+    (proposal,) = scoped.query("PROBE#" + due, "TRY#")
+    assert proposal["stage"] == "article" and proposal["route"]["model"] == "gpt-6-luna"
 
 
 def test_concurrent_replay_after_receipt_miss(isolated, review, monkeypatch):
