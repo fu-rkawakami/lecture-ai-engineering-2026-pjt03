@@ -160,8 +160,14 @@ class Desk:
     def review_limit(self, day: date) -> int:
         return getattr(self.store, "review_limit", self.issue_limit(day))
 
+    def publication_limit(self, day: date) -> int | None:
+        """Only the isolated manual desk publishes all eligible approvals."""
+        if getattr(self.store, "publish_all_approved", False) is True:
+            return None
+        return self.issue_limit(day)
+
     def issue_limit(self, day: date) -> int:
-        """Use the edition date for both the evening shortlist and morning publication."""
+        """Default daily quota. Manual review and publication have separate policies."""
         if (
             self.permit.purpose == "early"
             and date(2026, 12, 23) <= policy_day(day) <= early.LAST.date()
@@ -461,6 +467,9 @@ class Desk:
                     ):
                         item["publication_closed"] = True
                 continue
+            limit = self.publication_limit(day)
+            if limit is None:
+                continue
             at = max(release, now)
             approved = [
                 row
@@ -474,7 +483,7 @@ class Desk:
                     continue
                 if item.get("approval_day", item["date"]) != key and item["id"] not in ranked:
                     continue
-                slots = dict(day=key, limit=self.issue_limit(day), approved=len(ranked))
+                slots = dict(day=key, limit=limit, approved=len(ranked))
                 if item["id"] in ranked:
                     slots["rank"] = ranked[item["id"]]
                 item["slots"] = slots
@@ -708,7 +717,7 @@ class Desk:
             if now.date() != day:
                 raise Hold("PERMISSION_CHANGED")
             issue, changes = prepare_issue(
-                eligible, night, now, self.permit.grant, limit=self.issue_limit(day)
+                eligible, night, now, self.permit.grant, limit=self.publication_limit(day)
             )
             if self._commit(issue, *changes):
                 return issue

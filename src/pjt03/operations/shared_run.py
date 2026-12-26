@@ -102,6 +102,7 @@ def start(store, clock, owner, *, replace_revision=None):
 class Scoped(Store):
     expiry_field = "sim_expires"
     review_limit = 20
+    publish_all_approved = True
 
     def __init__(self, run):
         super().__init__(run.base.client, run.base.settings)

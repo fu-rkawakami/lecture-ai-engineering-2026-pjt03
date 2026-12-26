@@ -5,7 +5,7 @@ from datetime import timedelta
 from test_daily_desk import CUTOFF, MORNING, night, queue
 from test_daily_desk import desk as desk
 
-from pjt03.daily.publication import publication_metrics
+from pjt03.daily.publication import prepare_issue, publication_metrics
 
 
 def _expected(
@@ -98,3 +98,22 @@ def test_overflow_limit_and_integrity_states_from_issue_copies(desk):
     ]
     for mutated, expected in cases:
         assert publication_metrics(mutated) == expected
+
+
+def test_uncapped_selection_keeps_approval_expiry_ranking_and_integrity(desk):
+    night(desk)
+    for n in range(20):
+        key = f"entry-{n:02d}"
+        queue(desk, key, age=12 + n, deadline=MORNING if n == 18 else None)
+        if n != 19:
+            desk.decide(key, 1, "approve", "ok")
+    issue, changes = prepare_issue(desk.rows(), {}, MORNING, desk.permit.grant, limit=None)
+    assert issue["ids"] == [f"entry-{n:02d}" for n in range(18)]
+    assert len(changes) == 18 and issue["carry"] == 0
+    assert issue["pending"] == issue["stale"] == 1
+    assert publication_metrics(issue) == _expected(19, 18, None, "OK")
+    partial = dict(issue, ids=issue["ids"][:5], seals=issue["seals"][:5])
+    assert publication_metrics(partial) == _expected(19, 18, None, "PARTIAL")
+    snapshot = issue["publication_snapshot"]
+    snapshot.pop("publication_limit")
+    assert publication_metrics(issue)["publication_integrity"] == "UNKNOWN"

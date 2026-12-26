@@ -11,7 +11,8 @@ from pjt03.editorial.selection import ISSUE_LIMIT, publication_rank
 
 ISSUE = "ISSUE"
 _SNAPSHOT = "publication_snapshot"
-_SNAPSHOT_VERSION = 1
+_CAPPED = 1
+_ALL_APPROVED = 2
 _METRICS = ("approved_at_cutoff", "publishable_at_release", "publication_limit")
 
 
@@ -53,7 +54,7 @@ def publication_metrics(issue):
         return empty
     unknown = dict(empty, publication_integrity="UNKNOWN")
     saved = issue[_SNAPSHOT]
-    if not isinstance(saved, dict) or saved.get("version") != _SNAPSHOT_VERSION:
+    if not isinstance(saved, dict) or saved.get("version") not in (_CAPPED, _ALL_APPROVED):
         return unknown
     snapshot = saved.copy()
     signature = snapshot.pop("digest", None)
@@ -62,14 +63,25 @@ def publication_metrics(issue):
         return unknown
     counts = {field: snapshot.get(field) for field in _METRICS}
     approved, expected = snapshot.get("approved"), snapshot.get("expected")
+    eligible = counts["publishable_at_release"]
+    if not _is_nonneg_int(eligible) or not _is_nonneg_int(counts["approved_at_cutoff"]):
+        return unknown
+    limit = counts["publication_limit"]
+    if snapshot["version"] == _ALL_APPROVED:
+        if "publication_limit" not in snapshot or limit is not None:
+            return unknown
+        target = eligible
+    elif _is_nonneg_int(limit):
+        target = min(eligible, limit)
+    else:
+        return unknown
     if (
-        not all(_is_nonneg_int(v) for v in counts.values())
-        or not isinstance(approved, list)
+        not isinstance(approved, list)
         or not isinstance(expected, list)
         or not all(isinstance(v, str) for v in approved + expected)
         or not len(set(approved)) == len(approved) == counts["approved_at_cutoff"]
         or counts["publishable_at_release"] > len(approved)
-        or len(expected) != min(counts["publishable_at_release"], counts["publication_limit"])
+        or len(expected) != target
         or not set(expected).issubset(approved)
         or len(set(expected)) != len(expected)
         or signature != _snapshot_digest(grant, day, cutoff, snapshot)
@@ -100,11 +112,11 @@ def publication_metrics(issue):
 
 
 def prepare_issue(
-    rows: Iterable[dict], night: dict, now: datetime, grant: str, *, limit: int = ISSUE_LIMIT
+    rows: Iterable[dict], night: dict, now: datetime, grant: str, *, limit: int | None = ISSUE_LIMIT
 ) -> tuple[dict, list]:
     """Consume eligible row snapshots. Persist the returned changes together or not at all."""
-    if not _is_nonneg_int(limit):
-        raise ValueError("limit must be a nonnegative int")
+    if limit is not None and not _is_nonneg_int(limit):
+        raise ValueError("limit must be a nonnegative int or None")
     day = now.date()
     key = day.isoformat()
     release, close = morning_times(day)
@@ -185,13 +197,14 @@ def prepare_issue(
             ready.append(row)
     scheduled_at = millis(release)
     ready.sort(key=lambda r: _rank(r, scheduled_at))
-    selected = [r.copy() for r in ready[:limit]]
-    replay_overflow = sum(is_fact_replay(r) for r in ready[limit:])
+    boundary = len(ready) if limit is None else limit
+    selected = [r.copy() for r in ready[:boundary]]
+    replay_overflow = sum(is_fact_replay(r) for r in ready[boundary:])
     # New week-old first editions can compete today but not roll over tomorrow.
     age_overflow = sum(
         publication_age(r, day) > MAX_AGE
         and r["published_at"] + MAX_AGE < millis(release + timedelta(days=1))
-        for r in ready[limit:]
+        for r in ready[boundary:]
     )
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
@@ -199,7 +212,7 @@ def prepare_issue(
     expected = [_version_token(grant, key, r["sk"], r["seal"]) for r in selected]
     approved = sorted(approved_tokens)
     snapshot = dict(
-        version=_SNAPSHOT_VERSION,
+        version=_ALL_APPROVED if limit is None else _CAPPED,
         approved_at_cutoff=len(approved),
         publishable_at_release=len(ready),
         publication_limit=limit,

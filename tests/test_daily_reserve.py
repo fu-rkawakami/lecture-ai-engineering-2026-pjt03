@@ -107,3 +107,19 @@ def test_shared_slots_can_cover_today_but_never_suggest_a_one_day_replay(isolate
     approve(isolated, store.get("NEWS", normal))
     assert not suggestions(isolated)
     assert not desk.listing()[0]
+
+
+def test_uncapped_mixed_edition_has_no_slot_banner_or_reserve_hint(isolated, mixed, monkeypatch):
+    desk, normal, replays = mixed
+    store, clock = isolated
+    approve(isolated, store.get("NEWS", normal))
+    assert any("slots" in row for row in desk.admin())
+    # Run the manual publication policy against the same approved source grants.
+    monkeypatch.setattr(desk.store, "publish_all_approved", True, raising=False)
+    assert all("slots" not in row and "reserve_suggestion" not in row for row in desk.admin())
+    for key in replays:
+        approve(isolated, store.get("NEWS", key))
+    clock.at = minute(clock.at.date() + timedelta(days=1), 7)
+    issue = desk.publish()
+    assert set(issue["ids"]) == {normal, *replays}
+    assert not issue.get("replay_overflow") and not issue["carry"]
