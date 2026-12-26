@@ -355,9 +355,14 @@ class RecordCalls(Calls):
 
     def __call__(self, event, stage, **fields):
         reply = super().__call__(event, stage, **fields)
-        if stage == "article" and (type(reply) is not dict or set(reply) != set(ARTICLE_FIELDS)):
+        if stage == "article" and "correction_version" not in fields:
+            self.validate_article(reply)
+        return reply
+
+    def validate_article(self, reply):
+        if type(reply) is not dict or set(reply) != set(ARTICLE_FIELDS):
             raise Hold("INVALID_OUTPUT")
-        if stage == "article" and len(self.models) > 1:
+        if len(self.models) > 1:
             names = "|".join(re.escape(name) for name in sorted(self.models, key=len, reverse=True))
             mentions = re.compile(r"(?<![a-zA-Z0-9])(?:" + names + r")(?![a-zA-Z0-9])")
             for field in ("title", "summary"):
@@ -371,7 +376,6 @@ class RecordCalls(Calls):
                     for m in mentions.finditer(text)
                 ):
                     raise Hold("EVIDENCE_REQUIRED")
-        return reply
 
 
 def resume(desk, day, binding, rights):

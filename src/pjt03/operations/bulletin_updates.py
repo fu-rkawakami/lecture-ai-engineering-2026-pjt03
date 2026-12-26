@@ -182,6 +182,9 @@ class BulletinCalls(NoteCalls):
         )
 
     def __call__(self, event, stage, **fields):
+        if "correction_version" in fields:
+            # Corrections return sentence patches. Validate detail on the reconstructed article.
+            return super().__call__(event, stage, **fields)
         ordinary = fields.get("repair_phase") in (None, "initial", "repair")
         split = ordinary and self.detail_premises and stage in ("article", "check")
         if fields.get("detail_premises", split) != split or "treatment" in fields:

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AIE Journal 運営API
-  version: 0.4.0
-  description: 運営者本人の運転実績、原稿の出典、製品原稿の修正案と改稿を対象とする。planned の操作は未配備。
+  version: 0.4.1
+  description: 運営者本人の運転実績、原稿の出典、製品原稿の修正案と改稿を対象とする。修正操作は本人限定の先行運転が対象。
 servers:
   - url: /api/admin
 paths:
@@ -28,11 +28,11 @@ paths:
         default: { description: 要求が不正、または運営データを取得できない }
   /release/proposals:
     post:
-      x-implementation-status: planned
+      x-implementation-status: implemented
       operationId: createReleaseProposals
       summary: 保留原稿に対するAI修正案生成を非同期受付
       description: >-
-        未配備。運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。
+        運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。
         同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。
         進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
       security:
@@ -62,11 +62,11 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /release/revisions:
     post:
-      x-implementation-status: planned
+      x-implementation-status: implemented
       operationId: createReleaseRevisions
       summary: 提案採否と追加指示によるAI改稿・再照合を非同期受付
       description: >-
-        未配備。全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。
+        全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。
         指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。
         全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。
         本文全体を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。
@@ -681,6 +681,7 @@ components:
         未対応のサーバーや対象外の原稿ではこの項目を省略。表示・再取得で有料処理を開始しない。
         PROPOSING、RECHECK、PAUSED の間は直接編集とAI操作をロックする。
         IDLE かつ blocked_reason が null の修正用保留原稿に限り操作可能。
+        原稿の findings が空の場合は提案生成のみ不可（409 INVALID_STATE）。直接編集の可否は editable に従う。
         proposal_count が3なら新規生成だけを停止し、既存案の採否と直接編集は引き続き可能。
         manual_count が3なら新たな提案作成、改稿、直接編集を停止する。
         提案生成の待機は PROPOSING と提案セットの retry_at で示す。

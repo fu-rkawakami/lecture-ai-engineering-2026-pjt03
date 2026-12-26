@@ -466,7 +466,7 @@ def test_correction_post_outcomes(contract, name, phase):
     path = "/release/" + name
     op = contract.schema["paths"][path]["post"]
     assert op["security"] == [{"Operator": []}]
-    assert op["x-implementation-status"] == "planned"
+    assert op["x-implementation-status"] == "implemented"
     assert op["requestBody"]["required"]
     assert {"400", "401", "403", "409", "503"} <= op["responses"].keys()
 

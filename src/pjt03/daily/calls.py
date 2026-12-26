@@ -224,6 +224,7 @@ class Calls:
         *,
         review_version=None,
         release_lease=None,
+        correction_version=None,
         rewrite_version=None,
         repair_phase=None,
         **fields,
@@ -267,17 +268,43 @@ class Calls:
             repair_phase in ("repair", "targeted") and stage == "article"
         ):
             raise Hold("PURPOSE_DENIED")
+        generation = correction_version is not None
+        if (
+            generation != ("correction" in fields)
+            or generation
+            and (
+                release_lease is None
+                or review_version is not None
+                or stage != "article"
+                or repair_phase is not None
+                or rewrite_version is not None
+                or store.settings != OperationsLedger("early")
+                or not getattr(self, "rights", None)
+                or set(fields) != {"correction", "selection"}
+            )
+        ):
+            raise Hold("PURPOSE_DENIED")
         if "course_matches" in fields:
             raise Hold("PURPOSE_DENIED")
         matches = []
-        if type(store.settings) is OperationsLedger and permit.purpose in ("daily", "early"):
+        if (
+            not generation
+            and type(store.settings) is OperationsLedger
+            and permit.purpose in ("daily", "early")
+        ):
             matches = hints(event, stage, route.provider, desk.now())
             if matches:
                 fields["course_matches"] = matches
         try:
-            prompt, data = self.request(event, stage, fields)
+            if generation:
+                from pjt03.operations.correction_worker import model_input
+
+                prompt, data = model_input(self, event, fields)
+                limits = REWRITE_INPUT, limits[1]
+            else:
+                prompt, data = self.request(event, stage, fields)
         except Hold as exc:
-            if exc.reason != "INPUT_TOO_LARGE" or not matches:
+            if generation or exc.reason != "INPUT_TOO_LARGE" or not matches:
                 raise
             fields.pop("course_matches")
             matches = []
@@ -287,13 +314,26 @@ class Calls:
         fingerprint = self.fingerprint(
             event, stage, limits, prompt, data, repair_phase, rewrite_version
         )
+        cache_until = min(permit.until, millis(minute(self.day, 7, 15))) // 1000
         if release_lease is not None:
             from pjt03.operations.release_edit import validate_request
 
-            if stage != "check" or review_version is None or rewrite_version is not None:
+            if not generation and (
+                stage != "check" or review_version is None or rewrite_version is not None
+            ):
                 raise Hold("PURPOSE_DENIED")
-            validate_request(desk, self.day, event.event_id, review_version, release_lease)
-            fingerprint = digest(encoded(["release_review", review_version, fingerprint]))
+            version = correction_version if generation else review_version
+            cache_until = min(
+                cache_until,
+                validate_request(
+                    desk, self.day, event.event_id, version, release_lease, generation=generation
+                ),
+            )
+            fingerprint = digest(
+                encoded(
+                    ["release_generation" if generation else "release_review", version, fingerprint]
+                )
+            )
         paper = (
             stage == "article"
             and policy_day(self.day) >= PAPER_FOCUS_EDITION
@@ -337,6 +377,7 @@ class Calls:
                 fingerprint,
                 simulated=False,
                 review_version=review_version,
+                correction_version=correction_version,
                 rewrite_version=rewrite_version,
                 repair_phase=repair_phase,
                 comparison=getattr(self, "comparison", False),
@@ -373,7 +414,9 @@ class Calls:
                 ):
                     raise Hold("REVISION_MISMATCH")
             if release_lease is not None:
-                validate_request(desk, self.day, event.event_id, review_version, release_lease)
+                validate_request(
+                    desk, self.day, event.event_id, version, release_lease, generation=generation
+                )
             elif review_version is not None:
                 current = store.get("NEWS", event.event_id)
                 if (
@@ -469,7 +512,7 @@ class Calls:
                     sk=fingerprint,
                     hash=digest(text.encode()),
                     text=text,
-                    expires_at=min(permit.until, millis(minute(self.day, 7, 15))) // 1000,
+                    expires_at=cache_until,
                 ),
                 active_grant=permit.grant,
             )

@@ -40,7 +40,13 @@ def _admin(store, clock, method, path, query, event, flags, *, server_clock):
             board.pop("draft_until", None)
             board.pop("rules_until", None)
             return dict(board, can_register=False, can_draft=False, next_at=None)
-    if method == "POST" and name in ("decision", "edit", "inspection"):
+    if method == "POST" and name in (
+        "decision",
+        "edit",
+        "inspection",
+        "release/proposals",
+        "release/revisions",
+    ):
         return console.route(store, clock, name, method, api.request_body(event, 24_000))
     api.deny()
 

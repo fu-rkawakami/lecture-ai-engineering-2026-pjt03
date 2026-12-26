@@ -137,8 +137,9 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
 
             result["product_holds"] = held_reviews(store, clock)
             if early:
-                from pjt03.operations import release_edit
+                from pjt03.operations import correction, release_edit
 
+                correction.attach_reviews(desk, admin_rows)
                 articles.extend(release_edit.samples(desk))
             desk.check(desk.now())
         result.update(
@@ -222,7 +223,15 @@ def route(store, clock, path, method, data):
             "control",
         )
         and not (
-            path in ("discovery", "discovery/primary", "discovery/rules", "release/revoke")
+            path
+            in (
+                "discovery",
+                "discovery/primary",
+                "discovery/rules",
+                "release/revoke",
+                "release/proposals",
+                "release/revisions",
+            )
             and store.get("SETUP", "READY").get("discovery_plan")
         )
     ):
@@ -243,6 +252,10 @@ def route(store, clock, path, method, data):
     if method != "POST":
         raise ApiError(404, "UNAVAILABLE")
     now = clock.now()
+    if path in ("release/proposals", "release/revisions"):
+        from pjt03.operations import correction
+
+        return correction.request(store, clock, path, data)
     if path == "discovery/primary":
         from pjt03.operations.discovery import register
 

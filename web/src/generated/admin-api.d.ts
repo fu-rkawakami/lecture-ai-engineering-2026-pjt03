@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * 保留原稿に対するAI修正案生成を非同期受付
-         * @description 未配備。運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。 同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。 進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
+         * @description 運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。 同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。 進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
          */
         post: operations["createReleaseProposals"];
         delete?: never;
@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 提案採否と追加指示によるAI改稿・再照合を非同期受付
-         * @description 未配備。全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。 指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。 全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。 本文全体を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。 受付は配信日06:30 JST未満、直接編集との合計3回まで。再送判定は提案作成と同じ。 通過後は新しい確認待ち原稿の最新idとversionで既存の /decision を別途実行する。 approve は記事のみ、approve_both は設問付き、reject は却下。初版の改稿では設問を引き継がない。 06:45 JST以降の完了では元稿を維持し、確認待ちに移さない。 閲覧可能なら revision_error_code に WINDOW_CLOSED を返し、閲覧期限後は原稿を返さない。
+         * @description 全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。 指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。 全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。 本文全体を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。 受付は配信日06:30 JST未満、直接編集との合計3回まで。再送判定は提案作成と同じ。 通過後は新しい確認待ち原稿の最新idとversionで既存の /decision を別途実行する。 approve は記事のみ、approve_both は設問付き、reject は却下。初版の改稿では設問を引き継がない。 06:45 JST以降の完了では元稿を維持し、確認待ちに移さない。 閲覧可能なら revision_error_code に WINDOW_CLOSED を返し、閲覧期限後は原稿を返さない。
          */
         post: operations["createReleaseRevisions"];
         delete?: never;
@@ -440,7 +440,7 @@ export interface components {
             /** @description 直近改稿履歴の保持期限（JST date-time、任意） */
             expires_at?: components["schemas"]["CorrectionTime"];
         };
-        /** @description 未対応のサーバーや対象外の原稿ではこの項目を省略。表示・再取得で有料処理を開始しない。 PROPOSING、RECHECK、PAUSED の間は直接編集とAI操作をロックする。 IDLE かつ blocked_reason が null の修正用保留原稿に限り操作可能。 proposal_count が3なら新規生成だけを停止し、既存案の採否と直接編集は引き続き可能。 manual_count が3なら新たな提案作成、改稿、直接編集を停止する。 提案生成の待機は PROPOSING と提案セットの retry_at で示す。 PAUSED は改稿・再照合の一時停止。受け付けた案は再開時に再選択しない。 AI改稿中と再照合待ちの間は改稿前の本文を表示し、照合結果の確定時に切り替える。 期限は表示用。手動運転では manual_now が業務時刻であり、端末時計で受付可否を決めない。 最終的な受付可否はサーバーがPOST時に再検査する。 */
+        /** @description 未対応のサーバーや対象外の原稿ではこの項目を省略。表示・再取得で有料処理を開始しない。 PROPOSING、RECHECK、PAUSED の間は直接編集とAI操作をロックする。 IDLE かつ blocked_reason が null の修正用保留原稿に限り操作可能。 原稿の findings が空の場合は提案生成のみ不可（409 INVALID_STATE）。直接編集の可否は editable に従う。 proposal_count が3なら新規生成だけを停止し、既存案の採否と直接編集は引き続き可能。 manual_count が3なら新たな提案作成、改稿、直接編集を停止する。 提案生成の待機は PROPOSING と提案セットの retry_at で示す。 PAUSED は改稿・再照合の一時停止。受け付けた案は再開時に再選択しない。 AI改稿中と再照合待ちの間は改稿前の本文を表示し、照合結果の確定時に切り替える。 期限は表示用。手動運転では manual_now が業務時刻であり、端末時計で受付可否を決めない。 最終的な受付可否はサーバーがPOST時に再検査する。 */
         Correction: {
             phase: components["schemas"]["CorrectionPhase"];
             /** @description 未作成・改稿受付後は null。選択できない間は案を返さず、 一時的な満枠などで有効な案を隠す場合も null とする。 */

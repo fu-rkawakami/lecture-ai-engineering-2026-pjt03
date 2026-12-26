@@ -18,6 +18,7 @@ from pjt03.editorial.selection import Selection, plain
 from pjt03.run_control.policy import LEASE_MS
 
 PREFIX = "RELEASE_HOLD#"
+MAX_BYTES = 340_000
 
 
 def _key(day, identifier):
@@ -107,7 +108,7 @@ def save_hold(desk, day, event, row, sender):
         record["repair_comparison"] = row["repair_comparison"]
     entry = dict(pk="CACHE", sk=sk, draft=record, expires_at=expiry)
     binding = desk.store.get("SETUP", "READY")
-    if _active(desk, day, entry) and len(encoded(entry)) < 340000:
+    if _active(desk, day, entry) and len(encoded(entry)) < MAX_BYTES:
         desk.store.commit(entry, active_grant=desk.permit.grant, setup_revision=binding["revision"])
 
 
@@ -133,6 +134,8 @@ def _entries(desk, day):
 
 
 def samples(desk):
+    from pjt03.operations import correction
+
     day = early.issue_date(desk.now(), "early")
     closed = desk.now() >= minute(day, 6, 30)
     available = None
@@ -170,7 +173,9 @@ def samples(desk):
                 claims=[],
                 judge=quality.judge(row),
                 edition=quality.edition(row),
+                correction=correction.view(desk, day, row, available),
                 editable=row["state"] == "HELD"
+                and not correction.proposing(row)
                 and not closed
                 and available
                 and len(row.get("operator_log", ())) < 3,
@@ -181,6 +186,8 @@ def samples(desk):
 
 
 def _save(desk, day, entry):
+    if len(encoded(entry)) >= MAX_BYTES:
+        raise Hold("STORAGE_LIMIT")
     binding = desk.store.get("SETUP", "READY")
     if not _active(desk, day, entry):
         raise Hold("PERMISSION_CHANGED")
@@ -191,6 +198,8 @@ def request(desk, data, review):
     """HTTP records the manual change only. The next job owns the model call."""
     if desk.store.settings != OperationsLedger("early"):
         raise Hold("PURPOSE_DENIED")
+    from pjt03.operations import correction
+
     day = early.issue_date(desk.now(), "early")
     if desk.now() >= minute(day, 6, 30):
         raise Hold("WINDOW_CLOSED")
@@ -198,6 +207,8 @@ def request(desk, data, review):
     if not entry or entry["revision"] != data["version"] or entry["draft"]["state"] != "HELD":
         raise Hold("REVISION_MISMATCH")
     row = entry["draft"]
+    if correction.proposing(row):
+        raise Hold("REVISION_MISMATCH")
     if not _open(desk, day):
         raise Hold("DRAFT_LIMIT")
     if len(row.get("operator_log", ())) >= 3:
@@ -216,6 +227,8 @@ def request(desk, data, review):
     check_texts(sel, [note], desk.permit.banned)
     row.update(revision=entry["revision"])
     quality.record(row, desk.now(), "edit_article", review, fields=fields)
+    for key in ("proposal_set", "last_revision", "revision_error_code"):
+        row.pop(key, None)
     row["item"].update(changes)
     row.update(
         state="RECHECK",
@@ -228,14 +241,20 @@ def request(desk, data, review):
     _save(desk, day, entry)
 
 
-def validate_request(desk, day, eid, version, lease_revision):
+def validate_request(desk, day, eid, version, lease_revision, *, generation=False):
     """Invoked on cache hits and again after reservation, before sending."""
+    from pjt03.operations.correction import proposing
+
     entry = desk.store.get("CACHE", _key(day, eid))
+    row = entry.get("draft", {})
+    proposal = proposing(row)
+    if generation and not (proposal or row.get("pending_revision") and "candidate" not in row):
+        raise Hold("REVISION_MISMATCH")
     if (
         not _active(desk, day, entry)
         or entry["revision"] != lease_revision
-        or entry["draft"]["state"] != "RECHECK"
-        or entry["draft"]["review_version"] != version
+        or row.get("state") != ("HELD" if generation and proposal else "RECHECK")
+        or row.get("review_version") != version
         or entry["draft"].get("lease_until", 0) <= millis(desk.now())
         or not _open(desk, day)
     ):
@@ -245,10 +264,11 @@ def validate_request(desk, day, eid, version, lease_revision):
     deadline = min(
         entry["draft"]["lease_until"],
         entry["expires_at"] * 1000,
-        millis(minute(day, 6, 45)),
+        millis(minute(day, 6, 30 if proposal else 45)),
     )
     if millis(desk.now()) + (CONNECT_TIMEOUT + RESPONSE_SECONDS) * 1000 >= deadline:
         raise Hold("WINDOW_CLOSED")
+    return entry["expires_at"]
 
 
 def _related(desk, day, entry, row, capacity, result):
@@ -268,10 +288,21 @@ def _related(desk, day, entry, row, capacity, result):
 def recheck(desk, day):
     if desk.store.settings != OperationsLedger("early"):
         return None
+    from pjt03.operations import correction, correction_worker
+
     for entry in _entries(desk, day):
         row = entry["draft"]
-        if row["state"] != "RECHECK" or row["retry_at"] > millis(desk.now()):
+        proposal = correction.proposing(row)
+        revising = "pending_revision" in row
+        if (not proposal and row["state"] != "RECHECK") or row.get("retry_at", 0) > millis(
+            desk.now()
+        ):
             continue
+        if proposal and desk.now() >= minute(day, 6, 30):
+            correction_worker.failed(row, Hold("WINDOW_CLOSED"))
+            row.pop("lease_until", None)
+            _save(desk, day, entry)
+            return dict(state="HELD")
         if not _open(desk, day):
             return None
         # Only one wake may change this edit. Keep the original review_version
@@ -282,9 +313,17 @@ def recheck(desk, day):
         _save(desk, day, entry)
         try:
             sel, sender = _source(desk, day, row)
-            draft = article(
-                {k: row["item"][k] for k in fields_for(row["item"])}, sel, desk.permit.banned
-            )
+            if proposal:
+                correction_worker.propose(desk, day, entry, sel, sender)
+                row.pop("lease_until", None)
+                _save(desk, day, entry)
+                return dict(state="HELD")
+            if revising:
+                draft = correction_worker.candidate(desk, day, entry, sel, sender)
+            else:
+                draft = article(
+                    {k: row["item"][k] for k in fields_for(row["item"])}, sel, desk.permit.banned
+                )
             detail = getattr(sender, "detail_premises", False)
             if detail:
                 check_detail(asdict(draft))
@@ -300,7 +339,12 @@ def recheck(desk, day):
             )
             proof = claims.verify_claims(draft, sel, grants, reply, detail_premises=detail)
         except Pause as exc:
-            row.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason)
+            if proposal or revising:
+                correction_worker.pause(desk, day, row, exc)
+            else:
+                row.update(
+                    retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason
+                )
         except Hold as exc:
             if not _active(desk, day, entry):
                 continue
@@ -311,17 +355,36 @@ def recheck(desk, day):
                     claims.findings(draft, sel, grants, reply, detail_premises=detail),
                     desk.permit.banned,
                 )
-            row.update(
-                state="HELD",
-                issue=exc.reason,
-                findings=issues,
-                judge_hold=isinstance(exc, claims.JudgeHold),
-            )
+            if proposal or revising and not issues:
+                correction_worker.failed(row, exc)
+            else:
+                if revising:
+                    try:
+                        correction_worker.finish(desk, entry, issues)
+                    except Hold as failure:
+                        correction_worker.failed(row, failure)
+                        row.pop("lease_until", None)
+                        _save(desk, day, entry)
+                        return dict(state="HELD")
+                row.update(
+                    state="HELD",
+                    issue=exc.reason,
+                    findings=issues,
+                    judge_hold=isinstance(exc, claims.JudgeHold),
+                )
         else:
             sender.validate(sel.event, desk.now())
             capacity = _capacity(desk, day.isoformat(), row["review_until"])
             if not _open(desk, day) or not _active(desk, day, entry):
                 return None
+            if revising:
+                try:
+                    correction_worker.finish(desk, entry, [])
+                except Hold as failure:
+                    correction_worker.failed(row, failure)
+                    row.pop("lease_until", None)
+                    _save(desk, day, entry)
+                    return dict(state="HELD")
             result = dict(
                 event_id=row["sk"],
                 status="DRAFT",
@@ -333,6 +396,14 @@ def recheck(desk, day):
             )
             if "repair_comparison" in row:
                 result["repair_comparison"] = row["repair_comparison"]
+            if revising:
+                entry["review"] = dict(
+                    grant=row["grant"],
+                    id=row["sk"],
+                    version=1,
+                    source_version=row["evidence"]["source_version"],
+                    correction=correction.view(desk, day, row, False, previous=_id(entry)),
+                )
             entry.pop("draft")
             related = _related(desk, day, entry, row, capacity, result)
             if not desk.enqueue(day, sel.event, result, release=row["release"], related=related):
