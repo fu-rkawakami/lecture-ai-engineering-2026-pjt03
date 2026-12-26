@@ -277,3 +277,21 @@ def test_reject_changed_operating_scope(change):
     binding.update(change)
     with pytest.raises(Hold, match="PERMISSION_DENIED"):
         _prepare(data, decision, binding)
+
+
+@pytest.mark.parametrize(
+    "start,end,expected",
+    [(1, 1, "before_grant"), (0, 0, "expired"), (-1, -1, "expired"), (0, 1, None), (-1, 1, None)],
+)
+def test_record_grant_boundaries_preserve_verdict_and_observation(start, end, expected):
+    from pjt03.discovery.briefs import RecordHold
+
+    data, decision, binding = _case(
+        issued_at=millis(OBSERVED) + start, until=millis(SCHEDULED) + end
+    )
+    if expected:
+        with pytest.raises(RecordHold, match="PERMISSION_DENIED") as error:
+            _prepare(data, decision, binding)
+        assert error.value.category == expected
+    else:
+        assert _prepare(data, decision, binding).observed_at == millis(OBSERVED)

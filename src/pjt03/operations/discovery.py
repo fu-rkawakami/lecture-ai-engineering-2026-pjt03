@@ -298,6 +298,8 @@ def discover(desk, day, papers):
     from .record_updates import snapshot
 
     pinned = snapshot(desk, day, binding, row, batch, journal.runs.records)
+    if "record_counts" in existing:
+        row["record_counts"] = existing["record_counts"]
     if existing.get("record_versions"):
         row["record_versions"] = existing["record_versions"]
     if error and error.reason == "EMPTY_UNCONFIRMED":
