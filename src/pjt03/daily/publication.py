@@ -200,10 +200,15 @@ def prepare_issue(
     boundary = len(ready) if limit is None else limit
     selected = [r.copy() for r in ready[:boundary]]
     replay_overflow = sum(is_fact_replay(r) for r in ready[boundary:])
-    # New week-old first editions can compete today but not roll over tomorrow.
+    # A week-version draft can use its original freshness window only once more.
+    tomorrow = day + timedelta(days=1)
     age_overflow = sum(
         publication_age(r, day) > MAX_AGE
-        and r["published_at"] + MAX_AGE < millis(release + timedelta(days=1))
+        and (
+            r["due"] < key
+            or r["published_at"] + publication_age(r, tomorrow)
+            < millis(release + timedelta(days=1))
+        )
         for r in ready[boundary:]
     )
     for rank, row in enumerate(selected, 1):

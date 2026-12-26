@@ -69,13 +69,69 @@ def test_first_issue_inclusive_window_only(signed):
     assert issue(signed, early.MAX_AGE + 1)["stale"] == 1
 
 
-def test_missed_and_overflow_do_not_get_a_second_week(signed):
+def test_one_more_morning_uses_the_original_week(signed):
+    tomorrow = MORNING + timedelta(days=1)
+    age = 96 * 3600_000
+    assert issue(signed, age, limit=0)["carry"] == 1
+    assert issue(signed, age, now=tomorrow)["ids"] == [signed["sk"]]
+    assert issue(signed, age, now=tomorrow, limit=0)["carry"] == 0
+    assert not issue(signed, age, now=tomorrow + timedelta(days=1))["ids"]
+    # On the third morning this source is still only 65 hours old.
+    recent = 17 * 3600_000
+    assert issue(signed, recent, limit=0)["carry"] == 1
+    assert issue(signed, recent, now=tomorrow, limit=0)["carry"] == 0
+    assert not issue(signed, recent, now=tomorrow + timedelta(days=1))["ids"]
+    edge = 168 * 3600_000 - 24 * 3600_000 - 15 * 60_000
+    assert issue(signed, edge, now=tomorrow)["ids"]
+    assert not issue(signed, edge + 1, now=tomorrow)["ids"]
+    assert issue(signed, edge + 1, limit=0)["age_overflow"] == 1
+    assert not issue(signed, edge, now=tomorrow + timedelta(minutes=15, milliseconds=1))["ids"]
+
+
+def test_no_week_extension_without_a_valid_carry(signed):
+    signed["carry_until"] += 1
     assert issue(signed, 96 * 3600_000, limit=0)["carry"] == 0
     signed.pop("carry_until", None)
     tomorrow = MORNING + timedelta(days=1)
     assert issue(signed, 48 * 3600_000, now=tomorrow)["ids"] == [signed["sk"]]
     assert issue(signed, 48 * 3600_000 + 1, now=tomorrow)["stale"] == 1
     assert not issue(signed, 96 * 3600_000, now=tomorrow)["ids"]
+
+
+def test_week_carry_after_the_first_purge(isolated, monkeypatch):
+    store, clock = isolated
+    clock.at = minute(FIRST - timedelta(days=1), 16)
+    calls = mock_services(
+        isolated, monkeypatch, lambda at, **kw: ir(at=at - timedelta(days=4), **kw)
+    )
+    assert wake(isolated) == "DONE"
+    (row,) = store.query("NEWS", "")
+    assert early.carry_deadline(row) == millis(minute(FIRST + timedelta(days=1), 7, 15)) // 1000
+    assert not early.carry_deadline(dict(row, freshness_version="unknown"))
+    clock.at = minute(FIRST, 7)
+    wake(isolated)
+    assert not call(isolated, "v1/news")["items"]
+    clock.advance(900)
+    wake(isolated)
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["carried"] and draft["facts"] and not draft["approval_closed"]
+    clock.at = minute(FIRST + timedelta(days=1), 6, 45)
+    call(
+        isolated,
+        "admin/decision",
+        dict(
+            id=draft["id"],
+            version=draft["version"],
+            action="approve",
+            confirmed=True,
+            reason="確認",
+        ),
+    )
+    assert not store.get("NEWS", row["sk"])["evidence"]["facts"]
+    clock.advance(900)
+    wake(isolated)
+    assert call(isolated, "v1/news")["items"][0]["date"] == str(FIRST + timedelta(days=1))
+    assert calls == ["rss", "select", "article", "check", "question"]
 
 
 def test_feed_calendar_edge_and_actual_instant():
