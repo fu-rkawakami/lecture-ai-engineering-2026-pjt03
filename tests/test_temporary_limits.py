@@ -1,5 +1,6 @@
 """Real reservation paths with a local ledger and no provider requests."""
 
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
@@ -15,7 +16,16 @@ from pjt03.daily import early
 from pjt03.discovery.search import Search, SearchPolicy
 from pjt03.operations import discovery, manual, shared_io, shared_run
 from pjt03.operations.budget_status import daily_budget_status
-from pjt03.run_control.costs import Budget, Usage
+from pjt03.run_control.costs import (
+    HELIUM,
+    LUNA,
+    SOL,
+    Budget,
+    Usage,
+    editorial_route,
+    openai_editorial,
+    scheduled_editorial,
+)
 
 
 def test_jst_boundary_and_settlement(isolated):
@@ -30,7 +40,8 @@ def test_jst_boundary_and_settlement(isolated):
     start = datetime(2026, 12, 25, 15, tzinfo=UTC)
     end = datetime(2027, 1, 14, 15, tzinfo=UTC)
     ticket = reserve(start - timedelta(seconds=1))
-    assert budget.settle(ticket, start, "DONE", usage=Usage(1000, 100, 100, 0, 0)) == 3000
+    with scheduled_editorial(store, start):
+        assert budget.settle(ticket, start, "DONE", usage=Usage(1000, 100, 100, 0, 0)) == 3000
     assert store.get("PROBE_DAY#2026-12-25", "TOTAL")["spent_micro_usd"] == 3000
     for at in (start, end - timedelta(seconds=1)):
         with pytest.raises(Hold, match="BUDGET_BLOCKED"):
@@ -116,13 +127,20 @@ def test_development_share_and_regular_work(isolated):
     assert call(isolated, "admin/costs")["allocation"]["openai"]["development_available"] == 0
 
 
-def test_scheduled_generation_waits_before_google_call(isolated, monkeypatch):
+def test_scheduled_generation_uses_openai(isolated, monkeypatch):
     store, clock = isolated
     clock.at = early.START.replace(day=26, hour=16)
     calls = _eight_papers(isolated, monkeypatch)
-    assert wake(isolated) == "WAITING"
-    assert "select" in calls and "article" not in calls
+    assert wake(isolated) == "DONE"
+    assert calls.count("article") == calls.count("question") == 5
     assert "google" not in store.get("PROBE_DAY#2026-12-26", "TOTAL")["providers"]
+    attempts = list(store.query("PROBE#2026-12-27", "TRY#"))
+    assert {row["stage"] for row in attempts} == {"select", "article", "check", "question"}
+    for row in attempts:
+        expected = SOL if row["stage"] in ("article", "question") else LUNA
+        assert row["route"] == asdict(expected)
+        assert row["editorial_trial"] and not row["development"]
+    assert not openai_editorial()
 
 
 def test_frozen_manual_day_uses_real_date_for_caps(isolated):
@@ -143,3 +161,40 @@ def test_frozen_manual_day_uses_real_date_for_caps(isolated):
             providers={"google": dict(spent=100_000, reserved=0)},
         )
         assert daily_budget_status(4_000_000, row, day=summary["day"]) == "OK"
+
+
+def test_scheduled_routes_expire_and_old_charge_can_still_settle(isolated):
+    store, _ = isolated
+    budget = Budget(store, 4_000_000, 8192, 16384)
+    end = datetime(2027, 1, 14, 15, tzinfo=UTC)
+    before = end - timedelta(seconds=1)
+    day = end.astimezone(JST).date()
+    with scheduled_editorial(store, before):
+        assert editorial_route("select") == editorial_route("check") == LUNA
+        assert editorial_route("article") == editorial_route("question") == SOL
+        assert editorial_route("article", repair_phase="repair") == LUNA
+        assert editorial_route("article", repair_phase="targeted") == LUNA
+        assert editorial_route("article", rewrite_version=1) == LUNA
+        assert editorial_route("article", correction_version=1) == LUNA
+        with pytest.raises(Hold, match="RESERVATION_DAY_CHANGED"):
+            budget.reserve(day, end, "midnight", "article", "expired", route=SOL, simulated=False)
+        for route in (LUNA, HELIUM):
+            with pytest.raises(Hold, match="ROUTE_DENIED"):
+                budget.reserve(
+                    day, before, "invalid", "article", "denied", route=route, simulated=False
+                )
+        ticket = budget.reserve(
+            day, before, "draft", "article", "request", route=SOL, simulated=False
+        )
+    assert not openai_editorial()
+    with scheduled_editorial(store, end):
+        assert editorial_route("check") == SOL
+        assert editorial_route("question") == editorial_route("article") == HELIUM
+        usage = Usage(1000, 100, 100, 0, 0)
+        assert budget.settle(ticket, end, "DONE", usage=usage) == SOL.micros(1000, 200)
+        assert store.get("PROBE_DAY#2027-01-14", "TOTAL")["reserved_micro_usd"] == 0
+        assert not store.get("PROBE_DAY#2027-01-15", "TOTAL")
+    with pytest.raises(RuntimeError), scheduled_editorial(store, before):
+        assert openai_editorial()
+        raise RuntimeError
+    assert not openai_editorial()

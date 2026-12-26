@@ -10,7 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.common.attribution import SECONDARY
 from pjt03.common.clock import JST, OBSERVE_AFTER, millis, utc
 from pjt03.common.config import Source, digest, encoded
-from pjt03.common.rehearsal import policy_day, rehearsal
+from pjt03.common.rehearsal import policy_day
 from pjt03.editorial.checks import (
     BODY_FIELDS,
     article,
@@ -45,7 +45,13 @@ from pjt03.editorial.selection import (
     select,
     unsafe_text_diagnostic,
 )
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, SUPPLY_EDITION, editorial_route
+from pjt03.run_control.costs import (
+    MAX_DRAFT_EVENTS,
+    ROUTES,
+    SUPPLY_EDITION,
+    editorial_route,
+    openai_editorial,
+)
 
 PURPOSE = "paper-pilot"
 POLICY = "arxiv-cc0-dev-v1"
@@ -377,7 +383,7 @@ def inputs(
         payload["source_data"].update(
             kind=kind, publisher=story.announcement.publisher, vendor=story.announcement.issuer
         )
-    if rehearsal.get() is not None:
+    if openai_editorial():
         route = editorial_route(stage, repair_phase="repair" if repairing or rewriting else None)
         fmt = len(encoded(response_format(route, stage=stage)))
     else:

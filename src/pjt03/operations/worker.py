@@ -11,6 +11,7 @@ from pjt03.daily.jobs import tick
 from pjt03.daily.retention import expire, expire_news
 from pjt03.operations.morning import publish
 from pjt03.operations.runtime import active, client, deadline, ledger, live
+from pjt03.run_control.costs import scheduled_editorial
 
 
 def execute(store, clock, event, *, lane=None, began=None, context=None):
@@ -200,7 +201,8 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         if lane == "morning" and at.hour == 7 and at.minute < 15:
             result = publish(store, clock, permit, now, began, context)
         else:
-            result = tick(store, clock, permit, scheduled_start=now if lane else None)
+            with scheduled_editorial(store, now):
+                result = tick(store, clock, permit, scheduled_start=now if lane else None)
         row["state"] = result["state"]
     except Exception:
         row["state"] = "FAILED"

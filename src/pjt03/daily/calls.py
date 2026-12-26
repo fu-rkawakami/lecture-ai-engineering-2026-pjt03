@@ -10,7 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
-from pjt03.common.rehearsal import policy_day, rehearsal
+from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
@@ -26,7 +26,7 @@ from pjt03.editorial.paper_pilot import (
 )
 from pjt03.editorial.response import parse_paper_response, parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
-from pjt03.run_control.costs import REPAIR_POLICY, Budget, Usage, editorial_route
+from pjt03.run_control.costs import REPAIR_POLICY, Budget, Usage, editorial_route, openai_editorial
 from pjt03.run_control.model_policy import classify_failure
 
 
@@ -412,6 +412,8 @@ class Calls:
                 ),
             )
         except Hold as exc:
+            if exc.reason == "RESERVATION_DAY_CHANGED":
+                raise Pause(exc.reason) from None
             if exc.reason == "BUDGET_BLOCKED":
                 raise Pause(exc.reason, millis(minute(now.date() + timedelta(days=1), 0))) from None
             if exc.reason in ("RETRY_BLOCKED", "RESERVATION_CONFLICT"):
@@ -451,7 +453,7 @@ class Calls:
             budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
             raise
         try:
-            wire = {"stage": stage} if rehearsal.get() is not None else {}
+            wire = {"stage": stage} if openai_editorial() else {}
             reply = models.send_once(route, prompt, data, limits[1], api_key=key, **wire)
             text, usage = models.decode_reply(route, reply)
         except Exception:

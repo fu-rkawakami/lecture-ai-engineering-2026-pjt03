@@ -1,5 +1,7 @@
 """Isolated ledgers for fixed responses and opt-in model probes. USD micros, rounded up once per individual request."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 
@@ -22,6 +24,7 @@ from pjt03.run_control.allocations import (
     reserve_share,
     settle_share,
     supplement,
+    temporary_limits,
 )
 from pjt03.run_control.model_policy import request_issue
 
@@ -107,13 +110,33 @@ ROUTES = {
     "check": Route("openai", "gpt-6.2-sol", "high", 2000, 10000),
     "question": HELIUM,
 }
-# Only the isolated owner worker uses the trial. The model does not identify the task.
+# A model can serve multiple stages. Bind the stage independently on every request.
 LUNA, SOL = ROUTES["select"], ROUTES["check"]
 _TRIAL = {"select": LUNA, "article": SOL, "check": LUNA, "question": SOL}
 
 
+_scheduled_store = ContextVar("scheduled_editorial_store", default=None)
+
+
+@contextmanager
+def scheduled_editorial(store, now):
+    """Only the validated scheduler invocation can opt its own ledger into the trial."""
+    enabled = (
+        rehearsal.get() is None
+        and type(store.settings) is OperationsLedger
+        and store.settings.purpose in ("early", "daily")
+        and temporary_limits(now.astimezone(JST).date().isoformat())
+    )
+    with _scheduled_store.set(store if enabled else None):
+        yield
+
+
+def openai_editorial():
+    return rehearsal.get() is not None or _scheduled_store.get() is not None
+
+
 def editorial_route(stage, *, repair_phase=None, rewrite_version=None, correction_version=None):
-    if rehearsal.get() is None:
+    if not openai_editorial():
         return ROUTES[stage]
     return _trial_route(stage, repair_phase, rewrite_version, correction_version)
 
@@ -326,21 +349,25 @@ class Budget:
             rewrite_version=rewrite_version,
             correction_version=correction_version,
         )
-        if (io := rehearsal.get()) is not None:
-            if (
-                io.store is not self.store
-                or self.store.settings != OperationsLedger("early")
-                or simulated
-                or type(route) is not Route
-                or route != expected
-            ):
+        cost_day = now.astimezone(JST).date().isoformat()
+        trial = openai_editorial()
+        if trial:
+            io = rehearsal.get()
+            if io is not None:
+                authorized = io.store is self.store and self.store.settings == OperationsLedger(
+                    "early"
+                )
+            else:
+                authorized = _scheduled_store.get() is self.store
+                if authorized and not temporary_limits(cost_day):
+                    raise Hold("RESERVATION_DAY_CHANGED")
+            if not authorized or simulated or type(route) is not Route or route != expected:
                 raise Hold("ROUTE_DENIED")
             selected = expected
         else:
             selected = _approved_route(stage, route)
         amount = selected.micros(self.max_inputs, self.max_outputs)
         now_ms = millis(now)
-        cost_day = now.astimezone(JST).date().isoformat()
         pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
         if review_version is not None and (
             stage != "check" or simulated or type(review_version) is not int or review_version < 1
@@ -624,7 +651,7 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
-        if io is not None:
+        if trial:
             attempt["editorial_trial"] = True
         if type(self.store.settings) is OperationsLedger:
             attempt["development"] = development
