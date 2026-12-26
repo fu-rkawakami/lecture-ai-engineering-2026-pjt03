@@ -185,6 +185,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
   const [editingArticle, setEditingArticle] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(false);
   const [unsentProposal, setUnsentProposal] = useState(false);
+  const [claimsOpen, setClaimsOpen] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const matched = sourcesFor(item, selected);
   const [human, setHuman] = useState("unknown");
@@ -203,6 +204,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
   function openClaim(claimNumber: number) {
     const index = claimNumber - 1;
     if (index < 0 || index >= item.claims.length) return;
+    setClaimsOpen(true);
     setSelected(index);
     window.requestAnimationFrame(() => {
       const target = document.getElementById(`${uid}-claim-${index}`);
@@ -394,7 +396,18 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
           </ol>
         </section>
       </div>
-      <Claims item={item} active={selected} select={setSelected} fields={articleFields} idPrefix={uid} />
+      <Claims
+        item={item}
+        active={selected}
+        select={setSelected}
+        fields={articleFields}
+        idPrefix={uid}
+        open={claimsOpen}
+        onOpenChange={(nextOpen) => {
+          setClaimsOpen(nextOpen);
+          if (!nextOpen) setSelected(null);
+        }}
+      />
       {item.auto_repair && (
         <p>初稿で{repairLabel(item.auto_repair)}を検出し、AIが修正しました。第2版は再照合を通過しています。</p>
       )}

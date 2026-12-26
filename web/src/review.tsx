@@ -101,17 +101,29 @@ export function sourcesFor(item: Draft, index: number | null) {
     c.premise_ids.flatMap((id) => item.claims[id]?.evidence ?? []))];
 }
 
-export function Claims({ item, active, select, fields, idPrefix }: {
+export function Claims({ item, active, select, fields, idPrefix, open, onOpenChange }: {
   item: Draft;
   active: number | null;
   select: (index: number | null) => void;
   fields: Record<string, string>;
   idPrefix?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   if (!item.claims.length) return null;
+  const flagCount = item.flags?.length ?? 0;
   return (
-    <section className={ui.claims}>
-      <h3>主張ごとの判定</h3>
+    <details
+      className={ui.claims}
+      open={open}
+      onToggle={(e) => {
+        if (e.target === e.currentTarget) onOpenChange(e.currentTarget.open);
+      }}
+    >
+      <summary>
+        主張ごとの判定（{item.claims.length}件
+        {flagCount > 0 ? `・要照合 ${flagCount}件` : ""}）
+      </summary>
       <p className="text-sm text-slate-600">
         {item.facts.length
           ? "主張を選ぶと、判定理由と対応する出典が表示されます。"
@@ -153,7 +165,7 @@ export function Claims({ item, active, select, fields, idPrefix }: {
           </div>
         );
       })}
-    </section>
+    </details>
   );
 }
 
