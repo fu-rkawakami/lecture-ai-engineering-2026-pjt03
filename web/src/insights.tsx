@@ -485,12 +485,10 @@ export function Performance({
   openTab,
   sharedDaily,
   budgetStatus,
-  onRefresh,
 }: {
   snapshot: number;
   sharedDaily?: boolean;
   budgetStatus?: AdminMetrics["budget_status"];
-  onRefresh?: () => void;
   openTab: (tab: "原稿") => void;
   data: Insights;
   selection: { day: string; jump?: boolean };
@@ -670,17 +668,10 @@ export function Performance({
                 {explain && <p>{explain}</p>}
                 {summary.schedule.needsRefresh && (
                   <p>
-                    朝の記録が揃っていません。「最新の結果を取得」または上部の「更新」で確認してください。
+                    朝の記録が揃っていません。上部の「更新」で確認してください。
                   </p>
                 )}
               </div>
-              {summary.schedule.needsRefresh && onRefresh && (
-                <div className={ui.leadActions}>
-                  <button type="button" onClick={onRefresh}>
-                    最新の結果を取得
-                  </button>
-                </div>
-              )}
             </div>
             <dl className={ui.milestones}>
               {summary.milestones.map((m) => (

@@ -1768,6 +1768,29 @@ def check_shared_daily_insights(page, early_desk):
         expect(result).not_to_contain_text("に要対応が")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
+        # 6c. 当日の朝の記録欠測時: バナー内に「最新の結果を取得」ボタンは出さず、上部の「更新」を案内
+        early_desk["insights"] = {
+            **early_desk["insights"],
+            "days": [
+                empty_shared_day(
+                    "2026-12-21",
+                    state="DONE",
+                    monitor=None,
+                    published=None,
+                    visible=None,
+                    drafts=1,
+                    approved=1,
+                ),
+            ],
+        }
+        refresh.click()
+        expect(picker).to_have_value("2026-12-21")
+        expect(result).to_contain_text(
+            "朝の記録が揃っていません。上部の「更新」で確認してください。"
+        )
+        expect(result.get_by_role("button")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
         # 7. sharedDaily で6日（< 7境界）から7日到達時の「直近の7配信日」「7日推移」への切替
         early_desk.update(
             manual_day="2026-12-23",

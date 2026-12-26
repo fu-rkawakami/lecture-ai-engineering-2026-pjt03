@@ -74,12 +74,6 @@
   display: inline-block; padding: 1px 8px; border-radius: 999px;
   background: #dde8f6; color: #174f91; font-size: 12px; font-weight: 700;
 }
-.leadActions {display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px}
-.lead button {
-  color: var(--mark); background: #fff; border: 1px solid; border-radius: 6px;
-  font-size: 14px; font-weight: 650; min-height: 44px; padding: 6px 14px;
-}
-.lead button:hover {text-decoration: underline}
 .milestones {font-size: 14px; gap: 5px 28px; line-height: 1.6; padding-top: 11px; margin-top: 13px; border-top: 1px solid #ccd7e1}
 .milestones dt {color: #485b70; flex: none}
 .milestones dd {font-weight: 650; min-width: 0; overflow-wrap: anywhere}
