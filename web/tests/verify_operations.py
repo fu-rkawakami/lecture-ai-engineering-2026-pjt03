@@ -974,7 +974,7 @@ def check_menu(page):
     expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
     labels = queue.get_by_role("group", name="原稿の状態").locator("button span")
     expect(labels).to_have_text(
-        ["確認待ち", "要修正", "改稿中", "掲載待ち", "掲載中", "非掲載", "すべて"]
+        ["確認待ち", "要修正", "掲載", "非掲載", "すべて"]
     )
     expect(queue).not_to_contain_text("日次原稿は6時45分まで")
     expect(queue).not_to_contain_text("出典と照合して承認してください。")

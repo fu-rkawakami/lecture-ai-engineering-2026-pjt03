@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { activeFeatures, draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus } from "../src/review-queue.ts";
+import { activeFeatures, draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus, toneOfStatus } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   kind: "daily",
@@ -79,7 +79,7 @@ test("shared slot preview distinguishes eligible approvals from ended one-day re
   assert.match(slotStatus(ready.item), /掲載枠を超え/);
   const approved = daily("a", { state: "APPROVED", fact_replay: true, slots: { ...slots, approved: 6, rank: 6 } });
   assert.match(slotStatus(approved.item), /6位（枠外）/);
-  assert.equal(groupOf(approved), "approved");
+  assert.equal(groupOf(approved), "published");
   assert.match(slotStatus({ ...approved.item, slots: { ...slots, rank: 5 } }), /5位（枠内）/);
   const ended = daily("e", { state: "APPROVED", fact_replay: true, publication_closed: true });
   assert.equal(draftStatus(ended.item), "NOT_LISTED");
@@ -101,9 +101,9 @@ test("groupOf maps daily and feature states to buckets", () => {
     [daily("expired", { state: "HELD", expired: true }), "history"],
     [daily("h1", { state: "HELD" }), "held"],
     [daily("h2", { state: "AUDIT" }), "history"],
-    [daily("h3", { state: "RECHECK" }), "revising"],
-    [daily("h4", { state: "REWRITE" }), "revising"],
-    [daily("a1", { state: "APPROVED" }), "approved"],
+    [daily("h3", { state: "RECHECK" }), "held"],
+    [daily("h4", { state: "REWRITE" }), "held"],
+    [daily("a1", { state: "APPROVED" }), "published"],
     [daily("p1", { state: "PUBLISHED" }), "published"],
     [daily("x1", { state: "REJECTED" }), "history"],
     [daily("x2", { state: "HIDDEN" }), "history"],
@@ -142,8 +142,7 @@ test("filtered filters by bucket and preserves input order", () => {
   assert.deepEqual(keys(filtered(rows, filters({ bucket: "all" }))), keys(rows));
   assert.deepEqual(keys(filtered(rows, filters({ bucket: "ready" }))), [readyDaily.key, readyFeature.key]);
   assert.deepEqual(keys(filtered(rows, filters({ bucket: "held" }))), [held.key]);
-  assert.deepEqual(keys(filtered(rows, filters({ bucket: "approved" }))), [approved.key]);
-  assert.deepEqual(keys(filtered(rows, filters({ bucket: "published" }))), [published.key]);
+  assert.deepEqual(keys(filtered(rows, filters({ bucket: "published" }))), [published.key, approved.key]);
   assert.deepEqual(keys(filtered(rows, filters({ bucket: "history" }))), [expired.key]);
 });
 
@@ -257,18 +256,24 @@ test("only open corrections require action; the final recheck stays in progress"
   assert.equal(groupOf(daily("waiting", product)), "held");
   assert.equal(groupOf(daily("return", {...product, release_hold: false, returnable: true})), "held");
   const checking = daily("final", {...product, state: "RECHECK", manual_count: 3, edit_closed: true});
-  assert.equal(groupOf(checking), "revising");
+  assert.equal(groupOf(checking), "held");
+  assert.equal(toneOfStatus(checking.item.state), "revising");
   assert.equal(groupOf(daily("expired", {...checking.item, expired: true})), "history");
 });
 
-test("all includes each matching daily or feature draft in exactly one of six groups", () => {
+test("all includes each matching daily or feature draft in exactly one of four groups with distinct tones", () => {
   const rows = reviewRows(
     ["AUDIT", "PUBLISHED", "APPROVED", "REWRITE", "HELD", "RECHECK", "READY"].map(
       state => daily(state, {state}).item
     ), {version: 1, items: [feature("news").item]}
   );
-  const groups = ["ready", "held", "revising", "approved", "published", "history"];
-  assert.deepEqual(rows.map(groupOf), ["ready", "ready", "held", "revising", "revising", "approved", "published", "history"]);
+  const groups = ["ready", "held", "published", "history"];
+  assert.deepEqual(rows.map(groupOf), ["ready", "ready", "held", "held", "held", "published", "published", "history"]);
+  assert.deepEqual(rows.map(r => r.item.state), ["READY", "READY", "HELD", "REWRITE", "RECHECK", "APPROVED", "PUBLISHED", "AUDIT"]);
+  assert.equal(toneOfStatus("RECHECK"), "revising");
+  assert.equal(toneOfStatus("REWRITE"), "revising");
+  assert.equal(toneOfStatus("APPROVED"), "approved");
+  assert.equal(toneOfStatus("REJECTED"), "rejected");
   for (const kind of ["all", "paper", "product"]) {
     const parts = groups.flatMap(bucket => filtered(rows, filters({bucket, kind})));
     assert.deepEqual(keys(parts), keys(filtered(rows, filters({kind}))));

@@ -6,8 +6,7 @@ import type { Send } from "./review-model";
 import ui from "./review-list.module.css";
 
 const tabs: Record<Bucket, string> = {
-  ready: "確認待ち", held: "要修正", revising: "改稿中", approved: "掲載待ち",
-  published: "掲載中", history: "非掲載", all: "すべて",
+  ready: "確認待ち", held: "要修正", published: "掲載", history: "非掲載", all: "すべて",
 };
 const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
 const pageSize = 10;
@@ -26,9 +25,9 @@ export function ReviewList({ rows, send, partial, children }: {
   const { bucket, query, kind, from, to } = filter;
   const invalid = !!from && !!to && from > to;
   const scoped = filtered(rows, { ...filter, bucket: "all" });
-  const counts = {ready: 0, held: 0, revising: 0, approved: 0, published: 0, history: 0, all: scoped.length};
+  const counts = {ready: 0, held: 0, published: 0, history: 0, all: scoped.length};
   for (const row of scoped) counts[groupOf(row)]++;
-  const nextBucket = (["held", "revising", "approved", "published"] as const).find(key => counts[key] > 0);
+  const nextBucket = (["held", "published"] as const).find(key => counts[key] > 0);
   const matches = bucket === "all" ? scoped : scoped.filter(row => groupOf(row) === bucket);
   const pages = Math.ceil(matches.length / pageSize);
   const current = Math.max(1, Math.min(page, pages));
@@ -122,14 +121,13 @@ export function ReviewList({ rows, send, partial, children }: {
           {partial && "（一部のみ）"}{(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
         {active && <button type="button" onClick={() => update({...initial, bucket})}><X size={14} aria-hidden />条件をクリア</button>}
       </div>
-      {bucket === "held" && <small>照合で指摘があり、修正が必要な原稿です。</small>}
-      {bucket === "revising" && <small>AIによる改稿や、修正後の再照合を待っている原稿です。</small>}
+      {bucket === "held" && <small>照合で指摘があり修正が必要な原稿と、改稿・再照合の完了待ちの原稿です。</small>}
       {slots && <p className={ui.slots} role="status">
         <strong>{slots.day} 朝刊　最大{slots.limit}件</strong>　承認済みの掲載候補 {slots.approved}件（絞り込み前）<br />
         通常稿と事実を補完した原稿で同じ枠を使います。掲載したい原稿を選んで承認してください。
         上限を超えると掲載時の順位で決まり、枠外の補完稿は翌日に繰り越しません。
       </p>}
-      {bucket === "approved" && !slots && <small>承認済みで、朝7時の掲載を待っている原稿です。</small>}
+      {bucket === "published" && !slots && <small>承認済みの掲載待ちと、現在掲載中の原稿です。</small>}
       {bucket === "history" && <small>掲載見送り・却下・期限切れ・修正受付終了・取り下げ・評価専用の原稿などを表示します。</small>}
       {bucket === "all" && <small>確認待ちから非掲載まで、すべての状態の原稿を表示します。</small>}
       {!invalid && !shown.length && (
