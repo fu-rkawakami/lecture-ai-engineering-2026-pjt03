@@ -491,7 +491,7 @@ export function Performance({
   sharedDaily?: boolean;
   budgetStatus?: AdminMetrics["budget_status"];
   onRefresh?: () => void;
-  openTab: (tab: "原稿" | "情報源") => void;
+  openTab: (tab: "原稿") => void;
   data: Insights;
   selection: { day: string; jump?: boolean };
   choose: (day: string) => void;
@@ -762,7 +762,7 @@ export function Performance({
 
           {d.fact_replay && (
             <p className={ui.note}>
-              うち補完分　原稿 {count(d.fact_replay.drafts)}　承認済み{" "}
+              補完分（当日の原稿・承認に含む）　原稿 {count(d.fact_replay.drafts)}　承認済み{" "}
               {count(d.fact_replay.approved)}　朝の掲載{" "}
               {count(d.fact_replay.published)}。初回集計には含みません。
             </p>

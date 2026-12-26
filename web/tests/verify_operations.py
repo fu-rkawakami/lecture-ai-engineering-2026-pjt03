@@ -1533,8 +1533,8 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.locator("dl div").filter(has_text="06:45 締切").locator("dd")).to_have_text(
             "承認 2 件"
         )
-        expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_contain_text(
-            "2 件"
+        expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_have_text(
+            "2 件（上限 3 件・承認記録と一致）"
         )
         expect(result.locator("dl div").filter(has_text="現在公開中").locator("dd")).to_have_text(
             "1 件"
