@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
 import {
-  canDirectEditHold, isCorrectionArticle,
+  canDirectEditHold, hasMalformedCorrection, isCorrectionArticle,
 } from "./correction-model";
 import { CorrectionPanel, LastRevisionPanel } from "./correction-panel";
 import {
@@ -167,10 +167,11 @@ function HoldFindings({ item, hasCorrection = false }: { item: Draft; hasCorrect
   );
 }
 
-export function DailyReview({ item, send, sendCorrection, onRefresh, daily, sharedDaily, sourceDisplayNames }: {
+export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh, daily, sharedDaily, sourceDisplayNames }: {
   item: Draft;
   send: Send;
   sendCorrection?: SendCorrection;
+  pollStopped?: boolean;
   onRefresh?: () => void;
   daily: boolean;
   sharedDaily?: boolean;
@@ -188,13 +189,14 @@ export function DailyReview({ item, send, sendCorrection, onRefresh, daily, shar
   const matched = sourcesFor(item, selected);
   const [human, setHuman] = useState("unknown");
   const audit = item.state === "AUDIT";
+  const malformedCorrection = hasMalformedCorrection(item);
   const correctionArticle = isCorrectionArticle(item) ? item : null;
   const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
   const source = sourceUrl(item.url);
   const provenance = resolveArticleProvenance(item, sourceDisplayNames);
   const position = slotStatus(item);
   const origin = item.fact_replay ? "製品ニュース・事実補完" : item.release_granted ? "製品ニュース" : "論文";
-  const canEdit = canDirectEditHold(item) && !audit;
+  const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit;
   const canRewrite = item.returnable === true && !audit;
   const reasonLength = Array.from(reason.trim()).length;
   const rewriteTooLong = reasonLength > 300;
@@ -268,12 +270,19 @@ export function DailyReview({ item, send, sendCorrection, onRefresh, daily, shar
       )}
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
       {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。{sharedDaily ? "次の手動処理" : "定期処理"}で改稿・再照合します。承認するまで掲載されません。</p>}
+      {malformedCorrection && (
+        <p className={styles.note} data-tone="stop" role="alert">
+          修正情報の形式が不正なため、安全のためこの原稿の編集・承認操作を停止しています。「更新」で最新状態を再取得してください。
+        </p>
+      )}
       {item.release_hold && <HoldFindings item={item} hasCorrection={Boolean(correctionArticle)} />}
       {correctionArticle && (item.state === "HELD" || item.state === "RECHECK") && (
         <CorrectionPanel
           item={correctionArticle}
           sendCorrection={sendCorrection}
           sharedDaily={sharedDaily}
+          pollStopped={pollStopped}
+          editingDirect={editingArticle || editingQuestion}
           onRefresh={onRefresh}
           onUnsentChange={setUnsentProposal}
         />
@@ -473,7 +482,7 @@ export function DailyReview({ item, send, sendCorrection, onRefresh, daily, shar
                 key={action}
                 variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
                 disabled={
-                  editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
+                  malformedCorrection || editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
                   (action === "rewrite" && rewriteTooLong) ||
                   (action === "verify" && !checked) ||
                   (audit && human === "unknown") ||

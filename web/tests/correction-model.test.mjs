@@ -11,6 +11,7 @@ import {
   evaluateProposalDecisions,
   formatCorrectionTimeJst,
   generateUuidV4,
+  hasMalformedCorrection,
   isActiveCorrectionPhase,
   isCorrectionArticle,
   parseCorrectionErrorBody,
@@ -264,7 +265,36 @@ test("isCorrectionArticle validates legacy omission, valid states, and OpenAPI i
   ];
   for (const [idx, invalid] of invalidCases.entries()) {
     assert.equal(isCorrectionArticle(invalid), false, `invalid case #${idx} should fail`);
+    assert.equal(hasMalformedCorrection(invalid), true, `invalid case #${idx} should fail closed`);
   }
+  assert.equal(hasMalformedCorrection(legacy), false);
+  assert.equal(hasMalformedCorrection(makeArticle()), false);
+
+  // last_revision decisions/proposals ID-set mismatch and duplicate proposal IDs must fail
+  assert.equal(
+    hasMalformedCorrection(
+      makeArticle({
+        correction: makeCorrection({
+          last_revision: makeLastRevision({
+            decisions: [{ proposal_id: PROP_2, decision: "accept" }],
+          }),
+        }),
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    hasMalformedCorrection(
+      makeArticle({
+        correction: makeCorrection({
+          last_revision: makeLastRevision({
+            proposals: [makeProposal(), makeProposal()],
+          }),
+        }),
+      }),
+    ),
+    true,
+  );
 });
 
 test("operation eligibility enforces split proposal_count vs manual_count limits", () => {
@@ -420,9 +450,19 @@ test("helpers cover empty reason fallback, HTTPS-only URLs, UUID v4, diffs, and 
 
   const diffs = revisionDiffFields(
     { title: "見出し", summary: "旧要約", explanation: "同じ", focus: "着眼点", discussion: "問い" },
-    { title: "見出し", summary: "新要約", explanation: "同じ", focus: "着眼点", discussion: "問い" },
+    { title: "見出し", summary: "新要約", explanation: "同じ", focus: "着眼点", discussion: "問い", related_note: "追加メモ" },
   );
-  assert.deepEqual(diffs, [{ field: "summary", label: "要約", before: "旧要約", after: "新要約" }]);
+  assert.deepEqual(diffs, [
+    { field: "summary", label: "要約", before: "旧要約", after: "新要約" },
+    { field: "related_note", label: "関連講義の視点", before: "", after: "追加メモ" },
+  ]);
+  const removedDiff = revisionDiffFields(
+    { title: "見出し", summary: "要約", explanation: "解説", focus: "着眼点", discussion: "問い", related_note: "削除予定" },
+    { title: "見出し", summary: "要約", explanation: "解説", focus: "着眼点", discussion: "問い" },
+  );
+  assert.deepEqual(removedDiff, [
+    { field: "related_note", label: "関連講義の視点", before: "削除予定", after: "" },
+  ]);
 
   assert.match(formatCorrectionTimeJst("2026-12-26T06:30:00+09:00"), /12\/26.*06:30/);
   assert.equal(formatCorrectionTimeJst("invalid"), "不明");

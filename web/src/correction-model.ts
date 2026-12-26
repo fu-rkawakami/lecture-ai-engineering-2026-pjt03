@@ -78,42 +78,60 @@ const LOWER_HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const JST_TIME = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?\+09:00$/;
 
-const PHASES = new Set<string>(["IDLE", "PROPOSING", "RECHECK", "PAUSED"]);
-const PROPOSAL_SET_STATES = new Set<string>(["PROPOSING", "READY_TO_REVIEW", "FAILED", "EXPIRED"]);
-const PROPOSAL_SET_ERRORS = new Set<string>([
-  "GENERATION_FAILED",
-  "VALIDATION_FAILED",
-  "BUDGET_LIMIT",
-  "WINDOW_CLOSED",
-  "DRAFT_LIMIT",
-  "STORAGE_LIMIT",
-  "PERMISSION_CHANGED",
-  "UNAVAILABLE",
-]);
-const BLOCKED_REASONS = new Set<string>([
-  "IN_PROGRESS",
-  "PAUSED",
-  "WINDOW_CLOSED",
-  "RECHECK_LIMIT",
-  "DRAFT_LIMIT",
-  "BUDGET_LIMIT",
-  "STORAGE_LIMIT",
-  "PERMISSION_CHANGED",
-  "INVALID_STATE",
-]);
-const REVISION_ERRORS = new Set<string>([
-  "GENERATION_FAILED",
-  "VALIDATION_FAILED",
-  "TARGET_AMBIGUOUS",
-  "UNCHANGED",
-  "BUDGET_LIMIT",
-  "STORAGE_LIMIT",
-  "WINDOW_CLOSED",
-  "PERMISSION_CHANGED",
-  "UNAVAILABLE",
-]);
+const PHASE_MAP: Record<AdminCorrectionPhase, true> = {
+  IDLE: true,
+  PROPOSING: true,
+  RECHECK: true,
+  PAUSED: true,
+};
+const PROPOSAL_SET_STATE_MAP: Record<AdminProposalSetState, true> = {
+  PROPOSING: true,
+  READY_TO_REVIEW: true,
+  FAILED: true,
+  EXPIRED: true,
+};
+const PROPOSAL_SET_ERROR_MAP: Record<AdminProposalSetErrorCode, true> = {
+  GENERATION_FAILED: true,
+  VALIDATION_FAILED: true,
+  BUDGET_LIMIT: true,
+  WINDOW_CLOSED: true,
+  DRAFT_LIMIT: true,
+  STORAGE_LIMIT: true,
+  PERMISSION_CHANGED: true,
+  UNAVAILABLE: true,
+};
+const BLOCKED_REASON_MAP: Record<AdminBlockedReason, true> = {
+  IN_PROGRESS: true,
+  PAUSED: true,
+  WINDOW_CLOSED: true,
+  RECHECK_LIMIT: true,
+  DRAFT_LIMIT: true,
+  BUDGET_LIMIT: true,
+  STORAGE_LIMIT: true,
+  PERMISSION_CHANGED: true,
+  INVALID_STATE: true,
+};
+const REVISION_ERROR_MAP: Record<AdminRevisionErrorCode, true> = {
+  GENERATION_FAILED: true,
+  VALIDATION_FAILED: true,
+  TARGET_AMBIGUOUS: true,
+  UNCHANGED: true,
+  BUDGET_LIMIT: true,
+  STORAGE_LIMIT: true,
+  WINDOW_CLOSED: true,
+  PERMISSION_CHANGED: true,
+  UNAVAILABLE: true,
+};
+const ARTICLE_STATE_MAP: Record<AdminCorrectionArticle["state"], true> = {
+  HELD: true,
+  RECHECK: true,
+  READY: true,
+};
 const EDITABLE_FIELD_SET = new Set<string>(EDITABLE_FIELD_ORDER);
-const ARTICLE_STATES = new Set<string>(["HELD", "RECHECK", "READY"]);
+
+function hasKey<T extends Record<string, true>>(map: T, value: unknown): value is keyof T {
+  return typeof value === "string" && Object.hasOwn(map, value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -181,7 +199,7 @@ function isValidProposalSet(value: unknown, factCount: number): value is AdminPr
   if (!isRecord(value)) return false;
   if (!isLowerHex64(value.id)) return false;
   if (!isVersion(value.base_version)) return false;
-  if (typeof value.state !== "string" || !PROPOSAL_SET_STATES.has(value.state)) return false;
+  if (!hasKey(PROPOSAL_SET_STATE_MAP, value.state)) return false;
   if (!Array.isArray(value.items) || value.items.length > 32) return false;
   if (!isOptionalRetryAt(value.retry_at)) return false;
   if (!isJstTime(value.expires_at)) return false;
@@ -193,7 +211,7 @@ function isValidProposalSet(value: unknown, factCount: number): value is AdminPr
   }
 
   if (value.state === "FAILED") {
-    if (typeof value.error_code !== "string" || !PROPOSAL_SET_ERRORS.has(value.error_code)) return false;
+    if (!hasKey(PROPOSAL_SET_ERROR_MAP, value.error_code)) return false;
   } else if (value.error_code !== null) {
     return false;
   }
@@ -221,8 +239,15 @@ function isValidLastRevision(value: unknown): value is AdminLastRevision {
     seenDecisionIds.add(d.proposal_id);
   }
   if (!Array.isArray(value.proposals) || value.proposals.length < 1 || value.proposals.length > 32) return false;
+  const seenProposalIds = new Set<string>();
   for (const p of value.proposals) {
     if (!isValidProposal(p, null)) return false;
+    if (seenProposalIds.has(p.proposal_id)) return false;
+    seenProposalIds.add(p.proposal_id);
+  }
+  if (seenProposalIds.size !== seenDecisionIds.size) return false;
+  for (const id of seenDecisionIds) {
+    if (!seenProposalIds.has(id)) return false;
   }
   if (typeof value.instruction !== "string" || Array.from(value.instruction).length > INSTRUCTION_MAX_CODE_POINTS) {
     return false;
@@ -238,20 +263,16 @@ function isValidLastRevision(value: unknown): value is AdminLastRevision {
 
 function isValidCorrection(value: unknown, factCount: number): value is AdminCorrection {
   if (!isRecord(value)) return false;
-  if (typeof value.phase !== "string" || !PHASES.has(value.phase)) return false;
+  if (!hasKey(PHASE_MAP, value.phase)) return false;
   if (!isOptionalRetryAt(value.retry_at)) return false;
   if (!isJstTime(value.edit_until) || !isJstTime(value.approval_until)) return false;
   if (!isLimitCount(value.proposal_count) || !isLimitCount(value.manual_count)) return false;
 
-  if (value.blocked_reason !== null) {
-    if (typeof value.blocked_reason !== "string" || !BLOCKED_REASONS.has(value.blocked_reason)) return false;
-  }
+  if (value.blocked_reason !== null && !hasKey(BLOCKED_REASON_MAP, value.blocked_reason)) return false;
   if (value.proposal_set !== null && !isValidProposalSet(value.proposal_set, factCount)) return false;
   if (value.previous_hold_id !== undefined && !isLowerHex64(value.previous_hold_id)) return false;
   if (value.last_revision !== undefined && !isValidLastRevision(value.last_revision)) return false;
-  if (value.revision_error_code !== undefined) {
-    if (typeof value.revision_error_code !== "string" || !REVISION_ERRORS.has(value.revision_error_code)) return false;
-  }
+  if (value.revision_error_code !== undefined && !hasKey(REVISION_ERROR_MAP, value.revision_error_code)) return false;
 
   const pset = value.proposal_set as AdminProposalSet | null;
   if (value.blocked_reason !== null && pset?.state === "READY_TO_REVIEW") return false;
@@ -278,7 +299,7 @@ function isValidCorrection(value: unknown, factCount: number): value is AdminCor
 export function isCorrectionArticle(item: unknown): item is AdminCorrectionArticle {
   if (!isRecord(item) || item.correction === undefined) return false;
   if (!isLowerHex64(item.id) || !isVersion(item.version)) return false;
-  if (typeof item.state !== "string" || !ARTICLE_STATES.has(item.state)) return false;
+  if (!hasKey(ARTICLE_STATE_MAP, item.state)) return false;
   for (const key of ["title", "summary", "explanation", "focus", "discussion"]) {
     if (typeof item[key] !== "string") return false;
   }
@@ -321,6 +342,11 @@ export function isCorrectionArticle(item: unknown): item is AdminCorrectionArtic
     return false;
   }
   return true;
+}
+
+/** True when the server included `correction` but failed contract validation (must fail closed). */
+export function hasMalformedCorrection(item: unknown): boolean {
+  return isRecord(item) && item.correction !== undefined && !isCorrectionArticle(item);
 }
 
 export function isActiveCorrectionPhase(phase: AdminCorrectionPhase): boolean {
@@ -478,12 +504,15 @@ export function revisionDiffFields(
   for (const field of EDITABLE_FIELD_ORDER) {
     const before = priorBody[field];
     const after = current[field];
-    if (before === undefined || after === undefined || before === after) continue;
+    if (before === undefined && after === undefined) continue;
+    const beforeText = before ?? "";
+    const afterText = after ?? "";
+    if (beforeText === afterText) continue;
     rows.push({
       field,
       label: EDITABLE_FIELD_LABELS[field],
-      before,
-      after,
+      before: beforeText,
+      after: afterText,
     });
   }
   return rows;
@@ -503,7 +532,7 @@ export function blockedReasonMessage(reason: AdminBlockedReason, retryAt?: strin
     case "DRAFT_LIMIT":
       return "確認枠が上限に達しているため、現在この操作は受け付けられません。枠が空いてから再確認してください。";
     case "BUDGET_LIMIT":
-      return "推論費用の枠に達しているため、一時的に実行できません。";
+      return `推論費用の枠に達しているため、一時的に実行できません。${retryText}`;
     case "STORAGE_LIMIT":
       return "保存容量の上限に達しているため、これ以上の変更を保存できません。";
     case "PERMISSION_CHANGED":

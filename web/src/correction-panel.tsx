@@ -43,12 +43,16 @@ export function CorrectionPanel({
   item,
   sendCorrection,
   sharedDaily,
+  pollStopped = false,
+  editingDirect = false,
   onRefresh,
   onUnsentChange,
 }: {
   item: AdminCorrectionArticle;
   sendCorrection?: SendCorrection;
   sharedDaily?: boolean;
+  pollStopped?: boolean;
+  editingDirect?: boolean;
   onRefresh?: () => void;
   onUnsentChange?: (dirty: boolean) => void;
 }) {
@@ -60,7 +64,12 @@ export function CorrectionPanel({
 
   const [decisions, setDecisions] = useState<Record<string, DecisionChoice | undefined>>({});
   const [instruction, setInstruction] = useState("");
-  const [feedback, setFeedback] = useState<{ tone: "action" | "stop"; text: string; needsReload?: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    tone: "action" | "stop";
+    text: string;
+    needsReload?: boolean;
+    showReload?: boolean;
+  } | null>(null);
 
   // Keep idempotency keys per logical submission so 503/network retries reuse the exact key.
   const proposalKeyRef = useRef<{ version: number; key: string } | null>(null);
@@ -73,14 +82,19 @@ export function CorrectionPanel({
     onUnsentChange?.(false);
   }, [psetKey]);
 
+  useEffect(() => {
+    setFeedback(null);
+  }, [item.version, c.phase, psetKey]);
+
   const evaluated = evaluateProposalDecisions(activeItems, decisions, instruction);
   const hasUnsent = Object.values(decisions).some(Boolean) || instruction.trim().length > 0;
   useEffect(() => {
     onUnsentChange?.(activeItems.length > 0 && hasUnsent);
   }, [activeItems.length, hasUnsent]);
 
-  const canGenerate = Boolean(sendCorrection) && canRequestProposals(item);
-  const canSubmit = Boolean(sendCorrection) && canSubmitRevisions(item) && evaluated.canSubmit;
+  const reloadRequired = Boolean(feedback?.needsReload);
+  const canGenerate = Boolean(sendCorrection) && canRequestProposals(item) && !editingDirect && !reloadRequired;
+  const canSubmit = Boolean(sendCorrection) && canSubmitRevisions(item) && evaluated.canSubmit && !editingDirect && !reloadRequired;
   const canShowProposals = activeItems.length > 0 && c.phase === "IDLE" && c.blocked_reason === null;
   const allSkippedWithoutNote = evaluated.noOp;
   const allSkippedWithNote = evaluated.total > 0 && evaluated.undecided === 0 && evaluated.accepted === 0 && evaluated.trimmedInstruction.length > 0;
@@ -110,6 +124,7 @@ export function CorrectionPanel({
         tone: "stop",
         text: conflictErrorMessage(res.code, res.retry_at),
         needsReload: shouldDiscardSelectionsOnConflict(res.code),
+        showReload: true,
       });
     } else if (res.retrySameKey) {
       setFeedback({
@@ -189,6 +204,7 @@ export function CorrectionPanel({
         tone: "stop",
         text: conflictErrorMessage(res.code, res.retry_at),
         needsReload: discard,
+        showReload: true,
       });
     } else if (res.retrySameKey) {
       setFeedback({
@@ -215,9 +231,17 @@ export function CorrectionPanel({
         {c.phase === "PROPOSING" || c.phase === "RECHECK" || c.phase === "PAUSED"
           ? sharedDaily
             ? " 手動運転では自動更新されません。次の手動処理後に「更新」で確認してください。"
-            : " 表示中は30秒以上の間隔で最新状態を自動確認します。"
+            : pollStopped
+              ? " 自動確認は停止中です。「更新」または下のボタンで最新状態を取得してください。"
+              : " 表示中は30秒以上の間隔で最新状態を自動確認します。"
           : ""}
       </p>
+
+      {editingDirect && (
+        <p className={styles.note} data-tone="action" role="alert">
+          直接編集に未保存の変更があります。AI修正案の操作を行うには、先に変更を保存するか元に戻してください。
+        </p>
+      )}
 
       {c.blocked_reason && (
         <p className={styles.note} data-tone={c.phase === "PAUSED" || c.blocked_reason === "DRAFT_LIMIT" ? "action" : "stop"}>
@@ -228,13 +252,6 @@ export function CorrectionPanel({
       {c.revision_error_code && (
         <p className={styles.note} data-tone="stop" role="alert">
           {revisionErrorMessage(c.revision_error_code)}
-        </p>
-      )}
-
-      {pset?.state === "PROPOSING" && (
-        <p className={styles.note} data-tone="action" role="status">
-          AI修正案を作成中です。完了するまでこの原稿への修正操作・直接編集をロックしています。
-          {pset.retry_at && `（目安 ${formatCorrectionTimeJst(pset.retry_at)} JST）`}
         </p>
       )}
 
@@ -250,7 +267,7 @@ export function CorrectionPanel({
         </p>
       )}
 
-      {c.proposal_count >= CORRECTION_LIMIT && c.manual_count < CORRECTION_LIMIT && c.phase === "IDLE" && (
+      {c.proposal_count >= CORRECTION_LIMIT && c.manual_count < CORRECTION_LIMIT && c.phase === "IDLE" && c.blocked_reason === null && (
         <p className={styles.note} data-tone="action">
           提案作成は上限（3 / 3回）に達しました。作成済みの修正案の採否選択と手動の直接編集は引き続き利用できます。
         </p>
@@ -259,7 +276,7 @@ export function CorrectionPanel({
       {feedback && (
         <div className={styles.note} data-tone={feedback.tone} role="alert">
           <p>{feedback.text}</p>
-          {feedback.needsReload && onRefresh && (
+          {(feedback.showReload || feedback.needsReload) && onRefresh && (
             <Button type="button" variant="outline" onClick={() => { setFeedback(null); onRefresh(); }}>
               最新の状態を取得
             </Button>
@@ -294,6 +311,7 @@ export function CorrectionPanel({
               <Button
                 type="button"
                 variant="outline"
+                disabled={reloadRequired}
                 onClick={() => setDecisions(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "accept"])))}
               >
                 すべて採用
@@ -301,6 +319,7 @@ export function CorrectionPanel({
               <Button
                 type="button"
                 variant="outline"
+                disabled={reloadRequired}
                 onClick={() => setDecisions(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "skip"])))}
               >
                 すべて見送り
@@ -322,12 +341,12 @@ export function CorrectionPanel({
                   <div className={ui.proposalTitle}>
                     <span className={ui.proposalIndex}>案 {idx + 1}</span>
                     <b>{EDITABLE_FIELD_LABELS[p.field]}の第{p.position}文</b>
-                    <span className={ui.proposalCategory}>{p.category}</span>
+                    <span className={ui.proposalCategory}><bdi>{p.category}</bdi></span>
                     <span className={ui.proposalState} data-choice={choice ?? "undecided"}>
                       {isAccept ? "採用" : isSkip ? "見送り（原文を維持）" : "未判断"}
                     </span>
                   </div>
-                  <fieldset className={ui.decisionGroup}>
+                  <fieldset className={ui.decisionGroup} disabled={reloadRequired}>
                     <legend className="sr-only">案 {idx + 1} の採否</legend>
                     <label data-selected={isAccept || undefined}>
                       <input
@@ -371,7 +390,7 @@ export function CorrectionPanel({
                     {p.fact_indices.map((factIdx) => (
                       <span key={factIdx} className={ui.proposalFactItem}>
                         出典 {factIdx + 1}
-                        {item.facts[factIdx] ? `「${item.facts[factIdx]}」` : ""}
+                        {item.facts[factIdx] ? <>「<bdi>{item.facts[factIdx]}</bdi>」</> : ""}
                       </span>
                     ))}
                   </p>
@@ -396,6 +415,7 @@ export function CorrectionPanel({
               id={`${uid}-instruction`}
               rows={2}
               value={instruction}
+              disabled={reloadRequired}
               aria-invalid={evaluated.instructionTooLong || undefined}
               aria-describedby={`${uid}-instruction-help${evaluated.instructionTooLong ? ` ${uid}-instruction-error` : ""}`}
               placeholder="例：要約の第1文の語尾を「〜と報告しています」に整えてください。"

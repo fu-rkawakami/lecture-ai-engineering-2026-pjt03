@@ -3222,7 +3222,7 @@ def check_issue11_corrections(chrome, out, width):
             posts.append((url.path, body))
             prop_attempts["count"] += 1
             if prop_attempts["count"] == 1:
-                return route.fulfill(status=503, json=dict(code="UNAVAILABLE"))
+                return route.fulfill(status=500, json=dict(code="INTERNAL_ERROR"))
             desk_state["articles"] = [
                 dict(
                     base_article,
@@ -3258,11 +3258,31 @@ def check_issue11_corrections(chrome, out, width):
             if rev_attempts["count"] == 1:
                 return route.fulfill(status=400, json=dict(code="INVALID_INSTRUCTION"))
             if rev_attempts["count"] == 2:
+                desk_state["articles"] = [
+                    dict(
+                        base_article,
+                        version=4,
+                        correction=dict(
+                            phase="IDLE",
+                            proposal_set=dict(ready_set, base_version=4),
+                            blocked_reason=None,
+                            retry_at=None,
+                            edit_until=edit_until,
+                            approval_until=approval_until,
+                            proposal_count=3,
+                            manual_count=0,
+                        ),
+                    )
+                ]
                 return route.fulfill(status=409, json=dict(code="REVISION_MISMATCH"))
+            assert body["version"] == 4
+            assert body["proposal_set_id"] == set_id
+            assert body["instruction"] == "語尾を整える"
+            assert len(body["decisions"]) == 2
             desk_state["articles"] = [passed_article]
             return route.fulfill(
                 status=202,
-                json=dict(id=hold_id, version=4, outcome="queued", phase="RECHECK"),
+                json=dict(id=hold_id, version=5, outcome="queued", phase="RECHECK"),
             )
         if url.path == "/api/admin/decision":
             body = req.post_data_json
@@ -3319,13 +3339,13 @@ def check_issue11_corrections(chrome, out, width):
     expect(gen_btn).to_be_visible()
     assert not posts
 
-    # 3. 503 retry reuses exact same idempotency_key, then 202 enters PROPOSING lock
+    # 3. 500 retry reuses exact same idempotency_key, then 202 enters PROPOSING lock
     gen_btn.click()
     expect(page.get_by_text("二重受付を防げます")).to_be_visible()
     gen_btn.click()
     expect(page.get_by_text("AI修正案の作成を受け付けました。")).to_be_visible()
     ensure_open()
-    expect(page.get_by_text("AI修正案を作成中です。")).to_be_visible()
+    expect(page.get_by_text("AI処理が進行中のため、修正案の操作と直接編集をロックしています。")).to_be_visible()
     assert posts[0][0] == "/api/admin/release/proposals"
     assert posts[1][0] == "/api/admin/release/proposals"
     assert posts[0][1]["idempotency_key"] == posts[1][1]["idempotency_key"]
@@ -3368,12 +3388,18 @@ def check_issue11_corrections(chrome, out, width):
     expect(inst_box).to_have_attribute("aria-invalid", "true")
     expect(page.get_by_text("追加指示が300字を超えています")).to_be_visible()
 
-    # Partial accept + instruction + direct-edit discard warning
+    # Partial accept + instruction + direct-edit discard warning + unsaved direct edit disables AI submit
     inst_box.fill("語尾を整える")
     page.locator(f'input[name$="{prop_1}"][value="accept"]').check()
     expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
     page.locator("summary").filter(has_text="原稿を編集").click()
     expect(page.get_by_text("入力中のAI修正案の採否選択・追加指示は無効になり破棄されます。")).to_be_visible()
+    summary_input = page.locator('textarea[name="summary"]')
+    orig_summary = summary_input.input_value()
+    summary_input.fill(orig_summary + "一時編集")
+    expect(page.get_by_role("button", name="選択した方針で改稿・再照合を依頼")).to_be_disabled()
+    expect(page.get_by_text("直接編集に未保存の変更があります。")).to_be_visible()
+    summary_input.fill(orig_summary)
     page.locator("summary").filter(has_text="原稿を編集").click()
 
     panel = page.get_by_role("region", name="AI修正案と改稿・再照合")
@@ -3383,19 +3409,24 @@ def check_issue11_corrections(chrome, out, width):
     submit_rev.click()
     expect(panel.get_by_text("追加指示の形式または内容が受け付けられません")).to_be_visible()
 
-    # 409 REVISION_MISMATCH discards old selections and offers reload
+    # 409 REVISION_MISMATCH discards old selections, locks old form, and forces reload to v4
     submit_rev.click()
     expect(panel.get_by_text("古い選択を破棄したため")).to_be_visible()
     expect(panel.get_by_role("button", name="最新の状態を取得")).to_be_visible()
-    expect(page.get_by_role("button", name="未判断が 2件あります")).to_be_disabled()
+    expect(panel.locator(f'input[name$="{prop_1}"][value="accept"]')).to_be_disabled()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    panel.get_by_role("button", name="最新の状態を取得").click()
+    expect(page.get_by_text("原稿 v4", exact=False)).to_be_visible()
+    ensure_open()
 
-    # Reselect and submit -> passes into new NEWS READY with previous_hold_id & last_revision
+    # Reselect on reloaded v4 and submit -> passes into new NEWS READY with previous_hold_id & last_revision
     page.locator(f'input[name$="{prop_1}"][value="accept"]').check()
     page.locator(f'input[name$="{prop_2}"][value="skip"]').check()
-    inst_box.fill("語尾を整える")
+    page.get_by_label("追加の修正指示（任意）").fill("語尾を整える")
     page.get_by_role("button", name="選択した方針で改稿・再照合を依頼").click()
     assert posts[-1][0] == "/api/admin/release/revisions"
+    assert posts[-1][1]["version"] == 4
+    assert posts[-1][1]["idempotency_key"] != posts[-2][1]["idempotency_key"]
     assert posts[-1][1]["decisions"] == [
         dict(proposal_id=prop_1, decision="accept"),
         dict(proposal_id=prop_2, decision="skip"),
