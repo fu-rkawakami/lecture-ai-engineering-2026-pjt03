@@ -4,6 +4,7 @@ import http.client
 import json
 import ssl
 from dataclasses import FrozenInstanceError, fields
+from datetime import datetime
 from types import SimpleNamespace
 
 import boto3
@@ -845,11 +846,14 @@ def test_no_stripping_prose_into_json_text():
         parse_response(text, "select")
 
 
-@pytest.mark.parametrize(("provider", "cost"), [("openai", 12), ("google", 180), ("bedrock", 4)])
+@pytest.mark.parametrize(
+    ("provider", "cost"), [("openai", 12), ("google", 180), ("google", None), ("bedrock", 4)]
+)
 def test_cli_single_request_through_transport_and_ledger(
     provider, cost, make_run, monkeypatch, capsys
 ):
-    run = make_run(purpose="dev")
+    at = datetime(2027, 1, 14 if cost is None else 15, 18, tzinfo=cli.JST)
+    run = make_run(purpose="dev", at=at)
     for k, v in {
         "PJT03_ENV": "local",
         "PJT03_PURPOSE": "dev",
@@ -891,6 +895,15 @@ def test_cli_single_request_through_transport_and_ledger(
         calls = transport.calls
         monkeypatch.setattr(models, "HTTPSConnection", transport)
     args = ["--live", provider]
+    if cost is None:
+        assert cli.main(args) == 1
+        assert capsys.readouterr().out.strip() == "BUDGET_BLOCKED"
+        assert not calls
+        assert cli.Budget(run.store, 100000, 8192, 4096).totals(at.date(), simulated=False) == (
+            0,
+            0,
+        )
+        return
     assert cli.main(args) == 0
     output = capsys.readouterr().out
     assert "fixture-only-key" not in output and "Kairo" not in output

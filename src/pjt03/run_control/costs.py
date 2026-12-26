@@ -1,5 +1,7 @@
 """Isolated ledgers for fixed responses and opt-in model probes. USD micros, rounded up once per individual request."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 
@@ -16,7 +18,14 @@ from pjt03.common.config import (
 from pjt03.common.rehearsal import policy_day, rehearsal
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
-from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share, supplement
+from pjt03.run_control.allocations import (
+    effective_limit,
+    provider_limit,
+    reserve_share,
+    settle_share,
+    supplement,
+    temporary_limits,
+)
 from pjt03.run_control.model_policy import request_issue
 
 _OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT")
@@ -101,13 +110,33 @@ ROUTES = {
     "check": Route("openai", "gpt-6.2-sol", "high", 2000, 10000),
     "question": HELIUM,
 }
-# Only the isolated owner worker uses the trial. The model does not identify the task.
+# A model can serve multiple stages. Bind the stage independently on every request.
 LUNA, SOL = ROUTES["select"], ROUTES["check"]
 _TRIAL = {"select": LUNA, "article": SOL, "check": LUNA, "question": SOL}
 
 
+_scheduled_store = ContextVar("scheduled_editorial_store", default=None)
+
+
+@contextmanager
+def scheduled_editorial(store, now):
+    """Only the validated scheduler invocation can opt its own ledger into the trial."""
+    enabled = (
+        rehearsal.get() is None
+        and type(store.settings) is OperationsLedger
+        and store.settings.purpose in ("early", "daily")
+        and temporary_limits(now.astimezone(JST).date().isoformat())
+    )
+    with _scheduled_store.set(store if enabled else None):
+        yield
+
+
+def openai_editorial():
+    return rehearsal.get() is not None or _scheduled_store.get() is not None
+
+
 def editorial_route(stage, *, repair_phase=None, rewrite_version=None, correction_version=None):
-    if rehearsal.get() is None:
+    if not openai_editorial():
         return ROUTES[stage]
     return _trial_route(stage, repair_phase, rewrite_version, correction_version)
 
@@ -320,21 +349,25 @@ class Budget:
             rewrite_version=rewrite_version,
             correction_version=correction_version,
         )
-        if (io := rehearsal.get()) is not None:
-            if (
-                io.store is not self.store
-                or self.store.settings != OperationsLedger("early")
-                or simulated
-                or type(route) is not Route
-                or route != expected
-            ):
+        cost_day = now.astimezone(JST).date().isoformat()
+        trial = openai_editorial()
+        if trial:
+            io = rehearsal.get()
+            if io is not None:
+                authorized = io.store is self.store and self.store.settings == OperationsLedger(
+                    "early"
+                )
+            else:
+                authorized = _scheduled_store.get() is self.store
+                if authorized and not temporary_limits(cost_day):
+                    raise Hold("RESERVATION_DAY_CHANGED")
+            if not authorized or simulated or type(route) is not Route or route != expected:
                 raise Hold("ROUTE_DENIED")
             selected = expected
         else:
             selected = _approved_route(stage, route)
         amount = selected.micros(self.max_inputs, self.max_outputs)
         now_ms = millis(now)
-        cost_day = now.astimezone(JST).date().isoformat()
         pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
         if review_version is not None and (
             stage != "check" or simulated or type(review_version) is not int or review_version < 1
@@ -553,15 +586,21 @@ class Budget:
             reserved_micro_usd=0,
             limit_micro_usd=self.limit_micro_usd,
         )
+        ceiling_total = (
+            effective_limit(self.limit_micro_usd, day=cost_day)
+            if not simulated
+            else self.limit_micro_usd
+        )
         if (
             total["limit_micro_usd"] != self.limit_micro_usd
-            or total["reserved_micro_usd"] + total["spent_micro_usd"] + amount
-            > self.limit_micro_usd
+            or total["reserved_micro_usd"] + total["spent_micro_usd"] + amount > ceiling_total
         ):
+            raise Hold("BUDGET_BLOCKED")
+        ceiling = provider_limit(total, selected.provider, day=None if simulated else cost_day)
+        if not simulated and selected.provider == "google" and ceiling == 0:
             raise Hold("BUDGET_BLOCKED")
         if type(self.store.settings) is OperationsLedger:
             check_provider_totals(total)
-            ceiling = provider_limit(total, selected.provider)
             if (
                 selected.provider == "google"
                 and not development
@@ -579,7 +618,13 @@ class Budget:
             )
             if provider["reserved"] + provider["spent"] + amount > ceiling:
                 raise Hold("BUDGET_BLOCKED")
-            reserve_share(total, selected.provider, amount, development=development)
+            reserve_share(
+                total,
+                selected.provider,
+                amount,
+                development=development,
+                day=None if simulated else cost_day,
+            )
             provider["reserved"] += amount
         total["reserved_micro_usd"] += amount
         run.update(
@@ -606,7 +651,7 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
-        if io is not None:
+        if trial:
             attempt["editorial_trial"] = True
         if type(self.store.settings) is OperationsLedger:
             attempt["development"] = development

@@ -6,7 +6,6 @@ from dataclasses import asdict
 from pjt03.adapters.models import response_format
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, encoded
-from pjt03.common.rehearsal import rehearsal
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
 from pjt03.daily.revision import fields_for
@@ -16,7 +15,7 @@ from pjt03.editorial.checks import article
 from pjt03.editorial.paper_pilot import REWRITE_INPUT
 from pjt03.operations import correction, correction_text
 from pjt03.operations import release_edit as held
-from pjt03.run_control.costs import LUNA
+from pjt03.run_control.costs import LUNA, openai_editorial
 from pjt03.run_control.policy import LEASE_MS
 
 PROMPT = """あなたは製品ニュースの校正担当。出典の facts だけを根拠にして対象の日本語の文を修正する。
@@ -36,7 +35,7 @@ def model_input(sender, event, fields):
     if evidence["facts"] != list(event.lead.facts):
         raise Hold("EVIDENCE_CHANGED")
     data = encoded(dict(source_data=evidence, **fields))
-    fmt = len(encoded(response_format(LUNA, stage="article"))) if rehearsal.get() else 0
+    fmt = len(encoded(response_format(LUNA, stage="article"))) if openai_editorial() else 0
     if len(data) + len(PROMPT.encode()) + fmt + 512 > REWRITE_INPUT:
         raise Hold("INPUT_TOO_LARGE")
     return PROMPT, data
