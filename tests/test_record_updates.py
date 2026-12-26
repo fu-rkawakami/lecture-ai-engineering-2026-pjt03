@@ -443,3 +443,94 @@ def test_family_version_covers_every_model_and_is_order_independent(isolated, mo
         dict(data["releases"][0], id=f"fixture-{c}", model=f"Orchid 5 {c}") for c in "ABCDEFGHI"
     ]
     assert not build()
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("ok", "pinned"),
+        ("before", "before_grant"),
+        ("expired", "expired"),
+        ("short", "expires_before_review"),
+        ("old", "stale"),
+        ("lab", "identity_mismatch"),
+        ("no_version", "identity_unconfirmed"),
+        ("mixed", "unknown"),
+        ("superseded", "stale"),
+        ("multiple", "pinned"),
+        ("version", "identity_mismatch"),
+        ("note", "insufficient_evidence"),
+        ("invalid", "unknown"),
+        ("empty", None),
+    ],
+)
+def test_snapshot_classifies_once_per_group(isolated, monkeypatch, case, expected):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from pjt03.common.clock import millis
+    from pjt03.daily.desk import minute
+    from pjt03.discovery.board import token
+    from pjt03.discovery.parsers import durability
+    from pjt03.discovery.pipeline import reference
+    from pjt03.operations.record_updates import snapshot
+
+    store, clock = isolated
+    _, get = arrange(isolated, monkeypatch)
+    setup = store.get("SETUP", "READY")
+    data = json.loads(get(CURVE))
+    row = data["releases"][0]
+    day = date.fromisoformat(DAY)
+    seen = millis(clock.now())
+    rule = next(iter(setup["record_grants"].values()))
+    if case == "before":
+        rule["issued_at"] = seen + 1
+    elif case in {"expired", "short"}:
+        rule["until"] = millis(minute(day, 7, 15 if case == "short" else 0))
+    elif case in {"old", "superseded"}:
+        row["day"] = "2026-12-10"
+    elif case == "lab":
+        row["lab"] = "Meta"
+    elif case == "no_version":
+        row["model"] = "Orchid"
+    elif case == "version":
+        data["releases"].append(dict(row, id="fixture-second", model="Orchid 2.2"))
+    elif case == "note":
+        row["note"] = "Unverified change"
+    setup["record_grants"] = {grant_id(setup, rule): None if case == "invalid" else rule}
+    if case == "mixed":
+        future = dict(rule, issued_at=seen + 1)
+        expired = dict(rule, until=seen)
+        setup["record_grants"] = {grant_id(setup, g): g for g in (future, expired)}
+    if case in {"superseded", "multiple"}:
+        old = dict(rule, until=seen)
+        setup["record_grants"] = {grant_id(setup, old): old, **setup["record_grants"]}
+    hits = () if case == "empty" else durability(data)[1]
+    run = SimpleNamespace(
+        route="durability", status="DONE" if hits else "EMPTY", observed_at=seen, items=hits
+    )
+    desk = SimpleNamespace(now=clock.now, permit=SimpleNamespace(excluded=set()))
+    items = [dict(id=token(reference(h)), reason="EVIDENCE_REQUIRED", verified=False) for h in hits]
+    board = dict(view=dict(items=items))
+    cached = snapshot(desk, day, setup, board, SimpleNamespace(results=[run]), data)
+    assert bool(cached) == (expected == "pinned")
+    assert board["record_counts"] == ({expected: 1} if expected else {})
+    assert run.observed_at == seen
+
+
+def test_board_retry_keeps_denial_without_copying_evidence(isolated, monkeypatch):
+    from pjt03.operations.discovery import BOARD
+
+    store, clock = isolated
+    calls, _ = arrange(isolated, monkeypatch, note="No specific update")
+    assert wake(isolated) == "WAITING"
+    counts = {"insufficient_evidence": 1}
+    assert store.get(BOARD, DAY)["record_counts"] == counts
+    clock.advance(900)
+    wake(isolated)
+    clock.at = early.START.replace(hour=18, minute=3)
+    wake(isolated)
+    assert store.get(BOARD, DAY)["record_counts"] == counts
+    assert store.get("NIGHT", DAY)["record_counts"] == counts
+    assert not store.get("CACHE", "BRIEFS#" + DAY)
+    assert not set(calls).intersection({"select", "article", "check", "question"})

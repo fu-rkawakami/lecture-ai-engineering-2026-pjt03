@@ -129,6 +129,14 @@ def grant_id(binding, rule):
     )
 
 
+class RecordHold(Hold):
+    """Refine a stop for internal counts without changing the public hold code."""
+
+    def __init__(self, reason, category):
+        super().__init__(reason)
+        self.category = category
+
+
 def _authorize(binding, decision, observed, now, scheduled):
     try:
         plan = binding["discovery_plan"]
@@ -179,11 +187,14 @@ def _authorize(binding, decision, observed, now, scheduled):
                 type(n) is int and n > 0
                 for n in (rule["issued_at"], rule["until"], binding["until"], plan["until"])
             )
-            and rule["issued_at"] <= observed <= now
-            and observed <= scheduled
-            and max(scheduled, now) < min(rule["until"], binding["until"], plan["until"])
         ):
             raise Hold("PERMISSION_DENIED")
+        if observed < rule["issued_at"]:
+            raise RecordHold("PERMISSION_DENIED", "before_grant")
+        if observed > now or observed > scheduled:
+            raise Hold("PERMISSION_DENIED")
+        if max(scheduled, now) >= min(rule["until"], binding["until"], plan["until"]):
+            raise RecordHold("PERMISSION_DENIED", "expired")
     except AttributeError, KeyError, TypeError, Invalid:
         raise Hold("PERMISSION_DENIED") from None
     if (
@@ -202,8 +213,10 @@ def _fresh(day, zone, at, scheduled):
     actual = (EPOCH + timedelta(milliseconds=at)).astimezone(JST).date()
     max_age = intake_age(due) if due == actual else MAX_AGE
     start, end = release_window(date.fromisoformat(day), zone)
-    if not millis(end) <= at <= millis(start) + max_age:
-        raise Hold("OUTSIDE_WINDOW")
+    if at < millis(end):
+        raise RecordHold("OUTSIDE_WINDOW", "not_yet")
+    if at > millis(start) + max_age:
+        raise RecordHold("OUTSIDE_WINDOW", "stale")
 
 
 def _identity(label):

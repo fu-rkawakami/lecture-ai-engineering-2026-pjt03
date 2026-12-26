@@ -21,6 +21,7 @@ from pjt03.discovery.briefs import (
     Brief,
     FamilyBrief,
     RecordDecision,
+    RecordHold,
     _authorize,
     _identity,
     check_publication,
@@ -29,8 +30,8 @@ from pjt03.discovery.briefs import (
 )
 from pjt03.discovery.matching import eligible
 from pjt03.discovery.pipeline import reference
-from pjt03.discovery.publisher_links import official_hit
-from pjt03.discovery.publishers import publication_key
+from pjt03.discovery.publisher_links import collision_names, official_hit
+from pjt03.discovery.publishers import publication_key, recognized_issuer
 from pjt03.discovery.record_replay import Group, resolve_group
 from pjt03.editorial.checks import ARTICLE_FIELDS
 
@@ -101,10 +102,14 @@ def new_model_grant(
 def match(hit, note, key, rule):
     # official_hit checks the URL issuer against the lab, including its known aliases.
     issuer = official_hit(hit)
+    if not issuer:
+        expected = recognized_issuer(hit.url) if hit.url else None
+        if expected and hit.signal and hit.signal not in collision_names(expected):
+            raise RecordHold("EVIDENCE_REQUIRED", "identity_mismatch")
+        raise RecordHold("EVIDENCE_REQUIRED", "identity_unconfirmed")
     if rule.get("format") == LISTINGS:
         if not (
-            issuer
-            and 1 <= len(hit.title) <= 120
+            1 <= len(hit.title) <= 120
             and hit.title.isprintable()
             and re.search("[A-Za-z]", hit.title)
             and isinstance(note, str)
@@ -131,13 +136,9 @@ def match(hit, note, key, rule):
     features = rule.get("updates", [])
     versions = _VERSION.findall(hit.title)
     change = _ADDED.fullmatch(note)
-    if not (
-        issuer
-        and len(versions) == 1
-        and change
-        and type(features) is list
-        and change[1] in features
-    ):
+    if len(versions) != 1:
+        raise RecordHold("EVIDENCE_REQUIRED", "identity_unconfirmed")
+    if not (change and type(features) is list and change[1] in features):
         raise Hold("EVIDENCE_REQUIRED")
     return RecordDecision(
         record_id=hit.external_id,
@@ -158,7 +159,7 @@ def match(hit, note, key, rule):
 def _family(model):
     version = _VERSION.search(model)
     if not version or not re.search(r"[a-zA-Z]", model[: version.start()]):
-        raise Hold("EVIDENCE_REQUIRED")
+        raise RecordHold("EVIDENCE_REQUIRED", "identity_unconfirmed")
     return _identity(model[: version.end()])
 
 
@@ -185,7 +186,7 @@ def _bundle(data, hits, key, rule, binding, excluded, **times):
     if len({h.signal for h in hits}) != 1 or (
         rule.get("format") != LISTINGS and len({_family(h.title) for h in hits}) != 1
     ):
-        raise Hold("EVIDENCE_REQUIRED")
+        raise RecordHold("EVIDENCE_REQUIRED", "identity_mismatch")
     rows = resolve_group(data, spec, prior=set(), excluded=excluded, max_models=10)
     members = []
     for hit, row in zip(hits, rows, strict=True):
@@ -206,14 +207,41 @@ def _url_key(url):
     return publication_key(url).rstrip("/")
 
 
+_STOP = {
+    "PERMISSION_DENIED": "permission",
+    "PERMISSION_CHANGED": "permission",
+    "EVIDENCE_REQUIRED": "insufficient_evidence",
+    "EVIDENCE_CHANGED": "identity_mismatch",
+}
+
+
 def snapshot(desk, day, binding, board, batch, data):
     """Only the first successful, authorized observation may create a snapshot."""
     if not data or not isinstance(binding.get("record_grants"), dict):
         return None
-    run = next((r for r in batch.results if r.route == "durability" and r.status == "DONE"), None)
-    if not run:
+    if not binding["record_grants"]:
         return None
+    runs = [r for r in batch.results if r.route == "durability"]
+    run = next((r for r in runs if r.status == "DONE"), None)
+    if not run:
+        if runs and all(r.status == "EMPTY" for r in runs):
+            board["record_counts"] = {}
+        return None
+    # One verdict per assessed URL group, up to the existing ten-snapshot limit.
+    # Absent = no observation; an empty map means zero groups assessed.
+    counts = board["record_counts"] = {}
     now = desk.now()
+    # For reporting only. Never change which grants are tried or authorize a record.
+    current = [
+        key
+        for key, rule in binding["record_grants"].items()
+        if isinstance(rule, dict)
+        and "revoked" not in rule
+        and rule.get("dataset") == CURVE
+        and type(rule.get("issued_at")) is int
+        and type(rule.get("until")) is int
+        and rule["issued_at"] <= millis(now) < rule["until"]
+    ]
     due = minute(day, 7)
     visible = {
         i["id"]
@@ -228,7 +256,10 @@ def snapshot(desk, day, binding, board, batch, data):
             grouped[_url_key(hit.url)].append(hit)
     for group in grouped.values():
         group.sort(key=lambda h: (_identity(h.title), h.external_id))
-        if not all(token(reference(h)) in visible and h.external_id in notes for h in group):
+        if not all(token(reference(h)) in visible for h in group):
+            continue
+        if not all(h.external_id in notes for h in group):
+            counts["unknown"] = counts.get("unknown", 0) + 1
             continue
         hit = group[0]
         ref = token(reference(hit))
@@ -237,6 +268,7 @@ def snapshot(desk, day, binding, board, batch, data):
             now=now,
             scheduled_at=due,
         )
+        reasons = {}
         for key, rule in binding["record_grants"].items():
             try:
                 if len(group) > 1:
@@ -248,14 +280,34 @@ def snapshot(desk, day, binding, board, batch, data):
                 if min(
                     binding["until"], binding["discovery_plan"]["until"], rule["until"]
                 ) <= millis(minute(day, 7, 15)):
+                    reasons[key] = "expires_before_review"
                     continue
-            except Hold, TypeError, KeyError, ValueError, AttributeError:
+            except RecordHold as exc:
+                reasons[key] = exc.category
+                continue
+            except Hold as exc:
+                reasons[key] = _STOP.get(exc.reason, "unknown")
+                continue
+            except TypeError, KeyError, ValueError, AttributeError:
+                reasons[key] = "unknown"
                 continue
             if len(encoded(asdict(brief))) > 16000 or len(brief.credit) > 600:
+                reasons[key] = "too_large"
                 continue
             if brief.event_id not in desk.permit.excluded:
                 rows[ref] = asdict(brief)
+                outcome = "pinned"
+            else:
+                outcome = "excluded"
             break
+        else:
+            # An obsolete rule cannot mask the sole current rule's decision.
+            distinct = set(reasons.values())
+            if len(current) == 1:
+                outcome = reasons[current[0]]
+            else:
+                outcome = distinct.pop() if len(distinct) == 1 else "unknown"
+        counts[outcome] = counts.get(outcome, 0) + 1
         if len(rows) >= 10:
             break
     if not rows:

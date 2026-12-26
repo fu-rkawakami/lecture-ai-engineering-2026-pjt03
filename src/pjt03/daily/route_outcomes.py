@@ -36,6 +36,23 @@ _REASONS = _INTERNAL | {
 }
 
 
+_RECORD_OUTCOMES = {
+    "before_grant",
+    "expired",
+    "expires_before_review",
+    "permission",
+    "not_yet",
+    "stale",
+    "identity_mismatch",
+    "identity_unconfirmed",
+    "insufficient_evidence",
+    "excluded",
+    "too_large",
+    "unknown",
+    "pinned",
+}
+
+
 def _summary(row):
     status, count = row.get("status"), row.get("count")
     if (
@@ -73,6 +90,7 @@ def capture(store, run, tally=None):
     binding = store.get("SETUP", "READY")
     plan = binding.get("discovery_plan")
     if not plan:
+        run.pop("record_counts", None)
         previous = (run.get("source_outcomes") or {}).get("arxiv", {})
         if (
             binding.get("grant") == run["grant"]
@@ -108,6 +126,15 @@ def capture(store, run, tally=None):
         count = run["route_outcomes"].get("durability", {}).get("count")
         if type(dated) is int and type(count) is int and 0 <= dated <= count:
             run["durability_dated_count"] = dated
+        run.pop("record_counts", None)
+        counts = board.get("record_counts")
+        if (
+            run["route_outcomes"].get("durability", {}).get("status") in COMPLETE
+            and isinstance(counts, dict)
+            and counts.keys() <= _RECORD_OUTCOMES
+            and all(type(n) is int and n >= 0 for n in counts.values())
+        ):
+            run["record_counts"] = dict(counts)
         run["route_plan"] = fingerprint
         source_outcomes.capture(run, board, binding)
         funnel.capture(run, board, tally)
@@ -120,6 +147,7 @@ def capture(store, run, tally=None):
         or set(run.get("route_outcomes", {})) != set(plan["routes"])
     ):
         run.pop("durability_dated_count", None)
+        run.pop("record_counts", None)
         run.pop("route_plan", None)
         run.pop("source_outcomes", None)
         if binding.get("grant") == run["grant"]:

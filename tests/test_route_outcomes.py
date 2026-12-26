@@ -167,3 +167,29 @@ def test_no_plan_does_not_require_optional_routes(env):
         run["source_outcomes"] = {"arxiv": dict(status=status, count=count)}
         capture(store, run)
         assert run["source_outcomes"]["arxiv"] == dict(status=status, count=count)
+
+
+@pytest.mark.parametrize(
+    "counts", [None, {}, {"pinned": 1}, {"unknown": 1}, {"url": 1}, {"stale": -1}]
+)
+def test_record_counts_only_keep_classified_totals_for_the_current_plan(env, monkeypatch, counts):
+    store, _ = env
+    monkeypatch.setitem(PLAN, "routes", ["durability"])
+    run = setup_board(
+        store,
+        [dict(id="durability", status="DONE", count=1)],
+        **({} if counts is None else dict(record_counts=counts)),
+    )
+    capture(store, run)
+    if counts in ({}, {"pinned": 1}, {"unknown": 1}):
+        assert run["record_counts"] == counts
+    else:
+        assert "record_counts" not in run
+    get = store.get
+    monkeypatch.setattr(store, "get", lambda pk, sk: {} if pk == BOARD else get(pk, sk))
+    previous = run.get("record_counts")
+    capture(store, run)
+    assert run.get("record_counts") == previous
+    run["grant"] = "other"
+    capture(store, run)
+    assert "record_counts" not in run
