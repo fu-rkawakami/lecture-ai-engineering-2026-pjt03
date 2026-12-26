@@ -11,8 +11,14 @@ from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START
-from pjt03.run_control.allocations import extend_share, reserve_share, settle_share
-from pjt03.run_control.costs import PROVIDER_LIMITS, ROUTES, check_provider_totals
+from pjt03.run_control.allocations import (
+    effective_limit,
+    extend_share,
+    provider_limit,
+    reserve_share,
+    settle_share,
+)
+from pjt03.run_control.costs import ROUTES, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
 
 from .parsers import citations
@@ -376,17 +382,19 @@ class Search:
             limit_micro_usd=self.limit_micro_usd,
         )
         amount = cap * TOOL_MICROS + ROUTE.micros(self.policy.max_inputs, OUTPUT_LIMIT)
+        ceiling = effective_limit(self.limit_micro_usd, day=cost_day)
         if (
             total["limit_micro_usd"] != self.limit_micro_usd
-            or total["spent_micro_usd"] + total["reserved_micro_usd"] + amount
-            > self.limit_micro_usd
+            or total["spent_micro_usd"] + total["reserved_micro_usd"] + amount > ceiling
         ):
             raise Hold("BUDGET_BLOCKED")
         check_provider_totals(total)
         account = total.setdefault("providers", {}).setdefault("openai", dict(reserved=0, spent=0))
-        if account["spent"] + account["reserved"] + amount > PROVIDER_LIMITS["openai"]:
+        if account["spent"] + account["reserved"] + amount > provider_limit(
+            total, "openai", day=cost_day
+        ):
             raise Hold("BUDGET_BLOCKED")
-        reserve_share(total, "openai", amount, development=development)
+        reserve_share(total, "openai", amount, development=development, day=cost_day)
         account["reserved"] += amount
         total["reserved_micro_usd"] += amount
         row = dict(

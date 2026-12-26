@@ -19,7 +19,7 @@ from pjt03.operations.budget_status import daily_budget_status, provider_ceiling
 from pjt03.operations.insights import attach_visibility, insights
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.allocations import breakdown
+from pjt03.run_control.allocations import breakdown, effective_limit
 
 
 def save_source(store, body):
@@ -116,7 +116,7 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
         revision=binding["revision"],
         source="arXiv cs.IR" if early else "arXiv cs.CL",
         until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
-        limit_micro_usd=binding["limit"],
+        limit_micro_usd=effective_limit(binding["limit"], day=now.date().isoformat()),
         live=live(),
     )
     if shared_start is None:
@@ -162,14 +162,15 @@ def api_costs(store, clock):
     if not binding:
         raise ApiError(403, "FORBIDDEN")
     today = clock.now().astimezone(JST).date()
-    limit = binding["limit"]
+    cost_day = today.isoformat()
+    limit = effective_limit(binding["limit"], day=cost_day)
 
     def line(ceiling):
         return dict(today=0, reserved=0, month=0, month_reserved=0, ceiling=ceiling)
 
     current = {}
     total = line(limit)
-    providers = {name: line(cap) for name, cap in provider_ceilings(limit).items()}
+    providers = {name: line(cap) for name, cap in provider_ceilings(limit, day=cost_day).items()}
     for n in range(1, today.day + 1):
         day = today.replace(day=n)
         row = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
@@ -177,7 +178,7 @@ def api_costs(store, clock):
             continue
         if day == today:
             current = row
-            for name, cap in provider_ceilings(limit, row).items():
+            for name, cap in provider_ceilings(limit, row, day=cost_day).items():
                 providers[name]["ceiling"] = cap
         for name, amounts in [("total", total), *providers.items()]:
             if name == "total":
@@ -199,7 +200,7 @@ def api_costs(store, clock):
         providers=providers,
         total=total,
         incomplete=incomplete,
-        allocation=None if incomplete else breakdown(current, limit),
+        allocation=None if incomplete else breakdown(current, limit, day=cost_day),
     )
 
 

@@ -288,6 +288,8 @@ def _eight_papers(isolated, monkeypatch):
 
 @pytest.mark.parametrize("day,approved", [(23, 6), (27, 4)])
 def test_owner_five_slots_with_individual_approvals(isolated, monkeypatch, day, approved):
+    # Exercise the last approval deadline with ordinary generation enabled.
+    monkeypatch.setattr("pjt03.run_control.allocations.temporary_limits", lambda day: False)
     store, clock = isolated
     if day == 23:
         # A carried draft competes with the new shortlist for the same five slots.

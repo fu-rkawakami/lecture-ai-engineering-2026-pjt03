@@ -5,11 +5,42 @@ assign older charges to a department by inference or release unresolved costs.
 """
 
 import re
+from datetime import date
 
 from pjt03.common.config import Hold
+from pjt03.common.rehearsal import review_date
 
 PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 DEVELOPMENT_PERCENT = 20
+LIMIT_CHANGE = date(2026, 12, 26)
+_TEMPORARY_LIMITS = {"openai": 3_500_000, "google": 0}
+
+
+def limit_date(day: str | None) -> date | None:
+    """JST reservation day. A frozen editorial clock must not extend a spending policy."""
+    if day is None:
+        return None
+    try:
+        parsed = date.fromisoformat(day)
+    except ValueError, TypeError:
+        raise Hold("BUDGET_BLOCKED") from None
+    if parsed.isoformat() != day:
+        raise Hold("BUDGET_BLOCKED")
+    return review_date(parsed)
+
+
+def temporary_limits(day: str | None) -> bool:
+    today = limit_date(day)
+    return today is not None and LIMIT_CHANGE <= today < date(2027, 1, 15)
+
+
+def effective_limit(limit, *, day):
+    # The signed grant and historical TOTAL keep their original, possibly lower, limits.
+    return min(limit, sum(_TEMPORARY_LIMITS.values())) if temporary_limits(day) else limit
+
+
+def _base_limits(day):
+    return _TEMPORARY_LIMITS if temporary_limits(day) else PROVIDER_LIMITS
 
 
 def google_extra(total):
@@ -57,9 +88,9 @@ def supplement(total):
     return amount, events
 
 
-def provider_limit(total, provider):
-    base = PROVIDER_LIMITS.get(provider, 0)
-    return base + (google_extra(total) if provider == "google" else 0)
+def provider_limit(total, provider, *, day=None):
+    base = _base_limits(day).get(provider, 0)
+    return base + (google_extra(total) if provider == "google" and base else 0)
 
 
 def _empty():
@@ -70,8 +101,10 @@ def _used(line):
     return line["spent"] + line["reserved"]
 
 
-def breakdown(total, limit):
+def breakdown(total, limit, *, day=None):
     """Show actual shares and the most each kind of work can still reserve."""
+    limits = _base_limits(day)
+    limit = effective_limit(limit, day=day)
     pools = total.get("allocation", {})
     dev = pools.get("development", {})
     daily = pools.get("daily", {})
@@ -80,8 +113,8 @@ def breakdown(total, limit):
     dev_limit = limit * DEVELOPMENT_PERCENT // 100
     dev_room = max(0, dev_limit - sum(map(_used, dev.values())))
     result = {}
-    for name, base in PROVIDER_LIMITS.items():
-        cap = provider_limit(total, name)
+    for name, base in limits.items():
+        cap = provider_limit(total, name, day=day)
         provider = shared.get(name, _empty())
         test = dev.get(name, _empty())
         regular = daily.get(name, _empty())
@@ -116,10 +149,11 @@ def _bucket(total, name, purpose):
     return total.setdefault("allocation", {}).setdefault(purpose, {}).setdefault(name, _empty())
 
 
-def reserve_share(total, name, amount, *, development):
+def reserve_share(total, name, amount, *, development, day=None):
     if (
         development
-        and amount > breakdown(total, total["limit_micro_usd"])[name]["development_available"]
+        and amount
+        > breakdown(total, total["limit_micro_usd"], day=day)[name]["development_available"]
     ):
         raise Hold("BUDGET_BLOCKED")
     _bucket(total, name, "development" if development else "daily")["reserved"] += amount

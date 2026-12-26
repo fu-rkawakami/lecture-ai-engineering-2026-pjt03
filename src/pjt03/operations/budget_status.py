@@ -3,7 +3,14 @@
 from typing import Literal
 
 from pjt03.common.config import Hold
-from pjt03.run_control.allocations import breakdown, provider_limit, supplement
+from pjt03.run_control.allocations import (
+    LIMIT_CHANGE,
+    breakdown,
+    effective_limit,
+    limit_date,
+    provider_limit,
+    supplement,
+)
 from pjt03.run_control.costs import PROVIDER_LIMITS
 
 BudgetStatus = Literal["OK", "AT_LIMIT", "EXCEEDED", "UNKNOWN"]
@@ -13,13 +20,15 @@ def _nonneg_int(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-def provider_ceilings(limit: int, row: dict | None = None) -> dict[str, int]:
+def provider_ceilings(
+    limit: int, row: dict | None = None, *, day: str | None = None
+) -> dict[str, int]:
     """Effective daily per-provider ceilings in integer micro-USD."""
     current = row or {}
     ceilings = {}
     for name in PROVIDER_LIMITS:
-        cap = provider_limit(current, name)
-        if name == "google":
+        cap = provider_limit(current, name, day=day)
+        if name == "google" and cap:
             cap += supplement(current)[0]
         ceilings[name] = min(limit, cap)
     return ceilings
@@ -41,10 +50,12 @@ def daily_budget_status(
     if not isinstance(total, dict):
         return "UNKNOWN"
     try:
-        ceilings = provider_ceilings(limit, total)
+        ceilings = provider_ceilings(limit, total, day=day)
+        overall = effective_limit(limit, day=day)
+        cutover = limit_date(day) == LIMIT_CHANGE
     except Hold, KeyError, TypeError, AttributeError:
         return "UNKNOWN"
-    if any(type(cap) is not int or cap <= 0 for cap in ceilings.values()):
+    if any(type(cap) is not int or cap < 0 for cap in ceilings.values()):
         return "UNKNOWN"
     if not total:
         return "OK"
@@ -87,14 +98,16 @@ def daily_budget_status(
         if not isinstance(total["allocation"], dict):
             return "UNKNOWN"
         try:
-            breakdown(total, limit)
+            breakdown(total, limit, day=day)
         except Hold, KeyError, TypeError, AttributeError:
             return "UNKNOWN"
     checks = [
-        (spent, reserved, limit),
+        (spent, reserved, overall),
         *(
             (provider_amounts[name][0], provider_amounts[name][1], cap)
             for name, cap in ceilings.items()
+            # The switch day's prior charges still count towards the combined cap.
+            if cap or (not cutover and provider_amounts[name] != (0, 0))
         ),
     ]
     if any(settled > cap for settled, _, cap in checks):

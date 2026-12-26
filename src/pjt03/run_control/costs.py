@@ -16,7 +16,13 @@ from pjt03.common.config import (
 from pjt03.common.rehearsal import policy_day, rehearsal
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
-from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share, supplement
+from pjt03.run_control.allocations import (
+    effective_limit,
+    provider_limit,
+    reserve_share,
+    settle_share,
+    supplement,
+)
 from pjt03.run_control.model_policy import request_issue
 
 _OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_LIMIT")
@@ -553,15 +559,21 @@ class Budget:
             reserved_micro_usd=0,
             limit_micro_usd=self.limit_micro_usd,
         )
+        ceiling_total = (
+            effective_limit(self.limit_micro_usd, day=cost_day)
+            if not simulated
+            else self.limit_micro_usd
+        )
         if (
             total["limit_micro_usd"] != self.limit_micro_usd
-            or total["reserved_micro_usd"] + total["spent_micro_usd"] + amount
-            > self.limit_micro_usd
+            or total["reserved_micro_usd"] + total["spent_micro_usd"] + amount > ceiling_total
         ):
+            raise Hold("BUDGET_BLOCKED")
+        ceiling = provider_limit(total, selected.provider, day=None if simulated else cost_day)
+        if not simulated and selected.provider == "google" and ceiling == 0:
             raise Hold("BUDGET_BLOCKED")
         if type(self.store.settings) is OperationsLedger:
             check_provider_totals(total)
-            ceiling = provider_limit(total, selected.provider)
             if (
                 selected.provider == "google"
                 and not development
@@ -579,7 +591,13 @@ class Budget:
             )
             if provider["reserved"] + provider["spent"] + amount > ceiling:
                 raise Hold("BUDGET_BLOCKED")
-            reserve_share(total, selected.provider, amount, development=development)
+            reserve_share(
+                total,
+                selected.provider,
+                amount,
+                development=development,
+                day=None if simulated else cost_day,
+            )
             provider["reserved"] += amount
         total["reserved_micro_usd"] += amount
         run.update(
