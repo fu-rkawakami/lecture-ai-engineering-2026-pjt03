@@ -1,11 +1,4 @@
 /* Compact editorial annotations; long paper titles never widen the columns. */
-.tools {
-  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
-  column-gap:20px; padding:12px 0; border-block:1px solid var(--color-line);
-  font-size:14px; color:var(--muted);
-}
-.tools b { color:var(--ink); font-size:16px; font-variant-numeric:tabular-nums; }
-.tools small { margin:0; }
 .fact { padding:4px 6px; }
 .fact[data-current=true] {
   background:var(--highlight); box-shadow:inset 3px 0 var(--color-accent);

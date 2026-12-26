@@ -2872,7 +2872,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(page.get_by_text("更新しました。")).to_be_visible()
             path, data = posts[-1]
             review = data.pop("review")
-            assert review["human"] == "correct" and 0 <= review["seconds"] <= 7200
+            assert (
+                review["human"] == "correct"
+                and isinstance(review["seconds"], int)
+                and 0 <= review["seconds"] <= 7200
+            )
             assert path == "/api/admin/decision" and data == dict(
                 id=DRAFT["id"], version=3, action="approve", confirmed=True, reason=""
             )
@@ -2888,24 +2892,29 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                     page.get_by_role("button", name="原稿", exact=True).click()
                 else:
                     expect(tab).to_have_count(0)
-                # A saved revision must remount the review, including the clock and human label.
+                # A saved revision must remount the review, including the hidden clock and human label.
                 page.locator("summary").filter(has_text=DRAFT["title"]).click()
+                draft_details = page.locator("details[name='active-draft'][open]")
+                expect(draft_details).not_to_contain_text("確認時間")
                 human = page.get_by_label("修正前の原稿の事実確認")
                 human.select_option("error")
                 page.get_by_text("原稿を編集", exact=True).click()
                 page.locator('textarea[name="title"]').fill("架空の修正版")
                 page.get_by_label("変更理由").fill("表現を訂正")
-                expect(page.get_by_text("0分00秒", exact=True)).not_to_be_visible()
+                page.wait_for_timeout(1100)
                 early_desk["articles"] = [
                     dict(DRAFT, id="e" * 64, title="架空の修正版", version=4, judge="pass")
                 ]
                 page.get_by_role("button", name="変更を保存", exact=True).click()
                 page.locator("summary").filter(has_text="架空の修正版").click()
                 expect(human).to_have_value("unknown")
-                expect(page.get_by_text("0分00秒", exact=True)).to_be_visible()
+                expect(page.locator("details[name='active-draft'][open]")).not_to_contain_text(
+                    "確認時間"
+                )
                 expect(page.get_by_text("未保存の変更があります", exact=False)).to_have_count(0)
                 assert (
-                    posts[-1][1]["review"]["seconds"] >= 1
+                    isinstance(posts[-1][1]["review"]["seconds"], int)
+                    and posts[-1][1]["review"]["seconds"] >= 1
                     and posts[-1][1]["review"]["human"] == "error"
                 )
                 page.get_by_label("判断の理由").fill("再確認")

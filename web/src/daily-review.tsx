@@ -15,7 +15,7 @@ import { sourceUrl } from "./source-url";
 import { resolveArticleProvenance } from "./insights-eval";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
-import { ChangePreview, Claims, History, duration, prompts, sourcesFor, useReviewClock } from "./review";
+import { ChangePreview, Claims, History, prompts, sourcesFor, useReviewClock } from "./review";
 import ui from "./review.module.css";
 
 type FieldValues = Record<string, string | string[] | number[]>;
@@ -227,7 +227,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
   if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
   if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
   const timed = !!item.judge && (actions.length > 0 || canEdit);
-  const timer = useReviewClock(timed);
+  const timer = useReviewClock(timed, false);
   const reserve = reserveLabel(item);
   const submit: Send = (path, payload, prompt) => send(
     path,
@@ -261,12 +261,6 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
               ? `確認待ちのまま残すと、出典の利用条件を満たす限り、${item.approval_last} 6時45分まで確認できます。`
               : "これ以降の繰り越しはありません。"}
         </p>
-      )}
-      {timed && (
-        <div className={ui.tools}>
-          <div>確認時間　<b>{duration(timer.elapsed)}</b>{timer.paused && "　停止中"}</div>
-          <small>画面を離れるか、60秒操作しないと一時停止します。判断や変更の保存時に記録します。</small>
-        </div>
       )}
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
       {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。{sharedDaily ? "次の手動処理" : "定期処理"}で改稿・再照合します。承認するまで掲載されません。</p>}
