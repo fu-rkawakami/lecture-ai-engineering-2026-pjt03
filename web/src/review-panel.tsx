@@ -4,7 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import topics from "../../config/topics.json";
 import { lectures } from "./meta";
 import type { Draft, Question, ReviewArticle, Send } from "./review-model";
-import { bucketOfStatus, type FeatureRow } from "./review-queue";
+import { toneOfStatus, type FeatureRow } from "./review-queue";
 import { storySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceCredits } from "./source-credits";
@@ -41,7 +41,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
 }) {
   const ready = status === "READY" || status === "CARRIED";
   const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD", "PREVIEW"].includes(status));
-  const tone = status === "REJECTED" ? "rejected" : bucketOfStatus(status);
+  const tone = toneOfStatus(status);
   return (
     <summary className={ui.row}>
       <span className={ui.badge} data-tone={tone}>{state[status] ?? status}</span>

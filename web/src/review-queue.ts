@@ -32,7 +32,19 @@ export function activeFeatures(batch: FeatureBatch, now = Date.now()): FeatureBa
   return items.length === batch.items.length ? batch : { ...batch, items };
 }
 
-const priority = { ready: 0, held: 1, revising: 2, approved: 3, published: 4, history: 5 };
+function statusOf(row: ReviewRow): string {
+  return row.kind === "daily" ? draftStatus(row.item) : row.item.state;
+}
+
+function rowRank(row: ReviewRow): number {
+  const status = statusOf(row);
+  if (status === "READY" || status === "PREVIEW" || status === "CARRIED") return 0;
+  if (status === "HELD") return 1;
+  if (status === "RECHECK" || status === "REWRITE") return 2;
+  if (status === "APPROVED") return 3;
+  if (status === "PUBLISHED") return 4;
+  return 5;
+}
 
 export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): ReviewRow[] {
   const rows: ReviewRow[] = drafts.map(item => ({
@@ -43,12 +55,12 @@ export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): Review
       rows.push({ kind: "feature", key: `feature:${item.id}:${batch.version}`, item, batchVersion: batch.version });
     }
   }
-  // Preserve each API's order within a state. Announcement and issue dates differ.
-  return rows.sort((a, b) => priority[groupOf(a)] - priority[groupOf(b)]);
+  // Preserve each API's order within a state. Keep HELD before REWRITE/RECHECK and APPROVED before PUBLISHED.
+  return rows.sort((a, b) => rowRank(a) - rowRank(b));
 }
 
 
-export type Bucket = keyof typeof priority | "all";
+export type Bucket = "ready" | "held" | "published" | "history" | "all";
 
 export type Filters = {
   bucket: Bucket;
@@ -98,15 +110,20 @@ export function slotStatus(item: Draft): string {
 
 export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
   if (state === "READY" || state === "PREVIEW" || state === "CARRIED") return "ready";
-  if (state === "HELD") return "held";
-  if (state === "RECHECK" || state === "REWRITE") return "revising";
-  if (state === "APPROVED") return "approved";
-  if (state === "PUBLISHED") return "published";
+  if (state === "HELD" || state === "RECHECK" || state === "REWRITE") return "held";
+  if (state === "APPROVED" || state === "PUBLISHED") return "published";
   return "history";
 }
 
+export function toneOfStatus(state: string): Exclude<Bucket, "all"> | "revising" | "approved" | "rejected" {
+  if (state === "REJECTED") return "rejected";
+  if (state === "RECHECK" || state === "REWRITE") return "revising";
+  if (state === "APPROVED") return "approved";
+  return bucketOfStatus(state);
+}
+
 export function groupOf(row: ReviewRow): Exclude<Bucket, "all"> {
-  return bucketOfStatus(row.kind === "daily" ? draftStatus(row.item) : row.item.state);
+  return bucketOfStatus(statusOf(row));
 }
 
 export function rowDate(row: ReviewRow): string {

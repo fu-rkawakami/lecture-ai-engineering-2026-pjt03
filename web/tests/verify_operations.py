@@ -974,7 +974,7 @@ def check_menu(page):
     expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
     labels = queue.get_by_role("group", name="原稿の状態").locator("button span")
     expect(labels).to_have_text(
-        ["確認待ち", "要修正", "改稿中", "掲載待ち", "掲載中", "非掲載", "すべて"]
+        ["確認待ち", "要修正", "掲載", "非掲載", "すべて"]
     )
     expect(queue).not_to_contain_text("日次原稿は6時45分まで")
     expect(queue).not_to_contain_text("出典と照合して承認してください。")
@@ -1106,6 +1106,15 @@ def check_long_queue(page, inbox):
     expect(rows.first).to_contain_text("架空の原稿 010")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     inbox.get_by_role("button", name="条件をクリア").click()
+    state_button(inbox, "published").click()
+    expect(inbox).to_contain_text("承認済みの掲載待ちと、現在掲載中の原稿です。")
+    expect(rows.first.locator("summary span").first).to_have_text("掲載待ち")
+    expect(rows.first.locator("summary span").first).to_have_attribute("data-tone", "approved")
+    nav.get_by_role("button", name="次へ").click()
+    nav.get_by_role("button", name="次へ").click()
+    badges = [b.get_attribute("data-tone") for b in rows.locator("summary > span:first-child").all()]
+    assert "approved" in badges and "published" in badges
+    assert badges.index("approved") < badges.index("published")
     state_button(inbox, "ready").click()
     nav.get_by_role("button", name="次へ").click()
     rows.first.locator("summary").first.click()
