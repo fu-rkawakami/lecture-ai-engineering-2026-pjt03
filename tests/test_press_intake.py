@@ -14,8 +14,8 @@ from test_operations_cloud import job as job
 
 from pjt03.adapters import models
 from pjt03.common.config import Hold, encoded
-from pjt03.daily import followup, supply
-from pjt03.daily.desk import minute
+from pjt03.daily import early, followup, supply
+from pjt03.daily.desk import Desk, minute
 from pjt03.daily.harvest import HarvestError
 from pjt03.operations import discovery, press_intake, worker
 
@@ -337,3 +337,89 @@ def test_synthetic_other_outlets_preserve_attribution(press, isolated, name, url
     (a,) = call(isolated, "admin/desk")["articles"]
     assert a["state"] == "READY" and a["url"].rstrip("/") == url.rstrip("/")
     assert a["source_kind"] == ("report" if name in press_intake.REPORTS else "official")
+
+
+def test_press_window_uses_bound_policy_but_keeps_virtual_deadline(press, isolated, monkeypatch):
+    from pjt03.operations import manual, shared_io, shared_run
+    from pjt03.reader.contract import ApiError
+
+    live, calls = press
+    base, real = isolated
+    # A different ledger already has a grant. It cannot authorize the replay.
+    install(live)
+    shared_run.start(base, real, "owner")
+    run = manual.current(base, real, "owner")
+    store, clock, permit = shared_run.session(run)
+    desk = Desk(store, clock, permit)
+    day = run.day + timedelta(days=1)
+    assert day < early.WEEK_FIRST <= date.fromisoformat(run.marker["policy_day"])
+    read = Mock(side_effect=AssertionError("unapproved fetch"))
+    monkeypatch.setattr(press_intake.press, "read", read)
+    with shared_io.isolated(store, clock, None):
+        assert not store.get("SETUP", "READY").get("press_grants")
+        assert press_intake.run(desk, day) == {"state": "EMPTY"}
+        with pytest.raises(Hold, match="PERMISSION_DENIED"):
+            install(desk, day=day, feed=None, owner=False)
+        with pytest.raises(Hold, match="PERMISSION_DENIED"):
+            press_intake.run(live, DAY)
+        clock.at = minute(run.day, 12)
+        feed = FEED.replace(b"Wed, 23 Dec", b"Fri, 18 Dec")
+        install(desk, day=day, feed=feed)
+        assert store.get("PRESS", str(day))["state"] == "PENDING"
+        assert not base.get("PRESS", str(day))
+        binding = store.get("SETUP", "READY")
+        binding["discovery_plan"]["until"] = int(real.now().timestamp() * 1000)
+        store.commit(binding)
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            press_intake.run(desk, day)
+        binding["discovery_plan"] = base.get("SETUP", "READY")["discovery_plan"]
+        store.commit(binding)
+        clock.at = minute(day, 6, 45)
+        with pytest.raises(Hold, match="WINDOW_CLOSED"):
+            press_intake.run(desk, day)
+        clock.at = minute(run.day, 12)
+        real.at = minute(early.LAST.date(), 7, 15)
+        with pytest.raises(ApiError, match="UNAVAILABLE"):
+            press_intake.run(desk, day)
+    read.assert_not_called()
+    assert not calls
+    assert base.get("PRESS", str(DAY))["state"] == "PENDING"
+
+
+def test_press_window_without_replay_uses_edition_date(press):
+    desk, calls = press
+    desk.clock.at = minute(PREVIOUS - timedelta(days=1), 12)
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        press_intake.run(desk, PREVIOUS)
+    assert not calls
+
+
+@pytest.mark.parametrize("eligible", [False, True])
+def test_press_replay_snapshot_and_one_shot(press, isolated, monkeypatch, eligible):
+    from pjt03.operations import manual, shared_io, shared_run
+
+    _, calls = press
+    base, real = isolated
+    if not eligible:
+        real.at = minute(PREVIOUS - timedelta(days=1), 12)
+    shared_run.start(base, real, "owner")
+    run = manual.current(base, real, "owner")
+    store, clock, permit = shared_run.session(run)
+    desk = Desk(store, clock, permit)
+    day = run.day + timedelta(days=1)
+    clock.at = minute(run.day, 12)
+    network = Mock(side_effect=AssertionError("network disabled"))
+    monkeypatch.setattr("pjt03.discovery.primary.HTTPSConnection", network)
+    with shared_io.isolated(store, clock, None):
+        with pytest.raises(Hold, match="INVALID_SOURCE" if eligible else "WINDOW_CLOSED"):
+            install(desk, day=day, feed=None)
+        assert not calls
+        network.assert_not_called()
+        if eligible:
+            feed = FEED.replace(b"Wed, 23 Dec", b"Fri, 18 Dec")
+            (eid,) = install(desk, day=day, feed=feed)
+            assert press_intake.run(desk, day)["state"] == "DONE"
+            assert store.get("NEWS", eid)["state"] == "READY"
+            assert press_intake.run(desk, day) == {"state": "DUPLICATE"}
+            assert calls == ["select", "article", "check", "question"]
+            assert not base.get("NEWS", eid)
