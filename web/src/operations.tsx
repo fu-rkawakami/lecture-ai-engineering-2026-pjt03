@@ -856,8 +856,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       setSection(t);
                       heading.current?.focus();
                       window.scrollTo(0, 0);
-                    }}
-                    showSources={sections.includes("情報源")} />}
+                    }} />}
                   {legacyManual && <CollectionHistory reports={desk.collections ?? []} />}
                   {!legacyManual && <ReaderUsage sharedDaily={sharedDaily} views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
                   {!desk.manual_day && desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
