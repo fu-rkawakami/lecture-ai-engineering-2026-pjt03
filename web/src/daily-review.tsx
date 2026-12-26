@@ -3,7 +3,11 @@ import { useId, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
 import {
-  articleFields, editableFields, questionFields, repairLabel, type Draft, type Send,
+  canDirectEditHold, hasMalformedCorrection, isCorrectionArticle,
+} from "./correction-model";
+import { CorrectionPanel, LastRevisionPanel } from "./correction-panel";
+import {
+  articleFields, editableFields, questionFields, repairLabel, type Draft, type Send, type SendCorrection,
 } from "./review-model";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceKinds } from "./source-footer";
@@ -16,12 +20,13 @@ import ui from "./review.module.css";
 
 type FieldValues = Record<string, string | string[] | number[]>;
 
-function Editor({ item, send, quiz = false, setDirty, blocked }: {
+function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWarning = false }: {
   item: Draft;
   send: Send;
   quiz?: boolean;
   setDirty: (dirty: boolean) => void;
   blocked: boolean;
+  unsentProposalWarning?: boolean;
 }) {
   const labels = quiz ? questionFields : editableFields(item);
   const initial: FieldValues = Object.fromEntries(
@@ -74,11 +79,18 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
               kind: quiz ? "question" : item.release_hold ? "release_hold" : "article",
             },
             item.release_hold
-              ? "修正稿を保存し、夜間処理で原稿と同じ出典をOpenAIに送って再照合しますか？ 通過後も承認が必要です。"
+              ? unsentProposalWarning
+                ? "入力中のAI修正案の採否・追加指示は破棄されます。修正稿を保存し、夜間処理で原稿と同じ出典をOpenAIに送って再照合しますか？ 通過後も承認が必要です。"
+                : "修正稿を保存し、夜間処理で原稿と同じ出典をOpenAIに送って再照合しますか？ 通過後も承認が必要です。"
               : quiz ? "設問の承認を解除して保存しますか？" : "承認を解除し、次の夜間処理で再照合しますか？",
           );
         }}
       >
+        {unsentProposalWarning && (
+          <p className={styles.note} data-tone="action">
+            注意：直接編集を保存すると、入力中のAI修正案の採否選択・追加指示は無効になり破棄されます。
+          </p>
+        )}
         {quiz && <Explanation>各選択肢と条件は3行ずつ入力してください。</Explanation>}
         {Object.entries(labels).map(([key, label]) => {
           const v = initial[key];
@@ -125,7 +137,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked }: {
   );
 }
 
-function HoldFindings({ item }: { item: Draft }) {
+function HoldFindings({ item, hasCorrection = false }: { item: Draft; hasCorrection?: boolean }) {
   const counts = item.repair_comparison;
   const labels = new Map([
     ["OUTSIDE_PREMISES", "前提にない数値"],
@@ -146,16 +158,25 @@ function HoldFindings({ item }: { item: Draft }) {
           {finding.reason && <><br /><bdi>{finding.reason}</bdi></>}
         </p>
       ))}
-      {item.state === "RECHECK"
+      {!hasCorrection && (item.state === "RECHECK"
         ? <p>確認枠に空きがある場合に夜間処理で再照合します。通過後も朝6時45分までに承認が必要です。</p>
         : item.editable
           ? <p>出典を確認し、下の「原稿を編集」から朝6時30分までに修正してください。再照合に通るまで掲載できません。</p>
-          : <p>{item.edit_closed ? "朝6時30分に修正受付を締め切りました。" : (item.manual_count ?? 0) >= 3 ? "手動の再照合依頼が上限の3回に達しました。" : "夜間の原稿作成が終わり、確認枠に空きがあるときに編集できます。"}</p>}
+          : <p>{item.edit_closed ? "朝6時30分に修正受付を締め切りました。" : (item.manual_count ?? 0) >= 3 ? "手動の再照合依頼が上限の3回に達しました。" : "夜間の原稿作成が終わり、確認枠に空きがあるときに編集できます。"}</p>)}
     </section>
   );
 }
 
-export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames }: { item: Draft; send: Send; daily: boolean; sharedDaily?: boolean; sourceDisplayNames?: ReadonlyMap<string, string> }) {
+export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh, daily, sharedDaily, sourceDisplayNames }: {
+  item: Draft;
+  send: Send;
+  sendCorrection?: SendCorrection;
+  pollStopped?: boolean;
+  onRefresh?: () => void;
+  daily: boolean;
+  sharedDaily?: boolean;
+  sourceDisplayNames?: ReadonlyMap<string, string>;
+}) {
   const uid = useId();
   const q = item.question;
   const [checked, setChecked] = useState(false);
@@ -163,16 +184,19 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
   const needsCheck = Boolean(item.flags?.length);
   const [editingArticle, setEditingArticle] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(false);
+  const [unsentProposal, setUnsentProposal] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const matched = sourcesFor(item, selected);
   const [human, setHuman] = useState("unknown");
   const audit = item.state === "AUDIT";
+  const malformedCorrection = hasMalformedCorrection(item);
+  const correctionArticle = isCorrectionArticle(item) ? item : null;
   const evaluate = !!item.judge && (audit || item.state === "READY" || item.state === "HELD");
   const source = sourceUrl(item.url);
   const provenance = resolveArticleProvenance(item, sourceDisplayNames);
   const position = slotStatus(item);
   const origin = item.fact_replay ? "製品ニュース・事実補完" : item.release_granted ? "製品ニュース" : "論文";
-  const canEdit = item.editable === true && !audit;
+  const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit;
   const canRewrite = item.returnable === true && !audit;
   const reasonLength = Array.from(reason.trim()).length;
   const rewriteTooLong = reasonLength > 300;
@@ -246,7 +270,29 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
       )}
       {audit && <p className={styles.note}>AIが保留した原稿です。事実確認の結果だけを記録し、掲載しません。</p>}
       {item.state === "REWRITE" && <p className={styles.note}>差し戻しを受け付けました。{sharedDaily ? "次の手動処理" : "定期処理"}で改稿・再照合します。承認するまで掲載されません。</p>}
-      {item.release_hold && <HoldFindings item={item} />}
+      {malformedCorrection && (
+        <p className={styles.note} data-tone="stop" role="alert">
+          修正情報の形式が不正なため、安全のためこの原稿の編集・すべての判断操作を停止しています。「更新」で最新状態を再取得してください。
+        </p>
+      )}
+      {item.release_hold && <HoldFindings item={item} hasCorrection={Boolean(correctionArticle)} />}
+      {correctionArticle && (item.state === "HELD" || item.state === "RECHECK") && (
+        <CorrectionPanel
+          item={correctionArticle}
+          sendCorrection={sendCorrection}
+          sharedDaily={sharedDaily}
+          pollStopped={pollStopped}
+          editingDirect={canEdit && (editingArticle || editingQuestion)}
+          onRefresh={onRefresh}
+          onUnsentChange={setUnsentProposal}
+        />
+      )}
+      {correctionArticle?.correction.last_revision && (
+        <LastRevisionPanel
+          item={correctionArticle}
+          lastRevision={correctionArticle.correction.last_revision}
+        />
+      )}
       {item.issue && !item.findings?.length && <p className={styles.note} data-tone={item.state === "HELD" ? "stop" : "action"}>{item.issue === "UNCHANGED" ? "改稿で変更がなかったため、元の原稿を残しました。" : item.state === "READY" || item.state === "REJECTED" ? "改稿できなかったため元の原稿を残しました（" + item.issue + "）。" : "保留理由　" + item.issue}</p>}
       {!q && item.question_issue && (
         <p className={styles.note}>
@@ -383,7 +429,13 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
         </div>
       )}
       {canEdit && (
-        <Editor item={item} send={submit} setDirty={setEditingArticle} blocked={editingQuestion} />
+        <Editor
+          item={item}
+          send={submit}
+          setDirty={setEditingArticle}
+          blocked={editingQuestion}
+          unsentProposalWarning={unsentProposal && Boolean(correctionArticle) && item.state === "HELD"}
+        />
       )}
       {canEdit && q && (
         <Editor item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
@@ -430,7 +482,7 @@ export function DailyReview({ item, send, daily, sharedDaily, sourceDisplayNames
                 key={action}
                 variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
                 disabled={
-                  editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
+                  malformedCorrection || editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
                   (action === "rewrite" && rewriteTooLong) ||
                   (action === "verify" && !checked) ||
                   (audit && human === "unknown") ||
