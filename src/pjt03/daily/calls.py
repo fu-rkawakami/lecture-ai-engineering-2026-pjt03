@@ -10,7 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
-from pjt03.common.rehearsal import policy_day
+from pjt03.common.rehearsal import policy_day, rehearsal
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
@@ -26,7 +26,7 @@ from pjt03.editorial.paper_pilot import (
 )
 from pjt03.editorial.response import parse_paper_response, parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
-from pjt03.run_control.costs import REPAIR_POLICY, ROUTES, Budget, Usage
+from pjt03.run_control.costs import REPAIR_POLICY, Budget, Usage, editorial_route
 from pjt03.run_control.model_policy import classify_failure
 
 
@@ -185,7 +185,16 @@ class Calls:
         return now
 
     def fingerprint(
-        self, event, stage, limits, prompt, data, repair_phase=None, rewrite_version=None
+        self,
+        event,
+        stage,
+        limits,
+        prompt,
+        data,
+        repair_phase=None,
+        rewrite_version=None,
+        *,
+        route=None,
     ):
         return digest(
             encoded(
@@ -195,7 +204,12 @@ class Calls:
                     event.event_id,
                     stage,
                     TOPIC_HASH,
-                    asdict(ROUTES[stage]),
+                    asdict(
+                        route
+                        or editorial_route(
+                            stage, repair_phase=repair_phase, rewrite_version=rewrite_version
+                        )
+                    ),
                     limits,
                     digest(prompt.encode()),
                     digest(data),
@@ -234,7 +248,13 @@ class Calls:
         permit = desk.permit
         desk.check(desk.now())
         self.validate(event, desk.now())
-        route, limits = ROUTES[stage], self.limits(stage)
+        route = editorial_route(
+            stage,
+            repair_phase=repair_phase,
+            rewrite_version=rewrite_version,
+            correction_version=correction_version,
+        )
+        limits = self.limits(stage)
         if repair_phase is not None and (
             store.settings != OperationsLedger("early")
             or repair_phase not in ("initial", "repair", "editor_check", "targeted")
@@ -312,7 +332,7 @@ class Calls:
         if (rewrite_version is not None or repair_phase == "repair") and stage == "article":
             limits = REWRITE_INPUT, limits[1]
         fingerprint = self.fingerprint(
-            event, stage, limits, prompt, data, repair_phase, rewrite_version
+            event, stage, limits, prompt, data, repair_phase, rewrite_version, route=route
         )
         cache_until = min(permit.until, millis(minute(self.day, 7, 15))) // 1000
         if release_lease is not None:
@@ -376,6 +396,7 @@ class Calls:
                 stage,
                 fingerprint,
                 simulated=False,
+                route=route,
                 review_version=review_version,
                 correction_version=correction_version,
                 rewrite_version=rewrite_version,
@@ -430,7 +451,8 @@ class Calls:
             budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
             raise
         try:
-            reply = models.send_once(route, prompt, data, limits[1], api_key=key)
+            wire = {"stage": stage} if rehearsal.get() is not None else {}
+            reply = models.send_once(route, prompt, data, limits[1], api_key=key, **wire)
             text, usage = models.decode_reply(route, reply)
         except Exception:
             budget.settle(ticket, desk.now(), "UNKNOWN", reason="OUTCOME_UNKNOWN")

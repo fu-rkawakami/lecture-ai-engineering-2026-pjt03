@@ -13,7 +13,7 @@ from pjt03.common.config import (
     digest,
     encoded,
 )
-from pjt03.common.rehearsal import policy_day
+from pjt03.common.rehearsal import policy_day, rehearsal
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
 from pjt03.run_control.allocations import provider_limit, reserve_share, settle_share, supplement
@@ -101,6 +101,27 @@ ROUTES = {
     "check": Route("openai", "gpt-6.2-sol", "high", 2000, 10000),
     "question": HELIUM,
 }
+# Only the isolated owner worker uses the trial. The model does not identify the task.
+LUNA, SOL = ROUTES["select"], ROUTES["check"]
+_TRIAL = {"select": LUNA, "article": SOL, "check": LUNA, "question": SOL}
+
+
+def editorial_route(stage, *, repair_phase=None, rewrite_version=None, correction_version=None):
+    if rehearsal.get() is None:
+        return ROUTES[stage]
+    return _trial_route(stage, repair_phase, rewrite_version, correction_version)
+
+
+def _trial_route(stage, repair_phase, rewrite_version, correction_version):
+    if stage == "article" and (
+        repair_phase in ("repair", "targeted")
+        or rewrite_version is not None
+        or correction_version is not None
+    ):
+        return LUNA
+    return _TRIAL[stage]
+
+
 # These exact historical combinations may settle old tickets but never start new requests.
 _PREVIOUS_HELIUM = Route("google", "gemini-helium", "low", 1500, 7500)
 _SETTLEMENT_ONLY = {
@@ -153,7 +174,7 @@ def exhausted_check(store, day, event_id):
         run.get("status") != "SETTLED"
         or run.get("repair_policy") != REPAIR_POLICY
         or run.get("repair_phase") != "initial"
-        or run.get("route") != asdict(ROUTES["check"])
+        or run.get("route") != asdict(editorial_route("check"))
         or store.get(pk, "RUN#" + _repair_key(event_id, "article"))
         or store.get(pk, "RUN#" + _repair_key(event_id, "check"))
         or store.get("NEWS", event_id)
@@ -171,7 +192,8 @@ def exhausted_check(store, day, event_id):
         and usage.get("visible") == 0
         and usage.get("thinking") in (4096, 8192)
         and run.get("max_output", 4096) == attempt.get("max_output", 4096) == usage["thinking"]
-        and attempt.get("reserved_micro_usd") == ROUTES["check"].micros(12288, usage["thinking"])
+        and attempt.get("reserved_micro_usd")
+        == editorial_route("check").micros(12288, usage["thinking"])
     )
 
 
@@ -292,7 +314,24 @@ class Budget:
             raise Hold("BUDGET_BLOCKED")
         if type(simulated) is not bool or type(development) is not bool:
             raise Hold("ROUTE_DENIED")
-        selected = _approved_route(stage, route)
+        expected = editorial_route(
+            stage,
+            repair_phase=repair_phase,
+            rewrite_version=rewrite_version,
+            correction_version=correction_version,
+        )
+        if (io := rehearsal.get()) is not None:
+            if (
+                io.store is not self.store
+                or self.store.settings != OperationsLedger("early")
+                or simulated
+                or type(route) is not Route
+                or route != expected
+            ):
+                raise Hold("ROUTE_DENIED")
+            selected = expected
+        else:
+            selected = _approved_route(stage, route)
         amount = selected.micros(self.max_inputs, self.max_outputs)
         now_ms = millis(now)
         cost_day = now.astimezone(JST).date().isoformat()
@@ -338,7 +377,7 @@ class Budget:
                 or comparison is not False
                 or review_version is not None
                 or rewrite_version is not None
-                or selected != ROUTES[stage]
+                or selected != expected
             ):
                 raise Hold("ROUTE_DENIED")
             if repair_phase == "targeted":
@@ -567,6 +606,8 @@ class Budget:
             status="RESERVED",
             simulated=simulated,
         )
+        if io is not None:
+            attempt["editorial_trial"] = True
         if type(self.store.settings) is OperationsLedger:
             attempt["development"] = development
         if repair_phase is not None:
@@ -667,7 +708,17 @@ class Budget:
                 or ((route.provider == "bedrock" or route.effort == "none") and usage.thinking)
             ):
                 raise Hold("USAGE_UNKNOWN")
-            _approved_route(row["stage"], route, settlement=True)
+            if row.get("editorial_trial") is True:
+                expected = _trial_route(
+                    row["stage"],
+                    row.get("repair_phase"),
+                    row.get("rewrite_version"),
+                    row.get("correction_version"),
+                )
+                if route != expected or row["route"] != run.get("route"):
+                    raise Hold("ROUTE_DENIED")
+            else:
+                _approved_route(row["stage"], route, settlement=True)
             actual = route.micros(usage.inputs, usage.outputs)
             row.update(usage=asdict(usage), output_hash=output_hash)
         else:

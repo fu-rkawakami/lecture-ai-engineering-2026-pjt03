@@ -136,9 +136,9 @@ def mock_services(env, monkeypatch, make_item=item):
             at=clock.at,
         )
 
-    def send(route, instruction, data, max_outputs, *, api_key):
+    def send(route, instruction, data, max_outputs, *, api_key, stage=None):
         payload = json.loads(data)
-        stage = (
+        stage = stage or (
             next(k for k in ("select", "check") if ROUTES[k] == route)
             if route in (ROUTES["select"], ROUTES["check"])
             else ("article" if "selection" in payload else "question")

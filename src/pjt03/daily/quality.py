@@ -7,7 +7,7 @@ from pjt03.common.config import digest
 from pjt03.daily import early
 from pjt03.editorial.paper_pilot import instruction
 from pjt03.editorial.selection import Hold, exact, plain
-from pjt03.run_control.costs import ROUTES
+from pjt03.run_control.costs import editorial_route
 
 # A failed decoder, transport or deterministic numeric guard isn't a judge verdict.
 HELD = {
@@ -23,7 +23,7 @@ def profile(*, release=False, edition=None, source_kind=None, rights=None):
     from pjt03.editorial.bulletin_policy import uses_detail
 
     split = uses_detail(rights or {})
-    route = ROUTES["check"]
+    route = editorial_route("check")
     prompt = instruction(
         "check",
         daily=True,

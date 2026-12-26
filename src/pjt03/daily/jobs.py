@@ -28,7 +28,14 @@ from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
 from pjt03.editorial.paper_pilot import GROUNDED_EDITION, REWRITE_INPUT, edit_events
 from pjt03.editorial.selection import Hold
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, budgeted_supply, can_repair
+from pjt03.run_control.costs import (
+    MAX_DRAFT_EVENTS,
+    NEON,
+    SOL,
+    budgeted_supply,
+    can_repair,
+    editorial_route,
+)
 from pjt03.run_control.policy import LEASE_MS
 
 TECHNICAL = {
@@ -203,7 +210,8 @@ def _night(desk, day):
         # Selection average is a planning signal. Reservations remain authoritative.
         limits_by_stage = daily_limits(store.settings, day)
         reservations = {
-            stage: ROUTES[stage].micros(*limits) for stage, limits in limits_by_stage.items()
+            stage: editorial_route(stage).micros(*limits)
+            for stage, limits in limits_by_stage.items()
         }
         # Include the largest eligible initial check and its possible recheck.
         check_cap = limits_by_stage["check"][1]
@@ -211,11 +219,15 @@ def _night(desk, day):
             check_cap = paper_check_cap(store.settings, day)
         if any(getattr(calls.get(eid), "publisher_check", False) for eid in eligible):
             check_cap = max(check_cap, 8192)
-        reservations["check"] = ROUTES["check"].micros(limits_by_stage["check"][0], check_cap)
+        reservations["check"] = editorial_route("check").micros(
+            limits_by_stage["check"][0], check_cap
+        )
         repair_cost = 0
         if store.settings == OperationsLedger("early"):
             repair_cost = (
-                ROUTES["article"].micros(REWRITE_INPUT, limits_by_stage["article"][1])
+                editorial_route("article", repair_phase="repair").micros(
+                    REWRITE_INPUT, limits_by_stage["article"][1]
+                )
                 + reservations["check"]
             )
         existing = desk.rows()
@@ -232,8 +244,18 @@ def _night(desk, day):
         questions = min(attempts, max(0, limit - saved))
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
-        # Same token volumes as the Neon pilot, repriced for Helium (half both rates).
-        article_cost = Fraction(64641, 6) + Fraction(46094, 3) + Fraction(52575, 4)
+
+        # Reprice the pilot at today's rates. All these models have a 1:5 token price ratio.
+        def estimate(stage, cost, count, original):
+            return Fraction(
+                cost * editorial_route(stage).input_nano_usd, count * original.input_nano_usd
+            )
+
+        article_cost = (
+            estimate("article", 64641, 3, NEON)
+            + estimate("check", 46094, 3, SOL)
+            + estimate("question", 52575, 2, NEON)
+        )
         if not run.get("started"):
             run.update(
                 received=len(events) + len(products),
