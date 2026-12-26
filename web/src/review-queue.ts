@@ -32,8 +32,12 @@ export function activeFeatures(batch: FeatureBatch, now = Date.now()): FeatureBa
   return items.length === batch.items.length ? batch : { ...batch, items };
 }
 
+function statusOf(row: ReviewRow): string {
+  return row.kind === "daily" ? draftStatus(row.item) : row.item.state;
+}
+
 function rowRank(row: ReviewRow): number {
-  const status = row.kind === "daily" ? draftStatus(row.item) : row.item.state;
+  const status = statusOf(row);
   if (status === "READY" || status === "PREVIEW" || status === "CARRIED") return 0;
   if (status === "HELD") return 1;
   if (status === "RECHECK" || status === "REWRITE") return 2;
@@ -111,7 +115,7 @@ export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
   return "history";
 }
 
-export function toneOfStatus(state: string): string {
+export function toneOfStatus(state: string): Exclude<Bucket, "all"> | "revising" | "approved" | "rejected" {
   if (state === "REJECTED") return "rejected";
   if (state === "RECHECK" || state === "REWRITE") return "revising";
   if (state === "APPROVED") return "approved";
@@ -119,7 +123,7 @@ export function toneOfStatus(state: string): string {
 }
 
 export function groupOf(row: ReviewRow): Exclude<Bucket, "all"> {
-  return bucketOfStatus(row.kind === "daily" ? draftStatus(row.item) : row.item.state);
+  return bucketOfStatus(statusOf(row));
 }
 
 export function rowDate(row: ReviewRow): string {

@@ -127,7 +127,7 @@ export function ReviewList({ rows, send, partial, children }: {
         通常稿と事実を補完した原稿で同じ枠を使います。掲載したい原稿を選んで承認してください。
         上限を超えると掲載時の順位で決まり、枠外の補完稿は翌日に繰り越しません。
       </p>}
-      {bucket === "published" && !slots && <small>承認済みの掲載待ちと、現在掲載中の原稿です。</small>}
+      {bucket === "published" && <small>承認済みの掲載待ちと、現在掲載中の原稿です。</small>}
       {bucket === "history" && <small>掲載見送り・却下・期限切れ・修正受付終了・取り下げ・評価専用の原稿などを表示します。</small>}
       {bucket === "all" && <small>確認待ちから非掲載まで、すべての状態の原稿を表示します。</small>}
       {!invalid && !shown.length && (

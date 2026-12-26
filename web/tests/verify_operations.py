@@ -1106,6 +1106,15 @@ def check_long_queue(page, inbox):
     expect(rows.first).to_contain_text("架空の原稿 010")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     inbox.get_by_role("button", name="条件をクリア").click()
+    state_button(inbox, "published").click()
+    expect(inbox).to_contain_text("承認済みの掲載待ちと、現在掲載中の原稿です。")
+    expect(rows.first.locator("summary span").first).to_have_text("掲載待ち")
+    expect(rows.first.locator("summary span").first).to_have_attribute("data-tone", "approved")
+    nav.get_by_role("button", name="次へ").click()
+    nav.get_by_role("button", name="次へ").click()
+    badges = [b.get_attribute("data-tone") for b in rows.locator("summary > span:first-child").all()]
+    assert "approved" in badges and "published" in badges
+    assert badges.index("approved") < badges.index("published")
     state_button(inbox, "ready").click()
     nav.get_by_role("button", name="次へ").click()
     rows.first.locator("summary").first.click()

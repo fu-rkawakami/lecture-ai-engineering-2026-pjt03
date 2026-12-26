@@ -274,6 +274,17 @@ test("all includes each matching daily or feature draft in exactly one of four g
   assert.equal(toneOfStatus("REWRITE"), "revising");
   assert.equal(toneOfStatus("APPROVED"), "approved");
   assert.equal(toneOfStatus("REJECTED"), "rejected");
+  assert.equal(toneOfStatus("READY"), "ready");
+  assert.equal(toneOfStatus("HELD"), "held");
+  assert.equal(toneOfStatus("PUBLISHED"), "published");
+  assert.equal(toneOfStatus("AUDIT"), "history");
+  const closedRows = reviewRows([
+    daily("exp_held", { state: "HELD", expired: true }).item,
+    daily("closed_app", { state: "APPROVED", publication_closed: true }).item,
+    daily("active_pub", { state: "PUBLISHED" }).item,
+  ]);
+  assert.deepEqual(closedRows.map(r => r.item.id), ["active_pub", "exp_held", "closed_app"]);
+  assert.deepEqual(closedRows.map(groupOf), ["published", "history", "history"]);
   for (const kind of ["all", "paper", "product"]) {
     const parts = groups.flatMap(bucket => filtered(rows, filters({bucket, kind})));
     assert.deepEqual(keys(parts), keys(filtered(rows, filters({kind}))));
