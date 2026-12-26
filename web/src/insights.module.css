@@ -74,7 +74,7 @@
   display: inline-block; padding: 1px 8px; border-radius: 999px;
   background: #dde8f6; color: #174f91; font-size: 12px; font-weight: 700;
 }
-.leadActions {display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 8px}
+.leadActions {display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px}
 .lead button {
   color: var(--mark); background: #fff; border: 1px solid; border-radius: 6px;
   font-size: 14px; font-weight: 650; min-height: 44px; padding: 6px 14px;

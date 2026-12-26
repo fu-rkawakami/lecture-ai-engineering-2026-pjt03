@@ -1748,8 +1748,11 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
         expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
         expect(result).to_contain_text(
-            "本日分（2026-12-21）に要対応が 1 件あります。右上の配信日から確認してください。"
+            "本日分（2026-12-21）に要対応が 1 件あります。配信日の選択欄から確認してください。"
         )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        picker.select_option("2026-12-21")
+        expect(result).not_to_contain_text("に要対応が")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         # 7. sharedDaily で6日（< 7境界）から7日到達時の「直近の7配信日」「7日推移」への切替
@@ -2912,7 +2915,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 early_desk["articles"] = [
                     dict(DRAFT, id="e" * 64, title="架空の修正版", version=4, judge="pass")
                 ]
-                page.get_by_role("button", name="変更を保存", exact=True).click()
+                # Invoke DOM click directly (no pointerdown) so flushRef itself is exercised.
+                page.get_by_role("button", name="変更を保存", exact=True).evaluate("b => b.click()")
                 page.locator("summary").filter(has_text="架空の修正版").click()
                 expect(human).to_have_value("unknown")
                 expect(page.locator("details[name='active-draft'][open]")).not_to_contain_text(

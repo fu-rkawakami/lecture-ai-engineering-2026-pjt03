@@ -15,6 +15,7 @@ export const duration = (total: number) =>
 
 // One open draft at a time (details[name]). Keep the clock in memory until an
 // explicit decision or edit. No activity log, article text or timer goes to disk.
+// When liveDisplay is false, callers read time via read() (elapsed/paused stay initial).
 export function useReviewClock(enabled: boolean, liveDisplay = true) {
   const [opened, setOpened] = useState(false);
   const measured = useRef(0);
@@ -111,7 +112,9 @@ export function Claims({ item, active, select, fields, idPrefix, open, onOpenCha
   onOpenChange: (open: boolean) => void;
 }) {
   if (!item.claims.length) return null;
-  const flagCount = item.flags?.length ?? 0;
+  const flagCount = item.claims.filter((_, i) =>
+    (item.flags ?? []).some((flag) => flag.claim === i + 1),
+  ).length;
   return (
     <details
       className={ui.claims}

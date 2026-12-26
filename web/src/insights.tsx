@@ -679,8 +679,8 @@ export function Performance({
                 </p>
                 <h3>{summary.headline}</h3>
                 {todayInDays && todayCriticalCount > 0 && (
-                  <p className={ui.todayAlert} role="status">
-                    本日分（{todayInDays}）に要対応が {todayCriticalCount} 件あります。右上の配信日から確認してください。
+                  <p className={ui.todayAlert}>
+                    本日分（{todayInDays}）に要対応が {todayCriticalCount} 件あります。配信日の選択欄から確認してください。
                   </p>
                 )}
                 {d.awaiting_primary && !summary.headline.includes("一次資料") && (
