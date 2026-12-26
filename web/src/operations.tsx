@@ -849,7 +849,6 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {desk.insights && <Performance data={desk.insights} snapshot={desk.snapshot}
                     sharedDaily={sharedDaily}
                     budgetStatus={desk.metrics.budget_status}
-                    onRefresh={() => void refresh()}
                     selection={reportDay} choose={day => setReportDay({day})}
                     openTab={t => {
                       setReportDay({day: ""});
