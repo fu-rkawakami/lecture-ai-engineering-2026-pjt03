@@ -264,7 +264,10 @@ function Progress({ report }: { report: DiscoveryReport }) {
 
 function routeVolume(id: string, count: number | null, dated?: number) {
   if (count === null) return "保留・件数未確定";
-  if (id === "durability" && dated !== undefined) return "候補 " + dated + "件";
+  if (id === "durability") {
+    const inWindow = dated ?? (count === 0 ? 0 : undefined);
+    return inWindow === undefined ? "期間内件数は未記録" : "候補 " + inWindow + "件";
+  }
   return "候補 " + count + "件";
 }
 

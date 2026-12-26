@@ -295,14 +295,19 @@ function SourceOutcomes({
         <>
           <ul className={ui.sourceList}>
             {sources.items.map((row) => {
-              const displayCount =
-                row.sourceId === "durability" && row.datedCount !== null
-                  ? row.datedCount
-                  : row.count;
-              const countText =
-                displayCount === null
-                  ? ""
-                  : (row.unitLabel ? row.unitLabel + " " : "") + count(displayCount);
+              let countText = "";
+              if (row.count !== null) {
+                if (row.sourceId === "durability") {
+                  const inWindow = row.datedCount ?? (row.count === 0 ? 0 : null);
+                  countText =
+                    inWindow === null
+                      ? "期間内件数は未記録"
+                      : (row.unitLabel ? row.unitLabel + " " : "") + count(inWindow);
+                } else {
+                  countText =
+                    (row.unitLabel ? row.unitLabel + " " : "") + count(row.count);
+                }
+              }
               const datedText =
                 row.sourceId !== "durability" &&
                 row.unitLabel !== "" &&
@@ -495,24 +500,21 @@ export function Performance({
       notice.current?.scrollIntoView({ block: "start" });
       return;
     }
-    if (target === "sources") {
-      setSourcesOpen(true);
+    const openDetails = (id: string, setOpen: (open: boolean) => void) => {
+      setOpen(true);
       window.requestAnimationFrame(() => {
-        const el = document.getElementById("insights-sources");
-        const headingEl = el?.querySelector<HTMLElement>(":scope > summary");
-        headingEl?.focus({ preventScroll: true });
+        const el = document.getElementById(id);
+        const summaryEl = el?.querySelector<HTMLElement>(":scope > summary");
+        summaryEl?.focus({ preventScroll: true });
         el?.scrollIntoView({ block: "start" });
       });
+    };
+    if (target === "sources") {
+      openDetails("insights-sources", setSourcesOpen);
       return;
     }
     if (target === "ops") {
-      setOpsOpen(true);
-      window.requestAnimationFrame(() => {
-        const el = document.getElementById("insights-ops");
-        const headingEl = el?.querySelector<HTMLElement>(":scope > summary");
-        headingEl?.focus({ preventScroll: true });
-        el?.scrollIntoView({ block: "start" });
-      });
+      openDetails("insights-ops", setOpsOpen);
       return;
     }
     const section = document.getElementById("insights-pipeline");

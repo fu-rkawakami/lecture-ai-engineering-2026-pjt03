@@ -93,13 +93,17 @@ DESK = dict(
                 validation_summary="日付の用途 1件" if i == 5 else None,
                 discovery_stops={"利用許可・資料の確認待ち": 38, "鮮度切れ": 1} if i == 5 else None,
                 discovery=dict(merged=41, fresh=3, evidence=2, drafted=2) if i == 5 else None,
-                durability_dated_count=1 if i == 5 else None,
+                durability_dated_count=1 if i == 5 else 0 if i == 4 else None,
                 route_outcomes=dict(
                     durability=dict(status="DONE", count=222, reason=""),
                     hf_hub=dict(status="DONE", count=3, reason=""),
                     web_search=dict(status="EMPTY", count=0, reason=""),
                 )
                 if i == 5
+                else dict(
+                    durability=dict(status="DONE", count=222, reason=""),
+                )
+                if i == 4
                 else dict(
                     hf_hub=dict(status="PARTIAL", count=2, reason="TEMPORARY_FAILURE"),
                     web_search=dict(status="EMPTY", count=0, reason=""),
@@ -509,8 +513,8 @@ def check_discovery(page, reads, posts):
     expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
     panel.get_by_role("button", name="再読み込み").click()
     durability_route = panel.locator("dl > div").filter(has_text="The Durability Curve")
-    expect(durability_route).to_contain_text("候補 1件")
-    expect(durability_route).to_contain_text("候補 0件")
+    expect(durability_route.locator("dd").nth(1).locator("span")).to_contain_text("候補 1件")
+    expect(durability_route.locator("dd").nth(2).locator("span")).to_have_text("候補 0件")
     expect(durability_route).not_to_contain_text("全期間")
     expect(durability_route).not_to_contain_text("直近 ")
     expect(durability_route).not_to_contain_text("220")
@@ -653,6 +657,11 @@ def check_discovery(page, reads, posts):
     check_registration(panel, posts)
     page.get_by_role("button", name="更新", exact=True).click()
     expect(panel).to_contain_text("表示できる候補はありません。")
+    expect(durability_route.locator("dd").nth(1).locator("span")).to_contain_text(
+        "期間内件数は未記録"
+    )
+    expect(durability_route).not_to_contain_text("220")
+    expect(durability_route.locator("dd").nth(2).locator("span")).to_have_text("候補 0件")
     assert reads.count(DISCOVERY) == 4
 
 
@@ -1634,6 +1643,18 @@ def check_shared_daily_insights(page, early_desk):
                             judge_hold=0,
                             validation_hold=0,
                         ),
+                        source_outcomes=[
+                            dict(
+                                source_id="durability",
+                                display_name="Durability Curve",
+                                status="DONE",
+                                count=222,
+                                unit="MODEL",
+                                reached=0,
+                                dated_count=None,
+                                reason_code=None,
+                            )
+                        ],
                         discovery_stops={
                             "選定の入力上限": 5,
                             "選定の出力上限": 4,
@@ -1678,6 +1699,10 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_have_text(
             "0 件"
         )
+        expect(sources).to_have_attribute("open", "")
+        missing_durability = sources.locator("li").filter(has_text="Durability Curve")
+        expect(missing_durability).to_contain_text("期間内件数は未記録")
+        expect(missing_durability).not_to_contain_text("222")
         expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -2330,7 +2355,18 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                         json=dict(CANDIDATES, can_register=False, items=[pending], total=1)
                     )
                 if reads.count(path) > 3:
-                    return r.fulfill(json=dict(CANDIDATES, items=[], total=0))
+                    missing_routes = [
+                        {
+                            **{k: v for k, v in route.items() if k != "dated_count"},
+                            "last_outcome": dict(day="2026-02-08", count=0, status="DONE"),
+                        }
+                        if route["id"] == "durability"
+                        else route
+                        for route in CANDIDATES["routes"]
+                    ]
+                    return r.fulfill(
+                        json=dict(CANDIDATES, routes=missing_routes, items=[], total=0)
+                    )
                 return r.fulfill(json=CANDIDATES)
             return r.fulfill(
                 json={
@@ -2721,6 +2757,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             attention.get_by_role("button", name="情報源へ").first.click()
             expect(sources).to_have_attribute("open", "")
             expect(sources.locator(":scope > summary")).to_be_focused()
+            sources.locator(":scope > summary").press("Enter")
+            expect(sources).not_to_have_attribute("open", "")
+            attention.get_by_role("button", name="情報源へ").first.click()
+            expect(sources).to_have_attribute("open", "")
+            expect(sources.locator(":scope > summary")).to_be_focused()
             expect(sources).to_contain_text("論文 5 件")
             expect(sources).to_contain_text("日付確認済み 5 件")
             expect(sources).to_contain_text("確認待ち到達 原稿 2 件")
@@ -2759,7 +2800,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             assert stages.bounding_box()["y"] < sources.bounding_box()["y"]
             expect(sources).to_contain_text("Hugging Face Hub")
             durability_row = sources.locator("li").filter(has_text="The Durability Curve")
-            expect(durability_row).to_contain_text("1 件")
+            expect(durability_row.locator("span span").first).to_have_text("1 件")
             expect(durability_row).not_to_contain_text("222")
             expect(durability_row).not_to_contain_text("全期間")
             expect(durability_row).not_to_contain_text("直近")
@@ -2777,6 +2818,9 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(result).to_contain_text("朝に2件掲載しました")
             page.get_by_label("配信日", exact=True).select_option("2027-02-07")
             expect(stages).to_contain_text("この配信日には選定・照合の内訳が記録されていません。")
+            durability_zero = sources.locator("li").filter(has_text="The Durability Curve")
+            expect(durability_zero.locator("span span").first).to_have_text("0 件")
+            expect(durability_zero).not_to_contain_text("222")
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("追加情報源の取得状況")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
