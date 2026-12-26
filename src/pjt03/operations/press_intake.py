@@ -5,6 +5,7 @@ from xml.etree.ElementTree import ParseError
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import policy_day, rehearsal
 from pjt03.daily import early
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute, occupied
@@ -35,11 +36,20 @@ PREFIX = "PRESS#"
 
 
 def _check(desk, day):
+    # Only the rollout uses the pinned policy. The edition and collection
+    # window use business time, but permission and retention still expire in real time.
+    if io := rehearsal.get():
+        if io.store is not desk.store or io.clock is not desk.clock:
+            raise Hold("PERMISSION_DENIED")
+        io.check()
+        if not discovery._plan(desk.store.get("SETUP", "READY"), io.store.run.clock.now()):
+            raise Hold("PERMISSION_CHANGED")
     now = desk.now()
     desk.check(now)
     if not (
         desk.permit.purpose == "early"
-        and early.WEEK_FIRST <= day <= early.LAST.date()
+        and day <= early.LAST.date()
+        and early.WEEK_FIRST <= policy_day(day) <= early.LAST.date()
         and minute(day - timedelta(days=1), 0) <= now < minute(day, 6, 45)
     ):
         raise Hold("WINDOW_CLOSED")
