@@ -17,6 +17,7 @@ from pjt03.discovery.primary import evidence_hash, evidence_version
 from pjt03.editorial.bulletin_policy import SPLIT_POLICY, Treatment, uses_detail
 from pjt03.editorial.events import Event, Story
 
+from . import bulletin_overlap
 from .cloud_updates import NoteCalls
 from .release_identity import note_id
 from .releases import grant_draft
@@ -312,38 +313,68 @@ def cloud_overlap(row, prior_notes):
     )
 
 
-def _cloud_notes(store, day, existing, rows):
+def _model_receipt(text, day, stages, ids):
+    if not ids:
+        return False
+    # Start at every mention, including the second model in a joint launch.
+    for model in re.finditer(
+        r"\b(?=((?:Gemini|Claude)(?: [A-Za-z0-9-]+(?:\.\d+)*){1,12})(?![\w-]|\.\d))", text
+    ):
+        product = model[1]
+        while " " in product:
+            if any(note_id(product, stage, day) in ids for stage in stages):
+                return True
+            product = product.rsplit(" ", 1)[0]
+    return False
+
+
+def _covered_sections(store, day, existing, rows, uncertain):
     notes = {
-        (e.lead.announcement.day.isoformat(), e.lead.announcement.product)
+        (a.day.isoformat(), a.product, getattr(a, "release", None))
         for e in existing
         if e.routes == ("cloud_notes",)
+        for a in (e.lead.announcement,)
     }
     # The original text may have expired. Match only exact IDs from the specialised feed.
-    if not any(r["product"] == "Gemini Enterprise Agent Platform" for r in rows):
-        return notes
     ids = {
         eid
         for offset in range(8)
         for pk in ("CLOUD_NOTES", "CLOUD_RECOVERY")
         for eid in store.get(pk, (day - timedelta(days=offset)).isoformat()).get("ids", ())
     }
-    if ids:
-        for row in rows:
-            if row["product"] != "Gemini Enterprise Agent Platform":
-                continue
-            for model in re.finditer(
-                r"\b(?:Gemini|Claude)(?: [A-Za-z0-9-]+(?:\.\d+)*){1,6}", row["facts"][-1]
+    if not notes and not ids:
+        return
+    for row in rows:
+        if match := bulletin_overlap.specialized(row):
+            announced, target, stage, key, exact, suffix = match
+            # Only the exact target can suppress generation. A mention in
+            # the rest of the section can indicate a second launch: hold it.
+            section = row["facts"][-1]
+            if exact and (
+                (announced, target, stage) in notes or note_id(target, stage, announced) in ids
             ):
-                product = model[0]
-                while " " in product:
-                    if any(
-                        note_id(product, stage, row["day"]) in ids
-                        for stage in ("GA", "Preview", "Available")
-                    ):
-                        notes.add((row["day"], product))
-                        break
-                    product = product.rsplit(" ", 1)[0]
-    return notes
+                yield feeds.identity(row)
+            elif (
+                any(
+                    d == announced
+                    and re.search(
+                        rf"(?<![\w.-]){re.escape(product)}(?![\w-]|\.\d)",
+                        section if release in (stage, "Available", None) else suffix,
+                        re.I,
+                    )
+                    for d, product, release in notes
+                )
+                or _model_receipt(section, announced, (stage, "Available"), ids)
+                or _model_receipt(suffix, announced, ("GA", "Preview", "Available"), ids)
+            ):
+                uncertain.add(key)
+            continue
+        if row["product"] != "Gemini Enterprise Agent Platform":
+            continue
+        if cloud_overlap(row, ((d, p) for d, p, _ in notes)) or _model_receipt(
+            row["facts"][-1], row["day"], ("GA", "Preview", "Available"), ids
+        ):
+            yield feeds.identity(row)
 
 
 def _attempted(store, day, candidates):
@@ -383,6 +414,8 @@ def collect(desk, day, journal, existing, *, metrics=None):
         result = _resume(desk, day, binding, marker, counts=counts)
         if metrics is not None:
             metrics["bulletin_not_run"] = marker.get("not_run", [])
+            if "overlap_count" in marker:
+                metrics["bulletin_overlap_held"] = marker["overlap_count"]
         return (*result, counts)
     # A completed snapshot can still be read on the 27th. New GETs end on the 26th.
     if desk.now() >= minute(LAST, 0):
@@ -406,10 +439,11 @@ def collect(desk, day, journal, existing, *, metrics=None):
             counts[name] = len(groups[name])
         except OSError, ValueError, Hold:
             counts[name] = -1
-    if groups.get("gcp"):
-        notes = _cloud_notes(store, day, existing, groups["gcp"])
-        groups["gcp"] = [r for r in groups["gcp"] if not cloud_overlap(r, notes)]
     prior = set(desk.permit.excluded) | {e.event_id for e in existing}
+    uncertain = set()
+    if groups.get("gcp"):
+        # Keep covered rows in the comparison so their siblings cannot re-enter.
+        prior.update(_covered_sections(store, day, existing, groups["gcp"], uncertain))
     prior.update(
         _attempted(store, day, {feeds.identity(row) for rows in groups.values() for row in rows})
     )
@@ -417,6 +451,15 @@ def collect(desk, day, journal, existing, *, metrics=None):
     def excluded(eid):
         return eid in prior or store.get("NEWS", eid) or store.get("REVIEW", eid)
 
+    held = []
+    if "gcp" in groups:
+        groups["gcp"], held = bulletin_overlap.compare(
+            desk, day, groups["gcp"], excluded, uncertain
+        )
+        marker["overlap_count"] = len(held)
+        marker["overlap_groups"] = sorted(
+            {hint for entry in held for hint in (entry["group"], *entry["members"])}
+        )
     rows = []
     # Discovery requests have their own limit. They are not official feed candidates.
     dedicated = sum(e.routes == ("cloud_notes",) for e in existing)
@@ -434,6 +477,10 @@ def collect(desk, day, journal, existing, *, metrics=None):
             version=event.lead.version,
             until=min(item["rule"]["until"], rights["until"]),
         )
+        if name == "gcp" and "availability" in row:
+            rights["availability"] = row["availability"]
+            if len(row.get("sections", ())) > 1:
+                rights["sections"] = row["sections"]
         if ADAPTIVE_FROM <= policy_day(day) <= LAST:
             rights["draft_policy"] = SPLIT_POLICY
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
@@ -450,10 +497,19 @@ def collect(desk, day, journal, existing, *, metrics=None):
     )
     parts = _cache_parts(snapshot, rows, millis(minute(day, 7, 15)) // 1000)
     marker["parts"] = len(parts)
-    if len(encoded(binding)) > 340000:
+    if held:
+        # Separate expiring evidence, never fed into _resume, approval, or selection.
+        parts.extend(_cache_parts(f"OVERLAP#{day}", held, millis(minute(day, 7, 15)) // 1000))
+    if (
+        len(parts) > 90
+        or sum(len(encoded(part)) for part in parts) > 3_000_000
+        or max(len(encoded(binding)), len(encoded(marker))) > 340000
+    ):
         raise Hold("INVALID_PERMISSION")
     desk.check(desk.now())
     store.commit(binding, marker, *parts)
     if metrics is not None:
         metrics["bulletin_not_run"] = not_run
+        if "overlap_count" in marker:
+            metrics["bulletin_overlap_held"] = marker["overlap_count"]
     return (*_resume(desk, day, binding, marker, counts=counts), counts)

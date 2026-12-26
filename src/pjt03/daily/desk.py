@@ -60,6 +60,10 @@ def _view(row, private=False):
         item["source_kind"] = rights.get("source_kind", "official")
         if rights.get("source_date"):
             item["source_date"] = rights["source_date"]
+        if not private and "sections" in rights:
+            from pjt03.operations.bulletin_overlap import references
+
+            item["sources"] = references(rights, item["url"])
     elif item.get("url", "").startswith("https://arxiv.org/abs/"):
         item["source_kind"] = "research"
     if "source_date" not in item and row.get("published_at"):
@@ -134,6 +138,19 @@ def _evidence_sources(row, view):
         )
     ):
         return None
+    rights = row.get("release", {}).get("rights", {})
+    if "sections" in rights:
+        from pjt03.operations.bulletin_overlap import references
+
+        # The related section is a cross-reference, not evidence for a lead claim.
+        return [
+            dict(
+                display_name=ref["issuer"],
+                url=_safe_https_url(ref["url"]),
+                fact_indices=[] if i else list(range(len(facts))),
+            )
+            for i, ref in enumerate(references(rights, url))
+        ]
     return [
         dict(
             display_name=source,
