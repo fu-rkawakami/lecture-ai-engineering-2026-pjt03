@@ -163,7 +163,8 @@ def test_final_day_rejects_new_schedule_even_with_evidence(isolated, monkeypatch
     store, clock = isolated
     clock.at = early.START.replace(day=26, hour=16)
     mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
-    # A synthetic Saturday edition exercises the last possible approval date.
+    # Exercise the last possible approval date with ordinary generation enabled.
+    monkeypatch.setattr("pjt03.run_control.allocations.temporary_limits", lambda day: False)
     monkeypatch.setattr(harvest, "missing_issue", lambda *a, **kw: False)
     assert wake(isolated) == "DONE"
     current = Desk(store, clock, runtime.active(store, clock.at))
