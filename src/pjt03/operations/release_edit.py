@@ -146,6 +146,11 @@ def samples(desk):
         row = entry["draft"]
         selection = row["selection"]
         reason = row.get("issue", "")
+        # A failed direct check may leave no actionable sentence. The legacy
+        # edit remains available, without offering an unusable proposal button.
+        controls = {}
+        if row["findings"] or row["state"] == "RECHECK":
+            controls["correction"] = correction.view(desk, day, row, available)
         result.append(
             dict(
                 **row["item"],
@@ -173,7 +178,7 @@ def samples(desk):
                 claims=[],
                 judge=quality.judge(row),
                 edition=quality.edition(row),
-                correction=correction.view(desk, day, row, available),
+                **controls,
                 editable=row["state"] == "HELD"
                 and not correction.proposing(row)
                 and not closed

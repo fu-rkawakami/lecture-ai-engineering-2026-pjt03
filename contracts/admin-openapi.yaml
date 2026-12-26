@@ -355,14 +355,14 @@ components:
           items: { $ref: '#/components/schemas/EvidenceSource' }
     CorrectionArticle:
       description: >-
-        修正情報を持つ原稿。保留中は release_hold が true。
+        修正情報を持つ原稿。保留中は release_hold が true、照合通過後の確認待ちは false。
         再照合通過後は新しい原稿の id と version を使い、claims で判定と根拠を表示する。
         correction を返すのは修正用保留原稿と、その通過直後の確認待ち原稿だけ。
         閲覧期限または閲覧許可が失効し本文を返せない場合は、原稿ごと一覧から除外する。
         PERMISSION_CHANGED は閲覧できるが修正の許可がなくなった場合に限る。
         型生成時は if/then による絞り込みがないため、受信時に DeskArticle と CorrectionArticle の両方を検査する。
       type: object
-      required: [id, version, state, title, summary, explanation, focus, discussion, facts, claims, correction]
+      required: [id, version, state, release_hold, title, summary, explanation, focus, discussion, facts, claims, correction]
       properties:
         id: { $ref: '#/components/schemas/LowerHex64' }
         version: { $ref: '#/components/schemas/Version' }
@@ -401,7 +401,6 @@ components:
               blocked_reason: { const: INVALID_STATE }
               proposal_set: { type: 'null' }
       else:
-        required: [release_hold]
         properties:
           release_hold: { const: true }
           correction: { not: { required: [previous_hold_id] } }
@@ -681,7 +680,7 @@ components:
         未対応のサーバーや対象外の原稿ではこの項目を省略。表示・再取得で有料処理を開始しない。
         PROPOSING、RECHECK、PAUSED の間は直接編集とAI操作をロックする。
         IDLE かつ blocked_reason が null の修正用保留原稿に限り操作可能。
-        原稿の findings が空の場合は提案生成のみ不可（409 INVALID_STATE）。直接編集の可否は editable に従う。
+        直接編集後の照合に失敗し findings が空の保留原稿には correction を返さない。提案生成は409 INVALID_STATE。直接編集の可否は editable に従う。
         proposal_count が3なら新規生成だけを停止し、既存案の採否と直接編集は引き続き可能。
         manual_count が3なら新たな提案作成、改稿、直接編集を停止する。
         提案生成の待機は PROPOSING と提案セットの retry_at で示す。

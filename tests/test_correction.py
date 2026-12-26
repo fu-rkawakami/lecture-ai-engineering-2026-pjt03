@@ -119,6 +119,7 @@ def test_success_history_and_replay(isolated, review, monkeypatch, contract):
     contract.validate(desk(isolated))
     hist = passed["correction"]["last_revision"]
     assert not call(isolated, "v1/news")["items"]
+    assert passed["release_hold"] is False
     assert passed["correction"]["previous_hold_id"] == item["id"]
     assert hist["proposal_set_id"] == pset["id"] and hist["base_version"] == item["version"]
     assert hist["revised_version"] >= hist["base_version"]
@@ -533,6 +534,7 @@ def test_failed_direct_check_without_findings_allows_only_direct_edit(
     )
     held = step(isolated)
     assert held["state"] == "HELD" and not held["findings"] and held["editable"]
+    assert "correction" not in held
     err(isolated, PROPOSALS, pbody(held), 409, "INVALID_STATE")
     edit(isolated, held, title=item["title"])
     assert article(isolated)["state"] == "RECHECK"

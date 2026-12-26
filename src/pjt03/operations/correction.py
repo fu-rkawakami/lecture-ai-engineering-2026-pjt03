@@ -157,7 +157,7 @@ def attach_reviews(desk, articles):
             and item["source_version"] == review["source_version"]
             and item["id"] not in desk.permit.excluded
         ):
-            item["correction"] = review["correction"]
+            item.update(release_hold=False, correction=review["correction"])
 
 
 def _replay(receipt, fingerprint, now):
