@@ -264,8 +264,11 @@ function Progress({ report }: { report: DiscoveryReport }) {
 
 function routeVolume(id: string, count: number | null, dated?: number) {
   if (count === null) return "保留・件数未確定";
-  if (id !== "durability") return "候補 " + count + "件";
-  return "全期間 " + count + "件" + (dated === undefined ? "" : "　直近 " + dated + "件");
+  if (id === "durability") {
+    const inWindow = dated ?? (count === 0 ? 0 : undefined);
+    return inWindow === undefined ? "期間内件数は未記録" : "候補 " + inWindow + "件";
+  }
+  return "候補 " + count + "件";
 }
 
 function normalizeQuery(value: string) {
@@ -326,7 +329,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
         })}
       </dl>
       {curve && (curve.dated_count !== undefined || curve.last_outcome?.dated_count !== undefined) && (
-        <p className={styles.muted}>The Durability Curveの「直近」は配信日とその前{freshnessDays(report.day)}日間の公開記録です。新規掲載は公開から{freshnessLabel(report.day)}以内、繰り越しは72時間以内です。</p>
+        <p className={styles.muted}>The Durability Curveの候補数は配信日とその前{freshnessDays(report.day)}日間の公開記録です。新規掲載は公開から{freshnessLabel(report.day)}以内、繰り越しは72時間以内です。</p>
       )}
       <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
       {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}
