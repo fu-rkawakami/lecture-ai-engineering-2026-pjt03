@@ -11,6 +11,9 @@ def suggest_reserve(desk, rows, items):
     """Keep at least one separately approved candidate for this morning."""
     now = desk.now()
     day = early.issue_date(now, desk.permit.purpose)
+    limit = desk.publication_limit(day)
+    if limit is None:
+        return
     release, cutoff = morning_times(day)
     if now > cutoff or not early.carry_limit(day, desk.permit.purpose, desk.permit.until):
         return
@@ -44,9 +47,7 @@ def suggest_reserve(desk, rows, items):
         and row["approved_at"] <= millis(now)
         and desk._usable(row, at=release)
     ]
-    preview, _ = prepare_issue(
-        approved, {}, release, desk.permit.grant, limit=desk.issue_limit(day)
-    )
+    preview, _ = prepare_issue(approved, {}, release, desk.permit.grant, limit=limit)
     if not preview["ids"]:
         return
 

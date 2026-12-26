@@ -5,12 +5,14 @@ from datetime import datetime, timedelta
 
 import pytest
 from test_early_harvest import ir
+from test_early_operations import _eight_papers
 from test_early_operations import isolated as isolated
 from test_operations import call, mock_services, wake
 from test_operations import env as env
 from test_operations_inspection import inspect, submit
 from test_operator_quality import save
 
+from pjt03.daily.approval import proof_binding
 from pjt03.daily.desk import Desk, minute
 from pjt03.daily.revision import FIELDS
 from pjt03.editorial.selection import Hold
@@ -248,7 +250,7 @@ def test_shared_approval_morning_and_answer_receipts(isolated, draft):
     assert day["approved_questions"] == 1
     assert day["approved_at_cutoff"] == 1
     assert day["publishable_at_release"] == 1
-    assert type(day["publication_limit"]) is int and day["publication_limit"] > 0
+    assert day["publication_limit"] is None
     assert day["publication_integrity"] == "OK"
     assert day["published"] == 1
     assert desk["manual_now"] == "2026-12-18T07:00:00+09:00"
@@ -286,3 +288,61 @@ def test_manual_reviewer_reason_is_private_and_bound_to_version(isolated, draft,
     assert not call(isolated, "v1/news")["items"]
     with pytest.raises(Hold):
         save(isolated, draft, "reject" if action == "approve" else "approve")
+
+
+def test_shared_publishes_all_eligible_without_slot_or_reserve_hints(isolated, monkeypatch):
+    base, clock = isolated
+    clock.at += timedelta(days=8)
+    shared_run.start(*isolated, "owner")
+    run = manual.current(*isolated, "owner")
+    shared_run.move(run, minute(run.day, 16))
+    run = manual.current(*isolated, "owner")
+    target = run.day + timedelta(days=1)
+    store, sim, permit = shared_run.session(run)
+    calls = _eight_papers((store, sim), monkeypatch)
+    assert shared_run.execute(run)["state"] == "DONE"
+    items = call(isolated, "admin/desk")["articles"]
+    assert len(items) > 5
+    assert Desk(store, sim, permit).review_limit(target) == 20
+    assert save(isolated, items[0], "approve_both")["ok"]
+    assert all(
+        "reserve_suggestion" not in r and "slots" not in r
+        for r in call(isolated, "admin/desk")["articles"]
+    )
+    for item in items[1:]:
+        assert save(isolated, item, "approve")["ok"]
+    calls.clear()
+    assert manual.advance(*isolated, "owner", target)["state"] == "PUBLISHED"
+    assert not calls
+    current = manual.current(*isolated, "owner")
+    desk = Desk(*shared_run.session(current))
+    issue = desk.store.get("ISSUE", str(target))
+    assert issue["carry"] == 0
+    assert set(issue["ids"]) == {item["id"] for item in items}
+    assert desk.publish() == issue
+    page = call(isolated, "v1/news")
+    assert page["today_count"] == len(page["items"]) == len(items)
+    assert not base.get("ISSUE", str(target))
+
+
+def test_shared_full_review_queue_commits_in_one_issue(isolated, draft):
+    run = manual.current(*isolated, "owner")
+    store, _, _ = shared_run.session(run)
+    template = store.get("NEWS", draft["id"])
+    template.pop("revision")
+    copies = []
+    for n in range(1, 20):
+        key = f"{n:064x}"
+        row = dict(template, sk=key, item=dict(template["item"], id=key))
+        row["proof_binding"] = proof_binding(row)
+        copies.append(row)
+    store.commit(*copies)
+    desk = Desk(*shared_run.session(run))
+    for item in desk.admin():
+        desk.decide(item["id"], item["version"], "approve", "ok", confirmed=True)
+    shared_run.move(run, minute(run.day, 7))
+    desk = Desk(*shared_run.session(manual.current(*isolated, "owner")))
+    issue = desk.publish()
+    assert len(set(issue["ids"])) == 20
+    assert desk.publish() == issue
+    assert call(isolated, "v1/news")["today_count"] == 20
