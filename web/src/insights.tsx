@@ -483,7 +483,6 @@ export function Performance({
   choose,
   snapshot,
   openTab,
-  showSources,
   sharedDaily,
   budgetStatus,
   onRefresh,
@@ -493,7 +492,6 @@ export function Performance({
   budgetStatus?: AdminMetrics["budget_status"];
   onRefresh?: () => void;
   openTab: (tab: "原稿" | "情報源") => void;
-  showSources: boolean;
   data: Insights;
   selection: { day: string; jump?: boolean };
   choose: (day: string) => void;
@@ -539,7 +537,6 @@ export function Performance({
     summary.schedule.publicationMissing || summary.schedule.monitorMissing,
   );
   const showTrend = shouldShowTrend(days, sharedDaily);
-  const reached = d.funnel?.drafted ?? d.discovery?.drafted ?? null;
   const hasIntake = !!(
     d.funnel ||
     d.discovery ||
@@ -571,12 +568,6 @@ export function Performance({
 
   const explain =
     d.zero_reason || (d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
-  const tabLink = d.drafts
-    ? "原稿"
-    : showSources &&
-        (d.awaiting_primary || validDiscoveryStops(d.discovery_stops).length > 0)
-      ? "情報源"
-      : null;
 
   const jumpTo = (target: AttentionTarget) => {
     if (target === "review") {
@@ -605,27 +596,17 @@ export function Performance({
     section?.scrollIntoView({ block: "start" });
   };
 
-  const pendingSubParts: string[] = [];
-  if (d.drafts != null) {
-    pendingSubParts.push(`原稿総数 ${count(d.drafts)}`);
-  }
-  if (d.funnel || d.discovery || reached != null) {
-    pendingSubParts.push(`初回到達 ${count(reached)}`);
-  }
-  if (rates.reviewed != null) {
-    pendingSubParts.push(`確認済み ${count(rates.reviewed)}`);
-  }
-  const approvedSubParts: string[] = [];
-  if (d.approved_at_cutoff != null) {
-    approvedSubParts.push(`6:45締切内 ${count(d.approved_at_cutoff)}`);
-  }
-  if (d.publication_limit != null) {
-    approvedSubParts.push(`掲載上限 ${count(d.publication_limit)}`);
-  }
   const integrityText =
     d.publication_integrity && Object.hasOwn(integrityLabels, d.publication_integrity)
       ? integrityLabels[d.publication_integrity]
       : d.publication_integrity ?? "";
+  const pubMetaParts: string[] = [];
+  if (d.publication_limit != null) {
+    pubMetaParts.push(`上限 ${count(d.publication_limit)}`);
+  }
+  if (integrityText) {
+    pubMetaParts.push(integrityText);
+  }
 
   const showBudgetStatus =
     budgetStatus != null && isLatestDay && sharedDaily !== true;
@@ -693,18 +674,11 @@ export function Performance({
                   </p>
                 )}
               </div>
-              {((summary.schedule.needsRefresh && onRefresh) || tabLink) && (
+              {summary.schedule.needsRefresh && onRefresh && (
                 <div className={ui.leadActions}>
-                  {summary.schedule.needsRefresh && onRefresh && (
-                    <button type="button" onClick={onRefresh}>
-                      最新の結果を取得
-                    </button>
-                  )}
-                  {tabLink && (
-                    <button type="button" onClick={() => openTab(tabLink)}>
-                      {tabLink === "原稿" ? "原稿一覧へ" : "情報源へ"} →
-                    </button>
-                  )}
+                  <button type="button" onClick={onRefresh}>
+                    最新の結果を取得
+                  </button>
                 </div>
               )}
             </div>
@@ -712,9 +686,17 @@ export function Performance({
               {summary.milestones.map((m) => (
                 <div key={m.label}>
                   <dt>{m.label}</dt>
-                  <dd>{m.value}</dd>
+                  <dd>
+                    {m.label === "07:00 掲載" && pubMetaParts.length > 0
+                      ? `${m.value}（${pubMetaParts.join("・")}）`
+                      : m.value}
+                  </dd>
                 </div>
               ))}
+              <div>
+                <dt>現在公開中</dt>
+                <dd>{visibleSummary(d, summary.schedule.publicationMissing)}</dd>
+              </div>
             </dl>
           </section>
 
@@ -777,34 +759,6 @@ export function Performance({
               </ul>
             </section>
           )}
-
-          <dl className={ui.kpis} aria-label="当日の主要指標">
-            <div>
-              <dt>確認待ち（現在）</dt>
-              <dd>{count(d.pending)}</dd>
-              {pendingSubParts.length > 0 && (
-                <dd className={ui.kpiSub}>{pendingSubParts.join("・")}</dd>
-              )}
-            </div>
-            <div>
-              <dt>承認済み（現在）</dt>
-              <dd>{count(d.approved)}</dd>
-              {approvedSubParts.length > 0 && (
-                <dd className={ui.kpiSub}>{approvedSubParts.join("・")}</dd>
-              )}
-            </div>
-            <div>
-              <dt>朝の掲載</dt>
-              <dd>{summary.schedule.publicationLabel}</dd>
-              {integrityText && (
-                <dd className={ui.kpiSub}>{integrityText}</dd>
-              )}
-            </div>
-            <div>
-              <dt>現在公開中</dt>
-              <dd>{visibleSummary(d, summary.schedule.publicationMissing)}</dd>
-            </div>
-          </dl>
 
           {d.fact_replay && (
             <p className={ui.note}>

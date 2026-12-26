@@ -109,16 +109,6 @@
 .attentionJump:hover {text-decoration: underline}
 .todayAlert {color: #9f1d1d; font-weight: 650}
 
-.kpis {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0 20px; margin: 14px 0 6px; padding: 12px 0;
-  border-top: 1px solid #ccd7e1; border-bottom: 1px solid #ccd7e1;
-}
-.kpis > div {min-width: 0; padding: 4px 0}
-.kpis dt {font-size: 13px; color: #485b70; font-weight: 600}
-.kpis dd {font-size: 20px; font-weight: 700; margin: 2px 0 0; line-height: 1.35; overflow-wrap: anywhere}
-.kpis > div > dd.kpiSub {display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin: 3px 0 0; line-height: 1.45}
-
 .sources {scroll-margin-top: 18px; margin: 18px 0}
 .sources h3 {font: 700 16px/1.55 sans-serif; border-bottom: 2px solid #425c76; padding: 0 0 9px}
 .sourceList {list-style: none; margin: 0; padding: 0}
@@ -183,8 +173,6 @@
   .lead h3 {font-size: 18px}
   .milestones {display: grid; grid-template-columns: 1fr}
   .milestones div {justify-content: space-between}
-  .kpis {grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px}
-  .kpis dd {font-size: 18px}
   .sourceRow {grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px}
   .sourceCounts {grid-column: 1 / -1; justify-content: flex-start; text-align: left}
   .flowGrid {grid-template-columns: 1fr; gap: 6px}
@@ -192,9 +180,4 @@
   .flowGrid dd {font-size: 17px}
   .intake {grid-template-columns: 1fr; margin-top: 2px}
   .intake > div + div {margin-top: 15px}
-}
-@media(max-width:380px) {
-  .kpis {grid-template-columns: 1fr}
-  .kpis > div {display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px}
-  .kpis > div > dd.kpiSub {flex-basis: 100%; margin: 0}
 }

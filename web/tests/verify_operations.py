@@ -1525,16 +1525,20 @@ def check_shared_daily_insights(page, early_desk):
         expect(picker).to_have_value("2026-12-19")
         expect(result).to_have_attribute("data-tone", "success")
         expect(result).to_contain_text("朝に2件掲載しました")
-        kpis = page.locator("dl[aria-label='当日の主要指標']")
-        expect(kpis.locator("dt")).to_have_text(
-            ["確認待ち（現在）", "承認済み（現在）", "朝の掲載", "現在公開中"]
+        expect(page.locator("dl[aria-label='当日の主要指標']")).to_have_count(0)
+        expect(result.get_by_role("button", name=re.compile("原稿一覧へ|情報源へ"))).to_have_count(0)
+        expect(result.locator("dl dt")).to_have_text(
+            ["06:45 締切", "07:00 掲載", "07:15 監視", "現在公開中"]
         )
-        expect(kpis.locator("div > dd:first-of-type")).to_have_text(
-            ["1 件", "4 件", "2 件", "1 件"]
+        expect(result.locator("dl div").filter(has_text="06:45 締切").locator("dd")).to_have_text(
+            "承認 2 件"
         )
-        expect(kpis).to_contain_text("原稿総数 5 件")
-        expect(kpis).to_contain_text("初回到達 3 件")
-        expect(kpis).to_contain_text("6:45締切内 2 件")
+        expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_contain_text(
+            "2 件"
+        )
+        expect(result.locator("dl div").filter(has_text="現在公開中").locator("dd")).to_have_text(
+            "1 件"
+        )
         sources = page.get_by_role("region", name="情報源別の取得結果")
         stages = page.get_by_role("region", name="選定と照合の内訳")
         expect(sources).to_be_visible()
@@ -1637,7 +1641,7 @@ def check_shared_daily_insights(page, early_desk):
         expect(page.get_by_role("heading", name="開始からの配信日（4日）")).to_be_visible()
         expect(result).to_have_attribute("data-tone", "normal")
         expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
-        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result.get_by_role("button", name=re.compile("本日分|原稿一覧へ|情報源へ"))).to_have_count(0)
         expect(result).not_to_contain_text("に要対応が")
         for text in ("次回配信の準備", "掲載前", "確認前"):
             expect(result).to_contain_text(text)
@@ -1723,7 +1727,7 @@ def check_shared_daily_insights(page, early_desk):
         refresh.click()
         expect(picker).to_have_value("2026-12-22")
         expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
-        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result.get_by_role("button", name=re.compile("本日分|原稿一覧へ|情報源へ"))).to_have_count(0)
         expect(result).not_to_contain_text("に要対応が")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -1755,7 +1759,7 @@ def check_shared_daily_insights(page, early_desk):
         refresh.click()
         expect(picker).to_have_value("2026-12-22")
         expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
-        expect(result.get_by_role("button", name=re.compile("本日分"))).to_have_count(0)
+        expect(result.get_by_role("button", name=re.compile("本日分|原稿一覧へ|情報源へ"))).to_have_count(0)
         expect(result).to_contain_text(
             "本日分（2026-12-21）に要対応が 1 件あります。配信日の選択欄から確認してください。"
         )
