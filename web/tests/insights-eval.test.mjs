@@ -307,6 +307,42 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
   assert.equal(allPassed.preCheckStoppedTotal, 0);
   assert.equal(allPassed.checkStoppedTotal, 0);
   assert.deepEqual(allPassed.stops, []);
+
+  const preCheckOnly = summarizePipeline({
+    excluded: 2,
+    selection_hold: 0,
+    deferred: 0,
+    generation_hold: 1,
+    judge_hold: 0,
+    validation_hold: 0,
+    check_error: 0,
+    passed: 0,
+    repaired: 0,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(preCheckOnly.selectedTotal, 3);
+  assert.equal(preCheckOnly.preCheckStoppedTotal, 3);
+  assert.equal(preCheckOnly.generatedForCheck, 0);
+  assert.equal(preCheckOnly.checkStoppedTotal, 0);
+  assert.deepEqual(preCheckOnly.checkStops, []);
+
+  const empty = summarizePipeline({
+    excluded: 0,
+    selection_hold: 0,
+    deferred: 0,
+    generation_hold: 0,
+    judge_hold: 0,
+    validation_hold: 0,
+    check_error: 0,
+    passed: 0,
+    repaired: 0,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(empty.selectedTotal, 0);
+  assert.equal(empty.generatedForCheck, 0);
+  assert.deepEqual(empty.stops, []);
 });
 
 test("summarizeRates keeps edit and question approval rates unmeasured when reviewed is 0 or null", () => {

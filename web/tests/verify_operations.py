@@ -2824,13 +2824,22 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 [
                     "選定〜生成前の見送り・保留（計 4 件）",
                     "照合での保留・未完了（計 3 件）",
-                    "選定前の素材と対象",
+                    "素材と選定の規模",
                 ]
             )
+            pre_group = stages.get_by_role(
+                "heading", level=4, name="選定〜生成前の見送り・保留（計 4 件）"
+            ).locator("..")
+            check_group = stages.get_by_role(
+                "heading", level=4, name="照合での保留・未完了（計 3 件）"
+            ).locator("..")
+            expect(pre_group).to_contain_text("講義との関連なし")
+            expect(pre_group).not_to_contain_text("照合AIが指摘")
+            expect(check_group).to_contain_text("照合AIが指摘")
+            expect(check_group).to_contain_text("プログラムの検査で保留")
+            expect(check_group).not_to_contain_text("講義との関連なし")
             expect(stages).to_contain_text("日付の用途 1件")
             expect(stages).to_contain_text("照合の出力上限 1件")
-            expect(stages).to_contain_text("照合AIが指摘")
-            expect(stages).to_contain_text("プログラムの検査で保留")
             expect(stages).to_contain_text("原稿を生成して照合へ4 件")
             assert page.evaluate(
                 "document.documentElement.scrollWidth<=document.documentElement.clientWidth"

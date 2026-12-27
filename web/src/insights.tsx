@@ -142,13 +142,13 @@ function StageReport({ d }: { d: Day }) {
               {summary.stops.length ? (
                 <>
                   {summary.preCheckStops.length > 0 && (
-                    <div className={ui.stopGroup}>
+                    <div className={ui.stageGroup}>
                       <h4>選定〜生成前の見送り・保留（計 {count(summary.preCheckStoppedTotal)}）</h4>
                       <Pairs rows={summary.preCheckStops.map((s) => [s.label, count(s.count)])} />
                     </div>
                   )}
                   {summary.checkStops.length > 0 && (
-                    <div className={ui.stopGroup}>
+                    <div className={ui.stageGroup}>
                       <h4>照合での保留・未完了（計 {count(summary.checkStoppedTotal)}）</h4>
                       <Pairs rows={summary.checkStops.map((s) => [s.label, count(s.count)])} />
                     </div>
@@ -162,8 +162,8 @@ function StageReport({ d }: { d: Day }) {
                 </p>
               )}
             </div>
-            <div className={ui.stopGroup}>
-              <h4>選定前の素材と対象</h4>
+            <div className={ui.stageGroup}>
+              <h4>素材と選定の規模</h4>
               <Pairs rows={intakePairs} />
             </div>
           </div>
