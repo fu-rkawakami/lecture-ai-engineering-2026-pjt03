@@ -116,3 +116,28 @@ def test_precision_controls_without_replacement():
         assert (after > before) == (Fraction(lost, excluded) < before)
         changes.append(after - before)
     assert changes == [0, Fraction(1, 4), 0, Fraction(-1, 4), None]
+
+
+def test_search_limit_diagnostics_are_balanced_and_separate():
+    from lecture_round_two import search_limit_probes
+
+    rows = list(search_limit_probes())
+    assert len(rows) == 8
+    for arm in ("baseline", "candidate"):
+        variants = {name: pair for key, name, pair in rows if key == arm}
+        assert set(variants) == {"original", "topic", "facts", "format"}
+        prompt, data = variants["original"]
+        assert variants["topic"][0].startswith(prompt + "\n")
+        assert variants["topic"][1] == variants["format"][1] == data
+        assert "速報。" in prompt and "速報。" not in variants["format"][0]
+        assert variants["facts"][0] == prompt and variants["facts"][1] != data
+        assert json.loads(data)["source_data"]["facts"] == list(ORIGINAL["bulletin-b"].facts)
+        for instruction, payload in variants.values():
+            assert len(instruction.encode()) + len(payload) + 512 + 32 <= 8192
+
+
+def test_department_retrieval_condition_is_explicit_only_in_revised_input():
+    revised = next(c for c in ROUND_TWO if c.name == "bulletin-a")
+    assert revised.facts[:-1] == ORIGINAL["bulletin-a"].facts
+    assert "no replacements" in revised.facts[-1]
+    assert "six relevant" in revised.facts[-1]

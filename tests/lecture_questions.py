@@ -1,0 +1,327 @@
+"""Offline paired question experiment for #42. No network, publishing or answer storage."""
+
+import json
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from random import Random
+
+from lecture_cases import Case
+from lecture_round_two import ROUND_TWO
+
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.editorial import checks, claims, paper_pilot
+from pjt03.editorial.response import parse_response
+from pjt03.editorial.selection import ROOT, exact
+from pjt03.run_control.costs import SOL
+
+PROMPTS = Path(__file__).with_name("lecture_prompts")
+# Only the literal between a pair's two settings may change. No preferred answer or reason.
+SETTINGS = {
+    "paper-a": ("重み本体の保存量の上限は48MB", "重み本体の保存量の上限は24MB"),
+    "bulletin-a": ("必要な記録の最低取得件数は4件", "必要な記録の最低取得件数は7件"),
+    "release-a": ("防ぎたい誤りは型の不一致", "防ぎたい誤りは台帳との不一致"),
+    "record-a": ("1件当たりの出力は100トークン", "1件当たりの出力は800トークン"),
+}
+
+
+def trials():
+    """Both arms use the same frozen improved draft for each (case, run), even if held."""
+    for run in (1, 2):
+        for case in ROUND_TWO:
+            if case.name in SETTINGS:
+                yield case, run
+
+
+def _text(name):
+    return (PROMPTS / name).read_text(encoding="utf-8").strip()
+
+
+def _change(case, a):
+    old, new = SETTINGS[case.name]
+    if a.topic != case.topic:
+        raise Hold("TOPIC_MISMATCH")
+    if a.situation.count(old) != 1 or old not in a.situation.split("。")[:-1]:
+        raise Hold("PAIR_CONSTRAINT")
+    remainder = a.situation.replace(old, "", 1)
+    for value in (old, new):
+        token = _compact(value.split("は")[-1])
+        if any(token in _compact(text) for text in (remainder, *a.choices)):
+            raise Hold("PAIR_REVIEW")
+    targets = [i for i, condition in enumerate(a.conditions) if new in condition]
+    if len(targets) != 1 or targets[0] == a.answer[0]:
+        raise Hold("PAIR_CONDITION")
+    target = targets[0]
+    if a.conditions[target].count(new) != 1:
+        raise Hold("PAIR_CONDITION")
+    return a.situation.replace(old, new, 1), target
+
+
+@dataclass(frozen=True)
+class Outcome:
+    binding: str
+    question: checks.Question | None
+    normal_hold: str = ""
+    pair_hold: str = ""
+    hits: tuple = ()
+
+
+def comparison_plan(drafts):
+    """Keep missing drafts as holds in both arms. No automatic replacement."""
+    slots = list(trials())
+    if set(drafts) - {(c.name, r) for c, r in slots}:
+        raise Hold("UNKNOWN_TRIAL")
+    for i, (case, run) in enumerate(slots):
+        draft = drafts.get((case.name, run))
+        arms = ("baseline", "candidate")
+        if (i + run) % 2 == 0:
+            arms = arms[::-1]
+        for arm in arms:
+            try:
+                row = Trial(case, draft, arm, run)
+            except Hold as exc:
+                row = exc.reason
+            yield (case.name, run, arm), row
+
+
+def question_ceiling():
+    """Micro-USD, excluding the separate smoke test. No funds reserved by this module."""
+    return 4 * len(list(trials())) * SOL.micros(*paper_pilot.DAILY_LIMITS["question"])
+
+
+@dataclass(frozen=True)
+class Trial:
+    case: Case
+    draft: checks.Article
+    arm: str
+    run: int = 1
+
+    def __post_init__(self):
+        if self.case not in ROUND_TWO or self.case.name not in SETTINGS:
+            raise Hold("PURPOSE_DENIED")
+        if type(self.run) is not int or self.run not in (1, 2):
+            raise Hold("UNKNOWN_TRIAL")
+        if self.arm not in ("baseline", "candidate"):
+            raise ValueError(self.arm)
+        if not isinstance(self.draft, checks.Article):
+            raise Hold("NO_DRAFT")
+        if self.case.short == isinstance(self.draft, checks.DetailedArticle):
+            raise Hold("ARTICLE_FORMAT")
+
+    def _binding(self):
+        prompt, data = self.request()
+        return digest(
+            encoded(
+                [
+                    self.case.name,
+                    self.run,
+                    self.arm,
+                    asdict(self.draft),
+                    SOL.model,
+                    SOL.effort,
+                    paper_pilot.DAILY_LIMITS["question"],
+                    digest(data),
+                    prompt,
+                    _text("pair-b.txt"),
+                ]
+            )
+        )
+
+    def _first(self, a):
+        if (
+            not isinstance(a, Outcome)
+            or a.binding != self._binding()
+            or a.question is None
+            or a.normal_hold
+            or a.pair_hold
+        ):
+            raise Hold("PAIR_MISMATCH")
+        return a.question
+
+    def request(self, a=None):
+        """Return instructions and serialized input. Never include A's solution in B."""
+        sel = self.case.selection()
+        options = self.case.options("question")
+        # Article/check-only flags cannot be passed to question generation.
+        options.pop("detail_premises", None)
+        prompt, data = paper_pilot.inputs(
+            sel.event,
+            "question",
+            topic=sel.topic,
+            criteria=claims.criteria(sel),
+            draft=asdict(self.draft),
+            **options,
+        )
+        base = (ROOT / "prompts/question.txt").read_text(encoding="utf-8")
+        if not prompt.startswith(base):
+            raise Hold("UNSUPPORTED_TEMPLATE")
+        if self.arm == "candidate":
+            prompt = _text("candidate.txt") + "\n" + prompt[len(base) :]
+        if a is None:
+            first, second = SETTINGS[self.case.name]
+            prompt += "\n" + _text("pair-a.txt").replace("{first}", first).replace(
+                "{second}", second
+            )
+        else:
+            a = self._first(a)
+            situation, _ = _change(self.case, a)
+            fixed = dict(topic=sel.topic, situation=situation, choices=a.choices)
+            data = encoded(dict(json.loads(data), fixed=fixed))
+            prompt += "\n" + _text("pair-b.txt")
+        # Recheck after adding experimental text, including the OpenAI JSON envelope.
+        size = len(prompt.encode()) + len(data) + 512 + len(encoded({"type": "json_object"}))
+        if size > paper_pilot.DAILY_LIMITS["question"][0]:
+            raise Hold("INPUT_TOO_LARGE")
+        return prompt, data
+
+    def reply_key(self, a=None):
+        """Capture alongside the request so that a replay cannot relabel an old response."""
+        if a is None:
+            return self._binding()
+        prompt, data = self.request(a)
+        return digest(encoded([self._binding(), asdict(a.question), prompt, digest(data)]))
+
+    def assess(self, raw, *, a=None, banned=()):
+        """Score ordinary validation separately from pair compatibility, even for holds."""
+        sel = self.case.selection()
+        binding = self.reply_key(a)
+        first = a.question if a is not None else None
+        hits = ()
+        q = None
+        try:
+            result = parse_response(raw, "question")
+            if first:
+                exact(result, "reasons answer rationale conditions")
+                situation, target = _change(self.case, first)
+                result.update(topic=sel.topic, situation=situation, choices=list(first.choices))
+            hits = self._overlaps(result, second=bool(first))
+            q = checks.question(result, sel, banned)
+            checks.check_hints(self.draft, q, sel)
+        except Hold as exc:
+            return Outcome(binding, q, normal_hold=exc.reason, hits=hits)
+        try:
+            if first is None:
+                _change(self.case, q)
+            elif q.answer[0] != target:
+                raise Hold("PAIR_DECISION")
+        except Hold as exc:
+            return Outcome(binding, q, pair_hold=exc.reason, hits=hits)
+        return Outcome(binding, q, hits=hits)
+
+    def _overlaps(self, result, *, second):
+        """Count shared choices once. Summary checks supplement production hint holds."""
+        hits = []
+        selection_reason = self.case.selection().reason
+        summary = set(checks.grams(_compact(self.draft.summary), 10))
+        for group in ("reasons",) if second else ("choices", "reasons"):
+            options = result.get(group)
+            if not isinstance(options, list) or len(options) != 3:
+                continue
+            for pos, option in enumerate(options):
+                if not isinstance(option, str):
+                    continue
+                try:
+                    checks.check_answer_hints(self.draft, option, "", selection_reason)
+                except Hold as exc:
+                    if exc.reason != "ANSWER_HINT":
+                        raise
+                    hits.append((group, pos, "front"))
+                if set(checks.grams(_compact(option), 10)) & summary:
+                    hits.append((group, pos, "summary"))
+        return tuple(hits)
+
+
+def _compact(text):
+    return "".join(c for c in checks.fold(text) if c.isalnum())
+
+
+def shuffle_pair(a, b, *, seed):
+    """Use a common choice order but independent reason permutations. Keep scoring private."""
+    if a.choices != b.choices or a.topic != b.topic or a.answer[0] == b.answer[0]:
+        raise Hold("PAIR_DECISION")
+    rng = Random(seed)
+    choices = rng.sample(range(3), 3)
+
+    def permute(q):
+        reasons = rng.sample(range(3), 3)
+        return replace(
+            q,
+            choices=tuple(q.choices[i] for i in choices),
+            reasons=tuple(q.reasons[i] for i in reasons),
+            conditions=tuple(q.conditions[i] for i in choices),
+            answer=(choices.index(q.answer[0]), reasons.index(q.answer[1])),
+        )
+
+    return permute(a), permute(b)
+
+
+def blind_card(q):
+    return dict(choices=q.choices, reasons=q.reasons)
+
+
+def solving_card(q):
+    return dict(situation=q.situation, **blind_card(q))
+
+
+def question_preflight(*, approved, smoke_passed, available_micros):
+    """Offline ceiling check only. Live runs also require normal ledger reservations."""
+    if approved is not True or smoke_passed is not True:
+        raise Hold("PURPOSE_DENIED")
+    if type(available_micros) is not int or available_micros < question_ceiling():
+        raise Hold("BUDGET_BLOCKED")
+
+
+@dataclass(frozen=True)
+class SavedReply:
+    request_key: str
+    raw: str
+
+
+def _replay(trial, reply, banned, a=None):
+    if not isinstance(reply, SavedReply) or reply.request_key != trial.reply_key(a):
+        raise Hold("PAIR_MISMATCH")
+    return trial.assess(reply.raw, a=a, banned=banned)
+
+
+def score_replies(drafts, replies, *, banned):
+    """Replay local responses, never send a request. Each unrun slot remains visible."""
+    plan = dict(comparison_plan(drafts))
+    if set(replies) - set(plan):
+        raise Hold("UNKNOWN_TRIAL")
+    rows = {}
+    for key, trial in plan.items():
+        raw_a, raw_b = replies.get(key, (None, None))
+        row = dict(a="UNRUN", change="UNRUN", b="UNRUN", decision="UNRUN")
+        rows[key] = row
+        if isinstance(trial, str):
+            row["a"] = trial
+            if raw_a is not None or raw_b is not None:
+                raise Hold("PAIR_MISMATCH")
+            continue
+        if raw_a is None:
+            if raw_b is not None:
+                raise Hold("PAIR_MISMATCH")
+            continue
+        a = _replay(trial, raw_a, banned)
+        row.update(a=a.normal_hold or "OK", a_hits=a.hits)
+        if not a.normal_hold:
+            row["change"] = a.pair_hold or "OK"
+        if raw_b is None:
+            continue
+        b = _replay(trial, raw_b, banned, a)
+        row.update(b=b.normal_hold or "OK", b_hits=b.hits)
+        if not b.normal_hold:
+            row["decision"] = b.pair_hold or "OK"
+    return rows
+
+
+def summarize(rows):
+    """Structural diagnostics only. No automatic approval of semantic correctness."""
+    if set(rows) != set(dict(comparison_plan({}))):
+        raise Hold("INCOMPLETE_PLAN")
+    return {
+        arm: {
+            stage: sum(row[stage] == "OK" for key, row in rows.items() if key[2] == arm)
+            for stage in ("a", "change", "b", "decision")
+        }
+        for arm in ("baseline", "candidate")
+    }

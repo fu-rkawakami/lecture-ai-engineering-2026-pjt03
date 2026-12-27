@@ -49,6 +49,15 @@ def split_record(*, with_fee):
 def revised(case):
     if case.name in _DETAIL:
         return replace(case, facts=case.facts + _DETAIL[case.name])
+    if case.name == "bulletin-a":
+        # The original describes filtering before ranking, not whether results are refilled.
+        audit = (
+            "For one fixed query the test used the same six relevant manuals. "
+            "Without the filter, four of the eight returned manuals were relevant. "
+            "The filter excluded four of those eight, including one relevant manual. "
+            "In this test no replacements were returned."
+        )
+        return replace(case, facts=(*case.facts, audit))
     if case.name == "bulletin-b":
         return replace(
             case,
@@ -143,3 +152,23 @@ def search_probe(counts):
         "No other manuals replaced the excluded ones."
     )
     return replace(original, facts=(*original.facts, example))
+
+
+def search_limit_probes():
+    """Separate #40 diagnostics. Change only topic guidance, source facts or brief format."""
+    original = ORIGINAL["bulletin-b"]
+    revised_case = next(c for c in ROUND_TWO if c.name == original.name)
+    brief = "速報。title、summary、explanation、focus、discussion の5項目のみ。見出し以外は合計100〜200字を目安に各1文。"
+    topic = "\n論点は探索の停止条件。資料中の事実に対応しない効果を補わない。"
+
+    def inputs(case, arm):
+        return case.request() if arm == "baseline" else case.request(lesson_trial=case.selection())
+
+    for arm in ("baseline", "candidate"):
+        prompt, payload = inputs(original, arm)
+        if prompt.count(brief) != 1:
+            raise Hold("UNSUPPORTED_TEMPLATE")
+        yield arm, "original", (prompt, payload)
+        yield arm, "topic", (prompt + topic, payload)
+        yield arm, "facts", inputs(revised_case, arm)
+        yield arm, "format", (prompt.replace(brief, ""), payload)
