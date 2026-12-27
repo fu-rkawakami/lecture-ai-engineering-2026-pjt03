@@ -34,6 +34,8 @@ def test_fixed_comparison():
         assert data.pop("lecture_mechanism") == mechanisms.lookup(case.selection())
         assert data == json.loads(baseline[1])
         assert "lecture_mechanism" not in baseline[0]
+        assert "優先する目的" in candidate[0] and "優先する目的" not in baseline[0]
+        assert "両方の選択" in candidate[0]
         if case.name.startswith("bulletin-"):
             assert ("速報。" in candidate[0]) == case.short
 

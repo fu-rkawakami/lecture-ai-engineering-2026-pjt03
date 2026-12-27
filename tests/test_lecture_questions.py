@@ -617,3 +617,19 @@ def test_partial_json_never_counts_even_when_parseable(finish):
         score_replies(
             {key[:2]: t.draft}, {key: (replace(reply, request_key=smoke_key(t)), None)}, banned=()
         )
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_pair_requires_single_paragraph_and_literal_alternative(arm):
+    t = trial(arm=arm)
+    first = t.request()[0]
+    a = t.assess(json.dumps(stub(t)))
+    second = t.request(a)[0]
+    assert all("改行・タブなし" in p for p in (first, second))
+    assert f'"{SETTINGS["record-a"][1]}の場合" の文字列だけ' in first
+    multi = stub(t)
+    multi["situation"] += "\n\n架空の比較をする。"
+    assert t.assess(json.dumps(multi)).normal_hold == "UNSAFE_TEXT"
+    appended = stub(t)
+    appended["conditions"][2] += "、その案が最も安い。"
+    assert t.assess(json.dumps(appended)).pair_hold == "PAIR_CONDITION"
