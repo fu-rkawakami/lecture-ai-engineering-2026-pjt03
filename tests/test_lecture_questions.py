@@ -11,6 +11,7 @@ from lecture_questions import (
     comparison_plan,
     question_ceiling,
     shuffle_pair,
+    shuffle_question,
     solving_card,
     trials,
 )
@@ -207,9 +208,13 @@ def test_diagnostics_survive_holds(group, pos):
     raw[group][pos] = t.case.selection().reason
     a = t.assess(json.dumps(raw))
     assert a.hits == ((group, pos, "front"),)
-    if not a.normal_hold:
+    if (group, pos) == ("choices", 2):
+        assert not a.normal_hold and a.pair_hold == "PAIR_HINT"
+        with pytest.raises(Hold, match="PAIR_MISMATCH"):
+            t.request(a)
+    elif not a.normal_hold:
         b = t.assess(json.dumps(stub(t, second=True)), a=a)
-        assert not b.hits
+        assert not b.hits and not b.normal_hold
 
 
 def test_strict_condition_sentence_and_old_value():
@@ -279,3 +284,199 @@ def test_question_preflight():
         with pytest.raises(Hold, match="PURPOSE_DENIED"):
             question_preflight(approved=approval, smoke_passed=smoke, available_micros=limit)
     question_preflight(approved=True, smoke_passed=True, available_micros=limit)
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("record-a", "1,100トークン"),
+        ("record-a", "１，８００ トークン"),
+        ("record-a", "1100トークン"),
+        ("paper-a", "124MB"),
+        ("paper-a", "0.24MB"),
+        ("record-a", "1.00トークン"),
+        ("bulletin-a", "14件"),
+        ("bulletin-a", "17件"),
+    ],
+)
+def test_setting_values_do_not_match_digit_suffixes(name, text):
+    t = trial(name)
+    raw = stub(t)
+    raw["choices"][1] = text + "の案を採用する"
+    a = t.assess(json.dumps(raw))
+    assert not (a.normal_hold or a.pair_hold or a.hits)
+
+
+@pytest.mark.parametrize(
+    "name,text",
+    [
+        ("paper-a", "16ビット案は48MB、8ビット案は24MB。"),
+        ("bulletin-a", "案Aは4件、案Bは7件。"),
+        ("paper-a", "計測条件は共通で、案Aは48MB。"),
+        ("release-a", "案Aは型の不一致を検出し、案Bは台帳との不一致も検出する。"),
+    ],
+)
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_specs_are_not_a_second_constraint(name, text, arm):
+    t = trial(name, arm)
+    raw = stub(t)
+    raw["situation"] += text
+    a = t.assess(json.dumps(raw))
+    assert not (a.normal_hold or a.pair_hold)
+    assert ("situation", 0, "setting") in a.hits
+    assert text in json.loads(t.request(a)[1])["fixed"]["situation"]
+    raw["situation"] += SETTINGS[name][1] + "。"
+    assert t.assess(json.dumps(raw)).pair_hold == "PAIR_REVIEW"
+
+
+@pytest.mark.parametrize(
+    "name,text",
+    [
+        ("paper-a", "４８ ＭＢに収まるため"),
+        ("record-a", "50、100トークンを使い分けるため"),
+        ("record-a", "50 800トークンを使い分けるため"),
+        ("bulletin-a", "7件を含むため"),
+        ("record-a", "100〜200トークンに抑えるため"),
+        ("record-a", "100.0トークンを含むため"),
+        ("record-a", "100、200トークンを使い分けるため"),
+        ("record-a", "100・200トークンを使い分けるため"),
+        ("record-a", "100か200トークンにするため"),
+        ("record-a", "100もしくは200トークンにするため"),
+        ("bulletin-a", "4～6件を取得するため"),
+        ("release-a", "防ぎたい誤りは型の不一致だから"),
+    ],
+)
+def test_setting_leak_in_either_reason(name, text):
+    t = trial(name)
+    first = t.assess(json.dumps(stub(t)))
+    for a in (None, first):
+        raw = stub(t, second=a is not None)
+        raw["reasons"][2] = text
+        result = t.assess(json.dumps(raw), a=a)
+        assert not result.normal_hold and result.pair_hold == "PAIR_REVIEW"
+        assert ("reasons", 2, "setting") in result.hits
+
+
+def test_release_detection_terms_are_diagnostic():
+    t = trial("release-a")
+    raw = stub(t)
+    raw["choices"][1] = "型の不一致を検出する"
+    raw["reasons"][2] = "台帳との不一致も拾えるため"
+    a = t.assess(json.dumps(raw))
+    assert not (a.normal_hold or a.pair_hold)
+    assert a.hits == (("choices", 1, "setting"), ("reasons", 2, "setting"))
+
+
+def test_unpaired_questions_can_be_shuffled_after_normal_validation():
+    t = trial()
+    raw = stub(t)
+    raw["choices"][2] = t.case.selection().reason
+    a = t.assess(json.dumps(raw))
+    assert a.pair_hold == "PAIR_HINT" and not a.normal_hold
+    q = a.question
+    seen = set()
+    for seed in range(64):
+        shuffled = shuffle_question(q, seed=seed)
+        assert shuffled == shuffle_question(q, seed=seed)
+        assert shuffled.choices[shuffled.answer[0]] == q.choices[q.answer[0]]
+        assert shuffled.reasons[shuffled.answer[1]] == q.reasons[q.answer[1]]
+        assert sorted(zip(shuffled.choices, shuffled.conditions, strict=True)) == sorted(
+            zip(q.choices, q.conditions, strict=True)
+        )
+        seen.add(shuffled.choices)
+    assert len(seen) == 6
+
+
+def test_score_tracks_real_byte_limit_for_each_arm_and_each_step():
+    from lecture_questions import SavedReply, score_replies
+
+    from pjt03.editorial.paper_pilot import DAILY_LIMITS
+
+    t = trial("paper-a")
+    prompt, data = t.request()
+    room = (
+        DAILY_LIMITS["question"][0]
+        - len(prompt.encode())
+        - len(data)
+        - 512
+        - len(b'{"type":"json_object"}')
+    )
+    t = replace(t, draft=replace(t.draft, detail=t.draft.detail + "x" * room))
+    q = stub(t)
+    q["situation"] += "候補ごとの指標を仮定する。" * 8
+    raw = json.dumps(q)
+    key = ("paper-a", 1, "candidate")
+    base = ("paper-a", 1, "baseline")
+    drafts = {key[:2]: t.draft}
+    first = SavedReply(t.reply_key(), raw)
+    a = t.assess(raw)
+    assert not (a.normal_hold or a.pair_hold)
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        t.request(a)
+    other = replace(t, arm="baseline")
+    other.request(other.assess(raw))
+    rows = score_replies(drafts, {key: (first, None)}, banned=())
+    assert rows[key]["a"] == rows[key]["change"] == "OK"
+    assert rows[key]["b"] == "INPUT_TOO_LARGE" and rows[base]["a"] == "UNRUN"
+    with pytest.raises(Hold, match="PAIR_MISMATCH"):
+        score_replies(drafts, {key: (first, first)}, banned=())
+    drafts[key[:2]] = replace(t.draft, detail=t.draft.detail + "x")
+    rows = score_replies(drafts, {}, banned=())
+    assert rows[key]["a"] == "INPUT_TOO_LARGE" and rows[base]["a"] == "UNRUN"
+    with pytest.raises(Hold, match="PAIR_MISMATCH"):
+        score_replies(drafts, {key: (first, None)}, banned=())
+
+
+@pytest.mark.parametrize(
+    "name, sentence",
+    [
+        ("record-a", "各回の出力は100トークンに固定する。"),
+        ("record-a", "出力は100トークン。"),
+        ("release-a", "型の不一致を防ぐことを最優先する。"),
+        ("release-a", "台帳との不一致を検知することが必須だ。"),
+        ("paper-a", "案ごとの上限は24MB。"),
+        ("paper-a", "48MBを超える案は採用できない。"),
+        ("paper-a", "採用案は48MBまでとする。"),
+        ("paper-a", "48MB超過の案は除く。"),
+        ("bulletin-a", "4件未満の方式は採用しない。"),
+        ("bulletin-a", "どの方式でも4件以上を求める。"),
+    ],
+)
+def test_cannot_repeat_constraint_outside_replaced_sentence(name, sentence):
+    t = trial(name)
+    raw = stub(t)
+    raw["situation"] += sentence
+    a = t.assess(json.dumps(raw))
+    assert not a.normal_hold and a.pair_hold == "PAIR_REVIEW"
+    with pytest.raises(Hold, match="PAIR_MISMATCH"):
+        t.request(a)
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "ではない場合",
+        "でない場合",
+        "以外のとき",
+        "を除く",
+        "ではなく短文で足りる場合",
+        "の場合以外",
+    ],
+)
+def test_negated_target_is_not_an_alternative(ending):
+    t = trial()
+    raw = stub(t)
+    raw["conditions"][2] = SETTINGS["record-a"][1] + ending
+    assert t.assess(json.dumps(raw)).pair_hold == "PAIR_CONDITION"
+
+
+def test_target_must_be_the_one_affirmative_setting():
+    t = trial()
+    raw = stub(t)
+    target = SETTINGS["record-a"][1]
+    for condition in (target, target + "の場合", target + "の場合。"):
+        raw["conditions"][2] = condition
+        a = t.assess(json.dumps(raw))
+        assert not (a.normal_hold or a.pair_hold)
+    raw["conditions"][2] = "他の条件も変えて" + target + "の場合"
+    assert t.assess(json.dumps(raw)).pair_hold == "PAIR_CONDITION"
