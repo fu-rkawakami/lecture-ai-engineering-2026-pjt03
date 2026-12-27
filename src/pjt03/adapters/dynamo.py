@@ -147,6 +147,11 @@ class Store:
                 return
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
+    def _early_expiry(self):
+        from pjt03.daily.early import STOP
+
+        return int(STOP.timestamp())
+
     def _extra_checks(self):
         return []
 
@@ -192,9 +197,7 @@ class Store:
             if self.settings.purpose == "early" and (
                 row["pk"] in ("NEWS", "REVIEW", "INSPECTION") or row["pk"].startswith("DECISION#")
             ):
-                from pjt03.daily.early import STOP
-
-                limit = int(STOP.timestamp())
+                limit = self._early_expiry()
                 row["expires_at"] = min(row.get("expires_at", limit), limit)
             put = {
                 "TableName": self.table,

@@ -17,6 +17,7 @@ from pjt03.daily.inbox import pk_for
 from pjt03.daily.policy import Permit, parse_permit
 from pjt03.daily.scope import initial_binding
 from pjt03.editorial.selection import Hold, exact
+from pjt03.operations.owner_window import deadline_for, window
 
 
 def client(service):
@@ -93,7 +94,7 @@ class CloudPermit(Permit):
     def check(self, now, expected=None):
         row = self.store.get("SETUP", "READY")
         if (
-            millis(now) >= min(self.until, deadline())
+            millis(now) >= min(self.until, deadline_for(self.store, deadline()))
             or expected not in (None, self.grant)
             or row.get("grant") != self.grant
             or row.get("purpose") != self.purpose
@@ -113,8 +114,8 @@ def permit_for(store, data):
         raise Hold("PURPOSE_DENIED")
     if not isinstance(data, dict) or len(encoded(data)) > 340_000:
         raise Hold("INVALID_PERMISSION")
-    permit = parse_permit(data, store.settings.purpose)
-    if permit.until > deadline():
+    permit = parse_permit(data, store.settings.purpose, owner_window=window(store) is not None)
+    if permit.until > deadline_for(store, deadline()):
         raise Hold("INVALID_PERMISSION")
     return CloudPermit(**vars(permit), store=store)
 

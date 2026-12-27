@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import JST, millis
 from pjt03.common.config import digest, encoded
 from pjt03.daily import early
 from pjt03.editorial.paper_pilot import TERMS
@@ -44,7 +44,11 @@ def read_permit(path, purpose):
         raise Hold("PERMISSION_DENIED") from None
 
 
-def parse_permit(row, purpose, path=None):
+OWNER_STOP = datetime(2027, 1, 1, tzinfo=JST)
+OWNER_POLICY = "owner-manual-2026-v1"
+
+
+def parse_permit(row, purpose, path=None, *, owner_window=False):
     try:
         web = "local_web" if path is not None else "aws_web"
         common = "policy_id purpose source basis expires_at fetch metadata excluded_event_ids"
@@ -63,10 +67,8 @@ def parse_permit(row, purpose, path=None):
             if (
                 type(limit) is not int
                 or limit <= 0
-                or not all(
-                    row[key] is True
-                    for key in ("retain_abstract", "openai_paid", "google_paid", web)
-                )
+                or row["google_paid"] is not (not owner_window)
+                or not all(row[key] is True for key in ("retain_abstract", "openai_paid", web))
             ):
                 raise ValueError
         elif purpose == "candidate":
@@ -76,7 +78,16 @@ def parse_permit(row, purpose, path=None):
             limit = 0
         else:
             raise ValueError
-        if purpose == "early" and (
+        if owner_window:
+            if (
+                purpose != "early"
+                or path is not None
+                or row["policy_id"] != OWNER_POLICY
+                or limit > 3_500_000
+                or millis(datetime.fromisoformat(row["expires_at"])) != millis(OWNER_STOP)
+            ):
+                raise ValueError
+        elif purpose == "early" and (
             path is not None
             or row["policy_id"] != early.POLICY_ID
             or limit > 4_000_000

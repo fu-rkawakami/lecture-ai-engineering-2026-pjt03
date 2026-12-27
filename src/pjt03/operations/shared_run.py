@@ -9,6 +9,7 @@ from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.operations import manual, runtime
+from pjt03.operations.owner_window import Window
 from pjt03.reader.contract import ApiError
 
 
@@ -47,6 +48,8 @@ def start(store, clock, owner, *, replace_revision=None):
         raise ApiError(403, "FORBIDDEN")
     prior = manual.current(store, clock, owner)
     archive = []
+    if isinstance(store, Window) and (prior or replace_revision is not None):
+        raise ApiError(409, "UNAVAILABLE")
     if prior or replace_revision is not None:
         if (
             not prior
@@ -65,7 +68,9 @@ def start(store, clock, owner, *, replace_revision=None):
     setup = store.get("SETUP", "READY")
     control = store.get("CONTROL", "PERMISSION")
     permit = runtime.active(store, clock.now())
-    expires = min(permit.until // 1000, int(minute(early.LAST.date(), 7, 15).timestamp()))
+    expires = permit.until // 1000
+    if not isinstance(store, Window):
+        expires = min(expires, int(minute(early.LAST.date(), 7, 15).timestamp()))
     if prior:
         expires = min(expires, prior.marker["expires_at"])
     if clock.now().timestamp() >= expires:
@@ -74,7 +79,7 @@ def start(store, clock, owner, *, replace_revision=None):
         pk=manual.KEY[0],
         sk=manual.KEY[1],
         owner=digest(encoded(owner)),
-        run_id=uuid4().hex,
+        run_id=store.run_id if isinstance(store, Window) else uuid4().hex,
         grant=permit.grant,
         day=str(manual.START),
         shared_daily=True,
@@ -108,6 +113,8 @@ class Scoped(Store):
         super().__init__(run.base.client, run.base.settings)
         self.run = run
         self.prefix = _prefix(run.marker)
+        if isinstance(run.base, Window) and self.prefix != run.base.prefix:
+            raise ApiError(403, "FORBIDDEN")
         self.expires = run.marker["expires_at"]
 
     def partition(self, pk):
@@ -117,13 +124,18 @@ class Scoped(Store):
         self.run.check()
         _revision(self.run)
 
+    def _early_expiry(self):
+        if isinstance(self.run.base, Window):
+            return min(self.expires, self.run.permit.until // 1000)
+        return super()._early_expiry()
+
     def _extra_checks(self):
         self.run.check()
         return [
             dict(
                 ConditionCheck=dict(
                     TableName=self.table,
-                    Key=pack(dict(pk="SETUP", sk=key)),
+                    Key=pack(dict(pk=self.run.base.partition("SETUP"), sk=key)),
                     ConditionExpression="#rev = :rev",
                     ExpressionAttributeNames={"#rev": "revision"},
                     ExpressionAttributeValues=pack({":rev": version}),

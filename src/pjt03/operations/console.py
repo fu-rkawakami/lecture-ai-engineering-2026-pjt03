@@ -17,6 +17,7 @@ from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import inspection, trial
 from pjt03.operations.budget_status import daily_budget_status, provider_ceilings
 from pjt03.operations.insights import attach_visibility, insights
+from pjt03.operations.owner_window import window
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
 from pjt03.run_control.allocations import breakdown, effective_limit
@@ -58,7 +59,8 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
     binding = store.get("SETUP", "READY")
     stats = list(store.query("STATS", ""))
     last = store.get("MONITOR", now.date().isoformat())
-    total = store.get("PROBE_DAY#" + now.date().isoformat(), "TOTAL")
+    cost_day = _cost_day(store, clock).isoformat() if window(store) else now.date().isoformat()
+    total = store.get("PROBE_DAY#" + cost_day, "TOTAL")
     metrics = dict(
         answers=sum(s.get("answers", 0) for s in stats),
         views=sum(s.get("views", 0) for s in stats),
@@ -116,7 +118,7 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
         revision=binding["revision"],
         source="arXiv cs.IR" if early else "arXiv cs.CL",
         until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
-        limit_micro_usd=effective_limit(binding["limit"], day=now.date().isoformat()),
+        limit_micro_usd=effective_limit(binding["limit"], day=cost_day),
         live=live(),
     )
     if shared_start is None:
@@ -156,12 +158,18 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
     return result
 
 
+def _cost_day(store, clock):
+    if window(store):
+        clock = store.run.clock
+    return clock.now().astimezone(JST).date()
+
+
 def api_costs(store, clock):
     """Read the current scope only, on demand. All values are integer micro-USD."""
     binding = store.get("SETUP", "READY")
     if not binding:
         raise ApiError(403, "FORBIDDEN")
-    today = clock.now().astimezone(JST).date()
+    today = _cost_day(store, clock)
     cost_day = today.isoformat()
     limit = effective_limit(binding["limit"], day=cost_day)
 

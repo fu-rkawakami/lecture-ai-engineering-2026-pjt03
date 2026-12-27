@@ -56,9 +56,14 @@ def register(binding, name, now, *, checked, owner_approved):
     ):
         raise Hold("PERMISSION_DENIED")
     issuer, feed, prefix = feeds.FEEDS[name]
-    until = min(binding["until"], plan["until"], millis(minute(LAST + timedelta(days=1), 0)))
+    from pjt03.daily.policy import OWNER_STOP
+
+    owner = binding.get("owner_window") is True and binding["until"] == millis(OWNER_STOP)
+    until = min(binding["until"], plan["until"])
+    if not owner:
+        until = min(until, millis(minute(LAST + timedelta(days=1), 0)))
     if (
-        millis(now) >= millis(minute(LAST - timedelta(days=1), 18))
+        (not owner and millis(now) >= millis(minute(LAST - timedelta(days=1), 18)))
         or millis(now) >= until
         or any(r["feed"] == feed for r in binding.get("feed_rules", {}).values())
         or name in binding.get("bulletin_grants", {})
