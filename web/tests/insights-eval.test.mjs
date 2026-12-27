@@ -614,7 +614,9 @@ test("resolveArticleProvenance preserves null, filters fact_indices, blocks non-
     { displayName: "Userinfo URL", url: null, factIndices: [0] },
     { displayName: "Bad URL", url: null, factIndices: [] },
   ]);
+});
 
+test("resolveArticleProvenance preserves duplicate-URL evidence sources in order", () => {
   const sharedUrl = "https://example.test/bulletin";
   const duplicateSources = resolveArticleProvenance({
     facts: ["f0", "f1"],

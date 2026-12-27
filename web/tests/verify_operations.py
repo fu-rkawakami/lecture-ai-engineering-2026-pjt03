@@ -2400,7 +2400,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                                 published="2026-12-16",
                             ),
                             dict(
-                                issuer="併記公開記録",
+                                issuer="併記テスト発行元",
                                 url=product["url"],
                                 kind="release_record",
                                 published="2026-12-16",
@@ -2725,18 +2725,28 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(page.locator(".right")).to_have_count(2)
                 notes = page.locator(".notes")
                 expect(notes).to_contain_text("講義と関連")
-                expect(notes).to_contain_text("議論の問い")
                 expect(notes).to_contain_text(lesson["discussion"])
                 expect(notes).not_to_contain_text("次に確かめること")
+                expect(notes.locator("h2, h3, summary")).to_have_text(
+                    ["解説", "議論の問い", "着眼点を見る"]
+                )
                 expect(notes.get_by_text(lesson["focus"], exact=True)).not_to_be_visible()
-                discussion_box = notes.get_by_role("heading", name="議論の問い").bounding_box()
                 focus_summary = notes.get_by_text("着眼点を見る", exact=True)
-                focus_box = focus_summary.bounding_box()
-                assert discussion_box is not None and focus_box is not None
-                assert discussion_box["y"] < focus_box["y"]
                 focus_summary.click()
                 expect(notes.get_by_text(lesson["focus"], exact=True)).to_be_visible()
-                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                focus_summary.press("Enter")
+                expect(notes.get_by_text(lesson["focus"], exact=True)).not_to_be_visible()
+                focus_summary.press("Enter")
+                expect(notes.get_by_text(lesson["focus"], exact=True)).to_be_visible()
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth<=document.documentElement.clientWidth"
+                )
+                page.get_by_role("button", name="もう一度解く").click()
+                expect(page.locator(".outcome, .notes")).to_have_count(0)
+                page.get_by_role("radio").nth(0).click()
+                page.get_by_role("radio").nth(4).click()
+                page.get_by_role("button", name="採点して解説を読む").click()
+                expect(notes.get_by_text(lesson["focus"], exact=True)).not_to_be_visible()
                 page.get_by_role("button", name="もう一度解く").click()
                 expect(page.locator(".outcome, .notes")).to_have_count(0)
                 page.get_by_role("button", name="一覧に戻る").last.click()
@@ -3208,7 +3218,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(footer.locator("li").first).to_contain_text(
                 "公式発表" if width == 320 else "報道記事"
             )
-            expect(footer.locator("li").nth(1)).to_contain_text("併記公開記録")
+            expect(footer.locator("li").nth(1)).to_contain_text("併記テスト発行元")
             expect(footer.locator("li").nth(1)).to_contain_text("公開記録")
             expect(footer.locator("time")).to_have_text(
                 ["2026-12-16 公開", "2026-12-16 公開"]

@@ -68,7 +68,7 @@ test("credits match licensed article paths only and group repeated publishers", 
   ]), []);
 });
 
-test("storySections renders all three sections only when every field is present", () => {
+test("storySections returns all three sections only when every field is present", () => {
   const full = {
     detail: "詳細本文",
     example: "活用例",
