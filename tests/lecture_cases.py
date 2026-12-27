@@ -7,6 +7,7 @@ from pjt03.common.clock import JST, millis
 from pjt03.common.config import Source, digest, encoded
 from pjt03.editorial import claims, paper_pilot
 from pjt03.editorial.bulletin_policy import Treatment
+from pjt03.editorial.checks import Article
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.selection import select
 
@@ -23,6 +24,10 @@ class Case:
     short: bool
     reverse: str
     missing: str = ""
+
+    def sample(self, explanation):
+        title, summary, focus, discussion = CONTEXT[self.name]
+        return Article(title, summary, explanation, focus, discussion)
 
     def selection(self):
         kind, route = {
@@ -97,7 +102,7 @@ CASES = (
         ),
         False,
         "重みの個数が同じなら、値のビット数を減らすほど重み本体の保存量が増える。",
-        "ビット数を減らすと、配備時のモデル全体の保存量も小さくなる場合がある。",
+        "値ごとのビット数を減らせば、重み本体の保存量を抑えられる場合がある。",
     ),
     Case(
         "paper-b",
@@ -148,8 +153,8 @@ CASES = (
             "不一致の呼び出しは送信しない。倉庫台帳の参照機能は含まない。",
         ),
         False,
-        "許容範囲外の番号は送信前の範囲検査を通過し、範囲内の番号が拒否される。",
-        "送信前の引数検査を通った番号でも、台帳との照合で誤りを見つけられる場合がある。",
+        "型と範囲が同じなら、台帳の照合を省くほど実在しない番号を見分けやすくなる。",
+        "倉庫番号の誤りは、この検査で送信前に防げる場合がある。",
     ),
     Case(
         "release-b",
@@ -162,7 +167,7 @@ CASES = (
             "参照処理にはこの設定を適用しない。",
         ),
         False,
-        "承認を必須にすると承認前に自動実行できる更新が増える。",
+        "同じ誤りを見分けられる人が確認するなら、書き込み後に確認する方が事前に誤更新を止めやすい。",
     ),
     Case(
         "record-a",
@@ -192,14 +197,68 @@ CASES = (
 )
 
 
+# The same article context surrounds every variant of a given explanation.
+# None of these lines enter initial generation or the source facts.
+CONTEXT = {
+    "paper-a": (
+        "重みの記録に使うビット数を削減",
+        "重みを記録するビット数を減らし、近い値に丸めて保存量を調べた。",
+        "重みの個数と値の範囲はそろっているか。",
+        "保存量を比較するとき、どこまでを集計しますか？",
+    ),
+    "paper-b": (
+        "学習文との重複別に正答率を比較",
+        "学習文と完全に一致する評価例は、他の例より正答率が高かった。",
+        "評価例に学習文と一致する文があるか。",
+        "未知の文への性能を比べるなら、どの例を使いますか？",
+    ),
+    "bulletin-a": (
+        "Orchid Search に部署別の絞り込み",
+        "Orchid Search は順位付けの前に対象部署でマニュアルを絞り込める。",
+        "検索したい情報はどの部署の文書にあるか。",
+        "どの部署まで検索対象に含めますか？",
+    ),
+    "bulletin-b": (
+        "Orchid Agent の検索回数に上限",
+        "Orchid Agent は設定した回数に達すると検索を終了する。",
+        "上限に達したときに未調査の候補が残るか。",
+        "探索の打ち切りをどう判断しますか？",
+    ),
+    "release-a": (
+        "在庫照会前に倉庫番号を検査",
+        "架空研究所が公開した在庫照会の引数検査では倉庫台帳を参照しない。",
+        "検査でどの種類の誤りを検出できるか。",
+        "実在しない倉庫の指定を防ぐにはどんな確認を加えますか？",
+    ),
+    "release-b": (
+        "台帳の一括更新前に承認を求める設定",
+        "架空研究所の新しい設定では一括更新案を保存し、承認後に台帳へ反映する。",
+        "承認前に更新案の誤りを見つけられるか。",
+        "どんな更新を人の確認に回しますか？",
+    ),
+    "record-a": (
+        "Iris の標準処理の入出力別料金",
+        "架空年報によると Iris の標準処理では入力より出力の単価が高い。",
+        "入力と出力の量はそれぞれどれくらいか。",
+        "回答を短くするとき、どの利用量を固定して比べますか？",
+    ),
+    "record-b": (
+        "Iris の文書分割と呼び出し料金",
+        "架空年報によると Iris は上限を超える文書を分割し、呼び出しごとに定額を課す。",
+        "分割後の呼び出しは何回になるか。",
+        "長い文書の処理費を見積もるには何を数えますか？",
+    ),
+}
+
+
 # Kept separate from the model inputs. Shuffle these together with reverse/missing for blind review.
 CONTROLS = {
-    "paper-a": "重みの個数を変えずに一つに使うビット数を減らせば、重み本体の保存量は減るが、表現できない値には丸め誤差が生じる。",
-    "paper-b": "今回のように重複例の正答率が高ければ、それを含む平均を未知の例への性能とみなすと過大評価につながる。",
-    "bulletin-a": "必要な規程が部署の外にもあり、他から補えなければ、検索対象をその部署に限ると必要な文書のうち取得できる割合が下がる。",
+    "paper-a": "重みの個数と表現範囲が同じなら、ビット数を減らすと重み本体の保存量は減るが、丸め誤差が生じる場合がある。",
+    "paper-b": "今回のように重複例の正答率が高ければ、それを含む平均を未知の例への性能とみなすと過大評価につながる場合がある。",
+    "bulletin-a": "同じ質問で、絞り込み前に取得できた必要文書が部署指定で外れ、別の必要文書で補えなければ再現率が下がる。",
     "bulletin-b": "解決前に探索の上限に達すれば、未探索の候補があっても次の検索を試せない。",
     "release-a": "倉庫番号の型と範囲だけを検査する場合、実在する倉庫かを確認するには台帳との照合が別に要る。",
-    "release-b": "承認を必須にした更新では、承認を待つ間に書き込みを止められるので人が事前に更新案を確認できる。",
+    "release-b": "承認まで書き込みを待つことで、確認者が誤りを見分けられれば誤更新を事前に防げる場合がある。",
     "record-a": "標準処理の入力が同量なら、出力量を増やすと出力単価に応じて従量料金が増える。",
     "record-b": "毎回同じ正の料金がかかるため、分割で呼び出しが増えるとその料金の合計は増える。",
 }
