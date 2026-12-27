@@ -8,7 +8,7 @@ import re
 from datetime import date
 
 from pjt03.common.config import Hold
-from pjt03.common.rehearsal import review_date
+from pjt03.common.rehearsal import rehearsal, review_date
 
 PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 DEVELOPMENT_PERCENT = 20
@@ -101,6 +101,17 @@ def _used(line):
     return line["spent"] + line["reserved"]
 
 
+def _development_percent(day):
+    """One JST day in the owner's live window. Never use the simulated article date."""
+    io = rehearsal.get()
+    if io is not None and day == "2026-12-27" and limit_date(day) == date(2026, 12, 27):
+        from pjt03.operations.owner_window import window
+
+        if window(io.store):
+            return 40
+    return DEVELOPMENT_PERCENT
+
+
 def breakdown(total, limit, *, day=None):
     """Show actual shares and the most each kind of work can still reserve."""
     limits = _base_limits(day)
@@ -110,7 +121,8 @@ def breakdown(total, limit, *, day=None):
     daily = pools.get("daily", {})
     shared = total.get("providers", {})
     remaining = max(0, limit - total.get("spent_micro_usd", 0) - total.get("reserved_micro_usd", 0))
-    dev_limit = limit * DEVELOPMENT_PERCENT // 100
+    percent = _development_percent(day)
+    dev_limit = limit * percent // 100
     dev_room = max(0, dev_limit - sum(map(_used, dev.values())))
     result = {}
     for name, base in limits.items():
@@ -126,7 +138,7 @@ def breakdown(total, limit, *, day=None):
         ):
             raise Hold("BUDGET_BLOCKED")
         room = max(0, min(remaining, cap - _used(provider)))
-        quota = min(dev_limit, base * DEVELOPMENT_PERCENT // 100 + (cap - base))
+        quota = min(dev_limit, base * percent // 100 + (cap - base))
         # Old usage might all be testing: never let it unlock a second allowance.
         headroom = max(0, quota - _used(test) - _used(legacy))
         result[name] = dict(
