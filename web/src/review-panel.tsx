@@ -103,8 +103,8 @@ export function ReviewContent({ article, question: q, primary, selection }: {
             <p>{article.related_note}</p>
           </>
         )}
-        {article.focus && <><h3>着眼点</h3><p>{article.focus}</p></>}
         {article.discussion && <><h3>議論の問い</h3><p>{article.discussion}</p></>}
+        {article.focus && <><h3>着眼点</h3><p>{article.focus}</p></>}
       </div>
       {q && (
         <details>

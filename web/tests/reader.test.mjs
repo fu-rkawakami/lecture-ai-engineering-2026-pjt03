@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { geminiNotes, sourceCredits } from "../src/source-credits.ts";
 import { clearPending, discardOnFailure, operationFor, rememberOperation } from "../src/pending-answer.ts";
+import { storySections } from "../src/story-sections-model.ts";
 
 test("keep only retry identifiers across authentication for the same unexpired edition", () => {
   const storage = new Map();
@@ -65,4 +66,30 @@ test("credits match licensed article paths only and group repeated publishers", 
     geminiNotes + "/other", gcp + "?other", cf + "../", k8s + "other/", tdc + "other",
     "https://kubernetes.io.example.org/blog/2026/12/20/ai-gpu/",
   ]), []);
+});
+
+test("storySections returns all three sections only when every field is present", () => {
+  const full = {
+    detail: "詳細本文",
+    example: "活用例",
+    significance: "注意点",
+  };
+  assert.deepEqual(storySections(full), [
+    { key: "detail", heading: "詳しい内容", text: "詳細本文" },
+    { key: "example", heading: "活用のイメージ", text: "活用例" },
+    { key: "significance", heading: "注目する理由と注意点", text: "注意点" },
+  ]);
+  assert.deepEqual(storySections(undefined), []);
+  assert.deepEqual(storySections({}), []);
+  for (const partial of [
+    { detail: "詳細のみ" },
+    { detail: "詳細", example: "活用例" },
+    { detail: "詳細", significance: "注意点" },
+    { example: "活用例", significance: "注意点" },
+    { ...full, detail: "" },
+    { ...full, example: "" },
+    { ...full, significance: "" },
+  ]) {
+    assert.deepEqual(storySections(partial), []);
+  }
 });
