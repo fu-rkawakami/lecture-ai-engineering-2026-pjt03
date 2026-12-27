@@ -40,12 +40,26 @@ run "opt_in_required" {
   }
 }
 
-run "owner_watch" {
+# The December grant expired. Even a complete opt-in must fail closed.
+run "reject_expired_owner_watch" {
   command = plan
   variables {
     owner_sub         = "00000000-0000-0000-0000-000000000000"
     early             = true
     enabled           = true
+    watch_zip_path    = "watch.tf"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+  }
+  expect_failures = [aws_dynamodb_table.operations]
+}
+
+run "disabled_owner_watch" {
+  command = plan
+  variables {
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    early             = true
+    enabled           = false
     watch_zip_path    = "watch.tf"
     openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
     gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
@@ -61,7 +75,7 @@ run "owner_watch" {
       aws_scheduler_schedule.watch["start"].schedule_expression == "cron(15 16 * * ? *)" &&
       aws_scheduler_schedule.watch["delivery"].schedule_expression == "cron(15,18 7 * * ? *)" &&
       alltrue([for task in aws_scheduler_schedule.watch : (
-        task.state == "ENABLED" && task.schedule_expression_timezone == "Asia/Tokyo" &&
+        task.state == "DISABLED" && task.schedule_expression_timezone == "Asia/Tokyo" &&
         task.group_name == aws_scheduler_schedule_group.watch[0].name &&
         task.target[0].arn == aws_lambda_function.watch[0].arn &&
         task.target[0].role_arn == aws_iam_role.watch_scheduler[0].arn &&
@@ -104,5 +118,25 @@ run "daily_watch" {
       aws_cloudwatch_metric_alarm.watch[0].dimensions.FunctionName == aws_lambda_function.watch[0].function_name
     )
     error_message = "Daily-only partitions. Disabled schedules and no outbound notifications."
+  }
+}
+
+run "daily_watch_with_active_grant" {
+  command = plan
+  variables {
+    enabled           = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    watch_zip_path    = "watch.tf"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      length(aws_scheduler_schedule.watch) == 2 &&
+      alltrue([for task in aws_scheduler_schedule.watch :
+        task.state == "ENABLED" && task.end_date == local.watch_stop
+      ])
+    )
+    error_message = "Only the active daily grant may enable both monitoring schedules."
   }
 }

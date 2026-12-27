@@ -381,7 +381,8 @@ run "foreign_search_secret" {
   expect_failures = [var.search_secret_arn]
 }
 
-run "owner_discovery_opt_in" {
+# The December grant expired. Even a complete opt-in must fail closed.
+run "reject_expired_owner_discovery_opt_in" {
   command = plan
   variables {
     owner_discovery   = true
@@ -393,9 +394,32 @@ run "owner_discovery_opt_in" {
     gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
     search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
   }
+  expect_failures = [aws_dynamodb_table.operations]
+}
+
+run "disabled_owner_discovery_opt_in" {
+  command = plan
+  variables {
+    owner_discovery   = true
+    enabled           = false
+    early             = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    search_enabled    = true
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+    gemini_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/gemini-api-key-ABCdef"
+    search_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/search-api-key-ABCdef"
+  }
   assert {
-    condition     = local.search_active && aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == var.search_secret_arn && !contains(keys(aws_lambda_function.runtime["admin"].environment[0].variables), "SEARCH_SECRET_ARN") && local.search_stop == local.stop
-    error_message = "Owner discovery requires a time-limited job-only grant."
+    condition = (
+      !local.search_active && local.search_stop == local.stop &&
+      alltrue([for fn in aws_lambda_function.runtime :
+        !contains(keys(fn.environment[0].variables), "SEARCH_SECRET_ARN")
+      ]) &&
+      alltrue([for stmt in local.runtime_access.job :
+        !contains(flatten([stmt.Action]), "secretsmanager:GetSecretValue")
+      ])
+    )
+    error_message = "The retired owner job must have no search or editorial key access."
   }
   assert {
     condition = [
