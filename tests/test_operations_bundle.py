@@ -39,6 +39,11 @@ def test_operations_zip_includes_runtime_instructions(tmp_path, monkeypatch):
             "prompts/release-check-detail.txt",
         } <= paths
         assert "prompts/number-check.txt" in paths
+        assert "config/mechanisms.json" in archive.namelist()
+        assert "src/pjt03/editorial/mechanisms.py" in archive.namelist()
+        assert {
+            f"prompts/mechanism-{name}.txt" for name in ("article", "check", "revision")
+        } <= paths
         assert "src/pjt03/editorial/numeric_notation.py" in archive.namelist()
         assert "prompts/bulletin-judge.txt" not in paths
         assert not any("probe-" in p or "fixtures/" in p for p in archive.namelist())

@@ -266,10 +266,16 @@ def validated_claims(
     reply: dict,
     *,
     detail_premises=False,
+    lesson_trial=False,
 ):
     """Validate the response in order. Exhaust it before counting any evaluation verdict."""
     d = exact(reply, "reference claims")
     expected = reference(selection, draft, grants)
+    if lesson_trial:
+        from pjt03.editorial import mechanisms
+
+        if entry := mechanisms.lookup(selection):
+            expected = mechanisms.bind(expected, entry)
     if expected != d["reference"]:
         raise Hold("REVISION_MISMATCH")
     parts = sentences(draft)
@@ -391,10 +397,19 @@ def _issues(lead, claims):
             yield claim, NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
 
 
-def findings(draft, selection, grants, reply, *, anchors=False, detail_premises=False):
+def findings(
+    draft, selection, grants, reply, *, anchors=False, detail_premises=False, lesson_trial=False
+):
     """Private diagnostic data. Never put free text into feedback or durable metrics."""
     claims = tuple(
-        validated_claims(draft, selection, grants, reply, detail_premises=detail_premises)
+        validated_claims(
+            draft,
+            selection,
+            grants,
+            reply,
+            detail_premises=detail_premises,
+            lesson_trial=lesson_trial,
+        )
     )
     first = {}
     for claim in claims:
@@ -433,11 +448,19 @@ def verify_claims(
     reply: dict,
     *,
     detail_premises=False,
+    lesson_trial=False,
 ) -> Proof:
     lead = selection.event.lead
     # A negative cannot be credited or trigger a rewrite until the entire reply is valid.
     claims = tuple(
-        validated_claims(draft, selection, grants, reply, detail_premises=detail_premises)
+        validated_claims(
+            draft,
+            selection,
+            grants,
+            reply,
+            detail_premises=detail_premises,
+            lesson_trial=lesson_trial,
+        )
     )
     for _, issue in _issues(lead, claims):
         raise issue

@@ -34,6 +34,7 @@ def bundle(deps, out, web, *, operations=False, order_pdf=None):
             raise ValueError("An assigned course appendix is required for operations")
         files["config/lectures.json"] = assigned_catalog(order_pdf)
         files.pop("tests/fixtures/news/synthetic.json")
+        files["config/mechanisms.json"] = "config/mechanisms.json"
         for stage in (
             "select",
             "article",
@@ -60,6 +61,9 @@ def bundle(deps, out, web, *, operations=False, order_pdf=None):
             "daily-check-detail",
             "daily-article-detail",
             "number-check",
+            "mechanism-article",
+            "mechanism-check",
+            "mechanism-revision",
             "daily-article",
             "daily-article-v1",
             "daily-select",
