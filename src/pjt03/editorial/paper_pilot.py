@@ -255,6 +255,7 @@ def inputs(
     treatment=None,
     detail_premises=False,
     numeric_trial=False,
+    lesson_trial=None,
     **fields,
 ):
     edition = policy_day(edition)
@@ -315,6 +316,17 @@ def inputs(
             prompt += "\n数値には出典の対象と単位を添える。プロフィールの件数を人数に読み替えない。"
         else:
             raise Hold("PURPOSE_DENIED")
+    if "lecture_mechanism" in fields:
+        raise Hold("PURPOSE_DENIED")
+    if lesson_trial is not None:
+        from pjt03.editorial import mechanisms
+
+        if not daily or stage not in ("article", "check") or numeric_trial:
+            raise Hold("PURPOSE_DENIED")
+        if stage == "article" and "selection" not in fields:
+            raise Hold("TOPIC_REVIEW")
+        if entry := mechanisms.for_event(event, lesson_trial, fields):
+            prompt = mechanisms.apply(prompt, stage, entry, fields)
     basis = "要約または詳細" if detail_premises else "要約"
     base_prompt = prompt
     previous = fields.get("repair_request", {}).get("previous")
@@ -554,11 +566,20 @@ def generate_selected(
     manual=False,
     treatment=None,
     detail_premises=False,
+    lesson_trial=False,
 ):
     """Use identical evidence, article and quiz checks for first drafts and follow-ups."""
     event = sel.event
     # Keep the selection and optional quiz outside article/check prompt policies.
     quiz_invoke = invoke
+    checks = dict(detail_premises=detail_premises)
+    if lesson_trial:
+        from pjt03.common.config import fixture_url
+
+        if lesson_trial is not True or manual or not all(fixture_url(s.url) for s in event.stories):
+            raise Hold("PURPOSE_DENIED")
+        invoke = partial(invoke, lesson_trial=sel)
+        checks["lesson_trial"] = True
     if detail_premises:
         daily = with_question or on_draft is not None or on_hold is not None
         if manual or (
@@ -600,7 +621,7 @@ def generate_selected(
             **phase,
         )
         try:
-            proof = verify_claims(draft, sel, (grant,), result, detail_premises=detail_premises)
+            proof = verify_claims(draft, sel, (grant,), result, **checks)
             if compare_product and phase["repair_phase"] == "repair":
                 row["repair_comparison"] = compare_findings(initial_findings, [])
             return proof
@@ -610,9 +631,7 @@ def generate_selected(
             # Only an explicit verdict, never a malformed reference, is a judge hold.
             row["check_origin"] = "judge" if isinstance(exc, JudgeHold) else "validation"
             if (compare_product or allow_brief) and isinstance(exc, (JudgeHold, NumberMismatch)):
-                issues = all_findings(
-                    draft, sel, (grant,), result, anchors=True, detail_premises=detail_premises
-                )
+                issues = all_findings(draft, sel, (grant,), result, anchors=True, **checks)
                 if allow_brief and auto_repair and phase["repair_phase"] == "initial":
                     compact_allowed = bool(issues) and all(
                         x["field"] in BODY_FIELDS for x in issues
@@ -638,9 +657,7 @@ def generate_selected(
                 if isinstance(exc, JudgeHold):
                     reason = next(
                         c.reason
-                        for c in validated_claims(
-                            draft, sel, (grant,), result, detail_premises=detail_premises
-                        )
+                        for c in validated_claims(draft, sel, (grant,), result, **checks)
                         if c.sentence == detail["sentence"] and c.verdict == detail["category"]
                     )
                 on_finding(phase.get("repair_phase", "initial"), exc, text, reason)
@@ -650,9 +667,7 @@ def generate_selected(
                 and (not event.routes or "arxiv" in event.routes)
                 and isinstance(exc, (JudgeHold, NumberMismatch))
             ):
-                claims = validated_claims(
-                    draft, sel, (grant,), result, detail_premises=detail_premises
-                )
+                claims = validated_claims(draft, sel, (grant,), result, **checks)
                 if findings := _other_findings(exc, claims):
                     repair_hints["other_findings"] = findings
             if isinstance(exc, JudgeHold) and on_hold and "auto_repair" not in row:

@@ -1,0 +1,74 @@
+[
+  {
+    "topic": "K01",
+    "lecture": 1,
+    "source": "config/topics.json#K01",
+    "concept": "委任とレビュー",
+    "mechanism": "機械検査で確かめられない誤りが残る作業では、人の確認を実行前に置くと未確認の変更を止められる。",
+    "holds_when": "確認者が誤りを見分けられ、承認を待つ間は変更が反映されない場合。",
+    "must_not_claim": "並列化による工数減や承認による正しさの保証。"
+  },
+  {
+    "topic": "K02",
+    "lecture": 2,
+    "source": "config/topics.json#K02",
+    "concept": "重みの量子化",
+    "mechanism": "値に使うビット数を減らすと重み本体は小さくなるが、表現できない値を丸めると誤差が生じる。",
+    "holds_when": "重みの個数と表現する範囲が同じ場合。",
+    "must_not_claim": "精度の低下や推論の高速化を実測なしに断定すること。"
+  },
+  {
+    "topic": "K03",
+    "lecture": 3,
+    "source": "config/topics.json#K03",
+    "concept": "探索の停止条件",
+    "mechanism": "試行の上限に達すると次の候補を調べられない。上限を下げると試行数を抑えられる一方で未探索の候補が残り得る。",
+    "holds_when": "上限に達する前に目的を達成していない場合。",
+    "must_not_claim": "回数を増やせば必ず解に到達すること。"
+  },
+  {
+    "topic": "K04",
+    "lecture": 4,
+    "source": "config/topics.json#K04",
+    "concept": "評価データの重複",
+    "mechanism": "学習済みの例が評価に混ざると、その例での成績が全体を押し上げ、未知の例への性能を高く見積もり得る。",
+    "holds_when": "重複例の成績が非重複例より高い場合。",
+    "must_not_claim": "重複だけで暗記や汎化性能の低下が証明されたとすること。"
+  },
+  {
+    "topic": "K05",
+    "lecture": 5,
+    "source": "config/topics.json#K05",
+    "concept": "検索の適合率と再現率",
+    "mechanism": "不要な文書だけを除けば、取得結果のうち必要な文書の割合は上がり得る。必要な文書まで落とすと、必要な文書全体のうち取得できた割合は下がる。",
+    "holds_when": "同じ質問と必要文書集合で比べ、除いた文書が別の候補で補われない場合。",
+    "must_not_claim": "絞り込みで必ず回答精度が上がること。"
+  },
+  {
+    "topic": "K06",
+    "lecture": 6,
+    "source": "config/topics.json#K06",
+    "concept": "ツールの引数検証",
+    "mechanism": "形式や範囲の違反を送信前に止めても、形式に合う値が意図した対象かは別の照合が必要になる。",
+    "holds_when": "検査の対象に実データとの対応が含まれない場合。",
+    "must_not_claim": "型の検査だけで操作対象の正しさまで保証すること。"
+  },
+  {
+    "topic": "K10",
+    "lecture": 7,
+    "source": "config/topics.json#K10",
+    "concept": "呼び出し単位の課金",
+    "mechanism": "処理の分割で呼び出し回数が増えると、各回の固定料金を合計した負担が増える。",
+    "holds_when": "一回当たりの固定料金が正で一定の場合。",
+    "must_not_claim": "上限や分割だけで総費用の増加を断定すること。"
+  },
+  {
+    "topic": "K10",
+    "lecture": 10,
+    "source": "config/topics.json#K10",
+    "concept": "利用量に応じた課金",
+    "mechanism": "入力と出力でそれぞれ単価に対応する量を掛けて足す。出力が多いほど出力単価の差が比較に効く。",
+    "holds_when": "料金の適用条件と単位をそろえて比べられる場合。",
+    "must_not_claim": "片方の単価だけで総額の優劣を決めること。"
+  }
+]

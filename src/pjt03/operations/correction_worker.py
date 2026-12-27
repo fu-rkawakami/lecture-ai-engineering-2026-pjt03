@@ -28,17 +28,26 @@ after があれば採用済みの案。instruction は対象文に関する編�
 fact_indices は source_data.facts の根拠の添字（0始まり）。裏付けのない内容を補わない。修正不能なら {}。"""
 
 
-def model_input(sender, event, fields):
+def model_input(sender, event, fields, *, lesson_trial=None):
     # Reuse the source-specific evidence builder. Never expose free-form judge comments.
     _, raw = sender.request(event, "article", dict(selection=fields["selection"]))
     evidence = json.loads(raw)["source_data"]
     if evidence["facts"] != list(event.lead.facts):
         raise Hold("EVIDENCE_CHANGED")
+    prompt = PROMPT
+    if "lecture_mechanism" in fields:
+        raise Hold("PURPOSE_DENIED")
+    if lesson_trial is not None:
+        from pjt03.editorial import mechanisms
+
+        if entry := mechanisms.for_event(event, lesson_trial, fields):
+            fields = dict(fields, lecture_mechanism=entry)
+            prompt += "\n" + mechanisms.guide("revision")
     data = encoded(dict(source_data=evidence, **fields))
     fmt = len(encoded(response_format(LUNA, stage="article"))) if openai_editorial() else 0
-    if len(data) + len(PROMPT.encode()) + fmt + 512 > REWRITE_INPUT:
+    if len(data) + len(prompt.encode()) + fmt + 512 > REWRITE_INPUT:
         raise Hold("INPUT_TOO_LARGE")
-    return PROMPT, data
+    return prompt, data
 
 
 def body(row):
