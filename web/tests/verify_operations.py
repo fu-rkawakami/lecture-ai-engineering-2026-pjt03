@@ -2413,6 +2413,37 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                         ),
                         record_events=False,
                     ),
+                    "/api/v1/news/" + "9" * 64: dict(
+                        kind="pending",
+                        article=dict(
+                            entry_id="9" * 64,
+                            news_kind="paper",
+                            entry_version="v1",
+                            date="2025-01-01",
+                            title="過去の記事",
+                            summary="過去要約",
+                            primary=4,
+                            related=[],
+                        ),
+                        # Synthetic leak canaries: UI must ignore them while kind is "pending".
+                        commentary=dict(
+                            relation="漏えい検知-関係",
+                            explanation="漏えい検知-解説",
+                            focus="漏えい検知-着眼点",
+                            discussion="漏えい検知-問い",
+                        ),
+                        question=dict(
+                            question_id="x" * 64,
+                            question_version="y" * 64,
+                            challenge=dict(
+                                situation="漏えい検知-状況",
+                                choices=["漏えい検知-案A", "漏えい検知-案B", "漏えい検知-案C"],
+                                reasons=["漏えい検知-理由1", "漏えい検知-理由2", "漏えい検知-理由3"],
+                            ),
+                        ),
+                        sources=[dict(issuer="研究所", url=HOME)],
+                        record_events=False,
+                    ),
                     "/api/admin/pilot/status": dict(until=4102444800 if preview else None),
                     "/api/admin/pilot/news": dict(empty, status="PENDING"),
                     "/api/admin/pilot/desk": archive,
@@ -2714,13 +2745,27 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(kinds).to_have_text(["製品ニュース"])
                 page.get_by_role("link", name="製品の特集例").click()
                 expect(page.locator(".save")).to_have_attribute("aria-pressed", "true")
-                expect(page.get_by_text("検証の根拠")).to_have_count(0)
+                pre_answer_hidden = (
+                    marks["rationale"],
+                    *marks["conditions"],
+                    lesson["explanation"],
+                    lesson["discussion"],
+                    lesson["focus"],
+                )
+                expect(page.locator(".outcome, .notes")).to_have_count(0)
+                for hidden_text in pre_answer_hidden:
+                    expect(page.locator("main")).not_to_contain_text(hidden_text)
                 check_optional(page)
-                expect(page.get_by_text("講義と関連", exact=True)).to_have_count(0)
+                expect(page.get_by_role("radio").first).to_be_visible()
+                expect(page.locator(".outcome, .notes")).to_have_count(0)
+                for hidden_text in pre_answer_hidden:
+                    expect(page.locator("main")).not_to_contain_text(hidden_text)
                 page.get_by_role("radio").nth(0).click()
                 page.get_by_role("radio").nth(4).click()
                 page.get_by_role("button", name="採点して解説を読む").click()
                 expect(page.get_by_text("検証の根拠")).to_be_visible()
+                for cond in marks["conditions"]:
+                    expect(page.locator(".outcome")).to_contain_text(cond)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 expect(page.locator(".right")).to_have_count(2)
                 notes = page.locator(".notes")
@@ -3200,10 +3245,55 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(page.locator(".save-notice")).to_contain_text("再読み込みで消えます")
             page.get_by_role("link", name=product["title"]).click()
             expect(page.locator(".article-meta .news-kind")).to_have_text("製品ニュース")
+            expect(page.locator(".story-body")).to_have_count(0)
+            expect(page.locator(".connection p").first).to_have_text("関連　解説")
+            expect(page.locator(".practice")).to_have_count(1)
+            expect(page.locator(".practice")).not_to_have_attribute("open", "")
+            expect(page.locator(".outcome, .notes, .quiz")).to_have_count(0)
+            assert page.evaluate(
+                "document.documentElement.scrollWidth<=document.documentElement.clientWidth"
+            )
+            page.locator(".practice > summary").press("Enter")
+            expect(page.locator(".reflection")).to_be_visible()
+            expect(page.locator(".reflection .situation")).to_have_text("問い")
+            expect(page.get_by_role("button", name="採点して解説を読む")).to_have_count(0)
+            expect(page.locator(".reflection details p")).not_to_be_visible()
+            page.locator(".reflection").get_by_text("着眼点を見る", exact=True).click()
+            expect(page.locator(".reflection details p")).to_have_text("要点")
+            expect(page.locator(".reflection details p")).to_be_visible()
+            assert page.evaluate(
+                "document.documentElement.scrollWidth<=document.documentElement.clientWidth"
+            )
             page.locator(".lesson-jump").press("Enter")
             expect(page.locator("#lesson-connection")).to_be_focused()
             page.locator(".back").last.scroll_into_view_if_needed()
             expect(page.locator(".next-story")).to_contain_text("同じ講義から、もう1本")
+            expect(page.locator(".next-story")).to_contain_text("過去の記事")
+            page.locator(".next-story").click()
+            expect(page.locator("#article-title")).to_have_text("過去の記事")
+            expect(page.get_by_text("設問の準備中です。", exact=True)).to_be_visible()
+            expect(page.locator(".practice, .quiz, .connection, .outcome, .notes")).to_have_count(0)
+            for hidden_text in (
+                marks["rationale"],
+                *marks["conditions"],
+                lesson["explanation"],
+                lesson["discussion"],
+                lesson["focus"],
+                "漏えい検知-関係",
+                "漏えい検知-解説",
+                "漏えい検知-着眼点",
+                "漏えい検知-問い",
+                "漏えい検知-状況",
+                "漏えい検知-案A",
+                "漏えい検知-理由1",
+            ):
+                expect(page.locator("main")).not_to_contain_text(hidden_text)
+            assert page.evaluate(
+                "document.documentElement.scrollWidth<=document.documentElement.clientWidth"
+            )
+            page.go_back()
+            expect(page.locator("#article-title")).to_have_text(product["title"])
+            page.locator(".back").last.scroll_into_view_if_needed()
             expect(page.locator(".next-story")).to_contain_text("過去の記事")
             page_papers.pop()
             page.locator(".back").last.click()
