@@ -46,6 +46,7 @@ def queue(
     deadline=None,
     source_ids=None,
     url=None,
+    question_issue=None,
 ):
     item = sample()
     lead = SimpleNamespace(
@@ -73,6 +74,9 @@ def queue(
         proof=dict(reference="authored", claims=item["claims"]),
         question=item["question"],
     )
+    if question_issue:
+        record.pop("question")
+        record["question_issue"] = question_issue
     if claim_text:
         record["proof"]["claims"][0]["text"] = claim_text
     record["article"].update(body or {})
