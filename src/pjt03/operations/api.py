@@ -15,6 +15,7 @@ from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, trial
+from pjt03.operations.owner_window import Window, deadline_for
 from pjt03.operations.runtime import active, client, deadline, ledger
 from pjt03.reader.contract import ApiError, validate
 from pjt03.reader.daily import DailyShelf
@@ -124,7 +125,10 @@ def reader_route(
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
-            expires_at = min(millis(issue.expires), desk.permit.until, deadline()) // 1000
+            expires_at = (
+                min(millis(issue.expires), desk.permit.until, deadline_for(store, deadline()))
+                // 1000
+            )
             if receipt_limit is not None:
                 expires_at = min(expires_at, receipt_limit)
             if expires_at <= int(clock.now().timestamp()):
@@ -181,9 +185,13 @@ def dispatch(store, clock, event, operator=False):
     ctx = event["requestContext"]
     path = event["rawPath"]
     method = ctx["http"]["method"]
+    # An IAM probe always uses its original store and deadline.
+    owner_only = bool(os.environ.get("OWNER_WINDOW_ID")) and not path.startswith("/api/probe/")
+    if owner_only:
+        store = Window(store)
     if (
         ctx["apiId"] != os.environ["API_ID"]
-        or millis(clock.now()) >= deadline()
+        or millis(clock.now()) >= deadline_for(store, deadline())
         or store.settings != ledger()
         or store.table != store.settings.table
     ):
@@ -212,6 +220,8 @@ def dispatch(store, clock, event, operator=False):
         from pjt03.operations.manual import current
 
         run = current(store, clock, sid)
+        if owner_only and (not run or run.marker.get("shared_daily") is not True):
+            deny()
         if run and run.marker.get("shared_daily") is True:
             from pjt03.operations import shared_api
 

@@ -129,6 +129,27 @@ locals {
       Condition = merge(local.cleanup_window, local.decision_projection)
     }] : []
   )
+  owner_prefix = "SIM#${var.owner_window_id}#"
+  owner_scope = {
+    web = [
+      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] },
+      { actions = ["dynamodb:PutItem"], keys = ["OP", "STATS"] }
+    ]
+    admin = [
+      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["*"] },
+      { actions = ["dynamodb:PutItem"], keys = ["NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] }
+    ]
+  }
+  owner_access = { for role, entries in local.owner_scope : role => [
+    for e in entries : {
+      Effect = "Allow", Action = e.actions, Resource = local.database
+      Condition = {
+        DateLessThan              = { "aws:CurrentTime" = "2026-12-31T15:00:00Z" }
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [for k in e.keys : "${local.owner_prefix}${k}"] }
+      }
+    } if local.december && var.owner_window_id != ""
+  ] }
   runtime_access = {
     web = concat(local.web_access, local.december ? [local.feature_access] : [], local.shared_web_access)
     admin = concat(
@@ -183,7 +204,7 @@ resource "aws_iam_role_policy" "runtime" {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = "${aws_cloudwatch_log_group.runtime[each.key].arn}:log-stream:*"
-    }], local.runtime_access[each.key])
+    }], local.runtime_access[each.key], try(local.owner_access[each.key], []))
   })
 }
 
@@ -224,7 +245,7 @@ resource "aws_lambda_function" "runtime" {
       UNTIL   = local.stop
       PURPOSE = local.december ? "early" : "daily"
       API_ID  = aws_apigatewayv2_api.operations.id
-    }, local.runtime_environment[each.key], each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
+    }, local.runtime_environment[each.key], local.december && contains(["web", "admin"], each.key) && var.owner_window_id != "" ? { OWNER_WINDOW_ID = var.owner_window_id } : {}, each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
   }
   depends_on = [aws_iam_role_policy.runtime]
 }
@@ -237,5 +258,17 @@ variable "course_index_layer_arn" {
   validation {
     condition     = var.course_index_layer_arn == "" || can(regex("^arn:aws:lambda:us-east-1:${var.account_id}:layer:pjt03-course-index:[1-9][0-9]*$", var.course_index_layer_arn))
     error_message = "Use a versioned pjt03-course-index layer in the course account."
+  }
+}
+
+
+variable "owner_window_id" {
+  description = "One isolated year-end rehearsal in the owner API. Empty leaves the original deadlines intact."
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.owner_window_id == "" || (var.early && var.owner_sub != "" && can(regex("^[a-f0-9]{32}$", var.owner_window_id)))
+    error_message = "An owner and a valid isolated run ID are required in early mode."
   }
 }

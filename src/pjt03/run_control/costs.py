@@ -354,6 +354,11 @@ class Budget:
         if trial:
             io = rehearsal.get()
             if io is not None:
+                from pjt03.operations.owner_window import window
+
+                if window(self.store):
+                    development = True
+                    cost_day = io.store.run.clock.now().astimezone(JST).date().isoformat()
                 authorized = io.store is self.store and self.store.settings == OperationsLedger(
                     "early"
                 )
