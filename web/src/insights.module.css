@@ -43,8 +43,10 @@
 .steps > dl dd {color:#174f91}
 .steps > div dd {color:#925308}
 .steps .pairs div {align-items:baseline}
+.stopGroup + .stopGroup {margin-top: 16px}
+.stopGroup h4 {margin: 6px 0 2px; font-size: 13px; font-weight: 700; color: #485b70}
 @media(max-width:700px){
- .steps {grid-template-columns:1fr}
+ .steps {grid-template-columns:1fr;row-gap:16px}
  .steps .pairs div {font-size:14px;padding:7px 0}
 }
 

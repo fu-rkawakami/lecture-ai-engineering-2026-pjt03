@@ -84,6 +84,10 @@ export type PipelineSummary = {
   generatedForCheck: number;
   generatedLabel: "原稿を生成して照合へ";
   passed: number;
+  preCheckStoppedTotal: number;
+  preCheckStops: { label: string; count: number }[];
+  checkStoppedTotal: number;
+  checkStops: { label: string; count: number }[];
   stops: { label: string; count: number }[];
   repaired: number;
   repairedPassed: number;
@@ -381,23 +385,33 @@ export function isStaleUpdate(
 
 export function summarizePipeline(p: AdminPipeline | null | undefined): PipelineSummary | null {
   if (!p) return null;
-  const outcomes: { label: string; count: number }[] = [
+  const preCheckOutcomes: { label: string; count: number }[] = [
     { label: "講義との関連なし", count: p.excluded },
     { label: "選定を保留", count: p.selection_hold },
     { label: "作成枠の上限", count: p.deferred },
     { label: "照合前に生成を保留", count: p.generation_hold },
+  ];
+  const checkOutcomes: { label: string; count: number }[] = [
     { label: "照合AIが指摘", count: p.judge_hold },
     { label: "プログラムの検査で保留", count: p.validation_hold },
     { label: "照合・再修正が未完了", count: p.check_error },
   ];
-  const selectedTotal = outcomes.reduce((sum, item) => sum + item.count, p.passed);
-  const generatedForCheck = p.passed + p.judge_hold + p.validation_hold + p.check_error;
+  const preCheckStoppedTotal = preCheckOutcomes.reduce((sum, item) => sum + item.count, 0);
+  const checkStoppedTotal = checkOutcomes.reduce((sum, item) => sum + item.count, 0);
+  const generatedForCheck = p.passed + checkStoppedTotal;
+  const selectedTotal = preCheckStoppedTotal + generatedForCheck;
+  const preCheckStops = preCheckOutcomes.filter((item) => item.count > 0);
+  const checkStops = checkOutcomes.filter((item) => item.count > 0);
   return {
     selectedTotal,
     generatedForCheck,
     generatedLabel: "原稿を生成して照合へ",
     passed: p.passed,
-    stops: outcomes.filter((item) => item.count > 0),
+    preCheckStoppedTotal,
+    preCheckStops,
+    checkStoppedTotal,
+    checkStops,
+    stops: [...preCheckStops, ...checkStops],
     repaired: p.repaired,
     repairedPassed: p.repaired_passed,
     previous: p.previous,

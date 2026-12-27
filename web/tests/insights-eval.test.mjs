@@ -255,7 +255,58 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
   assert.equal(summary.generatedForCheck, 10);
   assert.equal(summary.generatedLabel, "原稿を生成して照合へ");
   assert.equal(summary.passed, 5);
+  assert.equal(summary.preCheckStoppedTotal, 10);
+  assert.equal(summary.checkStoppedTotal, 5);
+  assert.equal(summary.selectedTotal - summary.generatedForCheck, summary.preCheckStoppedTotal);
+  assert.equal(summary.generatedForCheck - summary.passed, summary.checkStoppedTotal);
+  assert.deepEqual(summary.preCheckStops, [
+    { label: "講義との関連なし", count: 4 },
+    { label: "選定を保留", count: 2 },
+    { label: "作成枠の上限", count: 1 },
+    { label: "照合前に生成を保留", count: 3 },
+  ]);
+  assert.deepEqual(summary.checkStops, [
+    { label: "照合AIが指摘", count: 2 },
+    { label: "プログラムの検査で保留", count: 1 },
+    { label: "照合・再修正が未完了", count: 2 },
+  ]);
   assert.equal(summary.stops.length, 7);
+
+  const checkOnly = summarizePipeline({
+    excluded: 0,
+    selection_hold: 0,
+    deferred: 0,
+    generation_hold: 0,
+    judge_hold: 1,
+    validation_hold: 0,
+    check_error: 2,
+    passed: 3,
+    repaired: 0,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(checkOnly.preCheckStoppedTotal, 0);
+  assert.deepEqual(checkOnly.preCheckStops, []);
+  assert.equal(checkOnly.checkStoppedTotal, 3);
+  assert.equal(checkOnly.selectedTotal - checkOnly.generatedForCheck, 0);
+  assert.equal(checkOnly.generatedForCheck - checkOnly.passed, 3);
+
+  const allPassed = summarizePipeline({
+    excluded: 0,
+    selection_hold: 0,
+    deferred: 0,
+    generation_hold: 0,
+    judge_hold: 0,
+    validation_hold: 0,
+    check_error: 0,
+    passed: 2,
+    repaired: 0,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(allPassed.preCheckStoppedTotal, 0);
+  assert.equal(allPassed.checkStoppedTotal, 0);
+  assert.deepEqual(allPassed.stops, []);
 });
 
 test("summarizeRates keeps edit and question approval rates unmeasured when reviewed is 0 or null", () => {
