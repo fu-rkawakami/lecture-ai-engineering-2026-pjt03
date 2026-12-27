@@ -1,7 +1,9 @@
 """Offline paired question experiment for #42. No network, publishing or answer storage."""
 
 import json
+import re
 from dataclasses import asdict, dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 from random import Random
 
@@ -36,22 +38,82 @@ def _text(name):
     return (PROMPTS / name).read_text(encoding="utf-8").strip()
 
 
+# A unit can apply to a list or a range. Parse whole quantities before comparing.
+_TOKENS = re.compile(
+    r"(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
+    r"|(?P<unit>mb(?![a-z])|件|トークン)"
+    r"|(?P<join>から|または|もしくは|か|と|[-–—~〜、・,/])|\S"
+)
+_UNITS = {"paper-a": "mb", "bulletin-a": "件", "record-a": "トークン"}
+
+
+def _quantity_hit(text, unit, values):
+    pending = False
+    for token in _TOKENS.finditer(text):
+        if token.lastgroup == "number":
+            pending |= Decimal(token.group().replace(",", "")) in values
+        elif token.lastgroup != "join":
+            if pending and token.group() == unit:
+                return True
+            pending = False
+    return False
+
+
+def _specification(name, field, sentence):
+    """Only clearly identified specifications can repeat a setting without a hold."""
+    if re.search(
+        r"固定|必要とする|必須|以内|以上|以下|超え|超過|まで|未満|満たな|防[ぐぎが]|優先|上限|最低|制約|に限る",
+        sentence,
+    ):
+        return False
+    if name == "release-a":
+        return bool(re.search(r"検出|検知|検査|照合|識別|見つけ|拾[えう]", sentence))
+    if field != "situation" or name == "record-a":
+        return False
+    return bool(re.search(r"案|方式|候補|仕様|実測", sentence))
+
+
+def _setting_checks(case, q, *, second):
+    """Record shared specifications without treating every match as a constraint."""
+    old, new = SETTINGS[case.name]
+    labels = {checks.fold(x.split("は")[-1]) for x in (old, new)}
+    unit = _UNITS.get(case.name)
+    values = {Decimal(x.removesuffix(unit)) for x in labels} if unit else set()
+
+    def matches(sentence):
+        if unit:
+            return _quantity_hit(sentence, unit, values)
+        return any(value in _compact(sentence) for value in labels)
+
+    fields = []
+    if not second:
+        fields.append(("situation", (q.situation.replace(old, "", 1),)))
+        fields.append(("choices", q.choices))
+    fields.append(("reasons", q.reasons))
+    hits = []
+    hold = False
+    for field, texts in fields:
+        for pos, text in enumerate(texts):
+            sentences = [s for s in checks.fold(text).split("。") if matches(s)]
+            if sentences:
+                hits.append((field, pos, "setting"))
+                if not all(_specification(case.name, field, s) for s in sentences):
+                    hold = True
+    return tuple(hits), hold
+
+
 def _change(case, a):
     old, new = SETTINGS[case.name]
     if a.topic != case.topic:
         raise Hold("TOPIC_MISMATCH")
     if a.situation.count(old) != 1 or old not in a.situation.split("。")[:-1]:
         raise Hold("PAIR_CONSTRAINT")
-    remainder = a.situation.replace(old, "", 1)
-    for value in (old, new):
-        token = _compact(value.split("は")[-1])
-        if any(token in _compact(text) for text in (remainder, *a.choices)):
-            raise Hold("PAIR_REVIEW")
     targets = [i for i, condition in enumerate(a.conditions) if new in condition]
     if len(targets) != 1 or targets[0] == a.answer[0]:
         raise Hold("PAIR_CONDITION")
     target = targets[0]
-    if a.conditions[target].count(new) != 1:
+    # An exact affirmative condition avoids guessing the scope of a negation.
+    if a.conditions[target].removesuffix("。") not in (new, new + "の場合"):
         raise Hold("PAIR_CONDITION")
     return a.situation.replace(old, new, 1), target
 
@@ -78,6 +140,7 @@ def comparison_plan(drafts):
         for arm in arms:
             try:
                 row = Trial(case, draft, arm, run)
+                row.request()
             except Hold as exc:
                 row = exc.reason
             yield (case.name, run, arm), row
@@ -199,9 +262,15 @@ class Trial:
         except Hold as exc:
             return Outcome(binding, q, normal_hold=exc.reason, hits=hits)
         try:
+            settings, leak = _setting_checks(self.case, q, second=bool(first))
+            hits += settings
             if first is None:
-                _change(self.case, q)
-            elif q.answer[0] != target:
+                _, target = _change(self.case, q)
+            if leak:
+                raise Hold("PAIR_REVIEW")
+            if first is None and ("choices", target, "front") in hits:
+                raise Hold("PAIR_HINT")
+            if first is not None and q.answer[0] != target:
                 raise Hold("PAIR_DECISION")
         except Hold as exc:
             return Outcome(binding, q, pair_hold=exc.reason, hits=hits)
@@ -234,24 +303,30 @@ def _compact(text):
     return "".join(c for c in checks.fold(text) if c.isalnum())
 
 
+def _permute(q, choices, rng):
+    reasons = rng.sample(range(3), 3)
+    return replace(
+        q,
+        choices=tuple(q.choices[i] for i in choices),
+        reasons=tuple(q.reasons[i] for i in reasons),
+        conditions=tuple(q.conditions[i] for i in choices),
+        answer=(choices.index(q.answer[0]), reasons.index(q.answer[1])),
+    )
+
+
+def shuffle_question(q, *, seed):
+    """Include every normally valid question, even without a successful pair."""
+    rng = Random(seed)
+    return _permute(q, rng.sample(range(3), 3), rng)
+
+
 def shuffle_pair(a, b, *, seed):
     """Use a common choice order but independent reason permutations. Keep scoring private."""
     if a.choices != b.choices or a.topic != b.topic or a.answer[0] == b.answer[0]:
         raise Hold("PAIR_DECISION")
     rng = Random(seed)
     choices = rng.sample(range(3), 3)
-
-    def permute(q):
-        reasons = rng.sample(range(3), 3)
-        return replace(
-            q,
-            choices=tuple(q.choices[i] for i in choices),
-            reasons=tuple(q.reasons[i] for i in reasons),
-            conditions=tuple(q.conditions[i] for i in choices),
-            answer=(choices.index(q.answer[0]), reasons.index(q.answer[1])),
-        )
-
-    return permute(a), permute(b)
+    return _permute(a, choices, rng), _permute(b, choices, rng)
 
 
 def blind_card(q):
@@ -305,6 +380,16 @@ def score_replies(drafts, replies, *, banned):
         row.update(a=a.normal_hold or "OK", a_hits=a.hits)
         if not a.normal_hold:
             row["change"] = a.pair_hold or "OK"
+        if row["change"] == "OK":
+            try:
+                trial.request(a)
+            except Hold as exc:
+                if exc.reason != "INPUT_TOO_LARGE":
+                    raise
+                if raw_b is not None:
+                    raise Hold("PAIR_MISMATCH") from exc
+                row["b"] = exc.reason
+                continue
         if raw_b is None:
             continue
         b = _replay(trial, raw_b, banned, a)

@@ -127,7 +127,7 @@ def test_search_limit_diagnostics_are_balanced_and_separate():
         variants = {name: pair for key, name, pair in rows if key == arm}
         assert set(variants) == {"original", "topic", "facts", "format"}
         prompt, data = variants["original"]
-        assert variants["topic"][0].startswith(prompt + "\n")
+        assert variants["topic"][0] == prompt + "\n論点は探索の停止条件。"
         assert variants["topic"][1] == variants["format"][1] == data
         assert "速報。" in prompt and "速報。" not in variants["format"][0]
         assert variants["facts"][0] == prompt and variants["facts"][1] != data

@@ -159,7 +159,7 @@ def search_limit_probes():
     original = ORIGINAL["bulletin-b"]
     revised_case = next(c for c in ROUND_TWO if c.name == original.name)
     brief = "速報。title、summary、explanation、focus、discussion の5項目のみ。見出し以外は合計100〜200字を目安に各1文。"
-    topic = "\n論点は探索の停止条件。資料中の事実に対応しない効果を補わない。"
+    topic = "\n論点は探索の停止条件。"
 
     def inputs(case, arm):
         return case.request() if arm == "baseline" else case.request(lesson_trial=case.selection())
