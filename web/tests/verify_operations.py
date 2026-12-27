@@ -2399,6 +2399,12 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                                 kind="official" if width == 320 else "report",
                                 published="2026-12-16",
                             ),
+                            dict(
+                                issuer="併記公開記録",
+                                url=product["url"],
+                                kind="release_record",
+                                published="2026-12-16",
+                            ),
                             dict(issuer="不正なURL", url="https://user@localhost/"),
                             dict(issuer="未確認", url="http://example.test/"),
                         ],
@@ -2642,8 +2648,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                         "活用のイメージ架空の例",
                         "注目する理由と注意点",
                         "解説",
-                        "着眼点",
                         "議論の問い",
+                        "着眼点",
                     ]
                 )
                 expect(copy.locator("p")).to_have_text(
@@ -2651,8 +2657,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                         feature["article"]["summary"],
                         *STORY.values(),
                         lesson["explanation"],
-                        lesson["focus"],
                         lesson["discussion"],
+                        lesson["focus"],
                     ]
                 )
                 for heading in headings.all():
@@ -2717,7 +2723,20 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(page.get_by_text("検証の根拠")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 expect(page.locator(".right")).to_have_count(2)
-                expect(page.locator(".notes")).to_contain_text("講義と関連")
+                notes = page.locator(".notes")
+                expect(notes).to_contain_text("講義と関連")
+                expect(notes).to_contain_text("議論の問い")
+                expect(notes).to_contain_text(lesson["discussion"])
+                expect(notes).not_to_contain_text("次に確かめること")
+                expect(notes.get_by_text(lesson["focus"], exact=True)).not_to_be_visible()
+                discussion_box = notes.get_by_role("heading", name="議論の問い").bounding_box()
+                focus_summary = notes.get_by_text("着眼点を見る", exact=True)
+                focus_box = focus_summary.bounding_box()
+                assert discussion_box is not None and focus_box is not None
+                assert discussion_box["y"] < focus_box["y"]
+                focus_summary.click()
+                expect(notes.get_by_text(lesson["focus"], exact=True)).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 page.get_by_role("button", name="もう一度解く").click()
                 expect(page.locator(".outcome, .notes")).to_have_count(0)
                 page.get_by_role("button", name="一覧に戻る").last.click()
@@ -3185,18 +3204,25 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             }""")
             footer = page.locator("footer.source")
             expect(footer.get_by_role("heading", name="出典", exact=True)).to_be_visible()
-            expect(footer.locator("li")).to_have_count(3)
+            expect(footer.locator("li")).to_have_count(4)
             expect(footer.locator("li").first).to_contain_text(
                 "公式発表" if width == 320 else "報道記事"
             )
-            expect(footer.locator("time")).to_have_text("2026-12-16 公開")
+            expect(footer.locator("li").nth(1)).to_contain_text("併記公開記録")
+            expect(footer.locator("li").nth(1)).to_contain_text("公開記録")
+            expect(footer.locator("time")).to_have_text(
+                ["2026-12-16 公開", "2026-12-16 公開"]
+            )
             expect(footer.locator("li").last).to_contain_text("種別未確認")
             check_attribution(footer, product["url"])
             link = page.locator(f'.source a:not([href="{LICENSE}"])')
-            expect(link).to_have_count(1)
-            expect(link).to_contain_text(product["source"])
-            expect(link).to_have_attribute("href", product["url"])
-            expect(link).to_have_attribute("rel", "noopener noreferrer")
+            expect(link).to_have_count(2)
+            expect(link.nth(0)).to_contain_text(product["source"])
+            expect(link.nth(0)).to_have_attribute("href", product["url"])
+            expect(link.nth(0)).to_have_attribute("rel", "noopener noreferrer")
+            expect(link.nth(1)).to_contain_text("公開記録を開く（")
+            expect(link.nth(1)).to_have_attribute("href", product["url"])
+            expect(link.nth(1)).to_have_attribute("rel", "noopener noreferrer")
     if preview or role != "operator":
         assert DISCOVERY not in reads
     elif discovery_enabled:
@@ -3242,7 +3268,14 @@ def check_issue11_corrections(chrome, out, width):
         ],
         source_version="v1",
         discovery_source_ids=["web_search.ja"],
-        evidence_sources=[dict(display_name="Example Labs", url=HOME + "release-2-4", fact_indices=[0, 1])],
+        evidence_sources=[
+            dict(display_name="Example Labs", url=HOME + "release-2-4", fact_indices=[0, 1]),
+            dict(
+                display_name="Example Labs (Release Notes)",
+                url=HOME + "release-2-4",
+                fact_indices=[],
+            ),
+        ],
         claims=[],
         flags=[],
         with_question=False,
@@ -3489,6 +3522,20 @@ def check_issue11_corrections(chrome, out, width):
 
     # 1. Legacy server without correction field hides AI proposal UI
     ensure_open()
+    provenance = page.get_by_label("発見経路と根拠の出典")
+    evidence_items = provenance.locator("li")
+    expect(evidence_items).to_have_count(2)
+    expect(evidence_items.nth(0)).to_contain_text("Example Labs")
+    expect(evidence_items.nth(0)).to_contain_text("（出典 1・2）")
+    expect(evidence_items.nth(0).get_by_role("link")).to_have_attribute(
+        "href", HOME + "release-2-4"
+    )
+    expect(evidence_items.nth(1)).to_contain_text("Example Labs (Release Notes)")
+    expect(evidence_items.nth(1)).not_to_contain_text("（出典")
+    expect(evidence_items.nth(1).get_by_role("link")).to_have_attribute(
+        "href", HOME + "release-2-4"
+    )
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     expect(page.get_by_role("button", name="AIに修正案を作らせる")).to_have_count(0)
     expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
     assert not posts

@@ -614,4 +614,18 @@ test("resolveArticleProvenance preserves null, filters fact_indices, blocks non-
     { displayName: "Userinfo URL", url: null, factIndices: [0] },
     { displayName: "Bad URL", url: null, factIndices: [] },
   ]);
+
+  const sharedUrl = "https://example.test/bulletin";
+  const duplicateSources = resolveArticleProvenance({
+    facts: ["f0", "f1"],
+    discovery_source_ids: ["web_search.ja"],
+    evidence_sources: [
+      { display_name: "Lead Source", url: sharedUrl, fact_indices: [0, 1] },
+      { display_name: "Cross-Referenced Source", url: sharedUrl, fact_indices: [] },
+    ],
+  });
+  assert.deepEqual(duplicateSources.evidenceSources, [
+    { displayName: "Lead Source", url: sharedUrl, factIndices: [0, 1] },
+    { displayName: "Cross-Referenced Source", url: sharedUrl, factIndices: [] },
+  ]);
 });

@@ -6,7 +6,6 @@ import {
   Check,
   CircleCheck,
   CircleX,
-  Lightbulb,
   MessagesSquare,
   RotateCcw,
 } from "lucide-react";
@@ -69,15 +68,14 @@ function Notes({ notes }: { notes: Feedback["commentary"] }) {
       </h2>
       <p>{notes.relation && <strong>{notes.relation}　</strong>}{notes.explanation}</p>
       <h3>
-        <Lightbulb />
-        次に確かめること
-      </h3>
-      <p>{notes.focus}</p>
-      <h3>
         <MessagesSquare />
         議論の問い
       </h3>
       <p>{notes.discussion}</p>
+      <details>
+        <summary>着眼点を見る</summary>
+        <p>{notes.focus}</p>
+      </details>
     </section>
   );
 }

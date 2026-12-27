@@ -1,15 +1,7 @@
 import type { StoryBody } from "./api";
+import { storySections } from "./story-sections-model";
 
-const headings = [
-  ["detail", "詳しい内容"],
-  ["example", "活用のイメージ"],
-  ["significance", "注目する理由と注意点"],
-] as const;
-
-export function storySections(body?: Partial<StoryBody>) {
-  if (!body?.detail || !body.example || !body.significance) return [];
-  return headings.map(([key, heading]) => ({ key, heading, text: body[key] }));
-}
+export { storySections };
 
 export function StorySections({ body }: { body?: Partial<StoryBody> }) {
   const sections = storySections(body);

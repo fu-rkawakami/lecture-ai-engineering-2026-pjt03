@@ -227,7 +227,7 @@ dialog input { display: block; padding: 10px; border: 1px solid var(--color-line
 .practice[open] > summary svg:last-child { transform: rotate(180deg); }
 .practice > summary:hover { color: var(--color-accent); }
 .practice > section { padding-block: 14px 28px; }
-.reflection summary { padding-top: 15px; }
+.reflection summary,.notes summary { padding-top: 15px; }
 .connection,.notes { border-top: 1px solid var(--ink); margin-top: 34px; padding-top: 28px; }
 .situation { margin-top: 16px; padding: 19px 23px; background: var(--pale); color: var(--ink); border-left: 3px solid var(--guide); }
 fieldset { margin-top: 29px; }
