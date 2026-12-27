@@ -140,3 +140,34 @@ def test_real_day_reservations(fresh):
         assert sim.get("PROBE_DAY#2026-12-31", "TOTAL")["reserved_micro_usd"] == SOL.micros(
             8192, 16384
         )
+
+
+def test_one_day_owner_development_share(isolated, fresh):
+    from pjt03.operations import shared_io
+    from pjt03.run_control.allocations import breakdown, reserve_share
+
+    store, clock = fresh
+    run = manual.current(store, clock, "owner")
+    sim, virtual, _ = shared_run.session(run)
+    assert run.day == manual.START
+    today = "2026-12-27"
+    limit = 3_500_000
+    assert breakdown({}, limit, day=today)["openai"]["development_limit"] == 700_000
+    now = call(isolated, "admin/costs")
+    assert now["day"] == today
+    assert now["total"]["ceiling"] == limit
+    assert now["allocation"]["openai"]["development_limit"] == 1_400_000
+    assert now["allocation"]["google"]["development_limit"] == 0
+    with shared_io.isolated(sim, virtual, None):
+        total = dict(limit_micro_usd=limit)
+        reserve_share(total, "openai", 1_400_000, development=True, day=today)
+        with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+            reserve_share(total, "openai", 1, development=True, day=today)
+        assert breakdown({}, limit, day="2026-12-26")["openai"]["development_limit"] == 700_000
+        assert breakdown({}, limit, day="2026-12-28")["openai"]["development_limit"] == 700_000
+        assert breakdown({}, limit, day=None)["openai"]["development_limit"] == 600_000
+        clock.at = early.STOP
+        assert breakdown({}, limit, day=today)["openai"]["development_limit"] == 700_000
+    after = call(isolated, "admin/costs")
+    assert after["day"] == "2026-12-28"
+    assert after["allocation"]["openai"]["development_limit"] == 700_000
