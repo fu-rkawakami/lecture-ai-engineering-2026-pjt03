@@ -9,7 +9,6 @@ from lecture_cases import CASES, CONTROLS
 
 from pjt03.common.config import Hold
 from pjt03.editorial import claims, mechanisms, paper_pilot
-from pjt03.editorial.checks import Article
 from pjt03.editorial.selection import LECTURES, ROOT, TOPICS
 from pjt03.operations import correction_worker
 
@@ -21,12 +20,6 @@ def check_fields(sel, draft):
         reference=claims.reference(sel, draft, GRANTS),
         criteria=claims.criteria(sel, draft),
         sentences=claims.sentences(draft),
-    )
-
-
-def sample(text):
-    return Article(
-        "架空の変更", "対象の処理を変更した。", text, "何を確かめるか。", "どの条件を優先しますか？"
     )
 
 
@@ -47,9 +40,11 @@ def test_article_and_judge_share_one_mechanism(case):
     if case.name.startswith("bulletin"):
         assert ("速報。" in prompt) == case.short
         assert "basis" in prompt
-    fields = check_fields(sel, sample(case.reverse))
+    fields = check_fields(sel, case.sample(case.reverse))
     check, data = case.request("check", lesson_trial=sel, **fields)
     assert "飛躍" in check and "成立条件" in check
+    for term in ("kind=inference", "kind=fact", "premise_ids", "must_not_claim"):
+        assert term in mechanisms.guide("check") and term in check
     decoded = json.loads(data)
     assert decoded.pop("lecture_mechanism") == entry
     assert decoded["reference"] == mechanisms.bind(fields["reference"], entry)
@@ -63,7 +58,7 @@ def test_article_and_judge_share_one_mechanism(case):
 def test_repair_and_rewrite(case):
     sel = case.selection()
     entry = mechanisms.lookup(sel)
-    prior = asdict(sample("仮の解説。"))
+    prior = asdict(case.sample("仮の解説。"))
     repair = dict(previous=prior, feedback=dict(reason="INVALID_INFERENCE"))
     for key in ("repair_request", "revision_request"):
         p, d = case.request(lesson_trial=sel, **{key: repair})
@@ -75,11 +70,13 @@ def test_repair_and_rewrite(case):
 def test_proposal(case):
     sel = case.selection()
     entry = mechanisms.lookup(sel)
-    prior = asdict(sample("仮の解説。"))
+    prior = asdict(case.sample("仮の解説。"))
     sender = SimpleNamespace(request=lambda event, stage, fields: case.request())
     fields = dict(selection=claims.selection_data(sel), correction=dict(original=prior, targets=[]))
     p, d = correction_worker.model_input(sender, sel.event, fields, lesson_trial=sel)
     assert "考察として残す" in p
+    for term in ("出典ではない", "fact_indices", "holds_when", "must_not_claim"):
+        assert term in mechanisms.guide("revision") and term in p
     assert json.loads(d)["lecture_mechanism"] == entry
     assert "lecture_mechanism" not in fields
     wrong = dict(fields, selection=dict(fields["selection"], topic="K12"))
@@ -123,7 +120,7 @@ def test_binding_uses_only_matched_lecture(monkeypatch):
     first, other = a.request(lesson_trial=a.selection()), b.request(lesson_trial=b.selection())
     baseline = a.request()
     sel = a.selection()
-    fields = check_fields(sel, sample("仮の解説。"))
+    fields = check_fields(sel, a.sample("仮の解説。"))
     _, old = a.request("check", lesson_trial=sel, **fields)
     rows = [
         dict(r, mechanism="別の説明") if r["topic"] == a.topic and r["lecture"] == a.lecture else r
@@ -153,6 +150,22 @@ ERRORS = [(c, c.reverse, "飛躍", "INVALID_INFERENCE") for c in CASES] + [
 ]
 
 
+def test_controls_change_only_explanation():
+    from pjt03.editorial.checks import generated_article
+
+    for case in CASES:
+        good = case.sample(CONTROLS[case.name])
+        assert generated_article(asdict(good), case.selection(), ()) == good
+        for text in filter(None, (case.reverse, case.missing)):
+            assert case.sample(text) == replace(good, explanation=text)
+        for trial in ({}, {"lesson_trial": case.selection()}):
+            prompt, data = case.request(**trial)
+            payload = json.dumps(json.loads(data), ensure_ascii=False)
+            for text in (*asdict(good).values(), case.reverse, case.missing):
+                if text:
+                    assert text not in payload and text not in prompt
+
+
 def judge_reply(payload, verdict):
     reply = dict(reference=payload["reference"], claims=[])
     for idx, part in enumerate(payload["sentences"]):
@@ -165,7 +178,7 @@ def judge_reply(payload, verdict):
                 kind="fact" if fact else "inference",
                 verdict=result,
                 reason="架空の判定",
-                evidence=[0] if fact else [],
+                evidence=list(range(len(payload["source_data"]["facts"]))) if fact else [],
                 premise_ids=[] if fact else [1],
             )
         )
@@ -175,7 +188,7 @@ def judge_reply(payload, verdict):
 @pytest.mark.parametrize("case,text,verdict,reason", ERRORS)
 def test_negative_reply_cannot_be_published(case, text, verdict, reason):
     sel = case.selection()
-    draft = sample(text)
+    draft = case.sample(text)
     fields = check_fields(sel, draft)
     _, data = case.request("check", lesson_trial=sel, **fields)
     reply = judge_reply(json.loads(data), verdict)
@@ -194,7 +207,7 @@ def test_bound_positive_reply_and_answer_hint(case):
     from pjt03.editorial.checks import check_answer_hints
 
     sel = case.selection()
-    draft = sample(CONTROLS[case.name])
+    draft = case.sample(CONTROLS[case.name])
     _, data = case.request("check", lesson_trial=sel, **check_fields(sel, draft))
     reply = judge_reply(json.loads(data), "妥当")
     proof = claims.verify_claims(draft, sel, GRANTS, reply, lesson_trial=True)
@@ -223,7 +236,7 @@ def test_repair_uses_same_binding_without_teaching_the_quiz(case):
             if phase == "repair":
                 assert "考察として残す" in prompt
                 assert payload["repair_request"]["feedback"]["category"] == "飛躍"
-            return asdict(sample(case.reverse if phase == "initial" else CONTROLS[case.name]))
+            return asdict(case.sample(case.reverse if phase == "initial" else CONTROLS[case.name]))
         return judge_reply(payload, "飛躍" if phase == "initial" else "妥当")
 
     paper_pilot.generate_selected(
@@ -249,10 +262,31 @@ def test_repair_uses_same_binding_without_teaching_the_quiz(case):
     assert row["article"]["explanation"] == CONTROLS[case.name]
 
 
+def test_trial_verdict_expires_with_check_instruction(monkeypatch):
+    case = CASES[0]
+    sel = case.selection()
+    draft = case.sample(CONTROLS[case.name])
+    fields = check_fields(sel, draft)
+    baseline = case.request("check", **fields)
+    article = case.request(lesson_trial=sel)
+    _, raw = case.request("check", lesson_trial=sel, **fields)
+    reply = judge_reply(json.loads(raw), "妥当")
+    claims.verify_claims(draft, sel, GRANTS, reply, lesson_trial=True)
+
+    guide = mechanisms.guide
+    monkeypatch.setattr(
+        mechanisms, "guide", lambda name: guide(name) + ("追補" if name == "check" else "")
+    )
+    assert baseline == case.request("check", **fields)
+    assert article == case.request(lesson_trial=sel)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        claims.verify_claims(draft, sel, GRANTS, reply, lesson_trial=True)
+
+
 def test_comparison_boundaries():
     case = CASES[0]
     sel = case.selection()
-    fields = check_fields(sel, sample(case.reverse))
+    fields = check_fields(sel, case.sample(case.reverse))
     fields["criteria"] = claims.criteria(CASES[1].selection())
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         case.request("check", lesson_trial=sel, **fields)

@@ -45,7 +45,9 @@ def lookup(selection):
 
 
 def bind(reference, entry):
-    return digest(encoded(["lecture-mechanism-v1", reference, entry["version"]]))
+    # Trial verdicts must not survive a change of the checking instructions.
+    rule = digest(guide("check").encode())
+    return digest(encoded(["lecture-mechanism-v2", reference, entry["version"], rule]))
 
 
 def for_event(event, selection, fields):
