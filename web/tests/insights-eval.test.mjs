@@ -8,18 +8,22 @@ import {
   evaluateSchedule,
   extractAttentionItems,
   formatPreExclusionNote,
+  formatSourceDatedText,
   formatSourceGuideNote,
   formatSourceReason,
+  isOfficialSevenDayFeed,
   isStaleUpdate,
   jstDateKey,
   normalizeSourceOutcomes,
   orderSourceOutcomesForDisplay,
   resolveArticleProvenance,
   resolveReferenceNowMs,
+  shouldShowSourceDatedCount,
   shouldShowSourceReached,
   summarizeMonitorRate,
   summarizePipeline,
   summarizeRates,
+  summarizeSourceCounts,
 } from "../src/insights-eval.ts";
 
 const jst = (day, clock) => Date.parse(`${day}T${clock}+09:00`);
@@ -101,8 +105,8 @@ test("evaluateSchedule checks JST boundaries, unknown clock, and today-only need
   const cases = [
     ["06:44:59", { role: "today", cutoff: false, beforeRel: true, beforeMon: true, missing: false, pub: "掲載前", mon: "確認前", refresh: false }],
     ["06:45:00", { role: "today", cutoff: false, beforeRel: true, beforeMon: true, missing: false, pub: "掲載前", mon: "確認前", refresh: false }],
-    ["06:45:01", { role: "today", cutoff: true, beforeRel: true, beforeMon: true, missing: false, pub: "掲載前", mon: "確認前", refresh: false }],
-    ["06:59:59", { role: "today", cutoff: true, beforeRel: true, beforeMon: true, missing: false, pub: "掲載前", mon: "確認前", refresh: false }],
+    ["06:45:01", { role: "today", cutoff: true, beforeRel: true, beforeMon: true, missing: false, pub: "締切済み・掲載待ち", mon: "確認前", refresh: false }],
+    ["06:59:59", { role: "today", cutoff: true, beforeRel: true, beforeMon: true, missing: false, pub: "締切済み・掲載待ち", mon: "確認前", refresh: false }],
     ["07:00:00", { role: "today", cutoff: true, beforeRel: false, beforeMon: true, missing: false, pub: "結果待ち", mon: "確認前", refresh: false }],
     ["07:14:59", { role: "today", cutoff: true, beforeRel: false, beforeMon: true, missing: false, pub: "結果待ち", mon: "確認前", refresh: false }],
     ["07:15:00", { role: "today", cutoff: true, beforeRel: false, beforeMon: false, missing: false, pub: "結果待ち", mon: "結果待ち", refresh: false }],
@@ -267,15 +271,19 @@ test("summarizePipeline models 4-stage funnel and 3 stop groups with exact invar
   assert.equal(realCase.generationStoppedTotal, 34);
   assert.equal(realCase.checkStoppedTotal, 4);
   assert.deepEqual(realCase.selectionStops, [
-    { label: PIPELINE_LABELS.excluded, count: 21 },
-    { label: PIPELINE_LABELS.selection_hold, count: 3 },
+    { key: "excluded", label: PIPELINE_LABELS.excluded, count: 21, kind: "filter" },
+    { key: "selection_hold", label: PIPELINE_LABELS.selection_hold, count: 3, kind: "incomplete" },
   ]);
   assert.deepEqual(realCase.generationStops, [
-    { label: PIPELINE_LABELS.deferred, count: 34 },
+    { key: "deferred", label: PIPELINE_LABELS.deferred, count: 34, kind: "cap" },
   ]);
   assert.deepEqual(realCase.checkStops, [
-    { label: PIPELINE_LABELS.check_error, count: 4 },
+    { key: "check_error", label: PIPELINE_LABELS.check_error, count: 4, kind: "incomplete" },
   ]);
+  assert.equal(realCase.stoppedTotal, 62);
+  assert.equal(realCase.filterStoppedTotal, 21);
+  assert.equal(realCase.capStoppedTotal, 34);
+  assert.equal(realCase.incompleteStoppedTotal, 7);
 
   const withPrevious = summarizePipeline({
     excluded: 4,
@@ -308,18 +316,22 @@ test("summarizePipeline models 4-stage funnel and 3 stop groups with exact invar
     withPrevious.checkStoppedTotal,
   );
   assert.deepEqual(withPrevious.selectionStops, [
-    { label: PIPELINE_LABELS.excluded, count: 4 },
-    { label: PIPELINE_LABELS.selection_hold, count: 2 },
+    { key: "excluded", label: PIPELINE_LABELS.excluded, count: 4, kind: "filter" },
+    { key: "selection_hold", label: PIPELINE_LABELS.selection_hold, count: 2, kind: "incomplete" },
   ]);
   assert.deepEqual(withPrevious.generationStops, [
-    { label: PIPELINE_LABELS.deferred, count: 1 },
-    { label: PIPELINE_LABELS.generation_hold, count: 3 },
+    { key: "deferred", label: PIPELINE_LABELS.deferred, count: 1, kind: "cap" },
+    { key: "generation_hold", label: PIPELINE_LABELS.generation_hold, count: 3, kind: "incomplete" },
   ]);
   assert.deepEqual(withPrevious.checkStops, [
-    { label: PIPELINE_LABELS.judge_hold, count: 2 },
-    { label: PIPELINE_LABELS.validation_hold, count: 1 },
-    { label: PIPELINE_LABELS.check_error, count: 2 },
+    { key: "judge_hold", label: PIPELINE_LABELS.judge_hold, count: 2, kind: "filter" },
+    { key: "validation_hold", label: PIPELINE_LABELS.validation_hold, count: 1, kind: "filter" },
+    { key: "check_error", label: PIPELINE_LABELS.check_error, count: 2, kind: "incomplete" },
   ]);
+  assert.equal(withPrevious.stoppedTotal, 15);
+  assert.equal(withPrevious.filterStoppedTotal, 7);
+  assert.equal(withPrevious.capStoppedTotal, 1);
+  assert.equal(withPrevious.incompleteStoppedTotal, 7);
   assert.equal(withPrevious.stops.length, 7);
 
   const generationOnly = summarizePipeline({
@@ -339,7 +351,7 @@ test("summarizePipeline models 4-stage funnel and 3 stop groups with exact invar
   assert.equal(generationOnly.selectedRelevant, 1);
   assert.equal(generationOnly.generatedForCheck, 0);
   assert.deepEqual(generationOnly.generationStops, [
-    { label: PIPELINE_LABELS.generation_hold, count: 1 },
+    { key: "generation_hold", label: PIPELINE_LABELS.generation_hold, count: 1, kind: "incomplete" },
   ]);
   assert.deepEqual(generationOnly.checkStops, []);
 
@@ -361,7 +373,7 @@ test("summarizePipeline models 4-stage funnel and 3 stop groups with exact invar
   assert.equal(allSelectionHold.generatedForCheck, 0);
   assert.equal(allSelectionHold.selectionHoldCount, 5);
   assert.deepEqual(allSelectionHold.selectionStops, [
-    { label: PIPELINE_LABELS.selection_hold, count: 5 },
+    { key: "selection_hold", label: PIPELINE_LABELS.selection_hold, count: 5, kind: "incomplete" },
   ]);
   assert.deepEqual(allSelectionHold.generationStops, []);
   assert.deepEqual(allSelectionHold.checkStops, []);
@@ -543,6 +555,11 @@ test("extractAttentionItems handles publication_integrity, budget_status (latest
   );
   assert.equal(
     extractAttentionItems(baseDay("2026-12-23", { published: 1 }), liveOpts(ref, { budgetStatus: "EXCEEDED" }))
+      .find((i) => i.code === "BUDGET_EXCEEDED")?.targetSection,
+    "budget",
+  );
+  assert.equal(
+    extractAttentionItems(baseDay("2026-12-23", { published: 1 }), liveOpts(ref, { budgetStatus: "EXCEEDED" }))
       .find((i) => i.code === "BUDGET_EXCEEDED")?.severity,
     "critical",
   );
@@ -581,12 +598,31 @@ test("extractAttentionItems handles publication_integrity, budget_status (latest
   assert.match(staleAndPipe.find((i) => i.code === "STALE_UPDATE").detail, /2026-12-22 07:59 JST/);
   assert.equal(staleAndPipe.find((i) => i.code === "STALE_UPDATE").targetSection, undefined);
   assert.equal(checkReq.find((i) => i.code === "MONITOR_CHECK_REQUIRED").targetSection, "monitor");
+  assert.equal(staleAndPipe.find((i) => i.code === "PIPELINE_CHECK_ERROR").title, "照合・再修正が完了せず 2件");
   assert.equal(staleAndPipe.find((i) => i.code === "PIPELINE_CHECK_ERROR").detail, "上限");
-  assert.match(staleAndPipe.find((i) => i.code === "PIPELINE_GENERATION_HOLD").detail, /詳細は選定と照合の内訳/);
+  assert.equal(staleAndPipe.find((i) => i.code === "PIPELINE_GENERATION_HOLD").title, "原稿の生成に至らず 1件");
+  assert.match(staleAndPipe.find((i) => i.code === "PIPELINE_GENERATION_HOLD").detail, /詳細は「② 選定・生成・照合（AI）」/);
 
-  // targetSection omitted when ops unavailable
-  const noOps = extractAttentionItems(baseDay("2026-12-23", { published: 1, monitor: "CHECK_REQUIRED" }), liveOpts(ref, { hasOpsSection: false, budgetStatus: "EXCEEDED" }));
-  assert.equal(noOps.some((i) => i.targetSection === "ops"), false);
+  // targetSection omitted when ops/budget unavailable
+  const noOps = extractAttentionItems(
+    baseDay("2026-12-23", { published: 1, monitor: "CHECK_REQUIRED" }),
+    liveOpts(ref, { hasOpsSection: false, hasBudgetSection: false, budgetStatus: "EXCEEDED" }),
+  );
+  assert.equal(noOps.some((i) => i.targetSection === "ops" || i.targetSection === "budget"), false);
+  // Ordering: critical -> info (PENDING_BEFORE_CUTOFF) -> warn
+  const orderedAlerts = extractAttentionItems(
+    baseDay("2026-12-23", {
+      state: "PARTIAL",
+      monitor: "CHECK_REQUIRED",
+      published: null,
+      pending: 2,
+    }),
+    liveOpts(jst("2026-12-23", "06:30:00")),
+  );
+  assert.equal(orderedAlerts[0].severity, "critical");
+  assert.equal(orderedAlerts[1].severity, "info");
+  assert.equal(orderedAlerts[1].code, "PENDING_BEFORE_CUTOFF");
+  assert.equal(orderedAlerts[2].severity, "warn");
 });
 
 test("normalizeSourceOutcomes and extractAttentionItems handle 8 statuses, aggregation, PENDING stall, legacy FAILED, and null fallback", () => {
@@ -632,13 +668,16 @@ test("normalizeSourceOutcomes and extractAttentionItems handle 8 statuses, aggre
   assert.equal(alerts.find((a) => a.code === "SOURCE_FAILED:web_search.en")?.severity, "warn");
   assert.equal(alerts.some((a) => a.code === "SOURCE_PARTIAL:hf_hub"), true);
   assert.equal(alerts.find((a) => a.code === "SOURCE_HELD:gcp")?.title, "GCP Feedの取得を見送り");
+  assert.equal(alerts.find((a) => a.code === "SOURCE_HELD:gcp")?.bucket, "notice");
+  assert.equal(alerts.find((a) => a.code === "SOURCE_FAILED:web_search.en")?.bucket, "action");
   assert.equal(alerts.some((a) => a.code === "SOURCE_PENDING_STALLED:cf"), true); // S5
   assert.equal(alerts.some((a) => a.code === "SOURCE_NOT_RUN:k8s"), true);
   assert.equal(alerts.some((a) => a.code === "SOURCE_UNKNOWN:weird"), true);
-  // S8: Multiple UNRECORDED entries aggregated into one alert
+  // S8: Multiple UNRECORDED entries aggregated into one notice alert
   const unrecorded = alerts.filter((a) => a.code === "SOURCE_UNRECORDED");
   assert.equal(unrecorded.length, 1);
   assert.equal(unrecorded[0].title, "未記録の情報源が2件");
+  assert.equal(unrecorded[0].bucket, "notice");
 
   // S11 + M4: source_outcomes === null with non-empty route_outcomes keeps legacy info and flags FAILED + unknown
   const legacyDay = baseDay("2026-12-23", {
@@ -676,14 +715,122 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
     evaluateDaySummary(baseDay("2026-12-24", { state: "UNKNOWN_NEXT", monitor: null }), liveOpts(evening)).headline,
     "次回配信の状態を確認してください",
   );
-  // Next edition with DONE omits pending/approved counts (already shown in KPI cards)
+  // Next edition with DONE and pending > 0 surfaces pending count in headline & actionItems without warn tone
+  const nextPending = evaluateDaySummary(
+    baseDay("2026-12-24", { state: "DONE", monitor: null, pending: 3, approved: 0 }),
+    liveOpts(evening),
+  );
+  assert.equal(nextPending.headline, "確認待ちの原稿が3件あります（締切 06:45）");
+  assert.equal(nextPending.tone, "normal");
+  assert.equal(nextPending.actionItems.find((i) => i.code === "PENDING_BEFORE_CUTOFF")?.targetSection, "review");
+  assert.equal(nextPending.actionItems.find((i) => i.code === "PENDING_BEFORE_CUTOFF")?.severity, "info");
+  // Next edition with DONE and pending === 0 stays on completion headline
   assert.equal(
     evaluateDaySummary(
-      baseDay("2026-12-24", { state: "DONE", monitor: null, pending: 3, approved: 0 }),
+      baseDay("2026-12-24", { state: "DONE", monitor: null, pending: 0, approved: 0 }),
       liveOpts(evening),
     ).headline,
     "次回配信の収集・選定が完了しました",
   );
+  // Today between 06:45 and 07:00 distinguishes approved_at_cutoff (frozen at release) from current approved
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 0, pending: 0, approved: 0 }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました（日次原稿はありません）",
+  );
+  // Both null (unconfirmed cutoff and current approved)
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: null, approved: null, approved_at_cutoff: null }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました。朝の掲載結果は未確定です",
+  );
+  // Cutoff unconfirmed (null), current approved === 0
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 2, approved: 0, approved_at_cutoff: null }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました。朝の掲載結果は未確定です",
+  );
+  // Cutoff unconfirmed (null), current approved === 1
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1, approved_at_cutoff: null }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました。朝の掲載結果は未確定です",
+  );
+  // Cutoff === 0, current approved === 1 (e.g. post-cutoff approval)
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1, approved_at_cutoff: 0 }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました（締切時の承認 0 件・朝の掲載は確定待ち）",
+  );
+  // Cutoff === 1
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1, approved_at_cutoff: 1 }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました（締切時の承認 1 件・07:00の掲載待ち）",
+  );
+  // PENDING_BEFORE_CUTOFF boundaries: 06:45:00 fires, 06:45:01 does not, unknown clock does not
+  assert.equal(
+    extractAttentionItems(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, pending: 2 }),
+      liveOpts(jst("2026-12-23", "06:45:00")),
+    ).some((i) => i.code === "PENDING_BEFORE_CUTOFF"),
+    true,
+  );
+  assert.equal(
+    extractAttentionItems(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, pending: 2 }),
+      liveOpts(jst("2026-12-23", "06:45:01")),
+    ).some((i) => i.code === "PENDING_BEFORE_CUTOFF"),
+    false,
+  );
+  assert.equal(
+    extractAttentionItems(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, pending: 2 }),
+      { referenceNowMs: null, sharedDaily: false, isLatestDay: true },
+    ).some((i) => i.code === "PENDING_BEFORE_CUTOFF"),
+    false,
+  );
+  // Today before 06:45 with pending > 0 surfaces pending headline and action item
+  const todayPending = evaluateDaySummary(
+    baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, pending: 2, approved: 0 }),
+    liveOpts(jst("2026-12-23", "06:30:00")),
+  );
+  assert.equal(todayPending.headline, "確認待ちの原稿が2件あります（締切 06:45）");
+  assert.equal(todayPending.actionItems.some((i) => i.code === "PENDING_BEFORE_CUTOFF"), true);
+  // Past edition never raises PENDING_BEFORE_CUTOFF
+  const pastPending = evaluateDaySummary(
+    baseDay("2026-12-22", { state: "DONE", monitor: "OK", published: 1, pending: 2 }),
+    liveOpts(jst("2026-12-23", "06:30:00")),
+  );
+  assert.equal(pastPending.actionItems.some((i) => i.code === "PENDING_BEFORE_CUTOFF"), false);
+  // Notice-only (HELD / UNRECORDED) does not turn banner tone to warn
+  const noticeOnly = evaluateDaySummary(
+    baseDay("2026-12-23", {
+      state: "DONE",
+      monitor: "OK",
+      published: 1,
+      source_outcomes: [
+        sourceRow({ source_id: "dc", display_name: "Durability", status: "HELD", count: null }),
+        sourceRow({ source_id: "k8s", display_name: "Kubernetes", status: "UNRECORDED", count: null }),
+      ],
+    }),
+    liveOpts(jst("2026-12-23", "08:00:00")),
+  );
+  assert.equal(noticeOnly.tone, "success");
+  assert.equal(noticeOnly.actionItems.length, 0);
+  assert.equal(noticeOnly.noticeItems.length, 2);
   assert.equal(
     evaluateDaySummary(
       baseDay("2026-12-24", { state: "DONE", monitor: null, awaiting_primary: true }),
@@ -867,7 +1014,7 @@ test("shouldShowSourceReached hides zero or null reached on non-acquired rows", 
 test("formatSourceGuideNote covers structured positive/zero/null and legacy modes", () => {
   assert.equal(
     formatSourceGuideNote(64, "structured"),
-    "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが上の「今回の選定対象（64 件）」に進みます。",
+    "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが下の「② 選定対象（64 件）」に進みます。",
   );
   assert.equal(
     formatSourceGuideNote(0, "structured"),
@@ -879,7 +1026,108 @@ test("formatSourceGuideNote covers structured positive/zero/null and legacy mode
   );
   assert.equal(
     formatSourceGuideNote(64, "legacy"),
-    "各情報源の取得件数と、上の「選定と照合の内訳」の件数は集計単位や対象が異なります。",
+    "各情報源の取得件数と、下の「② 選定・生成・照合（AI）」の件数は集計単位や対象が異なります。",
+  );
+});
+
+test("isOfficialSevenDayFeed, shouldShowSourceDatedCount, and summarizeSourceCounts", () => {
+  for (const id of [
+    "cloud_notes",
+    "bulletin.gcp",
+    "bulletin.workers",
+    "bulletin.gateway",
+    "bulletin.kubernetes",
+  ]) {
+    assert.equal(isOfficialSevenDayFeed(id), true, id);
+  }
+  assert.equal(isOfficialSevenDayFeed("arxiv"), false);
+  assert.equal(isOfficialSevenDayFeed("durability"), false);
+
+  assert.equal(
+    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 5 }),
+    false,
+  );
+  assert.equal(
+    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 3 }),
+    true,
+  );
+  assert.equal(
+    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "論文", count: null, datedCount: 3 }),
+    true,
+  );
+  assert.equal(
+    shouldShowSourceDatedCount({ sourceId: "durability", unitLabel: "モデル", count: 5, datedCount: 1 }),
+    false,
+  );
+  assert.equal(
+    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "", count: 5, datedCount: 3 }),
+    false,
+  );
+
+  // formatSourceDatedText distinguishes match (omitted), null (未測定), 0件, partial count, durability, and legacy
+  assert.equal(
+    formatSourceDatedText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 5 }, "structured"),
+    "",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "hf_hub", unitLabel: "モデル", count: 6, datedCount: null }, "structured"),
+    "日付確認 未測定",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 0 }, "structured"),
+    "日付確認済み 0 件",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 3 }, "structured"),
+    "日付確認済み 3 件",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "web_search.ja", unitLabel: "検索結果", count: 0, datedCount: null }, "structured"),
+    "",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "durability", unitLabel: "モデル", count: 5, datedCount: null }, "structured"),
+    "",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "hf_hub", unitLabel: "モデル", count: 6, datedCount: null }, "legacy"),
+    "",
+  );
+
+  assert.equal(
+    summarizeSourceCounts({ mode: "unrecorded", unrecordedStructured: true, items: [] }),
+    "旧記録（情報源一覧は未記録）",
+  );
+  assert.equal(
+    summarizeSourceCounts({
+      mode: "legacy",
+      unrecordedStructured: true,
+      items: [{ status: "DONE" }, { status: "EMPTY" }],
+    }),
+    "旧記録・取得済み 1・該当なし 1",
+  );
+  assert.equal(
+    summarizeSourceCounts({ mode: "none", unrecordedStructured: false, items: [] }),
+    "",
+  );
+  assert.equal(
+    summarizeSourceCounts({ mode: "structured", unrecordedStructured: false, items: [] }),
+    "有効な情報源なし",
+  );
+  assert.equal(
+    summarizeSourceCounts({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [
+        { status: "DONE" },
+        { status: "DONE" },
+        { status: "FAILED" },
+        { status: "HELD" },
+        { status: "HELD" },
+        { status: "WEIRD" },
+      ],
+    }),
+    "取得済み 2・失敗 1・見送り 2・その他 1",
   );
 });
 

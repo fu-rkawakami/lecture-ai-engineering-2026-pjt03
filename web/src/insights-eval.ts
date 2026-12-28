@@ -51,11 +51,20 @@ export type InsightsEvalDay = Omit<AdminDay, EvalOverrideKeys> & {
   source_outcomes?: readonly SourceOutcome[] | null;
 };
 
-export type Severity = "critical" | "warn";
+export type Severity = "critical" | "warn" | "info";
+export type AttentionBucket = "action" | "notice";
 export type SourceSeverity = "critical" | "warn" | "normal";
 export type BannerTone = "critical" | "warn" | "success" | "normal";
 export type EditionRole = "today" | "next" | "past" | "unknown";
-export type AttentionTarget = "sources" | "pipeline" | "ops" | "monitor" | "review";
+export type AttentionTarget = "sources" | "pipeline" | "ops" | "monitor" | "review" | "budget";
+export type PipelineStopKind = "filter" | "cap" | "incomplete";
+
+export type PipelineStopItem = {
+  key: keyof typeof PIPELINE_LABELS;
+  label: string;
+  count: number;
+  kind: PipelineStopKind;
+};
 
 export type RateSummary = {
   ratio: number;
@@ -95,14 +104,18 @@ export type PipelineSummary = {
   generatedForCheck: number;
   generatedLabel: "照合に回した原稿";
   passed: number;
+  stoppedTotal: number;
+  filterStoppedTotal: number;
+  capStoppedTotal: number;
+  incompleteStoppedTotal: number;
   selectionStoppedTotal: number;
-  selectionStops: { label: string; count: number }[];
+  selectionStops: PipelineStopItem[];
   selectionHoldCount: number;
   generationStoppedTotal: number;
-  generationStops: { label: string; count: number }[];
+  generationStops: PipelineStopItem[];
   checkStoppedTotal: number;
-  checkStops: { label: string; count: number }[];
-  stops: { label: string; count: number }[];
+  checkStops: PipelineStopItem[];
+  stops: PipelineStopItem[];
   repaired: number;
   repairedPassed: number;
   previous: number;
@@ -131,6 +144,7 @@ export type NormalizedSourceOutcomes = {
 export type AttentionItem = {
   code: string;
   severity: Severity;
+  bucket: AttentionBucket;
   title: string;
   detail: string;
   reasonCode?: string;
@@ -138,6 +152,7 @@ export type AttentionItem = {
 };
 
 export type MilestoneItem = {
+  key: "cutoff" | "published" | "monitor";
   label: string;
   value: string;
 };
@@ -147,6 +162,8 @@ export type DaySummaryEvaluation = {
   sources: NormalizedSourceOutcomes;
   expectedRunDay: boolean;
   attention: AttentionItem[];
+  actionItems: AttentionItem[];
+  noticeItems: AttentionItem[];
   tone: BannerTone;
   headline: string;
   milestones: MilestoneItem[];
@@ -181,6 +198,7 @@ export type DayEvalOptions = {
   sharedDaily: boolean;
   isLatestDay: boolean;
   hasOpsSection?: boolean;
+  hasBudgetSection?: boolean;
   operationStartDay?: string | null;
   legacyDisplayNames?: ReadonlyMap<string, string>;
 };
@@ -219,6 +237,18 @@ export const UNIT_LABELS = {
   SEARCH_RESULT: "検索結果",
   UPDATE: "更新項目",
 } satisfies Record<SourceOutcomeUnit, string>;
+
+const OFFICIAL_SEVEN_DAY_FEED_IDS = new Set([
+  "cloud_notes",
+  "bulletin.gcp",
+  "bulletin.workers",
+  "bulletin.gateway",
+  "bulletin.kubernetes",
+]);
+
+export function isOfficialSevenDayFeed(sourceId: string): boolean {
+  return OFFICIAL_SEVEN_DAY_FEED_IDS.has(sourceId);
+}
 
 const hasOwn = <T extends object>(obj: T, key: string): key is keyof T & string =>
   Object.hasOwn(obj, key);
@@ -352,9 +382,11 @@ export function evaluateSchedule(
           ? "記録なし"
           : !hasClock
             ? "未確定"
-            : isBeforeRelease
-              ? "掲載前"
-              : "結果待ち";
+            : isCutoffPassed && isBeforeRelease
+              ? "締切済み・掲載待ち"
+              : isBeforeRelease
+                ? "掲載前"
+                : "結果待ち";
 
   const monitorLabel =
     monitor !== null
@@ -415,18 +447,38 @@ export function formatPreExclusionNote(
 
 export function summarizePipeline(p: AdminPipeline | null | undefined): PipelineSummary | null {
   if (!p) return null;
-  const selectionOutcomes: { label: string; count: number }[] = [
-    { label: PIPELINE_LABELS.excluded, count: p.excluded },
-    { label: PIPELINE_LABELS.selection_hold, count: p.selection_hold },
+  const selectionOutcomes: PipelineStopItem[] = [
+    { key: "excluded", label: PIPELINE_LABELS.excluded, count: p.excluded, kind: "filter" },
+    {
+      key: "selection_hold",
+      label: PIPELINE_LABELS.selection_hold,
+      count: p.selection_hold,
+      kind: "incomplete",
+    },
   ];
-  const generationOutcomes: { label: string; count: number }[] = [
-    { label: PIPELINE_LABELS.deferred, count: p.deferred },
-    { label: PIPELINE_LABELS.generation_hold, count: p.generation_hold },
+  const generationOutcomes: PipelineStopItem[] = [
+    { key: "deferred", label: PIPELINE_LABELS.deferred, count: p.deferred, kind: "cap" },
+    {
+      key: "generation_hold",
+      label: PIPELINE_LABELS.generation_hold,
+      count: p.generation_hold,
+      kind: "incomplete",
+    },
   ];
-  const checkOutcomes: { label: string; count: number }[] = [
-    { label: PIPELINE_LABELS.judge_hold, count: p.judge_hold },
-    { label: PIPELINE_LABELS.validation_hold, count: p.validation_hold },
-    { label: PIPELINE_LABELS.check_error, count: p.check_error },
+  const checkOutcomes: PipelineStopItem[] = [
+    { key: "judge_hold", label: PIPELINE_LABELS.judge_hold, count: p.judge_hold, kind: "filter" },
+    {
+      key: "validation_hold",
+      label: PIPELINE_LABELS.validation_hold,
+      count: p.validation_hold,
+      kind: "filter",
+    },
+    {
+      key: "check_error",
+      label: PIPELINE_LABELS.check_error,
+      count: p.check_error,
+      kind: "incomplete",
+    },
   ];
   const selectionStoppedTotal = selectionOutcomes.reduce((sum, item) => sum + item.count, 0);
   const generationStoppedTotal = generationOutcomes.reduce((sum, item) => sum + item.count, 0);
@@ -437,12 +489,26 @@ export function summarizePipeline(p: AdminPipeline | null | undefined): Pipeline
   const selectionStops = selectionOutcomes.filter((item) => item.count > 0);
   const generationStops = generationOutcomes.filter((item) => item.count > 0);
   const checkStops = checkOutcomes.filter((item) => item.count > 0);
+  const stops = [...selectionStops, ...generationStops, ...checkStops];
+  const filterStoppedTotal = stops
+    .filter((item) => item.kind === "filter")
+    .reduce((sum, item) => sum + item.count, 0);
+  const capStoppedTotal = stops
+    .filter((item) => item.kind === "cap")
+    .reduce((sum, item) => sum + item.count, 0);
+  const incompleteStoppedTotal = stops
+    .filter((item) => item.kind === "incomplete")
+    .reduce((sum, item) => sum + item.count, 0);
   return {
     selectedTotal,
     selectedRelevant,
     generatedForCheck,
     generatedLabel: "照合に回した原稿",
     passed: p.passed,
+    stoppedTotal: filterStoppedTotal + capStoppedTotal + incompleteStoppedTotal,
+    filterStoppedTotal,
+    capStoppedTotal,
+    incompleteStoppedTotal,
     selectionStoppedTotal,
     selectionStops,
     selectionHoldCount: p.selection_hold,
@@ -450,7 +516,7 @@ export function summarizePipeline(p: AdminPipeline | null | undefined): Pipeline
     generationStops,
     checkStoppedTotal,
     checkStops,
-    stops: [...selectionStops, ...generationStops, ...checkStops],
+    stops,
     repaired: p.repaired,
     repairedPassed: p.repaired_passed,
     previous: p.previous,
@@ -646,6 +712,71 @@ export function orderSourceOutcomesForDisplay(
     .map((entry) => entry.item);
 }
 
+export function formatSourceDatedText(
+  row: Pick<NormalizedSourceItem, "sourceId" | "unitLabel" | "count" | "datedCount">,
+  mode: NormalizedSourceOutcomes["mode"],
+): string {
+  if (mode !== "structured" || row.sourceId === "durability" || row.unitLabel === "") {
+    return "";
+  }
+  if (row.count === null) {
+    return row.datedCount !== null
+      ? `日付確認済み ${row.datedCount.toLocaleString("ja-JP")} 件`
+      : "";
+  }
+  if (row.count === 0) {
+    return "";
+  }
+  if (row.datedCount === null) {
+    return "日付確認 未測定";
+  }
+  if (row.datedCount === row.count) {
+    return "";
+  }
+  return `日付確認済み ${row.datedCount.toLocaleString("ja-JP")} 件`;
+}
+
+export function shouldShowSourceDatedCount(
+  row: Pick<NormalizedSourceItem, "sourceId" | "unitLabel" | "count" | "datedCount">,
+): boolean {
+  return (
+    row.sourceId !== "durability" &&
+    row.unitLabel !== "" &&
+    row.datedCount !== null &&
+    (row.count === null || row.datedCount !== row.count)
+  );
+}
+
+export function summarizeSourceCounts(sources: NormalizedSourceOutcomes): string {
+  if (sources.mode === "unrecorded") return "旧記録（情報源一覧は未記録）";
+  if (sources.mode === "none") return "";
+  if (sources.mode === "structured" && sources.items.length === 0) return "有効な情報源なし";
+  const counts = new Map<string, number>();
+  for (const row of sources.items) {
+    const key = hasOwn(SOURCE_STATUS_META, row.status) ? row.status : "OTHER";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const order: [string, string][] = [
+    ["DONE", "取得済み"],
+    ["PARTIAL", "一部取得"],
+    ["EMPTY", "該当なし"],
+    ["FAILED", "失敗"],
+    ["HELD", "見送り"],
+    ["PENDING", "待機中"],
+    ["NOT_RUN", "未実行"],
+    ["UNRECORDED", "未記録"],
+    ["OTHER", "その他"],
+  ];
+  const summary = order
+    .flatMap(([status, label]) => {
+      const n = counts.get(status) ?? 0;
+      return n > 0 ? [`${label} ${n}`] : [];
+    })
+    .join("・");
+  if (!summary) return "";
+  return sources.mode === "legacy" ? `旧記録・${summary}` : summary;
+}
+
 export function shouldShowSourceReached(
   row: Pick<NormalizedSourceItem, "status" | "reached">,
   mode: NormalizedSourceOutcomes["mode"],
@@ -661,7 +792,7 @@ export function formatSourceGuideNote(
   mode: NormalizedSourceOutcomes["mode"],
 ): string {
   if (mode === "legacy") {
-    return "各情報源の取得件数と、上の「選定と照合の内訳」の件数は集計単位や対象が異なります。";
+    return "各情報源の取得件数と、下の「② 選定・生成・照合（AI）」の件数は集計単位や対象が異なります。";
   }
   if (selectedTotal == null) {
     return "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが選定に進みます。";
@@ -669,7 +800,7 @@ export function formatSourceGuideNote(
   if (selectedTotal === 0) {
     return "今回の選定対象は 0 件でした。取得済みの素材があっても、重複・鮮度切れ・対象外や処理済みとして除かれた場合は 0 件になります。";
   }
-  return `各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが上の「今回の選定対象（${selectedTotal.toLocaleString("ja-JP")} 件）」に進みます。`;
+  return `各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが下の「② 選定対象（${selectedTotal.toLocaleString("ja-JP")} 件）」に進みます。`;
 }
 
 export function formatSourceReason(
@@ -738,11 +869,16 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
   const hasSourcesSection = sources.items.length > 0;
   const hasPipelineSection = d.pipeline != null;
   const hasOpsSection = opts.hasOpsSection !== false;
+  // Budget status reflects the real JST date, so attach alerts only on the latest day of live runs.
+  const budget = opts.isLatestDay && !opts.sharedDaily ? opts.budgetStatus : null;
 
   const target = (kind: AttentionTarget): AttentionTarget | undefined => {
     if (kind === "sources") return hasSourcesSection ? "sources" : undefined;
     if (kind === "pipeline") return hasPipelineSection ? "pipeline" : undefined;
     if (kind === "ops") return hasOpsSection ? "ops" : undefined;
+    if (kind === "budget") {
+      return opts.hasBudgetSection !== false && budget != null ? "budget" : undefined;
+    }
     if (kind === "monitor") return d.monitor === "CHECK_REQUIRED" ? "monitor" : undefined;
     return "review";
   };
@@ -755,13 +891,30 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
     detail: string,
     section?: AttentionTarget,
     reasonCode?: string,
+    bucket: AttentionBucket = "action",
   ) => {
     const resolvedTarget = section ? target(section) : undefined;
-    const entry: AttentionItem = { code, severity, title, detail };
+    const entry: AttentionItem = { code, severity, bucket, title, detail };
     if (reasonCode) entry.reasonCode = reasonCode;
     if (resolvedTarget) entry.targetSection = resolvedTarget;
     items.push(entry);
   };
+
+  if (
+    !beforeStart &&
+    (schedule.editionRole === "today" || schedule.editionRole === "next") &&
+    !schedule.isCutoffPassed &&
+    d.pending != null &&
+    d.pending > 0
+  ) {
+    push(
+      "PENDING_BEFORE_CUTOFF",
+      "info",
+      `確認待ち ${d.pending.toLocaleString("ja-JP")}件`,
+      "06:45 の承認締切までに原稿タブで確認・承認してください。",
+      "review",
+    );
+  }
 
   const integrity = d.publication_integrity;
   if (integrity === "UNAPPROVED") {
@@ -816,15 +969,13 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
     );
   }
 
-  // Budget status reflects the real JST date, so attach it only on the latest day of live runs.
-  const budget = opts.isLatestDay && !opts.sharedDaily ? opts.budgetStatus : null;
   if (budget === "EXCEEDED") {
     push(
       "BUDGET_EXCEEDED",
       "critical",
       "日額の費用上限を超過",
       "実日付の費用台帳で精算済み額が上限を超えています。",
-      "ops",
+      "budget",
     );
   } else if (budget === "AT_LIMIT") {
     push(
@@ -832,7 +983,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       "warn",
       "日額の費用上限に到達",
       "未精算の予約を含めると残枠が0以下です。",
-      "ops",
+      "budget",
     );
   } else if (budget === "UNKNOWN") {
     push(
@@ -840,7 +991,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       "warn",
       "費用上限を判定できません",
       "対象台帳の不整合等で判定できない状態です。",
-      "ops",
+      "budget",
     );
   } else if (typeof budget === "string" && budget.length > 0 && budget !== "OK") {
     push(
@@ -848,7 +999,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       "warn",
       "費用上限の状態を確認",
       `未定義の判定状態（${budget}）を受信しました。`,
-      "ops",
+      "budget",
     );
   }
 
@@ -940,6 +1091,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
           row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の状態を確認してください。",
           "sources",
           row.reasonCode ?? undefined,
+          row.status === "HELD" ? "notice" : "action",
         );
       } else if (row.status === "UNRECORDED") {
         unrecordedNames.push(row.displayName);
@@ -976,6 +1128,8 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
         `未記録の情報源が${unrecordedNames.length}件`,
         `対象: ${unrecordedNames.join("、")}`,
         "sources",
+        undefined,
+        "notice",
       );
     }
   }
@@ -985,8 +1139,8 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       push(
         "PIPELINE_CHECK_ERROR",
         "warn",
-        `照合・再修正が未完了 ${d.pipeline.check_error}件`,
-        nonEmpty(d.check_error_summary) ?? "詳細は選定と照合の内訳を確認してください。",
+        `照合・再修正が完了せず ${d.pipeline.check_error}件`,
+        nonEmpty(d.check_error_summary) ?? "詳細は「② 選定・生成・照合（AI）」を確認してください。",
         "pipeline",
       );
     }
@@ -994,16 +1148,17 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
       push(
         "PIPELINE_GENERATION_HOLD",
         "warn",
-        `生成保留 ${d.pipeline.generation_hold}件`,
-        nonEmpty(d.generation_summary) ?? "詳細は選定と照合の内訳を確認してください。",
+        `原稿の生成に至らず ${d.pipeline.generation_hold}件`,
+        nonEmpty(d.generation_summary) ?? "詳細は「② 選定・生成・照合（AI）」を確認してください。",
         "pipeline",
       );
     }
   }
 
   const criticalItems = items.filter((item) => item.severity === "critical");
+  const infoItems = items.filter((item) => item.severity === "info");
   const warnItems = items.filter((item) => item.severity === "warn");
-  return [...criticalItems, ...warnItems];
+  return [...criticalItems, ...infoItems, ...warnItems];
 }
 
 export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): DaySummaryEvaluation {
@@ -1021,8 +1176,10 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     legacyDisplayNames: opts.legacyDisplayNames,
   });
   const attention = extractAttentionItems(d, opts);
-  const hasCritical = attention.some((item) => item.severity === "critical");
-  const hasWarn = attention.some((item) => item.severity === "warn");
+  const actionItems = attention.filter((item) => item.bucket === "action");
+  const noticeItems = attention.filter((item) => item.bucket === "notice");
+  const hasCritical = actionItems.some((item) => item.severity === "critical");
+  const hasWarn = actionItems.some((item) => item.severity === "warn");
 
   const tone: BannerTone = hasCritical
     ? "critical"
@@ -1039,7 +1196,10 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     } else if (d.awaiting_primary) {
       headline = "次回配信は一次資料の確認待ちです";
     } else if (d.state === "DONE") {
-      headline = "次回配信の収集・選定が完了しました";
+      headline =
+        d.pending != null && d.pending > 0
+          ? `確認待ちの原稿が${d.pending.toLocaleString("ja-JP")}件あります（締切 06:45）`
+          : "次回配信の収集・選定が完了しました";
     } else if (d.state === "PARTIAL") {
       headline = "次回配信の準備が一部未完了です";
     } else if (d.state === "RUNNING" || d.state === "WAITING") {
@@ -1078,6 +1238,18 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     headline = "一次資料の確認を待っています";
   } else if (d.state === "RUNNING" || d.state === "WAITING") {
     headline = "原稿の準備中です";
+  } else if (schedule.editionRole === "today" && !schedule.isCutoffPassed && d.pending != null && d.pending > 0) {
+    headline = `確認待ちの原稿が${d.pending.toLocaleString("ja-JP")}件あります（締切 06:45）`;
+  } else if (schedule.editionRole === "today" && schedule.isCutoffPassed && schedule.isBeforeRelease) {
+    if (d.drafts === 0) {
+      headline = "承認締切を過ぎました（日次原稿はありません）";
+    } else if (d.approved_at_cutoff === 0) {
+      headline = "承認締切を過ぎました（締切時の承認 0 件・朝の掲載は確定待ち）";
+    } else if (d.approved_at_cutoff != null && d.approved_at_cutoff > 0) {
+      headline = `承認締切を過ぎました（締切時の承認 ${d.approved_at_cutoff.toLocaleString("ja-JP")} 件・07:00の掲載待ち）`;
+    } else {
+      headline = "承認締切を過ぎました。朝の掲載結果は未確定です";
+    }
   } else if (d.approved) {
     headline = `日次原稿を${d.approved.toLocaleString("ja-JP")}件承認済みです`;
   } else if (d.drafts === 0) {
@@ -1100,12 +1272,22 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
             : "締切前";
 
   const milestones: MilestoneItem[] = [
-    { label: "06:45 締切", value: cutoffValue },
-    { label: "07:00 掲載", value: schedule.publicationLabel },
-    { label: "07:15 監視", value: schedule.monitorLabel },
+    { key: "cutoff", label: "06:45 締切時の承認", value: cutoffValue },
+    { key: "published", label: "07:00 朝の掲載", value: schedule.publicationLabel },
+    { key: "monitor", label: "07:15 日次監視", value: schedule.monitorLabel },
   ];
 
-  return { schedule, sources, expectedRunDay, attention, tone, headline, milestones };
+  return {
+    schedule,
+    sources,
+    expectedRunDay,
+    attention,
+    actionItems,
+    noticeItems,
+    tone,
+    headline,
+    milestones,
+  };
 }
 
 export function classifyTrendCell(
