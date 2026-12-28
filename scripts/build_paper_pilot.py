@@ -18,6 +18,7 @@ MODULES = (
     "editorial/events",
     "editorial/calendar_dates",
     "editorial/numeric_notation",
+    "editorial/token_rates",
     "editorial/checks",
     "editorial/claims",
     "editorial/response",
