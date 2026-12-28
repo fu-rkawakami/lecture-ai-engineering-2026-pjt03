@@ -2013,6 +2013,180 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
 
 
+def _assert_twenty_page_ids(
+    page1_ids: list[str], page2_ids: list[str], expected_ids: set[str]
+) -> None:
+    assert len(page1_ids) == 10 and len(page2_ids) == 10, (
+        f"Expected 10+10 items, got {len(page1_ids)}+{len(page2_ids)}"
+    )
+    assert len(set(page1_ids)) == 10, f"Duplicate ID inside page 1: {page1_ids}"
+    assert len(set(page2_ids)) == 10, f"Duplicate ID inside page 2: {page2_ids}"
+    assert set(page1_ids).isdisjoint(set(page2_ids)), (
+        f"Duplicate ID across pages: {set(page1_ids) & set(page2_ids)}"
+    )
+    assert (set(page1_ids) | set(page2_ids)) == expected_ids, (
+        "20-ID union mismatch: "
+        f"missing={expected_ids - (set(page1_ids) | set(page2_ids))} "
+        f"extra={(set(page1_ids) | set(page2_ids)) - expected_ids}"
+    )
+
+
+def _assert_dl_pair(container, label: str, expected_value: str) -> None:
+    dt = container.locator("dl > div > dt").get_by_text(label, exact=True)
+    expect(dt).to_have_count(1)
+    expect(dt).to_be_visible()
+    expect(dt).to_have_text(label)
+    dd = dt.locator("..").locator("dd")
+    expect(dd).to_have_count(1)
+    expect(dd).to_be_visible()
+    expect(dd).to_have_text(expected_value)
+
+
+def check_shared_daily_twenty_boundary(page, posts, early_desk):
+    posts_before = len(posts)
+    orig_articles = list(early_desk["articles"])
+    orig_insights = early_desk["insights"]
+    orig_day = early_desk["manual_day"]
+    orig_now = early_desk["manual_now"]
+    menu = page.get_by_role("group", name="運営メニュー")
+    refresh = page.get_by_role("button", name="更新", exact=True)
+
+    def make_draft(rank: int, state: str = "READY") -> dict:
+        return dict(
+            DRAFT,
+            id=f"{rank:064x}",
+            version=1,
+            date="2026-12-20",
+            state=state,
+            editable=state == "READY",
+            release_granted=rank % 2 == 0,
+            title=f"確認待ち境界テスト [{rank:02d}]",
+            judge="pass",
+            question=None,
+        )
+
+    def make_insights(drafts_count: int) -> dict:
+        return {
+            **orig_insights,
+            "days": [
+                dict(empty_shared_day("2026-12-19"), state="DONE", monitor="OK", published=1),
+                dict(
+                    empty_shared_day("2026-12-20"),
+                    state="DONE",
+                    monitor=None,
+                    published=None,
+                    drafts=drafts_count,
+                    approved=0,
+                    pending=20,
+                    pipeline=dict(
+                        excluded=2,
+                        selection_hold=0,
+                        deferred=0,
+                        generation_hold=0,
+                        judge_hold=1,
+                        validation_hold=0,
+                        check_error=0,
+                        passed=7,
+                        repaired=0,
+                        repaired_passed=0,
+                        previous=0,
+                    ),
+                ),
+            ],
+        }
+
+    all_drafts = [make_draft(i, "READY") for i in range(1, 22)]
+    id_by_title = {art["title"]: art["id"] for art in all_drafts}
+
+    def collect_visible_ids(expected_count: int) -> list[str]:
+        titles = page.locator('details[name="active-draft"]:visible > summary strong')
+        expect(titles).to_have_count(expected_count)
+        for i in range(expected_count):
+            expect(titles.nth(i)).to_be_visible()
+        raw_titles = titles.all_inner_texts()
+        return [id_by_title[t] for t in raw_titles]
+
+    def collect_two_pages() -> tuple[list[str], list[str]]:
+        expect(page.get_by_text("1–10 / 20件", exact=True)).to_be_visible()
+        p1_ids = collect_visible_ids(10)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        pager = page.get_by_role("navigation", name="原稿のページ送り")
+        pager.get_by_role("button", name="次へ").click()
+        expect(page.get_by_text("11–20 / 20件", exact=True)).to_be_visible()
+        p2_ids = collect_visible_ids(10)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        pager.get_by_role("button", name="前へ").click()
+        expect(page.get_by_text("1–10 / 20件", exact=True)).to_be_visible()
+        return p1_ids, p2_ids
+
+    try:
+        # 1. 確認待ち 20 件（ID 1..20）を 10+10 で表示し、重複・欠落 0 件を確認
+        early_desk["manual_day"] = "2026-12-19"
+        early_desk["manual_now"] = "2026-12-19T18:03:00+09:00"
+        early_desk["articles"][:] = [make_draft(i, "READY") for i in range(1, 21)]
+        early_desk["insights"] = make_insights(drafts_count=20)
+        refresh.click()
+        menu.get_by_role("button", name="原稿", exact=True).click()
+        groups = page.get_by_role("group", name="原稿の状態")
+        expect(groups.get_by_role("button", name="確認待ち 20")).to_be_visible()
+        expect(groups.get_by_role("button", name="非掲載 0")).to_be_visible()
+        expect(groups.get_by_role("button", name="すべて 20")).to_be_visible()
+        p1_ids, p2_ids = collect_two_pages()
+        _assert_twenty_page_ids(p1_ids, p2_ids, {f"{i:064x}" for i in range(1, 21)})
+
+        # 2. 別 GET 応答: 却下済み 1 件（ID 1）＋既存 19 件（ID 2..20）＋新規補充 1 件（ID 21）
+        # （実操作の補充を証明するものではなく、別応答での境界表示を確認）
+        early_desk["articles"][:] = [make_draft(1, "REJECTED")] + [
+            make_draft(i, "READY") for i in range(2, 22)
+        ]
+        early_desk["insights"] = make_insights(drafts_count=21)
+        refresh.click()
+        expect(groups.get_by_role("button", name="確認待ち 20")).to_be_visible()
+        expect(groups.get_by_role("button", name="非掲載 1")).to_be_visible()
+        expect(groups.get_by_role("button", name="すべて 21")).to_be_visible()
+        p1_ids, p2_ids = collect_two_pages()
+        _assert_twenty_page_ids(p1_ids, p2_ids, {f"{i:064x}" for i in range(2, 22)})
+        groups.get_by_role("button", name="非掲載 1").click()
+        expect(page.get_by_text("1–1 / 1件", exact=True)).to_be_visible()
+        rejected_ids = collect_visible_ids(1)
+        assert rejected_ids == [f"{1:064x}"], f"Unexpected rejected IDs: {rejected_ids}"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        groups.get_by_role("button", name="確認待ち 20").click()
+        expect(page.get_by_text("1–10 / 20件", exact=True)).to_be_visible()
+
+        # 3. 初回の照合通過 7 件と現在の確認待ち 20 件（配信分原稿 21 件）を見出しと組で区別
+        menu.get_by_role("button", name="運転実績", exact=True).click()
+        picker = page.get_by_label("配信日", exact=True)
+        expect(picker).to_have_value("2026-12-20")
+        expect(
+            page.get_by_role("heading", name="確認待ちの原稿が20件あります（締切 06:45）")
+        ).to_be_visible()
+        stage2 = page.locator("#insights-pipeline")
+        _assert_dl_pair(stage2, "照合に回した原稿", "8 件")
+        _assert_dl_pair(stage2, "照合通過", "7 件")
+        expect(stage2).not_to_contain_text("20 件")
+        stage3 = page.locator("#insights-stage-review")
+        _assert_dl_pair(stage3, "確認待ち", "20 件")
+        _assert_dl_pair(stage3, "この配信分の原稿", "21 件")
+        expect(stage3).not_to_contain_text("7 件")
+        expect(page.get_by_text("ここからは、この配信分の全原稿の現在の状態")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(posts) == posts_before
+    finally:
+        early_desk["articles"][:] = orig_articles
+        early_desk["insights"] = orig_insights
+        early_desk["manual_day"] = orig_day
+        early_desk["manual_now"] = orig_now
+        if not page.is_closed():
+            refresh.click()
+            menu.get_by_role("button", name="原稿", exact=True).click()
+            ready_tab = page.get_by_role("group", name="原稿の状態").get_by_role("button").first
+            if ready_tab.get_attribute("aria-pressed") != "true":
+                ready_tab.click()
+            menu.get_by_role("button", name="運転実績", exact=True).click()
+            expect(page.get_by_label("配信日", exact=True)).to_have_value("2026-12-20")
+
+
 def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None):
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
     expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 1件")
@@ -2095,6 +2269,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(usage.locator("dd")).to_have_text(["1 回", "1 回"])
     expect(usage).to_contain_text("本人の閲覧と回答")
     check_shared_daily_insights(page, early_desk, posts)
+    check_shared_daily_twenty_boundary(page, posts, early_desk)
     assert len(posts) == posts_before_settings
     menu.get_by_text("AI評価").click()
     expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
