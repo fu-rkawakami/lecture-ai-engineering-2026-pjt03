@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 from pjt03.daily import pipeline
-from pjt03.daily.supply_report import SupplyReportError, build_report, render_markdown
+from pjt03.daily.supply_report import (
+    SupplyReportError,
+    _aggregate_measured_diversity,
+    build_report,
+    render_markdown,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import report_supply_diversity as cli
@@ -785,3 +790,250 @@ def test_selection_candidates_and_cli_sanitized_errors(tmp_path, capsys):
         )
     assert str(exc.value) == "INVALID_DATE_RANGE"
     assert "CANARY_DATE" not in str(exc.value)
+
+
+def test_cli_formats_key_order_trailing_newlines_and_input_errors(tmp_path, capsys):
+    payload = _seven_day_fixture()
+    src = tmp_path / "seven.json"
+    src.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    expected_report = build_report(payload)
+    expected_json = json.dumps(expected_report, ensure_ascii=False, indent=2) + "\n"
+    expected_md = render_markdown(expected_report)
+    expected_both = expected_json + "\n" + expected_md
+
+    assert cli.main(["--input", str(src), "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == expected_json
+    assert list(json.loads(captured.out)) == list(expected_report)
+
+    assert cli.main(["--input", str(src), "--format", "markdown"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == expected_md
+
+    assert cli.main(["--input", str(src), "--format", "both"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == expected_both
+
+    # INVALID_INPUT and INVALID_DATE_RANGE via CLI keep sanitized fixed codes.
+    bad_input = tmp_path / "bad_input.json"
+    bad_input.write_text(json.dumps([]), encoding="utf-8")
+    assert cli.main(["--input", str(bad_input)]) == 1
+    assert capsys.readouterr().err == "ERROR:INVALID_INPUT\n"
+
+    bad_date = tmp_path / "bad_date.json"
+    bad_date.write_text(
+        json.dumps(
+            dict(
+                start_day="CANARY_DATE",
+                end_day="2026-12-19",
+                nights={},
+                news=[],
+                news_complete=True,
+            )
+        ),
+        encoding="utf-8",
+    )
+    assert cli.main(["--input", str(bad_date)]) == 1
+    err = capsys.readouterr().err
+    assert err == "ERROR:INVALID_DATE_RANGE\n"
+    assert "CANARY_DATE" not in err
+
+
+def test_tied_top_issuer_and_all_unknown_zero_denominator():
+    days = ["2026-12-18", "2026-12-19"]
+    nights = {days[0]: _night(0, 4), days[1]: _night(0, 0)}
+    fwd_news = [
+        _product("o1", days[0], "https://openai.com/index/t1/", "OpenAI"),
+        _product("a1", days[0], "https://www.anthropic.com/news/t1", "Anthropic"),
+        _product("o2", days[0], "https://openai.com/index/t2/", "OpenAI"),
+        _product("a2", days[0], "https://www.anthropic.com/news/t2", "Anthropic"),
+    ]
+    fwd = build_report(
+        dict(start_day=days[0], end_day=days[1], nights=nights, news=fwd_news, news_complete=True)
+    )
+    rev = build_report(
+        dict(
+            start_day=days[0],
+            end_day=days[1],
+            nights=nights,
+            news=list(reversed(fwd_news)),
+            news_complete=True,
+        )
+    )
+    assert fwd == rev
+    div = fwd["diversity"]
+    assert div["by_issuer"] == {"Anthropic": 2, "OpenAI": 2}
+    assert div["top_issuer"] == "Anthropic"
+    assert div["top_issuer_count"] == 2
+    assert div["identified_known_issuer_total"] == 4
+    assert div["top_issuer_share"] == pytest.approx(0.5)
+    assert div["other_issuers_count"] == 2
+
+    # Identified announcements whose issuers are all unknown -> denominator 0 -> None share.
+    all_unknown = build_report(
+        dict(
+            start_day=days[0],
+            end_day=days[1],
+            nights={days[0]: _night(0, 2), days[1]: _night(0, 0)},
+            news=[
+                _product(
+                    "z1",
+                    days[0],
+                    "https://codezine.jp/article/detail/1",
+                    "CodeZine",
+                    rights=dict(press="codezine", source_kind="report"),
+                ),
+                _product(
+                    "z2",
+                    days[0],
+                    "https://publickey1.jp/blog/26/1.html",
+                    "Publickey",
+                    rights=dict(press="publickey", source_kind="report"),
+                ),
+            ],
+            news_complete=True,
+        )
+    )
+    zdiv = all_unknown["diversity"]
+    assert zdiv["unique_identified_total"] == 2
+    assert zdiv["identified_known_issuer_total"] == 0
+    assert zdiv["unknown_issuer_count"] == 2
+    assert zdiv["issuer_count"] == 0
+    assert zdiv["top_issuer"] is None
+    assert zdiv["top_issuer_count"] == 0
+    assert zdiv["top_issuer_share"] is None
+    assert zdiv["other_issuers_count"] == 0
+
+
+def test_lectures_topics_pre_dedup_and_unidentified_routes():
+    days = ["2026-12-18", "2026-12-19"]
+    p1 = _paper("l1", days[0], "https://arxiv.org/abs/2612.11111v1", primary=2, topic="K02")
+    p1["item"]["related"] = [5, 99, "bad"]
+    p2 = _paper("l2", days[0], "https://arxiv.org/abs/2612.11111v1", primary=2, topic="K02")
+    p2["item"]["related"] = [6]
+    unid = _product(
+        "unid-1",
+        days[0],
+        "https://durabilitycurve.com/chart/",
+        "Durability Credit",
+        rights=dict(record_grant="rg-secret-1", source_kind="release_record"),
+        routes=["durability"],
+        primary=7,
+        topic="K07",
+    )
+    assisted = _product(
+        "as-1",
+        days[0],
+        "https://openai.com/index/as-1/",
+        "OpenAI",
+        origin="assisted",
+        primary=1,
+        topic="K01",
+    )
+    manual_row = dict(
+        sk="man-1",
+        run_id="grant-canary-secret-1",
+        due=days[0],
+        state="READY",
+        release=dict(rights=dict(source_kind="official")),
+        item=dict(url="https://openai.com/index/man-1/", source="OpenAI", primary=3, topic="K03"),
+    )
+    other_run = _paper(
+        "oth-1",
+        days[0],
+        "https://arxiv.org/abs/2612.33333v1",
+        run_id="other-run",
+        primary=4,
+        topic="K04",
+    )
+    unmeasured_day = _paper(
+        "unm-1",
+        days[1],
+        "https://arxiv.org/abs/2612.22222v1",
+        primary=8,
+        topic="K08",
+    )
+
+    report = build_report(
+        dict(
+            start_day=days[0],
+            end_day=days[1],
+            nights={
+                days[0]: _night(2, 1, assisted=1),
+                days[1]: _night(1, 0, state="FAILED"),
+            },
+            news=[p1, p2, unid, assisted, manual_row, other_run, unmeasured_day],
+            news_complete=True,
+        )
+    )
+    div = report["diversity"]
+    assert div["scope"] == "partial"
+    assert div["unique_identified_total"] == 1
+    assert div["unidentified_identity_count"] == 1
+    assert div["total_unique_all"] == 2
+    assert div["by_issuer"] == {"arXiv": 1}
+    assert div["by_medium"] == {"paper": 1}
+    assert div["by_route"] == {"arxiv": 1, "durability": 1}
+    # Pre-dedup rows on measured days only; invalid related lectures excluded.
+    assert report["lectures"] == {"2": 2, "5": 1, "6": 1, "7": 1}
+    assert report["topics"] == {"K02": 2, "K07": 1}
+
+
+def test_aggregate_measured_diversity_contract_and_immutability():
+    import copy
+
+    days = ["2026-12-18", "2026-12-19"]
+    expected_keys = [
+        "scope",
+        "unique_identified_total",
+        "identified_known_issuer_total",
+        "unknown_issuer_count",
+        "unidentified_identity_count",
+        "total_unique_all",
+        "issuer_count",
+        "top_issuer",
+        "top_issuer_count",
+        "top_issuer_share",
+        "other_issuers_count",
+        "by_issuer",
+        "by_medium",
+        "by_route",
+    ]
+    news = [
+        _paper("p1", days[0], "https://arxiv.org/abs/2612.00001v1"),
+        _product("r1", days[0], "https://openai.com/index/r1/", "OpenAI"),
+    ]
+    snapshot = copy.deepcopy(news)
+
+    undetermined, lec_none, top_none = _aggregate_measured_diversity(
+        news,
+        determinable=False,
+        measured_date_set=set(days),
+        window_run_id="grant-canary-secret-1",
+        measured_days=2,
+        total_days=2,
+    )
+    assert list(undetermined) == expected_keys
+    assert undetermined["scope"] == "none"
+    assert all(undetermined[k] is None for k in expected_keys[1:])
+    assert lec_none is None and top_none is None
+    assert news == snapshot
+
+    partial, lec_p, top_p = _aggregate_measured_diversity(
+        news,
+        determinable=True,
+        measured_date_set={days[0]},
+        window_run_id="grant-canary-secret-1",
+        measured_days=1,
+        total_days=2,
+    )
+    assert list(partial) == expected_keys
+    assert partial["scope"] == "partial"
+    assert partial["unique_identified_total"] == 2
+    assert lec_p == {"2": 1, "7": 1}
+    assert top_p == {"K02": 1, "K07": 1}
+    assert news == snapshot
