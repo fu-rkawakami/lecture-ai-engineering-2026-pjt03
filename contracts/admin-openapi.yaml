@@ -163,6 +163,9 @@ components:
         shared_daily:
           description: 共有日次ロジックによる手動運転か。
           type: boolean
+        settings_snapshot:
+          description: 手動運転（shared_daily=true）成功時のみ返す、この運転で参照する許可設定の読み取り専用スナップショット。通常運転・旧手動運転では省略する。
+          $ref: '#/components/schemas/SettingsSnapshot'
         articles:
           description: 審査対象の原稿一覧。閲覧権限と保持期限に従い、表示可能な情報のみを返す。
           type: array
@@ -171,7 +174,7 @@ components:
         required: [shared_daily]
         properties: { shared_daily: { const: true } }
       then:
-        required: [manual_day, manual_now, control, metrics]
+        required: [manual_day, manual_now, control, metrics, settings_snapshot]
         properties:
           control: { type: 'null' }
           metrics:
@@ -183,6 +186,31 @@ components:
             type: string
             format: date-time
             pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
+      else:
+        not:
+          required: [settings_snapshot]
+    SettingsSnapshot:
+      description: >-
+        手動運転（shared_daily=true）成功時に表示する、この運転で参照する許可設定の読み取り専用スナップショット（server_now と同一の実時刻基準）。
+        通常台帳との横断参照は行わず、手動セッションの利用期限・使える残額・開発枠・実課金額・定期実行の稼働状況とは区別する。
+      type: object
+      additionalProperties: false
+      required: [until, limit_micro_usd, enabled, live]
+      properties:
+        until:
+          description: 設定上の利用期限（JST・ISO 8601、小数秒可）。手動セッションの利用期限とは区別する。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
+        limit_micro_usd:
+          description: server_now と同一時刻の JST 実日付で effective_limit を評価した設定上の1日総上限（マイクロ米ドル）。使える残額・開発枠・実課金額とは区別する。
+          $ref: '#/components/schemas/Count'
+        enabled:
+          description: server_now と同一時刻で、設定に paused・revoked がなく期限未満であること。定期実行の稼働中を意味しない。
+          type: boolean
+        live:
+          description: 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。
+          type: boolean
     Metrics:
       type: object
       additionalProperties: false

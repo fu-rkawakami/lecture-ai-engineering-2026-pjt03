@@ -30,6 +30,8 @@ def _admin(store, clock, method, path, query, event, flags, *, server_clock):
             result = console.dashboard(
                 store, clock, shared_start=manual.START, server_clock=server_clock
             )
+            if "settings_snapshot" not in result:
+                raise api.ApiError(409, "UNAVAILABLE")
             return dict(result, control=None, **flags)
         if name == "products/desk":
             return dict(items=[], version=0)

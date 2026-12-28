@@ -63,6 +63,15 @@ def test_manual_days_do_not_warn_before_start(isolated, shared, contract):
     contract.validate(desk)
     if not shared:
         assert "insights" not in desk
+        assert "settings_snapshot" not in desk
+        sample = deepcopy(desk)
+        sample["settings_snapshot"] = dict(
+            until="2026-12-28T00:00:00+09:00",
+            limit_micro_usd=3_500_000,
+            enabled=True,
+            live=True,
+        )
+        assert not contract.is_valid(sample)
         return
     assert [d["day"] for d in desk["insights"]["days"]] == [str(manual.START)]
     del desk["manual_now"]
@@ -191,6 +200,17 @@ def test_be1_fresh_desk_validation(env, contract):
         {"limit_micro_usd": True},
     ):
         reject(lambda s, c=c: s.update(control=c))
+    assert "settings_snapshot" not in base
+    reject(
+        lambda s: s.update(
+            settings_snapshot=dict(
+                until="2026-12-28T00:00:00+09:00",
+                limit_micro_usd=3_500_000,
+                enabled=True,
+                live=True,
+            )
+        )
+    )
 
 
 def test_shared_daily_then_constraints(isolated, contract):
@@ -198,13 +218,40 @@ def test_shared_daily_then_constraints(isolated, contract):
     shared_run.start(*isolated, "owner")
     base = call(isolated, "admin/desk")
     contract.validate(base)
-    for mutate in (
+    assert set(base["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
+
+    fractional = deepcopy(base)
+    fractional["settings_snapshot"]["until"] = "2026-12-28T00:00:00.123+09:00"
+    contract.validate(fractional)
+
+    mutations = [
         lambda s: s.update(control={"limit_micro_usd": 1}),
         lambda s: s["metrics"].update(budget_status="OK"),
         lambda s: s.update(manual_now="2026-12-18T00:00:00Z"),
         lambda s: s.pop("manual_now"),
         lambda s: s.pop("manual_day"),
-    ):
+        lambda s: s.pop("settings_snapshot"),
+        lambda s: s.update(settings_snapshot=None),
+        lambda s: s["settings_snapshot"].update(revision=1),
+        lambda s: s["settings_snapshot"].update(source="arXiv cs.IR"),
+        lambda s: s["settings_snapshot"].pop("until"),
+        lambda s: s["settings_snapshot"].pop("limit_micro_usd"),
+        lambda s: s["settings_snapshot"].pop("enabled"),
+        lambda s: s["settings_snapshot"].pop("live"),
+        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00Z"),
+        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00"),
+        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00+00:00"),
+        lambda s: s["settings_snapshot"].update(limit_micro_usd=-1),
+        lambda s: s["settings_snapshot"].update(limit_micro_usd=1.5),
+        lambda s: s["settings_snapshot"].update(limit_micro_usd="1"),
+        lambda s: s["settings_snapshot"].update(limit_micro_usd=True),
+        lambda s: s["settings_snapshot"].update(limit_micro_usd=None),
+        lambda s: s["settings_snapshot"].update(enabled="true"),
+        lambda s: s["settings_snapshot"].update(enabled=1),
+        lambda s: s["settings_snapshot"].update(live="false"),
+        lambda s: s["settings_snapshot"].update(live=None),
+    ]
+    for mutate in mutations:
         sample = deepcopy(base)
         mutate(sample)
         assert not contract.is_valid(sample)
