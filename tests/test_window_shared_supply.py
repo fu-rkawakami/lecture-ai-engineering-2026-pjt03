@@ -656,3 +656,64 @@ def test_window_owner_supply_rejects_rewrite_comparison_and_simulated(isolated, 
     monkeypatch.setattr(models, "decode_reply", reject_first_two)
     assert wake((base, base_clock)) == "DONE"
     assert len(base.get("PROBE#2026-12-24", "DRAFTS")["events"]) == 6
+
+
+def test_scheduled_retry_at_not_delayed_by_dev_stop_while_window_respects_dev_stop(
+    isolated, monkeypatch
+):
+    from pjt03.daily.inbox import collect
+    from pjt03.operations import runtime
+
+    base, clock = isolated
+    clock.at = early.START.replace(day=26, hour=16, minute=0)
+    _n_papers((base, clock), monkeypatch, 1)
+    permit = runtime.active(base, clock.now())
+    desk = Desk(base, clock, permit)
+    event = collect(base, clock.now(), purpose="early", grant=permit.grant)[0]
+    short_retry_at = millis(clock.at) + 60_000
+    long_retry_at = millis(clock.at) + 3_600_000
+    base.commit(
+        dict(pk="PROBE_STOP", sk="openai", stopped=False, retry_at=short_retry_at),
+        dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=long_retry_at),
+    )
+
+    # Scheduled non-Window path: RETRY_BLOCKED uses only PROBE_STOP/openai retry_at.
+    date_due = clock.at.date() + timedelta(days=1)
+    call_obj = Calls(desk, date_due, night_papers=True)
+    with pytest.raises(Pause) as exc_retry:
+        call_obj(event, "select", lectures=list(range(1, 14)), topics={})
+    assert exc_retry.value.reason == "RETRY_BLOCKED"
+    assert exc_retry.value.retry_at == short_retry_at
+
+    # Scheduled non-Window path: RESERVATION_CONFLICT also ignores dev_openai retry_at.
+    orig_reserve = Budget.reserve
+
+    def conflict_reserve(self, *args, **kwargs):
+        raise Hold("RESERVATION_CONFLICT")
+
+    monkeypatch.setattr(Budget, "reserve", conflict_reserve)
+    with pytest.raises(Pause) as exc_conflict:
+        call_obj(event, "select", lectures=list(range(1, 14)), topics={})
+    assert exc_conflict.value.reason == "RESERVATION_CONFLICT"
+    assert exc_conflict.value.retry_at == short_retry_at
+
+    # Control: Window-backed shared_daily respects the longer dev_openai retry_at.
+    monkeypatch.setattr(Budget, "reserve", orig_reserve)
+    _, _, _, run = _setup_window_shared(isolated, monkeypatch)
+    win_store, sim, win_permit = shared_run.session(run)
+    _n_papers((win_store, sim), monkeypatch, 1)
+    win_short = millis(sim.now()) + 60_000
+    win_long = millis(sim.now()) + 3_600_000
+    win_store.commit(
+        dict(pk="PROBE_STOP", sk="openai", stopped=False, retry_at=win_short),
+        dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=win_long),
+    )
+    with shared_io.isolated(win_store, sim, None):
+        win_desk = Desk(win_store, sim, win_permit)
+        win_event = collect(win_store, sim.now(), purpose="early", grant=win_permit.grant)[0]
+        win_call = Calls(win_desk, VIRTUAL_START + timedelta(days=1), night_papers=True)
+        with pytest.raises(Pause) as exc_win:
+            win_call(win_event, "select", lectures=list(range(1, 14)), topics={})
+        assert exc_win.value.reason == "RETRY_BLOCKED"
+        assert exc_win.value.retry_at == win_long
+    assert date_due == early.START.replace(day=27).date()
