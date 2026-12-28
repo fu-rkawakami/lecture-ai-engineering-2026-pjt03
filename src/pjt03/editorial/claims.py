@@ -2,13 +2,15 @@
 
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from itertools import groupby
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial.calendar_dates import DATE
 from pjt03.editorial.checks import (
     NUMBER,
     Article,
+    _ungroup,
     conflicting_prices,
     evidence_quantities,
     quantities,
@@ -16,6 +18,12 @@ from pjt03.editorial.checks import (
 )
 from pjt03.editorial.numeric_notation import INTERVAL_SPAN, SIGNED_AMOUNT, interval_mismatches
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
+from pjt03.editorial.token_rates import (
+    complete_rate,
+    local_price,
+    token_price,
+    unsupported_word_amount,
+)
 
 
 @dataclass(frozen=True)
@@ -172,7 +180,7 @@ class NumberMismatch(Hold):
         values = {value for value, _ in basis}
         if any(unit == "日付" for _, unit in missing & basis):
             category = "DATE_ROLE_MISMATCH"
-        elif any(unit == "ドル" for _, unit in missing & basis):
+        elif any(unit in ("ドル", "米ドル", "円", "ユーロ") for _, unit in missing & basis):
             category = "PRICE_ROLE_MISMATCH"
         elif any(unit == "無効日付" for _, unit in missing):
             category = "INCOMPLETE_OR_INVALID_DATE"
@@ -293,6 +301,15 @@ def validated_claims(
         end = len(whole) if c["end"] is None else index(c["end"], len(whole) + 1)
         # A split inside an amount (including decimal and unit) could hide a mismatch.
         if end < len(whole):
+            # In a fully parsed price sentence allow a split only at a clause
+            # separator. Check the whole quote against the same evidence below.
+            normalized = fold(whole)
+            if (
+                token_price(normalized)
+                or unsupported_word_amount(normalized)
+                or local_price(normalized)
+            ) and not (end and whole[end - 1] == "、" and complete_rate(_ungroup(normalized))):
+                raise Hold("UNCHECKED_TEXT")
             boundary = len(fold(whole[:end]))
             if any(
                 m.start() < boundary < m.end()
@@ -311,6 +328,14 @@ def validated_claims(
             raise Hold("UNCHECKED_TEXT")
         refs = _links(c["evidence"], len(lead.facts))
         premises = _links(c["premise_ids"], len(checked))
+        if offset and token_price(fold(whole)):
+            prev = checked[-1]
+            if (
+                c["kind"] != "fact"
+                or prev.kind != "fact"
+                or (c["verdict"] == prev.verdict == "一致" and refs != prev.evidence)
+            ):
+                raise Hold("UNCHECKED_TEXT")
         verdict = c["verdict"]
         if c["kind"] == "fact":
             if premises or verdict not in ("一致", "不足", "矛盾"):
@@ -369,9 +394,40 @@ _REJECTIONS = {
 }
 
 
+def _numeric_statements(claims):
+    """Keep original claim text for verdicts, findings and premise indices."""
+    for _, rows in groupby(claims, key=lambda c: c.sentence):
+        group = list(rows)
+        text = "".join(c.text for c in group)
+        if len(group) == 1 or not token_price(fold(text)):
+            for c in group:
+                yield c, c.text
+            continue
+        # A rejected part makes the sentence ineligible for joint matching.
+        # Keep the judge's reasons attached only to the rejected parts.
+        rejected = [c for c in group if c.verdict in _REJECTIONS]
+        if rejected:
+            for c in rejected:
+                yield c, c.text
+        else:
+            yield replace(group[0], text=text), text
+
+
+def _premise_text(claims, indices):
+    """Restore a split token rate only when every part was explicitly cited."""
+    selected = set(indices)
+    for _, items in groupby(enumerate(claims), key=lambda pair: pair[1].sentence):
+        group = list(items)
+        cited = [c.text for i, c in group if i in selected]
+        if len(cited) > 1 and len(cited) == len(group) and token_price(fold("".join(cited))):
+            yield "".join(cited)
+        else:
+            yield from cited
+
+
 def _issues(lead, claims):
     """Call only after validating all spans, evidence indices and premises."""
-    for claim in claims:
+    for claim, text in _numeric_statements(claims):
         part = dict(field=claim.field, sentence=claim.sentence)
         if reason := _REJECTIONS.get(claim.verdict):
             yield claim, JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict))
@@ -380,15 +436,15 @@ def _issues(lead, claims):
             basis = "\n".join(lead.facts[i] for i in claim.evidence)
             basis_values = evidence_quantities(basis)
         else:
-            basis = "\n".join(claims[i].text for i in claim.premise_ids)
+            basis = "\n".join(_premise_text(claims, claim.premise_ids))
             basis_values = quantities(basis)
         if claim.kind == "fact" and claim.field in ("title", "summary", "detail"):
-            missing = unmatched_facts(claim.text, basis)
+            missing = unmatched_facts(text, basis)
         else:
-            missing = quantities(claim.text, measured_only=True) - basis_values
-            missing |= conflicting_prices(claim.text, basis)
-            missing |= interval_mismatches(fold(claim.text), fold(basis))
-        for unit in ("日付", "ドル"):
+            missing = quantities(text, measured_only=True) - basis_values
+            missing |= conflicting_prices(text, basis)
+            missing |= interval_mismatches(fold(text), fold(basis))
+        for unit in ("日付", "ドル", "米ドル", "円", "ユーロ"):
             roles = {pair for pair in missing & basis_values if pair[1] == unit}
             if roles:
                 yield claim, NumberMismatch(part, claim.kind, roles, basis_values, lead.facts)

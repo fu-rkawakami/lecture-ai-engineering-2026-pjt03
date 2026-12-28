@@ -32,6 +32,8 @@ def test_packaged_handler(tmp_path, builder, args, source_dir, entry):
     )
     unpacked = tmp_path / "lambda"
     with ZipFile(archive) as package:
+        if entry == "paper_pilot":
+            assert "src/pjt03/editorial/token_rates.py" in package.namelist()
         package.extractall(unpacked)
     subprocess.run(
         [
