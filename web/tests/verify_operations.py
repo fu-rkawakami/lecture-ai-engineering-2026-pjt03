@@ -1587,6 +1587,9 @@ def check_shared_daily_insights(page, early_desk):
         expect(sources).to_contain_text("モデル 1 件")
         expect(sources).not_to_contain_text("222")
         expect(sources.locator("ul")).not_to_contain_text("日付確認済み")
+        expect(sources.locator("li").filter(has_text="Hugging Face Hub")).to_contain_text(
+            "日付確認 未測定"
+        )
         expect(sources).to_contain_text("この情報源が関わった原稿 3 件")
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_be_hidden()
         sources.get_by_text("Web検索の操作詳細", exact=True).click()
@@ -2857,7 +2860,10 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが"
             )
             expect(sources).to_contain_text("論文 5 件")
-            expect(sources).not_to_contain_text("日付確認済み 5 件")
+            expect(sources.locator("ul")).not_to_contain_text("日付確認済み 5 件")
+            expect(
+                sources.locator("li").filter(has_text="Hugging Face Hub")
+            ).to_contain_text("日付確認 未測定")
             expect(sources).to_contain_text("この情報源が関わった原稿 2 件")
             expect(sources).to_contain_text("一部取得")
             expect(sources).to_contain_text(
@@ -3009,6 +3015,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(sources).to_have_attribute("open", "")
             assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
             expect(sources).to_contain_text("Hugging Face Hub")
+            expect(collect_stage).to_contain_text("情報源：旧記録・")
             durability_row = sources.locator("li").filter(has_text="The Durability Curve")
             expect(durability_row.locator("span span").first).to_have_text("1 件")
             expect(durability_row).not_to_contain_text("222")

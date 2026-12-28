@@ -9,12 +9,12 @@ import {
   PIPELINE_LABELS,
   evaluateDaySummary,
   formatPreExclusionNote,
+  formatSourceDatedText,
   formatSourceGuideNote,
   formatSourceReason,
   isOfficialSevenDayFeed,
   jstDateKey,
   orderSourceOutcomesForDisplay,
-  shouldShowSourceDatedCount,
   shouldShowSourceReached,
   summarizeMonitorRate,
   summarizePipeline,
@@ -474,9 +474,7 @@ function SourceOutcomes({
                     (row.unitLabel ? row.unitLabel + " " : "") + count(row.count);
                 }
               }
-              const datedText = shouldShowSourceDatedCount(row)
-                ? `日付確認済み ${count(row.datedCount)}`
-                : "";
+              const datedText = formatSourceDatedText(row, sources.mode);
               const reachedText = shouldShowSourceReached(row, sources.mode)
                 ? `この情報源が関わった原稿 ${row.reached === null ? "未測定" : count(row.reached)}`
                 : "";
@@ -503,7 +501,7 @@ function SourceOutcomes({
           </ul>
           <p className={ui.note}>
             {sources.mode === "structured"
-              ? "取得件数は各情報源の単位（論文・モデル・検索結果・更新項目）で集計しています。日付確認済みは取得件数と一致する場合は省略し、差異がある行のみ表示しています。「この情報源が関わった原稿」は複数経路に重複する原稿や過去の処理分を含むため、経路間で合算せず、②の「照合通過」とも一致しません。"
+              ? "取得件数は各情報源の単位（論文・モデル・検索結果・更新項目）で集計しています。日付確認済みは取得件数と一致する場合は省略し、差異がある行のみ件数（0件を含む）を表示し、未記録・未測定の行は「日付確認 未測定」と表示します（Durability Curveは期間内件数を表示）。「この情報源が関わった原稿」は複数経路に重複する原稿や過去の処理分を含むため、経路間で合算せず、②の「照合通過」とも一致しません。"
               : "各情報源の取得件数には、ほかの情報源と重複する候補も含みます。"}
             {sources.mode === "legacy" && sources.unrecordedStructured && (
               <>　旧記録のため、経路別の関わった原稿数や一部経路の内訳は記録されていません。</>

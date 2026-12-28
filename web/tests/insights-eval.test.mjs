@@ -8,6 +8,7 @@ import {
   evaluateSchedule,
   extractAttentionItems,
   formatPreExclusionNote,
+  formatSourceDatedText,
   formatSourceGuideNote,
   formatSourceReason,
   isOfficialSevenDayFeed,
@@ -731,7 +732,7 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
     ).headline,
     "次回配信の収集・選定が完了しました",
   );
-  // Today between 06:45 and 07:00 branches on drafts/approved counts
+  // Today between 06:45 and 07:00 distinguishes approved_at_cutoff (frozen at release) from current approved
   assert.equal(
     evaluateDaySummary(
       baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 0, pending: 0, approved: 0 }),
@@ -739,19 +740,45 @@ test("evaluateDaySummary handles next edition, publication_integrity headlines, 
     ).headline,
     "承認締切を過ぎました（日次原稿はありません）",
   );
+  // Both null (unconfirmed cutoff and current approved)
   assert.equal(
     evaluateDaySummary(
-      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 2, approved: 0 }),
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: null, approved: null, approved_at_cutoff: null }),
       liveOpts(jst("2026-12-23", "06:50:00")),
     ).headline,
-    "承認締切を過ぎました（承認済み 0 件・朝の掲載予定なし）",
+    "承認締切を過ぎました。朝の掲載結果は未確定です",
   );
+  // Cutoff unconfirmed (null), current approved === 0
   assert.equal(
     evaluateDaySummary(
-      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1 }),
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 2, approved: 0, approved_at_cutoff: null }),
       liveOpts(jst("2026-12-23", "06:50:00")),
     ).headline,
-    "承認締切を過ぎました（07:00の掲載待ち）",
+    "承認締切を過ぎました。朝の掲載結果は未確定です",
+  );
+  // Cutoff unconfirmed (null), current approved === 1
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1, approved_at_cutoff: null }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました。朝の掲載結果は未確定です",
+  );
+  // Cutoff === 0, current approved === 1 (e.g. post-cutoff approval)
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1, approved_at_cutoff: 0 }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました（締切時の承認 0 件・朝の掲載は確定待ち）",
+  );
+  // Cutoff === 1
+  assert.equal(
+    evaluateDaySummary(
+      baseDay("2026-12-23", { state: "DONE", monitor: null, published: null, drafts: 2, pending: 1, approved: 1, approved_at_cutoff: 1 }),
+      liveOpts(jst("2026-12-23", "06:50:00")),
+    ).headline,
+    "承認締切を過ぎました（締切時の承認 1 件・07:00の掲載待ち）",
   );
   // PENDING_BEFORE_CUTOFF boundaries: 06:45:00 fires, 06:45:01 does not, unknown clock does not
   assert.equal(
@@ -1037,9 +1064,47 @@ test("isOfficialSevenDayFeed, shouldShowSourceDatedCount, and summarizeSourceCou
     false,
   );
 
+  // formatSourceDatedText distinguishes match (omitted), null (未測定), 0件, partial count, durability, and legacy
+  assert.equal(
+    formatSourceDatedText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 5 }, "structured"),
+    "",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "hf_hub", unitLabel: "モデル", count: 6, datedCount: null }, "structured"),
+    "日付確認 未測定",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 0 }, "structured"),
+    "日付確認済み 0 件",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 3 }, "structured"),
+    "日付確認済み 3 件",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "web_search.ja", unitLabel: "検索結果", count: 0, datedCount: null }, "structured"),
+    "",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "durability", unitLabel: "モデル", count: 5, datedCount: null }, "structured"),
+    "",
+  );
+  assert.equal(
+    formatSourceDatedText({ sourceId: "hf_hub", unitLabel: "モデル", count: 6, datedCount: null }, "legacy"),
+    "",
+  );
+
   assert.equal(
     summarizeSourceCounts({ mode: "unrecorded", unrecordedStructured: true, items: [] }),
     "旧記録（情報源一覧は未記録）",
+  );
+  assert.equal(
+    summarizeSourceCounts({
+      mode: "legacy",
+      unrecordedStructured: true,
+      items: [{ status: "DONE" }, { status: "EMPTY" }],
+    }),
+    "旧記録・取得済み 1・該当なし 1",
   );
   assert.equal(
     summarizeSourceCounts({ mode: "none", unrecordedStructured: false, items: [] }),

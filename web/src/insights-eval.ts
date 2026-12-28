@@ -712,6 +712,30 @@ export function orderSourceOutcomesForDisplay(
     .map((entry) => entry.item);
 }
 
+export function formatSourceDatedText(
+  row: Pick<NormalizedSourceItem, "sourceId" | "unitLabel" | "count" | "datedCount">,
+  mode: NormalizedSourceOutcomes["mode"],
+): string {
+  if (mode !== "structured" || row.sourceId === "durability" || row.unitLabel === "") {
+    return "";
+  }
+  if (row.count === null) {
+    return row.datedCount !== null
+      ? `日付確認済み ${row.datedCount.toLocaleString("ja-JP")} 件`
+      : "";
+  }
+  if (row.count === 0) {
+    return "";
+  }
+  if (row.datedCount === null) {
+    return "日付確認 未測定";
+  }
+  if (row.datedCount === row.count) {
+    return "";
+  }
+  return `日付確認済み ${row.datedCount.toLocaleString("ja-JP")} 件`;
+}
+
 export function shouldShowSourceDatedCount(
   row: Pick<NormalizedSourceItem, "sourceId" | "unitLabel" | "count" | "datedCount">,
 ): boolean {
@@ -743,12 +767,14 @@ export function summarizeSourceCounts(sources: NormalizedSourceOutcomes): string
     ["UNRECORDED", "未記録"],
     ["OTHER", "その他"],
   ];
-  return order
+  const summary = order
     .flatMap(([status, label]) => {
       const n = counts.get(status) ?? 0;
       return n > 0 ? [`${label} ${n}`] : [];
     })
     .join("・");
+  if (!summary) return "";
+  return sources.mode === "legacy" ? `旧記録・${summary}` : summary;
 }
 
 export function shouldShowSourceReached(
@@ -1217,10 +1243,12 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
   } else if (schedule.editionRole === "today" && schedule.isCutoffPassed && schedule.isBeforeRelease) {
     if (d.drafts === 0) {
       headline = "承認締切を過ぎました（日次原稿はありません）";
-    } else if (d.approved === 0 || d.approved_at_cutoff === 0) {
-      headline = "承認締切を過ぎました（承認済み 0 件・朝の掲載予定なし）";
+    } else if (d.approved_at_cutoff === 0) {
+      headline = "承認締切を過ぎました（締切時の承認 0 件・朝の掲載は確定待ち）";
+    } else if (d.approved_at_cutoff != null && d.approved_at_cutoff > 0) {
+      headline = `承認締切を過ぎました（締切時の承認 ${d.approved_at_cutoff.toLocaleString("ja-JP")} 件・07:00の掲載待ち）`;
     } else {
-      headline = "承認締切を過ぎました（07:00の掲載待ち）";
+      headline = "承認締切を過ぎました。朝の掲載結果は未確定です";
     }
   } else if (d.approved) {
     headline = `日次原稿を${d.approved.toLocaleString("ja-JP")}件承認済みです`;
