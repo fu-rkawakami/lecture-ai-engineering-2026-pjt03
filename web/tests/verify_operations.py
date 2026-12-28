@@ -974,6 +974,12 @@ def check_monitor_jump(page, *, early):
         expect(usage.locator("dt")).to_have_text(["記事詳細の閲覧", "理解度チェックの回答"])
         expect(usage.locator("dd")).to_have_text(["0 回", "0 回"] if early else ["5 回", "2 回"])
         expect(usage).to_contain_text("本人限定" if early else "管理者の操作は集計に含みません")
+        expect(day.locator("option")).to_have_count(7)
+        expect(page.get_by_role("heading", name="直近の7配信日")).to_be_visible()
+        expect(page.get_by_role("region", name="7日推移")).to_be_visible()
+        expect(page.get_by_role("list", name="現在公開中の7日推移").locator("li")).to_have_count(7)
+        expect(page.locator("#insights-discovery-stops")).to_have_count(1)
+        expect(page.locator("#insights-discovery-stops")).not_to_have_attribute("open", "")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if page.viewport_size["width"] <= 700:
         expect(page.get_by_role("button", name="集計・費用")).to_have_attribute(
@@ -1358,7 +1364,8 @@ def empty_shared_day(day, **overrides):
     return base
 
 
-def check_shared_daily_insights(page, early_desk):
+def check_shared_daily_insights(page, early_desk, posts=None):
+    posts_before = len(posts) if posts is not None else None
     menu = page.get_by_role("group", name="運営メニュー")
     refresh = page.get_by_role("button", name="更新", exact=True)
     orig_day = early_desk["manual_day"]
@@ -1633,6 +1640,7 @@ def check_shared_daily_insights(page, early_desk):
                             repaired_passed=0,
                             previous=0,
                         ),
+                        fact_replay=dict(drafts=1, approved=1, published=1),
                     ),
                     empty_shared_day(
                         "2026-12-20",
@@ -1671,10 +1679,13 @@ def check_shared_daily_insights(page, early_desk):
                         discovery_stops={
                             "選定の入力上限": 5,
                             "選定の出力上限": 4,
+                            "Hub・既出または初検出の対象外": 4,
                             "照合の出力上限": 3,
                             "鮮度切れ": 2,
                             "作成枠の上限": 0,
                             "未知の停止理由": 9,
+                            "出典未確定": -1,
+                            "照合不通過": 1.5,
                         },
                     ),
                     empty_shared_day(
@@ -1718,9 +1729,40 @@ def check_shared_daily_insights(page, early_desk):
         expect(missing_durability).to_contain_text("期間内件数は未記録")
         expect(missing_durability).not_to_contain_text("222")
         expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
+        stops_details = page.locator("#insights-discovery-stops")
+        expect(stops_details).to_be_visible()
+        expect(stops_details).not_to_have_attribute("open", "")
+        stops_details.locator(":scope > summary").click()
+        expect(stops_details).to_have_attribute("open", "")
+        expect(stops_details).to_contain_text("②の選定・照合や原稿数とは合算しません")
+        expect(stops_details.locator("dt")).to_have_text(
+            [
+                "選定の入力上限",
+                "Hub・既出または初検出の対象外",
+                "選定の出力上限",
+                "照合の出力上限",
+                "鮮度切れ",
+            ]
+        )
+        expect(stops_details.locator("dd")).to_have_text(["5 件", "4 件", "4 件", "3 件", "2 件"])
+        for excluded in ("作成枠の上限", "未知の停止理由", "出典未確定", "照合不通過", "合計", "%"):
+            expect(stops_details).not_to_contain_text(excluded)
+        long_row = stops_details.locator("dl div").filter(
+            has_text="Hub・既出または初検出の対象外"
+        )
+        dt_box = long_row.locator("dt").bounding_box()
+        dd_box = long_row.locator("dd").bounding_box()
+        assert dt_box["x"] + dt_box["width"] <= dd_box["x"]
+        assert dt_box["y"] <= dd_box["y"] + dd_box["height"]
+        assert dd_box["y"] <= dt_box["y"] + dt_box["height"]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         picker.select_option("2026-12-19")
+        expect(page.locator("#insights-discovery-stops")).to_have_count(0)
+        expect(page.get_by_text("選定の入力上限")).to_have_count(0)
+        expect(page.get_by_role("region", name="確認・承認の状況")).to_contain_text(
+            "補完分（当日の原稿・承認・朝の掲載に含む／二重加算しません）：原稿 1 件・承認済み 1 件・ 朝の掲載 1 件。初回集計には含みません。"
+        )
         expect(result).to_have_attribute("data-tone", "critical")
         expect(result).to_contain_text("朝に1件掲載しました")
         expect(timeline).to_contain_text("要確認")
@@ -1838,6 +1880,77 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.get_by_role("button")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
+        # 6d. 理由のみの旧記録（source_outcomes 欠落/null）と日付切替リセット
+        reason_only_none = empty_shared_day(
+            "2026-12-18",
+            state="DONE",
+            monitor="OK",
+            published=0,
+            visible=0,
+            route_outcomes=None,
+            discovery_stops={"照合の出力上限": 1},
+        )
+        reason_only_none.pop("source_outcomes", None)
+        reason_only_unrecorded = empty_shared_day(
+            "2026-12-19",
+            state="DONE",
+            monitor="OK",
+            published=0,
+            visible=0,
+            source_outcomes=None,
+            route_outcomes=None,
+            discovery_stops={"選定の入力上限": 2},
+        )
+        no_valid_stops = empty_shared_day(
+            "2026-12-20",
+            state="DONE",
+            monitor="OK",
+            published=0,
+            visible=0,
+            route_outcomes=None,
+            discovery_stops={"作成枠の上限": 0, "未知の停止理由": 3},
+        )
+        no_valid_stops.pop("source_outcomes", None)
+        early_desk.update(
+            manual_day="2026-12-20",
+            manual_now="2026-12-20T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 0,
+                "days": [reason_only_none, reason_only_unrecorded, no_valid_stops],
+            },
+        )
+        refresh.click()
+        expect(picker).to_have_value("2026-12-20")
+        expect(page.locator("#insights-sources")).to_have_count(0)
+        expect(page.get_by_role("region", name="収集")).to_contain_text(
+            "情報源ごとの取得記録はありません。"
+        )
+        expect(page.locator("#insights-discovery-stops")).to_have_count(0)
+        expect(page.get_by_role("region", name="収集")).not_to_contain_text("0 件")
+
+        picker.select_option("2026-12-18")
+        expect(sources).to_be_visible()
+        expect(sources).to_contain_text("情報源ごとの取得記録はありません。")
+        stops_details = page.locator("#insights-discovery-stops")
+        expect(stops_details).to_have_count(1)
+        expect(stops_details).not_to_have_attribute("open", "")
+        stops_details.locator(":scope > summary").click()
+        expect(stops_details).to_have_attribute("open", "")
+        expect(stops_details.locator("dt")).to_have_text(["照合の出力上限"])
+        expect(stops_details.locator("dd")).to_have_text(["1 件"])
+
+        picker.select_option("2026-12-19")
+        expect(sources).to_contain_text("旧記録のため、当日有効な情報源の一覧を確認できません。")
+        stops_details = page.locator("#insights-discovery-stops")
+        expect(stops_details).to_have_count(1)
+        expect(stops_details).not_to_have_attribute("open", "")
+        expect(page.get_by_text("照合の出力上限")).to_have_count(0)
+        stops_details.locator(":scope > summary").click()
+        expect(stops_details.locator("dt")).to_have_text(["選定の入力上限"])
+        expect(stops_details.locator("dd")).to_have_text(["2 件"])
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
         # 7. sharedDaily で6日（< 7境界）から7日到達時の「直近の7配信日」「7日推移」への切替
         early_desk.update(
             manual_day="2026-12-23",
@@ -1892,6 +2005,8 @@ def check_shared_daily_insights(page, early_desk):
         expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
         expect(page.get_by_role("list", name="現在公開中の7日推移").locator("li")).to_have_count(7)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if posts_before is not None:
+            assert len(posts) == posts_before
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
         refresh.click()
     finally:
@@ -1979,7 +2094,8 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     usage = page.get_by_role("region", name="読者の利用状況（全期間）")
     expect(usage.locator("dd")).to_have_text(["1 回", "1 回"])
     expect(usage).to_contain_text("本人の閲覧と回答")
-    check_shared_daily_insights(page, early_desk)
+    check_shared_daily_insights(page, early_desk, posts)
+    assert len(posts) == posts_before_settings
     menu.get_by_text("AI評価").click()
     expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
     menu.get_by_text("情報源").click()

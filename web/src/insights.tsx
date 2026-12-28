@@ -27,6 +27,7 @@ import {
 import {
   isInitialEmptySharedDay,
   shouldShowTrend,
+  validDiscoveryStops,
   type AdminDay,
   type AdminInsights,
   type AdminMetrics,
@@ -406,11 +407,13 @@ export function ReaderUsage({
 function SourceOutcomes({
   d,
   sources,
+  discoveryStops,
   open,
   onOpenChange,
 }: {
   d: Day;
   sources: NormalizedSourceOutcomes;
+  discoveryStops: readonly [string, number][];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -433,7 +436,9 @@ function SourceOutcomes({
       })
     : [];
 
-  if (sources.mode === "none" && searchRows.length === 0) return null;
+  if (sources.mode === "none" && searchRows.length === 0 && discoveryStops.length === 0) {
+    return null;
+  }
 
   const orderedItems = orderSourceOutcomesForDisplay(sources.items);
   const pipelineSummary = summarizePipeline(d.pipeline);
@@ -446,6 +451,9 @@ function SourceOutcomes({
       onToggle={(e) => onOpenChange(e.currentTarget.open)}
     >
       <summary>情報源の取得状況</summary>
+      {sources.mode === "none" && (
+        <p className={ui.note}>情報源ごとの取得記録はありません。</p>
+      )}
       {sources.mode === "unrecorded" && (
         <p className={ui.note}>旧記録のため、当日有効な情報源の一覧を確認できません。</p>
       )}
@@ -513,6 +521,19 @@ function SourceOutcomes({
         <details>
           <summary>Web検索の操作詳細</summary>
           <Pairs rows={searchRows} />
+        </details>
+      )}
+      {discoveryStops.length > 0 && (
+        <details
+          key={`discovery-stops-${d.day}`}
+          id="insights-discovery-stops"
+          className={ui.discoveryStops}
+        >
+          <summary>製品ニュース探索で止まった理由（別集計）</summary>
+          <p className={ui.note}>
+            製品ニュース探索の候補について止まった理由別の件数です（②の選定・照合や原稿数とは合算しません）。
+          </p>
+          <Pairs rows={discoveryStops.map(([label, n]) => [label, count(n)])} />
         </details>
       )}
     </details>
@@ -716,7 +737,11 @@ export function Performance({
     d.approved != null &&
     d.approved_at_cutoff != null &&
     d.approved !== d.approved_at_cutoff;
-  const hasSourcesBlock = summary.sources.mode !== "none" || Boolean(d.search_counts);
+  const discoveryStops = validDiscoveryStops(d.discovery_stops);
+  const hasSourcesBlock =
+    summary.sources.mode !== "none" ||
+    Boolean(d.search_counts) ||
+    discoveryStops.length > 0;
   const budgetLabel =
     budgetStatus != null && Object.hasOwn(budgetLabels, budgetStatus)
       ? budgetLabels[budgetStatus]
@@ -899,6 +924,7 @@ export function Performance({
                   <SourceOutcomes
                     d={d}
                     sources={summary.sources}
+                    discoveryStops={discoveryStops}
                     open={sourcesOpen}
                     onOpenChange={setSourcesOpen}
                   />
