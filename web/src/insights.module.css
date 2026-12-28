@@ -133,13 +133,23 @@
 .sources .pairs dd {text-align: right}
 
 .flowGrid {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px 16px; margin: 12px 0; padding: 10px 0; border-bottom: 1px solid #dce4ed;
+  display: grid; grid-template-columns: minmax(0, 0.85fr) repeat(3, minmax(0, 1fr));
+  gap: 8px 12px; max-width: 760px; margin: 12px 0; padding: 12px 0;
+  border-bottom: 1px solid #dce4ed;
 }
-.flowGrid > div {min-width: 0}
-.flowGrid dt {font-size: 13px; color: #485b70}
-.flowGrid > div + div dt::before {content: "→ "; content: "→ " / ""}
-.flowGrid dd {font-size: 20px; font-weight: 700; color: #174f91; margin-top: 2px}
+.flowGrid > div {min-width: 0; display: grid; grid-template-rows: 1fr auto}
+.flowGrid > div + div {grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px}
+.flowGrid > div + div::before {
+  content: "→"; content: "→" / "";
+  grid-column: 1; grid-row: 2; align-self: center; justify-self: center;
+  margin-top: 4px; font-size: 22px; font-weight: 600; line-height: 1; color: #647c96;
+}
+.flowGrid dt {font-size: 13px; color: #485b70; align-self: end}
+.flowGrid > div + div dt {grid-column: 2; grid-row: 1}
+.flowGrid dd {
+  font-size: 20px; font-weight: 700; color: #174f91; margin-top: 4px; line-height: 1.25;
+}
+.flowGrid > div + div dd {grid-column: 2; grid-row: 2}
 .stages {display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 760px; margin: 12px 0}
 .stages .pairs div {align-items: baseline}
 .stages .pairs dd {color: #485b70}
@@ -161,9 +171,20 @@
   .milestones div {justify-content: space-between}
   .sourceRow {grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px}
   .sourceCounts {grid-column: 1 / -1; justify-content: flex-start; text-align: left}
-  .flowGrid {grid-template-columns: 1fr; gap: 6px}
-  .flowGrid > div {display: flex; justify-content: space-between; align-items: baseline}
-  .flowGrid > div + div dt::before {content: "↓ "; content: "↓ " / ""}
-  .flowGrid dd {font-size: 17px}
+  .flowGrid {grid-template-columns: 1fr; max-width: none; gap: 6px}
+  .flowGrid > div {display: flex; justify-content: space-between; align-items: baseline; gap: 8px}
+  .flowGrid > div + div {
+    display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(52px, auto);
+    grid-template-rows: auto; column-gap: 6px; align-items: baseline;
+  }
+  .flowGrid > div + div::before {
+    content: "↓"; content: "↓" / "";
+    grid-column: 2; grid-row: 1; align-self: baseline; justify-self: center;
+    margin-top: 0; font-size: 16px;
+  }
+  .flowGrid dt {align-self: baseline}
+  .flowGrid > div + div dt {grid-column: 1; grid-row: 1}
+  .flowGrid dd {font-size: 17px; margin-top: 0; text-align: right}
+  .flowGrid > div + div dd {grid-column: 3; grid-row: 1}
   .stages .pairs div {font-size: 14px; padding: 7px 0}
 }
