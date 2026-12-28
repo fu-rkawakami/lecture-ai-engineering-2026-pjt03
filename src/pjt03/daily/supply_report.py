@@ -604,6 +604,133 @@ def _build_selection_by_issuer(
     return {k: counts[k] for k in sorted(counts)}
 
 
+def _aggregate_measured_diversity(
+    news: list[dict],
+    *,
+    determinable: bool,
+    measured_date_set: set[str],
+    window_run_id: str | None,
+    measured_days: int,
+    total_days: int,
+) -> tuple[dict, dict[str, int] | None, dict[str, int] | None]:
+    """Aggregate issuer, medium, route, lecture, and topic counts without mutating inputs."""
+    if not determinable:
+        diversity = dict(
+            scope="none",
+            unique_identified_total=None,
+            identified_known_issuer_total=None,
+            unknown_issuer_count=None,
+            unidentified_identity_count=None,
+            total_unique_all=None,
+            issuer_count=None,
+            top_issuer=None,
+            top_issuer_count=None,
+            top_issuer_share=None,
+            other_issuers_count=None,
+            by_issuer=None,
+            by_medium=None,
+            by_route=None,
+        )
+        return diversity, None, None
+
+    unique_announcements: dict[tuple[str, str], dict] = {}
+    unidentified_auto = 0
+    unidentified_rows: list[dict] = []
+    lectures: Counter[str] = Counter()
+    topics: Counter[str] = Counter()
+
+    for row in news:
+        due = _valid_day_str(row.get("due"))
+        same_run = _row_run_id(row) == window_run_id
+        np = row.get("night_pass")
+        np_day = _valid_day_str(np.get("day")) if isinstance(np, dict) else None
+        origin = np.get("origin") if isinstance(np, dict) else None
+        is_initial_auto_measured = (
+            due in measured_date_set
+            and same_run
+            and np_day == due
+            and type(origin) is str
+            and origin in ("papers", "products")
+        )
+        if not is_initial_auto_measured:
+            continue
+        ident = _identity_key(row)
+        issuer = _article_issuer(row)
+        medium = _normalize_medium(row)
+        routes = _extract_routes(row)
+        item = row.get("item") if isinstance(row.get("item"), dict) else {}
+        lectures[_normalize_lecture(item.get("primary"))] += 1
+        related = item.get("related")
+        if isinstance(related, list | tuple):
+            for rel in related:
+                norm = _normalize_lecture(rel)
+                if norm != "unknown":
+                    lectures[norm] += 1
+        topics[_normalize_topic(item.get("topic"))] += 1
+        if ident is None:
+            unidentified_auto += 1
+            unidentified_rows.append(dict(routes=routes))
+        else:
+            slot = unique_announcements.get(ident)
+            if slot is None:
+                unique_announcements[ident] = dict(
+                    issuers={issuer},
+                    media={medium},
+                    routes=set(routes),
+                )
+            else:
+                slot["issuers"].add(issuer)
+                slot["media"].add(medium)
+                slot["routes"].update(routes)
+
+    by_issuer_counter: Counter[str] = Counter()
+    by_medium_counter: Counter[str] = Counter()
+    by_route_counter: Counter[str] = Counter()
+    for info in unique_announcements.values():
+        by_issuer_counter[_resolve_unique_label(info["issuers"])] += 1
+        by_medium_counter[_resolve_unique_label(info["media"])] += 1
+        for r in info["routes"]:
+            by_route_counter[r] += 1
+    for info in unidentified_rows:
+        for r in info["routes"]:
+            by_route_counter[r] += 1
+
+    known_issuer_counts = {k: v for k, v in by_issuer_counter.items() if k != "unknown"}
+    known_issuer_total = sum(known_issuer_counts.values())
+    unknown_issuer_count: int | None = by_issuer_counter.get("unknown", 0)
+    if known_issuer_total > 0:
+        top_issuer, top_issuer_count = min(
+            known_issuer_counts.items(), key=lambda kv: (-kv[1], kv[0])
+        )
+        top_issuer_share: float | None = top_issuer_count / known_issuer_total
+        other_issuers_count: int | None = known_issuer_total - top_issuer_count
+    else:
+        top_issuer = None
+        top_issuer_count = 0
+        top_issuer_share = None
+        other_issuers_count = 0
+
+    diversity = dict(
+        scope="complete" if measured_days == total_days else "partial",
+        unique_identified_total=len(unique_announcements),
+        identified_known_issuer_total=known_issuer_total,
+        unknown_issuer_count=unknown_issuer_count,
+        unidentified_identity_count=unidentified_auto,
+        total_unique_all=len(unique_announcements) + unidentified_auto,
+        issuer_count=len(known_issuer_counts),
+        top_issuer=top_issuer,
+        top_issuer_count=top_issuer_count,
+        top_issuer_share=top_issuer_share,
+        other_issuers_count=other_issuers_count,
+        by_issuer={k: by_issuer_counter[k] for k in sorted(by_issuer_counter)},
+        by_medium={k: by_medium_counter[k] for k in sorted(by_medium_counter)},
+        by_route={k: by_route_counter[k] for k in sorted(by_route_counter)},
+    )
+    lectures_out: dict[str, int] | None = {k: lectures[k] for k in sorted(lectures)}
+    topics_out: dict[str, int] | None = {k: topics[k] for k in sorted(topics)}
+    return diversity, lectures_out, topics_out
+
+
 def build_report(payload: object) -> dict:
     """Validate input JSON object and return a sanitized supply-diversity report."""
     if type(payload) is not dict:
@@ -784,121 +911,14 @@ def build_report(payload: object) -> dict:
                 and "archived_at" not in row
             )
 
-    if diversity_determinable:
-        unique_announcements: dict[tuple[str, str], dict] = {}
-        unidentified_auto = 0
-        unidentified_rows: list[dict] = []
-        lectures: Counter[str] = Counter()
-        topics: Counter[str] = Counter()
-
-        for row in news:
-            due = _valid_day_str(row.get("due"))
-            same_run = _row_run_id(row) == window_run_id
-            np = row.get("night_pass")
-            np_day = _valid_day_str(np.get("day")) if isinstance(np, dict) else None
-            origin = np.get("origin") if isinstance(np, dict) else None
-            is_initial_auto_measured = (
-                due in measured_date_set
-                and same_run
-                and np_day == due
-                and type(origin) is str
-                and origin in ("papers", "products")
-            )
-            if not is_initial_auto_measured:
-                continue
-            ident = _identity_key(row)
-            issuer = _article_issuer(row)
-            medium = _normalize_medium(row)
-            routes = _extract_routes(row)
-            item = row.get("item") if isinstance(row.get("item"), dict) else {}
-            lectures[_normalize_lecture(item.get("primary"))] += 1
-            related = item.get("related")
-            if isinstance(related, list | tuple):
-                for rel in related:
-                    norm = _normalize_lecture(rel)
-                    if norm != "unknown":
-                        lectures[norm] += 1
-            topics[_normalize_topic(item.get("topic"))] += 1
-            if ident is None:
-                unidentified_auto += 1
-                unidentified_rows.append(dict(routes=routes))
-            else:
-                slot = unique_announcements.get(ident)
-                if slot is None:
-                    unique_announcements[ident] = dict(
-                        issuers={issuer},
-                        media={medium},
-                        routes=set(routes),
-                    )
-                else:
-                    slot["issuers"].add(issuer)
-                    slot["media"].add(medium)
-                    slot["routes"].update(routes)
-
-        by_issuer_counter: Counter[str] = Counter()
-        by_medium_counter: Counter[str] = Counter()
-        by_route_counter: Counter[str] = Counter()
-        for info in unique_announcements.values():
-            by_issuer_counter[_resolve_unique_label(info["issuers"])] += 1
-            by_medium_counter[_resolve_unique_label(info["media"])] += 1
-            for r in info["routes"]:
-                by_route_counter[r] += 1
-        for info in unidentified_rows:
-            for r in info["routes"]:
-                by_route_counter[r] += 1
-
-        known_issuer_counts = {k: v for k, v in by_issuer_counter.items() if k != "unknown"}
-        known_issuer_total = sum(known_issuer_counts.values())
-        unknown_issuer_count: int | None = by_issuer_counter.get("unknown", 0)
-        if known_issuer_total > 0:
-            top_issuer, top_issuer_count = min(
-                known_issuer_counts.items(), key=lambda kv: (-kv[1], kv[0])
-            )
-            top_issuer_share: float | None = top_issuer_count / known_issuer_total
-            other_issuers_count: int | None = known_issuer_total - top_issuer_count
-        else:
-            top_issuer = None
-            top_issuer_count = 0
-            top_issuer_share = None
-            other_issuers_count = 0
-
-        diversity = dict(
-            scope="complete" if measured_days == length else "partial",
-            unique_identified_total=len(unique_announcements),
-            identified_known_issuer_total=known_issuer_total,
-            unknown_issuer_count=unknown_issuer_count,
-            unidentified_identity_count=unidentified_auto,
-            total_unique_all=len(unique_announcements) + unidentified_auto,
-            issuer_count=len(known_issuer_counts),
-            top_issuer=top_issuer,
-            top_issuer_count=top_issuer_count,
-            top_issuer_share=top_issuer_share,
-            other_issuers_count=other_issuers_count,
-            by_issuer={k: by_issuer_counter[k] for k in sorted(by_issuer_counter)},
-            by_medium={k: by_medium_counter[k] for k in sorted(by_medium_counter)},
-            by_route={k: by_route_counter[k] for k in sorted(by_route_counter)},
-        )
-        lectures_out: dict[str, int] | None = {k: lectures[k] for k in sorted(lectures)}
-        topics_out: dict[str, int] | None = {k: topics[k] for k in sorted(topics)}
-    else:
-        diversity = dict(
-            scope="none",
-            unique_identified_total=None,
-            identified_known_issuer_total=None,
-            unknown_issuer_count=None,
-            unidentified_identity_count=None,
-            total_unique_all=None,
-            issuer_count=None,
-            top_issuer=None,
-            top_issuer_count=None,
-            top_issuer_share=None,
-            other_issuers_count=None,
-            by_issuer=None,
-            by_medium=None,
-            by_route=None,
-        )
-        lectures_out = None
-        topics_out = None
+    diversity, lectures_out, topics_out = _aggregate_measured_diversity(
+        news,
+        determinable=diversity_determinable,
+        measured_date_set=measured_date_set,
+        window_run_id=window_run_id,
+        measured_days=measured_days,
+        total_days=length,
+    )
 
     # Hold reasons from REVIEW (paper-side only in existing records).
     hold_reasons_by_day: dict[str, Counter[str]] = {d: Counter() for d in dates}
