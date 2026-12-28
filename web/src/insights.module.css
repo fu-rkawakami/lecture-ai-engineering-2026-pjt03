@@ -237,6 +237,14 @@
 .sources details summary {color: #17589e; font-size: 14px; padding: 10px 0}
 .sources .pairs div {align-items: baseline; line-height: 1.55; padding: 9px 0; overflow-wrap: anywhere}
 .sources .pairs dd {text-align: right}
+.discoveryStops .pairs div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.discoveryStops .pairs dt {min-width: 0; overflow-wrap: anywhere}
+.discoveryStops .pairs dd {text-align: right; white-space: nowrap}
 
 .flowGrid {
   display: grid; grid-template-columns: minmax(0, 0.85fr) repeat(3, minmax(0, 1fr));
