@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass
+from itertools import groupby
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial.calendar_dates import DATE
@@ -16,6 +17,7 @@ from pjt03.editorial.checks import (
 )
 from pjt03.editorial.numeric_notation import INTERVAL_SPAN, SIGNED_AMOUNT, interval_mismatches
 from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
+from pjt03.editorial.token_rates import complete_rate, token_price, unsupported_word_amount
 
 
 @dataclass(frozen=True)
@@ -293,6 +295,12 @@ def validated_claims(
         end = len(whole) if c["end"] is None else index(c["end"], len(whole) + 1)
         # A split inside an amount (including decimal and unit) could hide a mismatch.
         if end < len(whole):
+            # In a fully parsed price sentence allow a split only at a clause
+            # separator. Check the whole quote against the same evidence below.
+            if (token_price(fold(whole)) or unsupported_word_amount(fold(whole))) and not (
+                end and whole[end - 1] == "、" and complete_rate(fold(whole))
+            ):
+                raise Hold("UNCHECKED_TEXT")
             boundary = len(fold(whole[:end]))
             if any(
                 m.start() < boundary < m.end()
@@ -311,6 +319,10 @@ def validated_claims(
             raise Hold("UNCHECKED_TEXT")
         refs = _links(c["evidence"], len(lead.facts))
         premises = _links(c["premise_ids"], len(checked))
+        if offset and token_price(fold(whole)):
+            prev = checked[-1]
+            if c["kind"] != "fact" or prev.kind != "fact" or not refs or refs != prev.evidence:
+                raise Hold("UNCHECKED_TEXT")
         verdict = c["verdict"]
         if c["kind"] == "fact":
             if premises or verdict not in ("一致", "不足", "矛盾"):
@@ -369,9 +381,29 @@ _REJECTIONS = {
 }
 
 
+def _numeric_statements(claims):
+    """Keep original claim text for verdicts, findings and premise indices."""
+    for _, rows in groupby(claims, key=lambda c: c.sentence):
+        group = list(rows)
+        text = "".join(c.text for c in group)
+        if len(group) == 1 or not token_price(fold(text)):
+            for c in group:
+                yield c, c.text
+            continue
+        # Each part cites the same row. Preserve all explicit rejections,
+        # and check the complete price once for any remaining matches.
+        checked = False
+        for c in group:
+            if c.verdict in _REJECTIONS:
+                yield c, c.text
+            elif not checked:
+                yield c, text
+                checked = True
+
+
 def _issues(lead, claims):
     """Call only after validating all spans, evidence indices and premises."""
-    for claim in claims:
+    for claim, text in _numeric_statements(claims):
         part = dict(field=claim.field, sentence=claim.sentence)
         if reason := _REJECTIONS.get(claim.verdict):
             yield claim, JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict))
@@ -383,11 +415,11 @@ def _issues(lead, claims):
             basis = "\n".join(claims[i].text for i in claim.premise_ids)
             basis_values = quantities(basis)
         if claim.kind == "fact" and claim.field in ("title", "summary", "detail"):
-            missing = unmatched_facts(claim.text, basis)
+            missing = unmatched_facts(text, basis)
         else:
-            missing = quantities(claim.text, measured_only=True) - basis_values
-            missing |= conflicting_prices(claim.text, basis)
-            missing |= interval_mismatches(fold(claim.text), fold(basis))
+            missing = quantities(text, measured_only=True) - basis_values
+            missing |= conflicting_prices(text, basis)
+            missing |= interval_mismatches(fold(text), fold(basis))
         for unit in ("日付", "ドル"):
             roles = {pair for pair in missing & basis_values if pair[1] == unit}
             if roles:
