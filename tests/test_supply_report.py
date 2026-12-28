@@ -509,6 +509,29 @@ def test_target_boundaries_mixed_runs_and_missing_vs_unrun():
     assert by_day[days[1]] == "missing"
     assert by_day[days[2]] == "unrun"
     assert by_day[days[3]] == "unmeasured"
+    # Diversity counts ONLY measured days (4 days * 3 = 12), never the 3 unmeasured days.
+    assert r_combo["automatic_total"] == 12
+    assert r_combo["diversity"]["scope"] == "partial"
+    assert r_combo["diversity"]["unique_identified_total"] == 12
+    assert r_combo["diversity"]["total_unique_all"] == 12
+
+    # All days unknown state with valid mode/run_id and news=[] -> diversity is None, not 0 / {}.
+    all_unknown_state = build_report(
+        dict(
+            start_day=days[0],
+            end_day=days[-1],
+            nights={d: _night(0, 0, state="UNKNOWN_STATE") for d in days},
+            news=[],
+            news_complete=True,
+        )
+    )
+    assert all_unknown_state["measured_days"] == 0
+    assert all_unknown_state["automatic_total"] is None
+    assert all_unknown_state["diversity"]["scope"] == "none"
+    assert all_unknown_state["diversity"]["unique_identified_total"] is None
+    assert all_unknown_state["diversity"]["by_issuer"] is None
+    assert all_unknown_state["diversity"]["by_medium"] is None
+    assert all_unknown_state["diversity"]["by_route"] is None
 
     # Incomplete news or mixed runs -> diversity outputs are None, never 0 / {}.
     r_inc = build_report(
@@ -679,14 +702,44 @@ def test_selection_candidates_and_cli_sanitized_errors(tmp_path, capsys):
                 dict(url="https://openai.com/index/c1/"),
                 dict(record_grant="secret-rg", issuer="SecretLab"),
                 dict(press="codezine", source_kind="report", issuer="CodeZine"),
+                dict(press=[]),
+                dict(press={}),
             ],
             days[1]: [dict(route="arxiv")],
         },
     )
     res = build_report(payload)
-    assert res["diversity"]["selection_by_issuer"] == {"OpenAI": 1, "arXiv": 1, "unknown": 2}
+    assert res["diversity"]["selection_by_issuer"] == {"OpenAI": 1, "arXiv": 1, "unknown": 4}
     assert "SecretLab" not in json.dumps(res)
     assert "CodeZine" not in json.dumps(res)
+
+    # Non-string press (list/dict) must not raise TypeError or classify as official.
+    non_str_press = build_report(
+        dict(
+            start_day=days[0],
+            end_day=days[1],
+            nights={days[0]: _night(0, 2), days[1]: _night(0, 0)},
+            news=[
+                _product(
+                    "nsp-1",
+                    days[0],
+                    "https://example.org/non-str-1",
+                    "Unknown",
+                    rights=dict(press=[]),
+                ),
+                _product(
+                    "nsp-2",
+                    days[0],
+                    "https://example.org/non-str-2",
+                    "Unknown",
+                    rights=dict(press={}),
+                ),
+            ],
+            news_complete=True,
+        )
+    )
+    assert non_str_press["diversity"]["by_medium"] == {"unknown": 2}
+    assert non_str_press["diversity"]["by_issuer"] == {"unknown": 2}
 
     src = tmp_path / "canary_input.json"
     original_text = json.dumps(payload)

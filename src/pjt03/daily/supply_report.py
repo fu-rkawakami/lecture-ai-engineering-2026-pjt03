@@ -192,9 +192,14 @@ def _normalize_medium(row: dict) -> str:
         return kind
     if rights.get("record_grant"):
         return "release_record"
-    if rights.get("press") in _PRESS_MEDIA_OUTLETS:
+    press = rights.get("press")
+    if type(press) is str and press in _PRESS_MEDIA_OUTLETS:
         return "report"
-    if rights.get("bulletin") or rights.get("press") or rights.get("rule_id"):
+    if (
+        rights.get("bulletin")
+        or (type(press) is str and press in _PRESS_OFFICIAL_ISSUERS)
+        or rights.get("rule_id")
+    ):
         return "official"
     if rights.get("routes") == ["cloud_notes"]:
         return "official"
@@ -202,7 +207,10 @@ def _normalize_medium(row: dict) -> str:
 
 
 def _is_media_report(rights: dict) -> bool:
-    return rights.get("source_kind") == "report" or rights.get("press") in _PRESS_MEDIA_OUTLETS
+    press = rights.get("press")
+    return rights.get("source_kind") == "report" or (
+        type(press) is str and press in _PRESS_MEDIA_OUTLETS
+    )
 
 
 def _article_issuer(row: dict) -> str:
@@ -729,25 +737,16 @@ def build_report(payload: object) -> dict:
 
     # Stage 2: #26 deduplicated announcements, separated by issuer, medium, and route.
     date_set = set(dates)
-    diversity_determinable = (
-        news_complete
-        and not news_has_dup_ids
-        and not mixed_runs
-        and single_mode
-        and single_run
-        and not any_inconsistent
+    measured_date_set = {d["day"] for d in day_results if d["counts"] is not None}
+    independent_news_valid = (
+        news_complete and not news_has_dup_ids and not mixed_runs and single_mode and single_run
     )
+    diversity_determinable = independent_news_valid and not any_inconsistent and measured_days > 0
     manual_or_followup_by_day: Counter[str] = Counter()
     approved_by_day: Counter[str] = Counter()
     carryover_by_day: dict[str, int | None] = dict.fromkeys(dates)
 
-    if diversity_determinable:
-        unique_announcements: dict[tuple[str, str], dict] = {}
-        unidentified_auto = 0
-        unidentified_rows: list[dict] = []
-        lectures: Counter[str] = Counter()
-        topics: Counter[str] = Counter()
-
+    if independent_news_valid:
         for row in news:
             due = _valid_day_str(row.get("due"))
             listed = _valid_day_str(row.get("listed"))
@@ -765,36 +764,7 @@ def build_report(payload: object) -> dict:
                 and type(origin) is str
                 and origin in ("papers", "products")
             )
-            if is_initial_auto:
-                ident = _identity_key(row)
-                issuer = _article_issuer(row)
-                medium = _normalize_medium(row)
-                routes = _extract_routes(row)
-                item = row.get("item") if isinstance(row.get("item"), dict) else {}
-                lectures[_normalize_lecture(item.get("primary"))] += 1
-                related = item.get("related")
-                if isinstance(related, list | tuple):
-                    for rel in related:
-                        norm = _normalize_lecture(rel)
-                        if norm != "unknown":
-                            lectures[norm] += 1
-                topics[_normalize_topic(item.get("topic"))] += 1
-                if ident is None:
-                    unidentified_auto += 1
-                    unidentified_rows.append(dict(routes=routes))
-                else:
-                    slot = unique_announcements.get(ident)
-                    if slot is None:
-                        unique_announcements[ident] = dict(
-                            issuers={issuer},
-                            media={medium},
-                            routes=set(routes),
-                        )
-                    else:
-                        slot["issuers"].add(issuer)
-                        slot["media"].add(medium)
-                        slot["routes"].update(routes)
-            elif same_run:
+            if not is_initial_auto and same_run:
                 target_day = due if due in date_set else (listed if listed in date_set else None)
                 if target_day is not None and (
                     origin == "assisted" or "night_pass" not in row or (np_day and due != np_day)
@@ -813,6 +783,57 @@ def build_report(payload: object) -> dict:
                 and not row.get("expired")
                 and "archived_at" not in row
             )
+
+    if diversity_determinable:
+        unique_announcements: dict[tuple[str, str], dict] = {}
+        unidentified_auto = 0
+        unidentified_rows: list[dict] = []
+        lectures: Counter[str] = Counter()
+        topics: Counter[str] = Counter()
+
+        for row in news:
+            due = _valid_day_str(row.get("due"))
+            same_run = _row_run_id(row) == window_run_id
+            np = row.get("night_pass")
+            np_day = _valid_day_str(np.get("day")) if isinstance(np, dict) else None
+            origin = np.get("origin") if isinstance(np, dict) else None
+            is_initial_auto_measured = (
+                due in measured_date_set
+                and same_run
+                and np_day == due
+                and type(origin) is str
+                and origin in ("papers", "products")
+            )
+            if not is_initial_auto_measured:
+                continue
+            ident = _identity_key(row)
+            issuer = _article_issuer(row)
+            medium = _normalize_medium(row)
+            routes = _extract_routes(row)
+            item = row.get("item") if isinstance(row.get("item"), dict) else {}
+            lectures[_normalize_lecture(item.get("primary"))] += 1
+            related = item.get("related")
+            if isinstance(related, list | tuple):
+                for rel in related:
+                    norm = _normalize_lecture(rel)
+                    if norm != "unknown":
+                        lectures[norm] += 1
+            topics[_normalize_topic(item.get("topic"))] += 1
+            if ident is None:
+                unidentified_auto += 1
+                unidentified_rows.append(dict(routes=routes))
+            else:
+                slot = unique_announcements.get(ident)
+                if slot is None:
+                    unique_announcements[ident] = dict(
+                        issuers={issuer},
+                        media={medium},
+                        routes=set(routes),
+                    )
+                else:
+                    slot["issuers"].add(issuer)
+                    slot["media"].add(medium)
+                    slot["routes"].update(routes)
 
         by_issuer_counter: Counter[str] = Counter()
         by_medium_counter: Counter[str] = Counter()
@@ -938,10 +959,10 @@ def build_report(payload: object) -> dict:
                 if counts is not None
                 else None,
                 manual_or_followup=(
-                    manual_or_followup_by_day[day_str] if diversity_determinable else None
+                    manual_or_followup_by_day[day_str] if independent_news_valid else None
                 ),
                 carryover_pending=carryover_by_day[day_str],
-                approved=approved_by_day[day_str] if diversity_determinable else None,
+                approved=approved_by_day[day_str] if independent_news_valid else None,
                 published=published,
                 low_publication=(published <= 2) if published is not None else None,
                 ambiguous_overlap_held=overlap_held,
