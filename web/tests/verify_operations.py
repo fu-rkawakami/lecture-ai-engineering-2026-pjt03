@@ -2869,6 +2869,42 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(stages).to_contain_text("講義との関連あり5 件")
             expect(stages).to_contain_text("照合に回した原稿4 件")
             expect(stages).to_contain_text("照合通過1 件")
+            flow_check = page.evaluate("""() => {
+              const dl = document.querySelector('#insights-pipeline dl');
+              const steps = Array.from(dl.querySelectorAll(':scope > div'));
+              const desktop = window.innerWidth > 700;
+              return {
+                desktop,
+                dtBefore: steps.slice(1).map((el) => getComputedStyle(el.querySelector('dt'), '::before').content),
+                stepBefore: steps.slice(1).map((el) => getComputedStyle(el, '::before').content),
+                ddRects: steps.map((el) => {
+                  const r = el.querySelector('dd').getBoundingClientRect();
+                  return { top: r.top, left: r.left, right: r.right };
+                }),
+                overflow: steps.some((el) => {
+                  const dt = el.querySelector('dt');
+                  const dd = el.querySelector('dd');
+                  return dt.scrollWidth > dt.clientWidth + 1 || dd.scrollWidth > dd.clientWidth + 1;
+                }),
+              };
+            }""")
+            assert len(flow_check["ddRects"]) == 4, flow_check
+            assert not flow_check["overflow"], flow_check
+            assert all(c == "none" for c in flow_check["dtBefore"]), flow_check
+            expected_arrow = "→" if flow_check["desktop"] else "↓"
+            assert all(c == f'"{expected_arrow}" / ""' for c in flow_check["stepBefore"]), (
+                flow_check
+            )
+            if flow_check["desktop"]:
+                tops = [r["top"] for r in flow_check["ddRects"]]
+                assert max(tops) - min(tops) <= 2, flow_check
+                for a, b in zip(flow_check["ddRects"], flow_check["ddRects"][1:], strict=False):
+                    assert a["right"] <= b["left"], flow_check
+            else:
+                rights = [r["right"] for r in flow_check["ddRects"]]
+                assert max(rights) - min(rights) <= 2, flow_check
+                for a, b in zip(flow_check["ddRects"], flow_check["ddRects"][1:], strict=False):
+                    assert a["top"] < b["top"], flow_check
             expect(stages).to_contain_text("選定前の素材 17 件のうち 9 件は、選定前に対象外となりました")
             expect(stages.get_by_role("heading", level=4)).to_have_text(
                 [
