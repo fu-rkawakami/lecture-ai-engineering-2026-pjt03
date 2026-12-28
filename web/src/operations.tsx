@@ -434,7 +434,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     try {
       setNotice(await task());
     } catch (e) {
-      if (e === 401 || e === 403 || (sharedDaily && e === 409)) {
+      if (e === 401 || e === 403) {
         setDesk(undefined);
         setBatch(undefined);
         setCosts(undefined);
@@ -469,6 +469,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       }
       if (sharedDaily && daily.status === "rejected" && daily.reason === 409) {
         setDesk(undefined);
+        setBatch(undefined);
         setCosts(undefined);
         setSection("原稿");
         throw 409;
@@ -788,7 +789,18 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                           if (costs) return setCosts(undefined);
                           void perform(async () => {
                             const startY = window.scrollY;
-                            const data = await admin<ApiCosts>("costs");
+                            let data: ApiCosts;
+                            try {
+                              data = await admin<ApiCosts>("costs");
+                            } catch (e) {
+                              if (sharedDaily && e === 409) {
+                                setDesk(undefined);
+                                setBatch(undefined);
+                                setCosts(undefined);
+                                setSection("原稿");
+                              }
+                              throw e;
+                            }
                             // Compare before inserting the table changes browser scroll anchoring.
                             revealCosts.current = Math.abs(window.scrollY - startY) < 64;
                             setCosts(data);
@@ -1030,20 +1042,20 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                           実時刻の日本時間基準です。使える残額・開発枠・実課金額とは区別します。
                         </Explanation>
                         <p>
-                          許可設定の状態　
+                          許可設定の状態（取得時点）　
                           {settings.enabled
                             ? "有効（一時停止・失効なし・期限内）"
                             : "無効（一時停止・失効・または期限切れ）"}
                         </p>
                         <Explanation>
-                          定期実行の稼働中を意味しません。
+                          取得時点の状態です。定期実行の稼働状態は示しません。
                         </Explanation>
                         <p>
                           定期実行の環境フラグ（LIVE_ENABLED）　
                           {settings.live ? "有効" : "無効"}
                         </p>
                         <Explanation>
-                          手動運転中は定期実行されません。
+                          定期実行の稼働状態は示しません。
                         </Explanation>
                         <Button variant="outline" disabled>
                           {settings.enabled ? "一時停止する" : "再開する"}

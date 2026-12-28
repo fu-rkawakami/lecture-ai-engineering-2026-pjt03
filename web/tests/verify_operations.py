@@ -1925,6 +1925,8 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
     expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
     expect(settings).to_contain_text("有効（一時停止・失効なし・期限内）")
+    expect(settings).to_contain_text("取得時点の状態です。定期実行の稼働状態は示しません。")
+    expect(settings).not_to_contain_text("手動運転中は定期実行されません。")
     expect(settings).to_contain_text("定期実行の環境フラグ（LIVE_ENABLED）　有効")
     expect(settings.get_by_role("button", name="一時停止する")).to_be_disabled()
     expect(settings.locator("form")).to_have_count(0)
@@ -1952,6 +1954,10 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(settings).not_to_contain_text("$3.500000")
     expect(settings).not_to_contain_text("2026-12-28")
     early_desk["settings_snapshot"] = saved_snapshot
+    # Restore normal response and confirm values reappear before testing 409 denial
+    page.get_by_role("button", name="更新", exact=True).click()
+    expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
+    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
     # 409 denial clears previous settings instead of keeping stale values
     if shared_state is not None:
         shared_state["desk_status"] = 409
@@ -1961,8 +1967,6 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
         shared_state["desk_status"] = 200
         page.get_by_role("button", name="更新", exact=True).click()
         expect(menu.get_by_role("button", name="設定", exact=True)).to_be_visible()
-    else:
-        page.get_by_role("button", name="更新", exact=True).click()
     assert len(posts) == posts_before_settings
     menu.get_by_text("運転実績").click()
     expect(page.get_by_label("収集日", exact=True)).to_have_count(0)
@@ -1993,6 +1997,12 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     row.get_by_text("設問を編集", exact=True).click()
     row.locator('textarea[name="rationale"]').fill("出典に照らした解説")
     row.get_by_label("変更理由").last.fill("根拠を追記")
+    # 409 conflict on article edit preserves unsaved inputs without clearing the desk
+    page.route("**/api/admin/edit", lambda r: r.fulfill(status=409), times=1)
+    row.get_by_role("button", name="変更を保存").click()
+    expect(page.get_by_text("状態が変わりました。最新の情報に更新してから操作してください。")).to_be_visible()
+    expect(row.locator('textarea[name="rationale"]')).to_have_value("出典に照らした解説")
+    expect(row.get_by_label("変更理由").last).to_have_value("根拠を追記")
     row.get_by_role("button", name="変更を保存").click()
     expect(page.get_by_text("更新しました。")).to_be_visible()
     path, data = posts[-1]
