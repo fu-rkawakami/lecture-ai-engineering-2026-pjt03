@@ -61,7 +61,11 @@ def test_only_boundary_protocol_and_bindings_differ(case):
         validator.validate(reply)
         assert not validator.is_valid(reply_for(pair, "span" if arm == "end" else "end"))
         assert verify(pair, reply, arm) == reply["reference"]
-        del wire["input"], wire["text"]
+        del wire["input"]
+    item = original["text"]["format"]["schema"]["properties"]["claims"]["items"]
+    assert item["properties"].pop("end") == {"type": ["integer", "null"]}
+    item["properties"]["span"] = {"type": "string"}
+    item["required"][item["required"].index("end")] = "span"
     assert original == spans
 
 
@@ -76,29 +80,24 @@ def test_duplicate_words_are_counted_at_the_cursor_without_folding():
 @pytest.mark.parametrize(
     "spans",
     [
-        ["甲、乙。", "丙。"],
-        ["甲、", "乙。"],
-        ["甲、", "甲、", "乙。", "丙。"],
-        ["甲、乙。", "甲、乙。", "丙。"],
-        ["甲、", "丙。"],
-        ["甲", "乙。", "丙。"],
-        ["乙。", "甲、", "丙。"],
-        ["甲、乙。", "丙。", "余分"],
-        ["", "甲、乙。", "丙。"],
-        ["甲,乙。", "丙。"],
-        ["甲、乙。", "丙"],
-        ["甲、乙。", None],
+        [(0, "甲、乙。"), (0, "丙。")],
+        [(0, "甲、"), (0, "乙。")],
+        [(0, "甲、"), (0, "甲、"), (0, "乙。"), (1, "丙。")],
+        [(0, "甲、乙"), (0, "乙。"), (1, "丙。")],
+        [(0, "甲、乙。"), (1, "甲、乙。"), (1, "丙。")],
+        [(0, "甲、"), (1, "丙。")],
+        [(0, "甲"), (0, "乙。"), (1, "丙。")],
+        [(0, "乙。"), (0, "甲、"), (1, "丙。")],
+        [(0, "甲、乙。"), (1, "丙。"), (2, "余分")],
+        [(0, ""), (0, "甲、乙。"), (1, "丙。")],
+        [(0, "甲,乙。"), (1, "丙。")],
+        [(0, "甲、乙。"), (1, "丙")],
+        [(0, "甲、乙。"), (1, None)],
     ],
 )
 def test_malformed_or_repeated_end_fails(spans):
     parts = [dict(text="甲、乙。"), dict(text="丙。")]
-    rows = [
-        dict(sentence=0 if i == 0 or span == "乙。" else 1, span=span)
-        for i, span in enumerate(spans)
-    ]
-    # One correct span per sentence still fails if both are labelled as the first.
-    if spans == ["甲、乙。", "丙。"]:
-        rows[1]["sentence"] = 0
+    rows = [dict(sentence=n, span=s) for n, s in spans]
     with pytest.raises(Hold, match="UNCHECKED_TEXT"):
         to_ends(parts, rows)
 
@@ -111,7 +110,7 @@ def test_typed_protocol(field, value):
     p = pair_for()
     r = reply_for(p)
     r["claims"][0][field] = value
-    with pytest.raises(Hold):
+    with pytest.raises(Hold, match="INVALID_OUTPUT" if field == "end" else "UNCHECKED_TEXT"):
         verify(p, r)
 
 
@@ -156,6 +155,7 @@ def test_original_boundary_validator_is_still_mandatory(value, prefix):
     i = next(j for j, s in enumerate(inputs(p, "span")["sentences"]) if s["field"] == "focus")
     q = r["claims"][i]
     r["claims"][i : i + 1] = [dict(q, span=prefix), dict(q, span=q["span"][len(prefix) :])]
+    assert to_ends(inputs(p, "span")["sentences"], r["claims"])[i]["end"] == len(prefix)
     with pytest.raises(Hold, match="UNCHECKED_TEXT"):
         verify(p, r)
 
@@ -197,7 +197,7 @@ def test_same_reason_does_not_conflate_semantic_and_structural_failure(arm):
     with pytest.raises(Hold, match="INCOMPLETE_RESPONSE"):
         outcome("UNKNOWN")
     r["claims"][0]["evidence"] = []
-    assert outcome() == ("invalid", "EVIDENCE_REQUIRED")
+    assert outcome() == ("invalid", "MISSING_EVIDENCE_REF")
     r["claims"][0]["verdict"] = "不足"
     assert outcome() == ("negative", "EVIDENCE_REQUIRED")
     r["claims"].pop()
@@ -288,3 +288,99 @@ def test_wire_drift_is_not_silently_rewritten(monkeypatch, drift):
     monkeypatch.setattr(mod, "_http_request", changed)
     with pytest.raises(Hold, match="UNSUPPORTED_TEMPLATE"):
         pair_for().payloads()
+
+
+@pytest.mark.parametrize(
+    "rows,reason",
+    [([], "UNCHECKED_TEXT"), ([None], "INVALID_OUTPUT"), ([{"sentence": 0}], "UNCHECKED_TEXT")],
+)
+def test_missing_span_and_empty_replies(rows, reason):
+    with pytest.raises(Hold, match=reason):
+        to_ends([dict(text="甲。")], rows)
+
+
+@pytest.mark.parametrize(
+    "gain,loss,advances", [(0, 0, False), (1, 1, False), (0, 1, False), (2, 1, True)]
+)
+def test_net_gain_is_strict_even_without_other_failures(gain, loss, advances):
+    from lecture_span_trial import compare_spans
+
+    expected = {i: "negative" if i < 5 else "review" for i in range(15)}
+    rows = [(i, "negative", "negative") for i in expected]
+    for i in range(5, 5 + gain):
+        rows[i] = (i, "invalid", "positive")
+    for i in range(10, 10 + loss):
+        rows[i] = (i, "numeric", "limit")
+    result = compare_spans(rows, expected=expected, verified_reasons=set(range(5)))
+    assert not any(result[k] for k in ("missed", "relaxed", "lost"))
+    assert (result["gain"], result["loss"]) == (gain, loss)
+    assert result["new_passes"] == result["gained"] == list(range(5, 5 + gain))
+    assert result["dropped"] == list(range(10, 10 + loss))
+    assert result["limits"] == dict(end=0, span=loss)
+    assert result["review_only"] is advances
+
+
+@pytest.mark.parametrize("arm", ["end", "span"])
+def test_premise_gap_and_judge_verdict_are_distinct(arm):
+    p = pair_for()
+    r = reply_for(p, arm)
+    fp = digest(p.payloads()[arm])
+
+    def result():
+        return p.diagnose(arm, json.dumps(r), finish="COMPLETED", sent_digest=fp)
+
+    row = r["claims"][-1]
+    row["premise_ids"] = []
+    assert result() == ("invalid", "MISSING_PREMISE", None)
+    row["verdict"] = "前提不足"
+    status, why, proof = result()
+    assert (status, why) == ("negative", "PREMISE_REQUIRED")
+    assert proof["detail"] == dict(
+        field=inputs(p, arm)["sentences"][-1]["field"],
+        sentence=row["sentence"],
+        kind="inference",
+        category="前提不足",
+    )
+    row["reason"] = "別の指摘。"
+    assert result()[2]["receipt"] != proof["receipt"]
+    assert row["reason"] not in str(result()[2])
+    del r["reference"]
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        result()
+
+
+def test_classification_feeds_the_two_arm_comparison():
+    from lecture_span_trial import compare_spans
+
+    p = pair_for()
+
+    def classify(arm, finish):
+        return p.classify(
+            arm, json.dumps(reply_for(p, arm)), finish=finish, sent_digest=digest(p.payloads()[arm])
+        )[0]
+
+    expected = {i: "negative" if i < 5 else "review" for i in range(15)}
+    rows = [(i, "negative", "negative") for i in range(14)]
+    rows.append((14, classify("end", "OUTPUT_LIMIT"), classify("span", "COMPLETED")))
+    result = compare_spans(rows, expected=expected, verified_reasons=set(range(5)))
+    assert result["new_passes"] == [14]
+    assert result["limits"] == dict(end=1, span=0)
+
+
+def test_unreadable_json_is_a_failure_for_the_bound_request():
+    p = pair_for()
+    for arm, body in p.payloads().items():
+        assert p.classify(arm, "{", finish="COMPLETED", sent_digest=digest(body)) == (
+            "invalid",
+            "INVALID_OUTPUT",
+        )
+
+
+def test_new_rejection_is_a_completion_not_a_pass():
+    from lecture_span_trial import compare_spans
+
+    expected = {i: "negative" if i < 5 else "review" for i in range(15)}
+    rows = [(i, "negative", "negative") for i in range(14)]
+    rows.append((14, "invalid", "negative"))
+    result = compare_spans(rows, expected=expected, verified_reasons=set(range(5)))
+    assert result["gained"] == [14] and not result["new_passes"]

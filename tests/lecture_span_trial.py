@@ -144,23 +144,34 @@ class SpanPair:
         return source["reference"]
 
     def classify(self, arm, raw, *, finish, sent_digest):
-        """Only classify generation failures once receipt and condition are confirmed."""
+        status, reason, _ = self.diagnose(arm, raw, finish=finish, sent_digest=sent_digest)
+        return status, reason
+
+    def diagnose(self, arm, raw, *, finish, sent_digest):
+        """Keep first-verdict evidence for independent review, never the judge's prose."""
+
         prepared = self._receipt(arm, finish, sent_digest)
         if finish == "OUTPUT_LIMIT":
-            return "limit", finish
+            return "limit", finish, None
         try:
             self._verify(arm, raw, prepared)
         except claims.PremiseGap as exc:
-            return "invalid", exc.detail["category"]
+            return "invalid", exc.detail["category"], None
+        except claims.EvidenceGap as exc:
+            return "invalid", exc.category, None
         except claims.JudgeHold as exc:
-            return "negative", exc.reason
+            detail = dict(exc.detail)
+            receipt = digest(
+                encoded([self.expected, arm, sent_digest, digest(raw.encode()), detail])
+            )
+            return "negative", exc.reason, dict(detail=detail, receipt=receipt)
         except claims.NumberMismatch as exc:
-            return "numeric", exc.reason
+            return "numeric", exc.reason, None
         except Hold as exc:
             if exc.reason == "REVISION_MISMATCH":
                 raise
-            return "invalid", exc.reason
-        return "positive", "OK"
+            return "invalid", exc.reason, None
+        return "positive", "OK", None
 
 
 def compare_spans(rows, *, expected, verified_reasons=frozenset()):
@@ -175,7 +186,8 @@ def compare_spans(rows, *, expected, verified_reasons=frozenset()):
         raise Hold("UNKNOWN_TRIAL")
     valid = {"positive", "negative", "numeric"}
     pending = set(expected)
-    gain = loss = 0
+    gained, dropped, new_passes = [], [], []
+    limits = dict(end=0, span=0)
     missed, relaxed, lost = [], [], []
     for key, control, span in rows:
         if key not in pending:
@@ -183,8 +195,14 @@ def compare_spans(rows, *, expected, verified_reasons=frozenset()):
         pending.remove(key)
         if not {control, span} <= valid | {"limit", "invalid"}:
             raise Hold("INCOMPLETE_RESPONSE")
-        gain += control not in valid and span in valid
-        loss += control in valid and span not in valid
+        limits["end"] += control == "limit"
+        limits["span"] += span == "limit"
+        if control not in valid and span in valid:
+            gained.append(key)
+            if span == "positive":
+                new_passes.append(key)
+        if control in valid and span not in valid:
+            dropped.append(key)
         if expected[key] == "negative" and (span != "negative" or key not in verified_reasons):
             missed.append(key)
         if control in ("negative", "numeric") and span == "positive":
@@ -194,10 +212,14 @@ def compare_spans(rows, *, expected, verified_reasons=frozenset()):
     if pending:
         raise Hold("INCOMPLETE_RESPONSE")
     return dict(
-        gain=gain,
-        loss=loss,
+        gain=len(gained),
+        loss=len(dropped),
+        gained=gained,
+        dropped=dropped,
+        new_passes=new_passes,
+        limits=limits,
         missed=missed,
         relaxed=relaxed,
         lost=lost,
-        review_only=gain > loss and not (missed or relaxed or lost),
+        review_only=len(gained) > len(dropped) and not (missed or relaxed or lost),
     )
