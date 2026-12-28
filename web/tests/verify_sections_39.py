@@ -371,11 +371,24 @@ def run_for_width(browser, out: Path, width: int) -> None:
     expect(page.locator(".story-card")).to_have_count(len(READER_ARTICLES))
     logged_in = True
 
+    # Check Reader list has no review-only canary strings before entering details
+    list_text = page.locator("body").inner_text()
+    for canary in REVIEW_ONLY_CANARIES:
+        assert canary not in list_text, f"{width}px reader_list leaked canary: {canary}"
+
     # 1. Reader detail verification (4 separate approved published articles)
     for article in READER_ARTICLES:
         page.locator(f'article.story-card h2 a[id="link-{article["entry_id"]}"]').click()
-        expect(page.locator("#article-title")).to_have_text(article["title"])
-        expect(page.locator(".abstract")).to_have_text(article["summary"])
+        title_el = page.locator("#article-title")
+        abstract_el = page.locator(".abstract")
+        connection_el = page.locator(".connection")
+        expect(title_el).to_be_visible()
+        expect(title_el).to_have_text(article["title"])
+        expect(abstract_el).to_be_visible()
+        expect(abstract_el).to_have_text(article["summary"])
+        # Wait for detail API payload (unique explanation) BEFORE checking 3-section absence & leaks
+        expect(connection_el).to_be_visible()
+        expect(connection_el).to_contain_text(article["explanation"])
 
         body_text = page.locator("body").inner_text()
         for canary in REVIEW_ONLY_CANARIES:
@@ -383,21 +396,37 @@ def run_for_width(browser, out: Path, width: int) -> None:
 
         if article["expected_mode"] == "full":
             body = article["body"]
-            expect(page.locator(".story-body section h2")).to_have_text(
-                ["詳しい内容", "活用のイメージ架空の例", "注目する理由と注意点"]
-            )
-            expect(page.locator(".story-body section p")).to_have_text(
-                [body["detail"], body["example"], body["significance"]]
-            )
-            expect(page.locator(".story-body h2 span")).to_have_text(["架空の例"])
+            sections = page.locator(".story-body section")
+            expect(sections).to_have_count(3)
+            expected_pairs = [
+                ("詳しい内容", body["detail"], False),
+                ("活用のイメージ架空の例", body["example"], True),
+                ("注目する理由と注意点", body["significance"], False),
+            ]
+            for sec_idx, (sec_heading, sec_text, has_badge) in enumerate(expected_pairs):
+                sec = sections.nth(sec_idx)
+                h2 = sec.locator("h2")
+                p = sec.locator("p")
+                expect(h2).to_be_visible()
+                expect(h2).to_have_text(sec_heading)
+                expect(p).to_be_visible()
+                expect(p).to_have_text(sec_text)
+                if has_badge:
+                    badge = h2.locator("span")
+                    expect(badge).to_be_visible()
+                    expect(badge).to_have_text("架空の例")
+                else:
+                    expect(h2.locator("span")).to_have_count(0)
             expect(page.get_by_text("架空の例", exact=True)).to_have_count(1)
-            expect(page.locator(".abstract")).not_to_contain_text("架空の例")
+            expect(abstract_el).not_to_contain_text("架空の例")
             expect(page.get_by_role("heading", name="講義とのつながり")).to_be_visible()
             toggle = page.locator(".practice > summary")
             expect(toggle).to_contain_text("理解度チェック")
             toggle.click()
             expect(page.get_by_role("heading", name="自分の言葉で考える")).to_be_visible()
-            expect(page.locator(".reflection details summary")).to_have_text("着眼点を見る")
+            reflection_summary = page.locator(".reflection details summary")
+            expect(reflection_summary).to_be_visible()
+            expect(reflection_summary).to_have_text("着眼点を見る")
         else:
             expect(page.locator(".story-body")).to_have_count(0)
             for heading in ("詳しい内容", "活用のイメージ", "注目する理由と注意点", "架空の例"):
@@ -423,39 +452,51 @@ def run_for_width(browser, out: Path, width: int) -> None:
         row.locator("summary").first.click()
         expect(row).to_have_attribute("open", "")
         copy = row.get_by_role("heading", name="要約", exact=True).locator("..")
+        headings = copy.get_by_role("heading", level=3)
+        paragraphs = copy.locator("p")
 
         if draft["expected_mode"] == "full":
-            expect(copy.get_by_role("heading", level=3)).to_have_text(
-                [
-                    "要約",
-                    "詳しい内容",
-                    "活用のイメージ架空の例",
-                    "注目する理由と注意点",
-                    "解説",
-                    "議論の問い",
-                    "着眼点",
-                ]
-            )
-            expect(copy.locator("p")).to_have_text(
-                [
-                    draft["summary"],
-                    draft["detail"],
-                    draft["example"],
-                    draft["significance"],
-                    draft["explanation"],
-                    draft["discussion"],
-                    draft["focus"],
-                ]
-            )
-            expect(copy.locator("h3 span")).to_have_text(["架空の例"])
+            expected_headings = [
+                "要約",
+                "詳しい内容",
+                "活用のイメージ架空の例",
+                "注目する理由と注意点",
+                "解説",
+                "議論の問い",
+                "着眼点",
+            ]
+            expected_paragraphs = [
+                draft["summary"],
+                draft["detail"],
+                draft["example"],
+                draft["significance"],
+                draft["explanation"],
+                draft["discussion"],
+                draft["focus"],
+            ]
+            expect(headings).to_have_text(expected_headings)
+            expect(paragraphs).to_have_text(expected_paragraphs)
+            for i in range(len(expected_headings)):
+                expect(headings.nth(i)).to_be_visible()
+                expect(paragraphs.nth(i)).to_be_visible()
+            badge = copy.locator("h3 span")
+            expect(badge).to_have_count(1)
+            expect(badge).to_be_visible()
+            expect(badge).to_have_text("架空の例")
             expect(copy.get_by_text("架空の例", exact=True)).to_have_count(1)
         else:
-            expect(copy.get_by_role("heading", level=3)).to_have_text(
-                ["要約", "解説", "議論の問い", "着眼点"]
-            )
-            expect(copy.locator("p")).to_have_text(
-                [draft["summary"], draft["explanation"], draft["discussion"], draft["focus"]]
-            )
+            expected_headings = ["要約", "解説", "議論の問い", "着眼点"]
+            expected_paragraphs = [
+                draft["summary"],
+                draft["explanation"],
+                draft["discussion"],
+                draft["focus"],
+            ]
+            expect(headings).to_have_text(expected_headings)
+            expect(paragraphs).to_have_text(expected_paragraphs)
+            for i in range(len(expected_headings)):
+                expect(headings.nth(i)).to_be_visible()
+                expect(paragraphs.nth(i)).to_be_visible()
             expect(copy.get_by_text("架空の例", exact=False)).to_have_count(0)
             copy_text = copy.inner_text()
             for hidden_val in draft["hidden_values"]:
@@ -465,6 +506,24 @@ def run_for_width(browser, out: Path, width: int) -> None:
 
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
             f"Review horizontal overflow at {width}px on {draft['key']}"
+        )
+
+    # 3. Return from Operator review back to Reader list & detail and confirm zero canary leakage
+    page.get_by_role("button", name="← 記事一覧へ").click()
+    expect(page.locator(".story-card")).to_have_count(len(READER_ARTICLES))
+    returned_list_text = page.locator("body").inner_text()
+    for canary in REVIEW_ONLY_CANARIES:
+        assert canary not in returned_list_text, (
+            f"{width}px reader_list after review leaked canary: {canary}"
+        )
+    first_article = READER_ARTICLES[0]
+    page.locator(f'article.story-card h2 a[id="link-{first_article["entry_id"]}"]').click()
+    expect(page.locator(".connection")).to_be_visible()
+    expect(page.locator(".connection")).to_contain_text(first_article["explanation"])
+    returned_detail_text = page.locator("body").inner_text()
+    for canary in REVIEW_ONLY_CANARIES:
+        assert canary not in returned_detail_text, (
+            f"{width}px reader_detail after review leaked canary: {canary}"
         )
 
     page.close()
