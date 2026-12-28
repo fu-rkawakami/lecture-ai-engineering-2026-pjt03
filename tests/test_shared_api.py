@@ -13,6 +13,7 @@ from test_operations_inspection import inspect, submit
 from test_operator_quality import save
 
 from pjt03.common.clock import JST, millis
+from pjt03.common.rehearsal import rehearsal
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.desk import Desk, minute
 from pjt03.daily.policy import OWNER_POLICY, OWNER_STOP
@@ -421,7 +422,8 @@ def test_settings_snapshot_virtual_vs_real_mismatch_and_isolation(isolated, monk
         live=True,
     )
 
-    # Inside isolated(), settings_snapshot must still evaluate at the explicit `at`, not virtual clock.
+    # Inside isolated() with real clock at 2026-12-26, settings_snapshot must evaluate
+    # strictly at the explicit `at` and restore the exact same rehearsal context.
     _, clock = isolated
     clock.at = datetime(2026, 12, 26, 9, 0, tzinfo=JST)
     shared_run.start(*isolated, "owner")
@@ -429,12 +431,23 @@ def test_settings_snapshot_virtual_vs_real_mismatch_and_isolation(isolated, monk
     scoped, virtual, _ = shared_run.session(run)
     assert virtual.now().date().isoformat() == "2026-12-18"
     with shared_io.isolated(scoped, virtual, None):
+        before_io = rehearsal.get()
+        assert before_io is not None
+        snap_before = console.settings_snapshot(
+            dict(until=millis(datetime(2026, 12, 28, 0, 0, tzinfo=JST)), limit=4_000_000),
+            datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST),
+        )
+        assert snap_before["limit_micro_usd"] == 4_000_000
+        assert snap_before["enabled"] is True
+        assert rehearsal.get() is before_io
+
         snap = console.settings_snapshot(
             dict(until=millis(datetime(2026, 12, 28, 0, 0, tzinfo=JST)), limit=4_000_000),
             datetime(2026, 12, 26, 9, 0, tzinfo=JST),
         )
         assert snap["limit_micro_usd"] == 3_500_000
         assert snap["enabled"] is True
+        assert rehearsal.get() is before_io
 
 
 def test_shared_desk_real_date_limit_and_read_only_keys(isolated):
@@ -456,18 +469,20 @@ def test_shared_desk_real_date_limit_and_read_only_keys(isolated):
     run = manual.current(*isolated, "owner")
     prefix = "SIM#" + run.marker["run_id"] + "#"
 
+    seen = []
+
     def check_ops(params, model, **kwargs):
-        assert model.name not in ("PutItem", "UpdateItem", "DeleteItem", "TransactWriteItems")
+        assert model.name in ("GetItem", "Query")
+        seen.append(model.name)
         if model.name == "Query":
             assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(prefix)
             return
-        if model.name == "GetItem":
-            pk, sk = (params["Key"][key]["S"] for key in ("pk", "sk"))
-            assert pk.startswith(prefix) or (pk, sk) in (
-                manual.KEY,
-                ("SETUP", "READY"),
-                ("CONTROL", "PERMISSION"),
-            )
+        pk, sk = (params["Key"][key]["S"] for key in ("pk", "sk"))
+        assert pk.startswith(prefix) or (pk, sk) in (
+            manual.KEY,
+            ("SETUP", "READY"),
+            ("CONTROL", "PERMISSION"),
+        )
 
     events = base.client.meta.events
     events.register("before-parameter-build.dynamodb.*", check_ops)
@@ -475,6 +490,7 @@ def test_shared_desk_real_date_limit_and_read_only_keys(isolated):
         after = call(isolated, "admin/desk")
     finally:
         events.unregister("before-parameter-build.dynamodb.*", check_ops)
+    assert seen and "GetItem" in seen
     assert after["control"] is None
     assert after["metrics"]["budget_status"] is None
     assert set(after["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
@@ -553,8 +569,11 @@ def test_window_desk_settings_snapshot_isolated_from_normal_ledger(isolated, mon
     run = manual.current(win, clock, "owner")
     prefix = "SIM#" + run.marker["run_id"] + "#"
 
+    seen = []
+
     def check_no_normal_ledger(params, model, **kwargs):
-        assert model.name not in ("PutItem", "UpdateItem", "DeleteItem", "TransactWriteItems")
+        assert model.name in ("GetItem", "Query")
+        seen.append(model.name)
         if model.name == "GetItem":
             pk = params["Key"]["pk"]["S"]
             assert pk.startswith(prefix)
@@ -567,6 +586,7 @@ def test_window_desk_settings_snapshot_isolated_from_normal_ledger(isolated, mon
         win_desk = call(isolated, "admin/desk")
     finally:
         events.unregister("before-parameter-build.dynamodb.*", check_no_normal_ledger)
+    assert seen and "GetItem" in seen
 
     win_snap = win_desk["settings_snapshot"]
     assert win_desk["control"] is None
@@ -602,11 +622,15 @@ def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, mon
             TableName=base.table,
             Key={"pk": {"S": scoped.partition("SETUP")}, "sk": {"S": "READY"}},
         )
+        assert scoped.get("SETUP", "READY") == {}
         with pytest.raises((ApiError, Hold)):
             call(isolated, "admin/desk")
         return
 
+    mutated = False
+
     def mutate_mid_request(*args, **kwargs):
+        nonlocal mutated
         result = orig_dashboard(*args, **kwargs)
         row = base.get("SETUP", "READY")
         if mutation == "delete_base":
@@ -614,6 +638,7 @@ def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, mon
                 TableName=base.table,
                 Key={"pk": {"S": "SETUP"}, "sk": {"S": "READY"}},
             )
+            mutated = True
             return result
         if mutation == "until":
             row["until"] -= 60_000
@@ -624,8 +649,10 @@ def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, mon
         elif mutation == "revoked":
             row["revoked"] = True
         base.commit(row)
+        mutated = True
         return result
 
     monkeypatch.setattr(console, "dashboard", mutate_mid_request)
     with pytest.raises((ApiError, Hold)):
         call(isolated, "admin/desk")
+    assert mutated is True
