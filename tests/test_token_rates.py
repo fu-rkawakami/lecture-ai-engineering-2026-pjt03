@@ -280,3 +280,162 @@ def test_publication_intro_may_be_separated_with_the_same_evidence():
     proof = claims.verify_claims(draft, sel, ("test",), r)
     assert proof.claims[1].text == "架空誌の公開記録には、"
     assert proof.claims[2].evidence == (0,)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "10月から値上げする",
+        "来月から二割引き",
+        "来月改定する",
+        "キャンペーン終了",
+        "契約期間で変更",
+        "入力に限る",
+        "従量割引を適用",
+        "条件あり",
+    ],
+)
+def test_unpriced_qualifiers_are_not_silently_dropped(extra):
+    assert unmatched_facts(INPUT, GOLD + "\n" + extra)
+    assert unmatched_facts(INPUT, extra + "\n" + GOLD)
+
+
+@pytest.mark.parametrize("unit", ["100万入力トークン", "入力トークン100万"])
+@pytest.mark.parametrize("currency", ["円", "ユーロ"])
+def test_unparsed_word_order_does_not_allow_reversed_price(unit, currency):
+    basis = f"Palmは{unit}当たり2{currency}、{unit.replace('入力', '出力')}当たり8{currency}"
+    assert unmatched_facts(f"Palmは{unit}当たり8{currency}", basis)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "出力50万kWの発電所に3億円を投資",
+        "入力100万トークン当たりの単価を比較する",
+        "出力は3バンドル",
+        "出力の第一ハードル",
+        "出力先は関東一円",
+    ],
+)
+def test_non_rates_are_not_prices(text):
+    assert not unmatched_facts(text, text)
+
+
+@pytest.mark.parametrize("other", ["資金調達額は2億円。", "講座の参加は無料。"])
+def test_non_price_fact_can_cite_another_line(other):
+    assert not unmatched_facts(other, GOLD + "\n" + other)
+    assert unmatched_facts("出力2ドル", GOLD + "\n" + other)
+
+
+def test_grouping_and_numbers_in_plan_names():
+    grouped = "青2プランは入力1,000,000トークン当たり1,200円"
+    flat = grouped.replace(",", "")
+    assert not unmatched_facts(grouped, flat)
+    assert not unmatched_facts(flat, grouped)
+    assert unmatched_facts(grouped, flat.replace("青2", "青3"))
+    assert unmatched_facts(grouped.replace("1,200", "1,20"), flat)
+    assert not unmatched_facts(
+        REPORTED.replace("Palm", "Palm2"), PUBLICATION.replace("Palm", "Palm2")
+    )
+    assert unmatched_facts(REPORTED.replace("Palm", "Palm2"), PUBLICATION)
+
+
+@pytest.mark.parametrize("currency", ["ドル", "米ドル", "円", "ユーロ"])
+def test_only_wrong_rate_is_diagnosed(currency):
+    basis = GOLD.replace("ドル", currency)
+    fact = claims.Claim(0, "summary", basis, "fact", (0,), (), "一致", "")
+    lead = SimpleNamespace(facts=[basis])
+    for amount, category in (("2", "PRICE_ROLE_MISMATCH"), ("9", "VALUE_UNMATCHED")):
+        incorrect = basis.replace("8" + currency, amount + currency)
+        derived = claims.Claim(1, "example", incorrect, "inference", (), (0,), "妥当", "")
+        for checked in ([replace(fact, text=incorrect)], [fact, derived]):
+            assert [e.detail["category"] for _, e in claims._issues(lead, checked)] == [category]
+
+
+def test_split_rate_can_only_be_reassembled_from_all_cited_parts():
+    first, tail = GOLD.split("、")
+    a = claims.Claim(0, "summary", first + "、", "fact", (0,), (), "一致", "")
+    b = replace(a, text=tail)
+    c = claims.Claim(1, "example", GOLD, "inference", (), (1, 0), "妥当", "")
+    lead = SimpleNamespace(facts=[GOLD])
+    assert not list(claims._issues(lead, [a, b, c]))
+    for i in (0, 1):
+        assert list(claims._issues(lead, [a, b, replace(c, premise_ids=(i,))]))
+
+
+@pytest.mark.parametrize("verdict", ["不足", "矛盾"])
+@pytest.mark.parametrize("evidence", [[0], [], [1]])
+def test_rejected_tail_never_marks_the_correct_head(verdict, evidence):
+    from test_lecture_mechanisms import judge_reply
+
+    from pjt03.editorial.checks import Article
+
+    sel = replace(CASES[-2], facts=(GOLD, BLUE)).selection()
+    text = GOLD.replace("8ドル", "9ドル")
+    draft = Article("料金の確認", text, "条件を確認する。", "何を変えるか。", "どんな条件ですか？")
+    r = judge_reply(
+        dict(
+            sentences=claims.sentences(draft),
+            reference=claims.reference(sel, draft, ("test",)),
+            source_data=dict(facts=sel.event.lead.facts),
+        ),
+        "妥当",
+    )
+    q = r["claims"][1]
+    r["claims"][1:2] = [
+        dict(q, end=text.index("、") + 1),
+        dict(q, verdict=verdict, evidence=evidence),
+    ]
+    args = draft, sel, ("test",), r
+    with pytest.raises(claims.JudgeHold) as error:
+        claims.verify_claims(*args)
+    assert error.value.detail["category"] == verdict
+    (finding,) = claims.findings(*args, anchors=True)
+    assert finding["category"] == verdict
+    assert finding["anchor"] == claims.digest(claims.fold(text.split("、")[1]).encode())
+
+
+@pytest.mark.parametrize(
+    "line", ["来月から半額になる", "20%引き下げ", "二割安", "六月から倍になる", "来月見直す"]
+)
+def test_price_change_without_amount(line):
+    assert unmatched_facts(INPUT, GOLD + "\n" + line)
+
+
+@pytest.mark.parametrize("currency", ["円", "ユーロ", "元"])
+def test_direction_without_token_unit(currency):
+    source = f"入力料金は2{currency}、出力料金は8{currency}"
+    assert not unmatched_facts(source, source)
+    assert unmatched_facts(f"入力料金は8{currency}、出力料金は2{currency}", source)
+    assert unmatched_facts(
+        f"入力100万トークンで8{currency}、出力100万トークンで2{currency}", source
+    )
+
+
+def test_word_amount_after_possessive():
+    assert unmatched_facts("入力の料金は三ドル", "入力の料金は六ドル")
+
+
+def test_group_mismatch_does_not_anchor_the_first_clause():
+    first, tail = GOLD.split("、")
+    a = claims.Claim(0, "summary", first + "、", "fact", (0,), (), "一致", "")
+    b = replace(a, text=tail.replace("8ドル", "9ドル"))
+    lead = SimpleNamespace(facts=[GOLD])
+    ((anchor, issue),) = claims._issues(lead, [a, b])
+    assert anchor.text == a.text + b.text
+    assert issue.detail["category"] == "VALUE_UNMATCHED"
+
+
+@pytest.mark.parametrize("unit", ["円", "万円", "ユーロ", "元"])
+@pytest.mark.parametrize("prefix", ["約", "ほぼ", "およそ", "通常は"])
+def test_distant_or_approximate_rates_do_not_match_by_amount_alone(prefix, unit):
+    text = f"入力料金は{prefix}2{unit}、出力料金は{prefix}8{unit}"
+    assert unmatched_facts(text, text.translate(str.maketrans("28", "82")))
+
+
+def test_currency_words_are_not_always_amounts():
+    assert unmatched_facts("出力料金は通常三ドル", "$6 per 1M output tokens")
+    assert unmatched_facts("出力は約三ドル", "$6 per 1M output tokens")
+    for text in ("入力を一元管理する", "トークン使用量を一元管理する", "入力を一元化した"):
+        assert not unmatched_facts(text, text)
+    assert unmatched_facts(INPUT, GOLD + "\n来月から安くなる")

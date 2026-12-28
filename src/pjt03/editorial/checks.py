@@ -21,9 +21,8 @@ from pjt03.editorial.selection import (
     plain,
 )
 from pjt03.editorial.token_rates import (
-    monetary,
-    supports_rates,
-    token_price,
+    mismatched_rates,
+    needs_rate_context,
     unsupported_word_amount,
 )
 
@@ -192,16 +191,20 @@ def _rates(text: str) -> set:
 def conflicting_prices(claim: str, basis: str) -> set:
     """Require a cited rate in the claimed direction, even for an equal amount."""
     text = _ungroup(fold(claim))
-    if token_price(text) or (monetary(text) and token_price(fold(basis))):
-        if supports_rates(fold(claim), fold(basis)):
-            return set()
+    source = _ungroup(fold(basis))
+    if needs_rate_context(text, source):
+        conflicts = mismatched_rates(text, source)
+        if conflicts is not None:
+            return {(_price(str(amount)), currency) for currency, _, amount in conflicts}
         # Unsupported amounts (including words with no Arabic numerals)
         # must not turn failed plan matching into an empty mismatch set.
-        return {
+        amounts = {
             (_price(m["amount"]), m["unit"] if m["unit"] in ("円", "ユーロ") else "ドル")
             for m in NUMBER.finditer(text)
             if m["prefix"] or m["unit"] in ("usd", "米ドル", "ドル", "usドル", "円", "ユーロ")
-        } or {("", "無効金額")}
+        }
+        # Prefer an absent value or currency over a role error on a matching amount.
+        return (amounts - evidence_quantities(source)) or amounts or {("", "無効金額")}
     if unsupported_word_amount(text):
         return {("", "無効金額")}
     if not any(marker in text for marker in ("$", "ドル", "usd")):
