@@ -79,13 +79,27 @@ export type ScheduleEvaluation = {
   needsRefresh: boolean;
 };
 
+export const PIPELINE_LABELS = {
+  excluded: "講義との関連なし",
+  selection_hold: "関連を自動判定できず",
+  deferred: "作成枠の上限",
+  generation_hold: "原稿の生成に至らず",
+  judge_hold: "照合AIが指摘",
+  validation_hold: "機械検査で不合格",
+  check_error: "照合・再修正が完了せず",
+} as const;
+
 export type PipelineSummary = {
   selectedTotal: number;
+  selectedRelevant: number;
   generatedForCheck: number;
-  generatedLabel: "原稿を生成して照合へ";
+  generatedLabel: "照合に回した原稿";
   passed: number;
-  preCheckStoppedTotal: number;
-  preCheckStops: { label: string; count: number }[];
+  selectionStoppedTotal: number;
+  selectionStops: { label: string; count: number }[];
+  selectionHoldCount: number;
+  generationStoppedTotal: number;
+  generationStops: { label: string; count: number }[];
   checkStoppedTotal: number;
   checkStops: { label: string; count: number }[];
   stops: { label: string; count: number }[];
@@ -383,35 +397,60 @@ export function isStaleUpdate(
   return referenceNowMs - updatedMs > DAY_MS;
 }
 
+export function formatPreExclusionNote(
+  received: number | null | undefined,
+  eligible: number | null | undefined,
+): string | null {
+  if (
+    typeof received === "number" &&
+    typeof eligible === "number" &&
+    Number.isFinite(received) &&
+    Number.isFinite(eligible) &&
+    received > eligible
+  ) {
+    return `選定前の素材 ${received.toLocaleString("ja-JP")} 件のうち ${(received - eligible).toLocaleString("ja-JP")} 件は、選定前に対象外となりました（鮮度切れ・除外記録・処理済み・重複など）。`;
+  }
+  return null;
+}
+
 export function summarizePipeline(p: AdminPipeline | null | undefined): PipelineSummary | null {
   if (!p) return null;
-  const preCheckOutcomes: { label: string; count: number }[] = [
-    { label: "講義との関連なし", count: p.excluded },
-    { label: "選定を保留", count: p.selection_hold },
-    { label: "作成枠の上限", count: p.deferred },
-    { label: "照合前に生成を保留", count: p.generation_hold },
+  const selectionOutcomes: { label: string; count: number }[] = [
+    { label: PIPELINE_LABELS.excluded, count: p.excluded },
+    { label: PIPELINE_LABELS.selection_hold, count: p.selection_hold },
+  ];
+  const generationOutcomes: { label: string; count: number }[] = [
+    { label: PIPELINE_LABELS.deferred, count: p.deferred },
+    { label: PIPELINE_LABELS.generation_hold, count: p.generation_hold },
   ];
   const checkOutcomes: { label: string; count: number }[] = [
-    { label: "照合AIが指摘", count: p.judge_hold },
-    { label: "プログラムの検査で保留", count: p.validation_hold },
-    { label: "照合・再修正が未完了", count: p.check_error },
+    { label: PIPELINE_LABELS.judge_hold, count: p.judge_hold },
+    { label: PIPELINE_LABELS.validation_hold, count: p.validation_hold },
+    { label: PIPELINE_LABELS.check_error, count: p.check_error },
   ];
-  const preCheckStoppedTotal = preCheckOutcomes.reduce((sum, item) => sum + item.count, 0);
+  const selectionStoppedTotal = selectionOutcomes.reduce((sum, item) => sum + item.count, 0);
+  const generationStoppedTotal = generationOutcomes.reduce((sum, item) => sum + item.count, 0);
   const checkStoppedTotal = checkOutcomes.reduce((sum, item) => sum + item.count, 0);
   const generatedForCheck = p.passed + checkStoppedTotal;
-  const selectedTotal = preCheckStoppedTotal + generatedForCheck;
-  const preCheckStops = preCheckOutcomes.filter((item) => item.count > 0);
+  const selectedRelevant = generationStoppedTotal + generatedForCheck;
+  const selectedTotal = selectionStoppedTotal + selectedRelevant;
+  const selectionStops = selectionOutcomes.filter((item) => item.count > 0);
+  const generationStops = generationOutcomes.filter((item) => item.count > 0);
   const checkStops = checkOutcomes.filter((item) => item.count > 0);
   return {
     selectedTotal,
+    selectedRelevant,
     generatedForCheck,
-    generatedLabel: "原稿を生成して照合へ",
+    generatedLabel: "照合に回した原稿",
     passed: p.passed,
-    preCheckStoppedTotal,
-    preCheckStops,
+    selectionStoppedTotal,
+    selectionStops,
+    selectionHoldCount: p.selection_hold,
+    generationStoppedTotal,
+    generationStops,
     checkStoppedTotal,
     checkStops,
-    stops: [...preCheckStops, ...checkStops],
+    stops: [...selectionStops, ...generationStops, ...checkStops],
     repaired: p.repaired,
     repairedPassed: p.repaired_passed,
     previous: p.previous,

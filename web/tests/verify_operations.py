@@ -2865,27 +2865,40 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(ops_details).to_contain_text("$0.095000")
             expect(ops_details).not_to_contain_text("本日（実日付）の予算状態")
             stages = page.get_by_role("region", name="選定と照合の内訳")
+            expect(stages).to_contain_text("今回の選定対象8 件")
+            expect(stages).to_contain_text("講義との関連あり5 件")
+            expect(stages).to_contain_text("照合に回した原稿4 件")
+            expect(stages).to_contain_text("照合通過1 件")
+            expect(stages).to_contain_text("選定前の素材 17 件のうち 9 件は、選定前に対象外となりました")
             expect(stages.get_by_role("heading", level=4)).to_have_text(
                 [
-                    "選定〜生成前の見送り・保留（計 4 件）",
-                    "照合での保留・未完了（計 3 件）",
-                    "素材と選定の規模",
+                    "選定で見送り（計 3 件・8 → 5）",
+                    "生成で見送り（計 1 件・5 → 4）",
+                    "照合で見送り・未完了（計 3 件・4 → 1）",
                 ]
             )
-            pre_group = stages.get_by_role(
-                "heading", level=4, name="選定〜生成前の見送り・保留（計 4 件）"
+            expect(stages).not_to_contain_text("素材と選定の規模")
+            selection_group = stages.get_by_role(
+                "heading", level=4, name="選定で見送り（計 3 件・8 → 5）"
+            ).locator("..")
+            generation_group = stages.get_by_role(
+                "heading", level=4, name="生成で見送り（計 1 件・5 → 4）"
             ).locator("..")
             check_group = stages.get_by_role(
-                "heading", level=4, name="照合での保留・未完了（計 3 件）"
+                "heading", level=4, name="照合で見送り・未完了（計 3 件・4 → 1）"
             ).locator("..")
-            expect(pre_group).to_contain_text("講義との関連なし")
-            expect(pre_group).not_to_contain_text("照合AIが指摘")
+            expect(selection_group).to_contain_text("講義との関連なし")
+            expect(selection_group).to_contain_text("関連を自動判定できず")
+            expect(selection_group).to_contain_text("個別の操作は不要です")
+            expect(selection_group).not_to_contain_text("照合AIが指摘")
+            expect(generation_group).to_contain_text("作成枠の上限")
+            expect(generation_group).not_to_contain_text("講義との関連なし")
             expect(check_group).to_contain_text("照合AIが指摘")
-            expect(check_group).to_contain_text("プログラムの検査で保留")
+            expect(check_group).to_contain_text("機械検査で不合格")
+            expect(check_group).to_contain_text("照合・再修正が完了せず")
+            expect(check_group).to_contain_text("日付の用途 1件")
+            expect(check_group).to_contain_text("照合の出力上限 1件")
             expect(check_group).not_to_contain_text("講義との関連なし")
-            expect(stages).to_contain_text("日付の用途 1件")
-            expect(stages).to_contain_text("照合の出力上限 1件")
-            expect(stages).to_contain_text("原稿を生成して照合へ4 件")
             assert page.evaluate(
                 "document.documentElement.scrollWidth<=document.documentElement.clientWidth"
             )
