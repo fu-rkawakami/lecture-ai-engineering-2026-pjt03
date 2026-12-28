@@ -8,11 +8,15 @@ import {
   evaluateSchedule,
   extractAttentionItems,
   formatPreExclusionNote,
+  formatSourceGuideNote,
+  formatSourceReason,
   isStaleUpdate,
   jstDateKey,
   normalizeSourceOutcomes,
+  orderSourceOutcomesForDisplay,
   resolveArticleProvenance,
   resolveReferenceNowMs,
+  shouldShowSourceReached,
   summarizeMonitorRate,
   summarizePipeline,
   summarizeRates,
@@ -620,13 +624,14 @@ test("normalizeSourceOutcomes and extractAttentionItems handle 8 statuses, aggre
   assert.equal(norm.items[1].unitLabel, "検索結果");
   assert.equal(norm.items[1].severity, "normal");
   assert.equal(norm.items[2].severity, "warn"); // S12: SOURCE_FAILED is warn
+  assert.equal(norm.items[4].statusLabel, "取得見送り");
   assert.equal(norm.items[6].severity, "warn"); // S7: NOT_RUN matches alert severity on expectedRunDay
 
   const alerts = extractAttentionItems(structuredDay, liveOpts(ref));
   assert.equal(alerts.some((a) => a.code.includes("web_search.ja")), false); // EMPTY never flagged
   assert.equal(alerts.find((a) => a.code === "SOURCE_FAILED:web_search.en")?.severity, "warn");
   assert.equal(alerts.some((a) => a.code === "SOURCE_PARTIAL:hf_hub"), true);
-  assert.equal(alerts.some((a) => a.code === "SOURCE_HELD:gcp"), true);
+  assert.equal(alerts.find((a) => a.code === "SOURCE_HELD:gcp")?.title, "GCP Feedの取得を見送り");
   assert.equal(alerts.some((a) => a.code === "SOURCE_PENDING_STALLED:cf"), true); // S5
   assert.equal(alerts.some((a) => a.code === "SOURCE_NOT_RUN:k8s"), true);
   assert.equal(alerts.some((a) => a.code === "SOURCE_UNKNOWN:weird"), true);
@@ -805,4 +810,114 @@ test("resolveArticleProvenance preserves duplicate-URL evidence sources in order
     { displayName: "Lead Source", url: sharedUrl, factIndices: [0, 1] },
     { displayName: "Cross-Referenced Source", url: sharedUrl, factIndices: [] },
   ]);
+});
+
+test("orderSourceOutcomesForDisplay stably orders DONE/PARTIAL before EMPTY before others", () => {
+  const input = [
+    { sourceId: "failed", status: "FAILED" },
+    { sourceId: "held", status: "HELD" },
+    { sourceId: "empty1", status: "EMPTY" },
+    { sourceId: "partial", status: "PARTIAL" },
+    { sourceId: "not_run", status: "NOT_RUN" },
+    { sourceId: "done1", status: "DONE" },
+    { sourceId: "pending", status: "PENDING" },
+    { sourceId: "empty2", status: "EMPTY" },
+    { sourceId: "unrecorded", status: "UNRECORDED" },
+    { sourceId: "weird", status: "FUTURE_STATUS" },
+    { sourceId: "done2", status: "DONE" },
+  ];
+  const snapshot = input.map((r) => r.sourceId);
+  const ordered = orderSourceOutcomesForDisplay(input);
+  assert.deepEqual(input.map((r) => r.sourceId), snapshot);
+  assert.deepEqual(orderSourceOutcomesForDisplay([]), []);
+  assert.deepEqual(
+    ordered.map((r) => r.sourceId),
+    [
+      "partial",
+      "done1",
+      "done2",
+      "empty1",
+      "empty2",
+      "failed",
+      "held",
+      "not_run",
+      "pending",
+      "unrecorded",
+      "weird",
+    ],
+  );
+});
+
+test("shouldShowSourceReached hides zero or null reached on non-acquired rows", () => {
+  assert.equal(shouldShowSourceReached({ status: "DONE", reached: 0 }, "structured"), true);
+  assert.equal(shouldShowSourceReached({ status: "PARTIAL", reached: null }, "structured"), true);
+  assert.equal(shouldShowSourceReached({ status: "FAILED", reached: 1 }, "structured"), true);
+  assert.equal(shouldShowSourceReached({ status: "HELD", reached: 1 }, "structured"), true);
+  assert.equal(shouldShowSourceReached({ status: "EMPTY", reached: 1 }, "structured"), true);
+  assert.equal(shouldShowSourceReached({ status: "FAILED", reached: 0 }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "FAILED", reached: null }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "HELD", reached: 0 }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "EMPTY", reached: 0 }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "NOT_RUN", reached: null }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "PENDING", reached: null }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "UNRECORDED", reached: null }, "structured"), false);
+  assert.equal(shouldShowSourceReached({ status: "DONE", reached: 2 }, "legacy"), false);
+});
+
+test("formatSourceGuideNote covers structured positive/zero/null and legacy modes", () => {
+  assert.equal(
+    formatSourceGuideNote(64, "structured"),
+    "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが上の「今回の選定対象（64 件）」に進みます。",
+  );
+  assert.equal(
+    formatSourceGuideNote(0, "structured"),
+    "今回の選定対象は 0 件でした。取得済みの素材があっても、重複・鮮度切れ・対象外や処理済みとして除かれた場合は 0 件になります。",
+  );
+  assert.equal(
+    formatSourceGuideNote(null, "structured"),
+    "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが選定に進みます。",
+  );
+  assert.equal(
+    formatSourceGuideNote(64, "legacy"),
+    "各情報源の取得件数と、上の「選定と照合の内訳」の件数は集計単位や対象が異なります。",
+  );
+});
+
+test("formatSourceReason explains temporary failure, invalid response, partial status, and missing reason fallbacks", () => {
+  const lookup = (code) => `fallback:${code}`;
+  assert.equal(
+    formatSourceReason({ status: "FAILED", reasonCode: "TEMPORARY_FAILURE" }, lookup),
+    "取得先との通信エラーや一時的な障害により取得できませんでした。続く場合は確認してください。",
+  );
+  assert.equal(
+    formatSourceReason({ status: "PARTIAL", reasonCode: "TEMPORARY_FAILURE" }, lookup),
+    "通信エラーや一時的な障害により、一部を取得できませんでした。続く場合は確認してください。",
+  );
+  assert.equal(
+    formatSourceReason({ status: "HELD", reasonCode: "INVALID_RESPONSE" }, lookup),
+    "取得先から想定外の形式のデータが返ったため、今回の取り込みを見送りました。続く場合は取得処理の確認が必要です。",
+  );
+  assert.equal(
+    formatSourceReason({ status: "PARTIAL", reasonCode: "INVALID_RESPONSE" }, lookup),
+    "一部で想定外の形式のデータが返ったため、その分の取り込みを見送りました。続く場合は取得処理の確認が必要です。",
+  );
+  assert.equal(
+    formatSourceReason({ status: "FAILED", reasonCode: "TIMEOUT" }, lookup),
+    "fallback:TIMEOUT",
+  );
+  assert.equal(
+    formatSourceReason({ status: "HELD", reasonCode: null }, lookup),
+    "詳しい理由は記録されていません。今回は取り込みを見送りました。",
+  );
+  assert.equal(
+    formatSourceReason({ status: "FAILED", reasonCode: null }, lookup),
+    "詳しい理由は記録されていません。今回は取り込めませんでした。",
+  );
+  assert.equal(
+    formatSourceReason({ status: "PARTIAL", reasonCode: null }, lookup),
+    "一部のみ取得しました（詳しい理由は記録されていません）。",
+  );
+  assert.equal(formatSourceReason({ status: "DONE", reasonCode: null }, lookup), "");
+  assert.equal(formatSourceReason({ status: "EMPTY", reasonCode: null }, lookup), "");
+  assert.equal(formatSourceReason({ status: "NOT_RUN", reasonCode: null }, lookup), "");
 });

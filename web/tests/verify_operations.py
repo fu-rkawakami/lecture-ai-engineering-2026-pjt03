@@ -2836,17 +2836,50 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             attention.get_by_role("button", name="情報源へ").first.click()
             expect(sources).to_have_attribute("open", "")
             expect(sources.locator(":scope > summary")).to_be_focused()
+            expect(sources).to_contain_text(
+                "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが"
+            )
             expect(sources).to_contain_text("論文 5 件")
             expect(sources).to_contain_text("日付確認済み 5 件")
             expect(sources).to_contain_text("確認待ち到達 原稿 2 件")
             expect(sources).to_contain_text("一部取得")
-            expect(sources).to_contain_text("一時的に取得できませんでした。")
+            expect(sources).to_contain_text(
+                "通信エラーや一時的な障害により、一部を取得できませんでした。続く場合は確認してください。"
+            )
             expect(sources).to_contain_text("該当なし")
             expect(sources).to_contain_text("検索結果 0 件")
             expect(sources).to_contain_text("取得失敗")
+            expect(sources).to_contain_text("取得見送り")
             expect(sources).to_contain_text("待機中")
             expect(sources).to_contain_text("未実行")
             expect(sources).to_contain_text("未記録")
+            gcp_row = sources.locator("li").filter(has_text="Google Cloud 全製品")
+            expect(gcp_row).to_contain_text("取得見送り")
+            expect(gcp_row).to_contain_text(
+                "詳しい理由は記録されていません。今回は取り込みを見送りました。"
+            )
+            expect(gcp_row).not_to_contain_text("確認待ち到達")
+            expect(
+                sources.locator("li").filter(has_text="Web検索（日本語）")
+            ).not_to_contain_text("確認待ち到達")
+            expect(
+                sources.locator("li").filter(has_text="Web検索（英語）")
+            ).not_to_contain_text("確認待ち到達")
+            source_order = sources.locator("li").evaluate_all(
+                "(els) => els.map((el) => el.querySelector('span')?.textContent || '')"
+            )
+            assert source_order.index("arXiv") < source_order.index("Web検索（日本語）"), (
+                source_order
+            )
+            assert source_order.index("Hugging Face Hub") < source_order.index("Web検索（日本語）"), (
+                source_order
+            )
+            assert source_order.index("Web検索（日本語）") < source_order.index("Web検索（英語）"), (
+                source_order
+            )
+            assert source_order.index("Web検索（日本語）") < source_order.index(
+                "Google Cloud 全製品"
+            ), source_order
             expect(sources.get_by_text("報告 9 件、完了 8 件", exact=False)).to_be_hidden()
             sources.get_by_text("Web検索の操作詳細", exact=True).click()
             expect(sources.get_by_text("報告 9 件、完了 8 件", exact=False)).to_contain_text(

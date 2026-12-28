@@ -9,7 +9,11 @@ import {
   PIPELINE_LABELS,
   evaluateDaySummary,
   formatPreExclusionNote,
+  formatSourceGuideNote,
+  formatSourceReason,
   jstDateKey,
+  orderSourceOutcomesForDisplay,
+  shouldShowSourceReached,
   summarizeMonitorRate,
   summarizePipeline,
   summarizeRates,
@@ -344,6 +348,9 @@ function SourceOutcomes({
 
   if (sources.mode === "none" && searchRows.length === 0) return null;
 
+  const orderedItems = orderSourceOutcomesForDisplay(sources.items);
+  const pipelineSummary = summarizePipeline(d.pipeline);
+
   return (
     <details
       id="insights-sources"
@@ -355,13 +362,16 @@ function SourceOutcomes({
       {sources.mode === "unrecorded" && (
         <p className={ui.note}>旧記録のため、当日有効な情報源の一覧を確認できません。</p>
       )}
-      {sources.mode === "structured" && sources.items.length === 0 && (
+      {sources.mode === "structured" && orderedItems.length === 0 && (
         <p className={ui.note}>この配信日に有効な情報源はありませんでした。</p>
       )}
-      {sources.items.length > 0 && (
+      {orderedItems.length > 0 && (
         <>
+          <p className={ui.note}>
+            {formatSourceGuideNote(pipelineSummary?.selectedTotal ?? null, sources.mode)}
+          </p>
           <ul className={ui.sourceList}>
-            {sources.items.map((row) => {
+            {orderedItems.map((row) => {
               let countText = "";
               if (row.count !== null) {
                 if (row.sourceId === "durability") {
@@ -381,11 +391,10 @@ function SourceOutcomes({
                 row.datedCount !== null
                   ? `日付確認済み ${count(row.datedCount)}`
                   : "";
-              const reachedText =
-                sources.mode === "structured"
-                  ? `確認待ち到達 ${row.reached === null ? "未測定" : "原稿 " + count(row.reached)}`
-                  : "";
-              const reasonText = row.reasonCode ? reason(row.reasonCode) : "";
+              const reachedText = shouldShowSourceReached(row, sources.mode)
+                ? `確認待ち到達 ${row.reached === null ? "未測定" : "原稿 " + count(row.reached)}`
+                : "";
+              const reasonText = formatSourceReason(row, reason);
               return (
                 <li key={row.sourceId} className={ui.sourceRow}>
                   <span className={ui.sourceName}>{row.displayName}</span>
