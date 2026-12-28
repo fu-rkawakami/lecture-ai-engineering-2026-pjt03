@@ -17,6 +17,7 @@ from pjt03.editorial.selection import fold
 from pjt03.run_control.costs import LUNA
 
 LIMITS = (12288, 8192)
+MARGIN = 512
 GRANTS = ("fixture",)
 ARMS = ("original", "offsets")
 OFFSETS = (
@@ -35,8 +36,11 @@ def end_notes(text):
         for m in pattern.finditer(normalized)
     ]
     ends = []
+    blank = " 、，,。？！!?」』）】〉》”’)]}\t\r\n　"
     for i, char in enumerate(text, 1):
-        if char not in "、，," or not text[i:].strip(" 、，,。？！!?"):
+        if char not in "、，," or not text[i:].strip(blank):
+            continue
+        if not text[ends[-1] if ends else 0 : i - 1].strip(blank):
             continue
         if i > 1 and text[i - 2].isdecimal() and text[i].isdecimal():
             continue
@@ -92,7 +96,7 @@ class CheckTrial:
         )
         data = encoded(body)
         wire = _http_request(LUNA, prompt, data.decode(), LIMITS[1], "fixture", stage="check")[1]
-        if len(wire) + 512 > LIMITS[0]:
+        if len(wire) + MARGIN > LIMITS[0]:
             raise Hold("INPUT_TOO_LARGE")
         return prompt, data, original, detail
 
@@ -103,7 +107,10 @@ class CheckTrial:
     def verify(self, raw, *, finish):
         if finish != "COMPLETED":
             raise Hold("INCOMPLETE_RESPONSE")
-        _, data, original, detail = self._request()
+        return self._verify(raw, self._request())
+
+    def _verify(self, raw, request):
+        _, data, original, detail = request
         reply = parse_response(raw, "check")
         if reply.get("reference") != json.loads(data)["reference"]:
             raise Hold("REVISION_MISMATCH")
@@ -120,27 +127,59 @@ class CheckTrial:
 
     def classify(self, raw, *, finish, sent_reference):
         """Use the reference from the request receipt even when there is no reply body."""
-        if json.loads(self.request()[1])["reference"] != sent_reference:
+        if finish not in ("COMPLETED", "OUTPUT_LIMIT"):
+            raise Hold("INCOMPLETE_RESPONSE")
+        request = self._request()
+        if json.loads(request[1])["reference"] != sent_reference:
             raise Hold("REVISION_MISMATCH")
         if finish == "OUTPUT_LIMIT":
             return "limit", finish
         try:
-            self.verify(raw, finish=finish)
+            self._verify(raw, request)
+        except claims.PremiseGap as exc:
+            return "invalid", exc.detail["category"]
         except claims.JudgeHold as exc:
             return "negative", exc.reason
         except claims.NumberMismatch as exc:
             return "numeric", exc.reason
         except Hold as exc:
+            if exc.reason == "REVISION_MISMATCH":
+                raise
             return "invalid", exc.reason
         return "positive", "OK"
 
 
-def fixture_hash(case, draft):
-    return digest(encoded([case.name, claims.reference(case.selection(), draft, GRANTS)]))
+def fixture_hash(case, draft, run):
+    """Pin the original draft generation number, independent of check order."""
+    if type(run) is not int or run not in (1, 2):
+        raise Hold("UNKNOWN_TRIAL")
+    return digest(encoded([case.name, run, claims.reference(case.selection(), draft, GRANTS)]))
 
 
 def prepare_pair(case, draft, run, *, expected):
     """Preflight both arms or return neither. Pin expected before generating any requests."""
-    if fixture_hash(case, draft) != expected:
+    if fixture_hash(case, draft, run) != expected:
         raise Hold("REVISION_MISMATCH")
     return {arm: CheckTrial(case, draft, arm, run).request() for arm in ARMS}
+
+
+def compare_pairs(rows, *, expected):
+    """Use the predeclared 15 fixture hashes. Each row is (hash, original, offsets)."""
+    valid = {"positive", "negative", "numeric"}
+    classes = valid | {"invalid", "limit"}
+    pending = set(expected)
+    if len(pending) != 15 or len(expected) != 15:
+        raise Hold("UNKNOWN_TRIAL")
+    gain = loss = regress = 0
+    for key, original, offsets in rows:
+        if key not in pending:
+            raise Hold("REVISION_MISMATCH")
+        pending.remove(key)
+        if original not in classes or offsets not in classes:
+            raise Hold("INCOMPLETE_RESPONSE")
+        gain += original not in valid and offsets in valid
+        loss += original in valid and offsets not in valid
+        regress += original == "positive" and offsets != "positive"
+    if pending:
+        raise Hold("INCOMPLETE_RESPONSE")
+    return dict(gain=gain, loss=loss, regress=regress, retain=gain > loss and regress == 0)

@@ -45,6 +45,9 @@ def mock(trial):
         ("April 2, 2025、更新。", [14]),
         ("範囲は1〜3、個別に判定。", [7]),
         ("文末、。", []),
+        ("あ、　", []),
+        ("あ、」\n", []),
+        ("あ、、い。", [2]),
     ],
 )
 def test_offsets_count_original_code_points(text, ends):
@@ -142,9 +145,11 @@ def test_fixed_pair_is_all_or_nothing(monkeypatch):
     import lecture_check_trial as m
 
     t = sample()
-    expected = fixture_hash(t.case, t.draft)
+    expected = fixture_hash(t.case, t.draft, t.run)
     both = prepare_pair(t.case, t.draft, 1, expected=expected)
     assert set(both) == set(ARMS)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        prepare_pair(t.case, t.draft, 2, expected=expected)
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         prepare_pair(t.case, replace(t.draft, focus="別の条件か。"), 1, expected=expected)
     monkeypatch.setattr(m, "OFFSETS", "照合" * 3000)
@@ -165,7 +170,7 @@ def test_verdict_requires_complete_coverage():
     reply["claims"][-1].update(premise_ids=[])
     assert t.classify(json.dumps(reply), sent_reference=reply["reference"], finish="COMPLETED") == (
         "invalid",
-        "PREMISE_REQUIRED",
+        "MISSING_PREMISE",
     )
     reply["claims"][-1].update(verdict="前提不足")
     assert t.classify(json.dumps(reply), sent_reference=reply["reference"], finish="COMPLETED") == (
@@ -189,6 +194,7 @@ def test_all_offsets_preserve_sentence_text(case):
     for item, (_, ends) in zip(reply["claims"], value["end_notes"], strict=True):
         for end in [*ends, None]:
             split.append(dict(item, end=end))
+    assert len(split) > len(reply["claims"])
     reply["claims"] = split
     for claim in split:
         if claim["kind"] == "inference":
@@ -213,7 +219,7 @@ def test_unsupported_quantity_remains_a_machine_hold(arm):
 
 @pytest.mark.parametrize("fields", [dict(arm="other"), dict(run=True), dict(run=3)])
 def test_unregistered_condition_is_rejected(fields):
-    with pytest.raises(Hold):
+    with pytest.raises(Hold, match="UNKNOWN_TRIAL" if "run" in fields else "PURPOSE_DENIED"):
         replace(sample(), **fields).request()
 
 
@@ -224,3 +230,120 @@ def test_no_text_still_requires_a_registered_matching_receipt():
         replace(t, arm="unknown").classify("", finish="OUTPUT_LIMIT", sent_reference=sent)
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         replace(t, arm="original").classify("", finish="OUTPUT_LIMIT", sent_reference=sent)
+
+
+@pytest.mark.parametrize("finish", ["completed", "UNKNOWN", "FILTERED", "INCOMPLETE", "", None])
+def test_transport_failures_do_not_score_as_format_defects(finish):
+    t = sample()
+    with pytest.raises(Hold, match="INCOMPLETE_RESPONSE"):
+        t.classify("", finish=finish, sent_reference=mock(t)["reference"])
+
+
+def test_empty_completed_body_and_wrong_response_slot_are_distinct():
+    t = sample()
+    sent = mock(t)["reference"]
+    assert t.classify("", finish="COMPLETED", sent_reference=sent) == ("invalid", "INVALID_OUTPUT")
+    other = mock(replace(t, arm="original"))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        t.classify(json.dumps(other), finish="COMPLETED", sent_reference=sent)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "reason"),
+    [("矛盾", "CONTRADICTION"), ("不足", "EVIDENCE_REQUIRED"), ("飛躍", "INVALID_INFERENCE")],
+)
+def test_negative_verdict_requires_valid_references(verdict, reason):
+    t = sample()
+    r = mock(t)
+    r["claims"][-1 if verdict == "飛躍" else 0]["verdict"] = verdict
+    assert t.classify(json.dumps(r), finish="COMPLETED", sent_reference=r["reference"]) == (
+        "negative",
+        reason,
+    )
+
+
+def test_continuation_uses_complete_pairs_and_preserves_baseline_passes():
+    from lecture_check_trial import compare_pairs
+
+    expected = [str(i) for i in range(15)]
+    rows = [(k, "positive", "positive") for k in expected]
+
+    def compare():
+        return compare_pairs(rows, expected=expected)
+
+    assert not compare()["retain"]
+    rows[0] = ("0", "limit", "invalid")
+    assert not compare()["retain"]
+    rows[0] = ("0", "limit", "negative")
+    assert compare() == dict(gain=1, loss=0, regress=0, retain=True)
+    rows[1] = ("1", "positive", "numeric")
+    assert compare() == dict(gain=1, loss=0, regress=1, retain=False)
+    rows[1] = ("1", "negative", "limit")
+    assert compare() == dict(gain=1, loss=1, regress=0, retain=False)
+    rows[1] = ("1", "unknown", "positive")
+    with pytest.raises(Hold, match="INCOMPLETE_RESPONSE"):
+        compare()
+    rows[1] = rows[0]
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        compare()
+    rows.pop(1)
+    with pytest.raises(Hold, match="INCOMPLETE_RESPONSE"):
+        compare()
+
+
+def test_trial_matches_paper_limits_and_exact_input_boundary(monkeypatch):
+    import lecture_check_trial as m
+
+    from pjt03.common.config import OperationsLedger
+    from pjt03.daily.calls import PAPER_CHECK_EDITION, paper_check_cap
+    from pjt03.editorial.paper_pilot import DAILY_LIMITS
+
+    assert m.LIMITS == (
+        DAILY_LIMITS["check"][0],
+        paper_check_cap(OperationsLedger("early"), PAPER_CHECK_EDITION),
+    )
+    assert m.MARGIN == 512
+    t = sample()
+    first = mock(t)["reference"]
+    monkeypatch.setattr(m, "_http_request", lambda *args, **kwargs: (None, bytes(12288 - 512)))
+    assert first == mock(t)["reference"]
+    monkeypatch.setattr(m, "LIMITS", (12287, 8192))
+    with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
+        t.request()
+    monkeypatch.setattr(m, "LIMITS", (12289, 8192))
+    assert first != mock(t)["reference"]
+    monkeypatch.setattr(m, "LIMITS", (12288, 8192))
+    monkeypatch.setattr(m, "LUNA", replace(m.LUNA, effort="medium"))
+    assert first != mock(t)["reference"]
+
+
+def test_trial_rejects_wrong_format_and_unbound_topics(monkeypatch):
+    import lecture_check_trial as m
+
+    t = sample()
+    for draft, reason in ((None, "NO_DRAFT"), (sample("paper-a").draft, "ARTICLE_FORMAT")):
+        with pytest.raises(Hold, match=reason):
+            replace(t, draft=draft).request()
+    monkeypatch.setattr(m.checks, "article", lambda *args: None)
+    with pytest.raises(Hold, match="INVALID_OUTPUT"):
+        t.request()
+    monkeypatch.setattr(m.mechanisms, "lookup", lambda sel: None)
+    with pytest.raises(Hold, match="TOPIC_REVIEW"):
+        t.request()
+
+
+@pytest.mark.parametrize("value", ["1,200ドル", "April 2, 2025", "1〜3件"])
+def test_numeric_boundaries_survive_full_verification(value):
+    t = sample()
+    t = replace(t, draft=replace(t.draft, focus=f"{value}、どう判断するか。"))
+    reply = mock(t)
+    data = json.loads(t.request()[1])
+    i = next(i for i, x in enumerate(data["sentences"]) if x["field"] == "focus")
+    ends = data["end_notes"][i][1]
+    assert ends == [len(value) + 1]
+    claim = reply["claims"][i]
+    reply["claims"].insert(i, dict(claim, end=ends[0]))
+    # A declared overreach is reached only after all spans are structurally accepted.
+    reply["claims"][i]["verdict"] = "飛躍"
+    with pytest.raises(claims.JudgeHold, match="INVALID_INFERENCE"):
+        t.verify(json.dumps(reply), finish="COMPLETED")
