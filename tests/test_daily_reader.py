@@ -258,3 +258,6 @@ def test_failed_quiz_keeps_approval_separate_and_reason_private(desk, detailed, 
     public = api.detail("solo")
     assert public["kind"] == "article" and "question" not in public
     assert issue not in str(public) and "question_issue" not in desk.detail("solo")
+    listing = api.news()
+    assert len(listing["items"]) == 1
+    assert issue not in str(listing) and "question_issue" not in str(listing)

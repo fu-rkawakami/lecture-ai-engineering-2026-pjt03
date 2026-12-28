@@ -29,7 +29,9 @@ def trial(name="record-a", arm="candidate"):
     if not case.short:
         draft = DetailedArticle(
             **asdict(draft),
-            detail="手法の説明。",
+            detail="手法の説明。"
+            if name != "bulletin-a"
+            else "部署の条件を順位付けの前に適用して文書を絞り込んだ。残った文書と除かれた文書について、それぞれ必要なものがいくつ含まれるかを比較した。",
             significance="利用時の注意。",
             example="仮定の事例。",
         )
@@ -180,7 +182,7 @@ def test_shuffling_never_changes_the_scored_text_or_conditions():
 
 def test_frozen_slot_order_and_binding():
     t = trial()
-    slots = list(comparison_plan({("record-a", 1): t.draft}))
+    slots = list(comparison_plan({("record-a", 1): t.draft}, banned=()))
     assert len(slots) == 16 and len(dict(slots)) == 16
     assert sum(row == "NO_DRAFT" for _, row in slots) == 14
     for name in SETTINGS:
@@ -253,7 +255,7 @@ def test_score_keeps_all_slots_and_distinguishes_stages():
     }
     rows = score_replies(drafts, replies, banned=())
     assert len(rows) == 16
-    assert rows["paper-a", 1, "candidate"]["a"] == "NO_DRAFT"
+    assert rows["paper-a", 1, "candidate"]["draft"] == "NO_DRAFT"
     assert summarize(rows) == {
         "baseline": dict(a=1, change=0, b=0, decision=0),
         "candidate": dict(a=1, change=1, b=1, decision=1),
@@ -278,7 +280,7 @@ def test_score_keeps_all_slots_and_distinguishes_stages():
 
 
 def test_question_preflight():
-    from lecture_questions import SavedReply, question_preflight, smoke_key
+    from lecture_questions import SavedReply, question_preflight, score_replies, smoke_key
 
     drafts = {(case.name, run): trial(case.name).draft for case, run in trials()}
     limit = question_ceiling()
@@ -288,14 +290,14 @@ def test_question_preflight():
         for arm in ("baseline", "candidate")
     }
 
-    def start(*, funds=limit, approval=True, smoke=replies):
-        question_preflight(
+    def start(*, funds=limit, approval=True, smoke=replies, banned=()):
+        return question_preflight(
             drafts=drafts,
             approved=approval,
             smoke_draft=t.draft,
             smoke_replies=smoke,
             available_micros=funds,
-            banned=(),
+            banned=banned,
         )
 
     for funds in (0, limit - 1, True, -1):
@@ -314,13 +316,38 @@ def test_question_preflight():
         ):
             with pytest.raises(Hold, match="SMOKE_FAILED"):
                 start(smoke={**replies, arm: failed})
-    start()
+    assert start() == {"baseline": 8, "candidate": 8}
+    banned = (drafts["paper-a", 1].title,)
+    with pytest.raises(Hold, match="INSUFFICIENT_PAIRS"):
+        start(banned=banned)
+
+    rejected = score_replies(drafts, {}, banned=banned)["paper-a", 1, "candidate"]
+    assert rejected["draft"] == "EXCLUDED_TERM" and rejected["a"] == "UNRUN"
+    with pytest.raises(Hold, match="EXCLUDED_TERM"):
+        start(banned=(t.draft.title,))
+    invalid = replace(drafts["bulletin-a", 1], detail="短い。")
+    slot = ("bulletin-a", 1)
+    plan = dict(comparison_plan({slot: invalid}, banned=()))
+    assert plan[(*slot, "candidate")] == "DETAIL_NOT_DISTINCT"
+    copied = replace(t.draft, summary=t.case.facts[0])
+    for run in (1, 2):
+        drafts["record-a", run] = copied
+    plan = dict(comparison_plan(drafts, banned=()))
+    assert all(
+        plan["record-a", run, arm] == "COPY_REVIEW"
+        for run in (1, 2)
+        for arm in ("baseline", "candidate")
+    )
+    with pytest.raises(Hold, match="INSUFFICIENT_PAIRS"):
+        start()
+    drafts["record-a", 2] = t.draft
+    assert start() == {"baseline": 7, "candidate": 7}
     drafts.pop(("record-a", 1))
     start()
     drafts.pop(("record-a", 2))
     with pytest.raises(Hold, match="INSUFFICIENT_PAIRS"):
         start()
-    assert len(list(comparison_plan(drafts))) == 16
+    assert len(list(comparison_plan(drafts, banned=()))) == 16
 
 
 @pytest.mark.parametrize(
@@ -424,7 +451,8 @@ def test_unpaired_questions_can_be_shuffled_after_normal_validation():
     assert len(seen) == 6
 
 
-def test_score_tracks_real_byte_limit_for_each_arm_and_each_step():
+def test_score_tracks_real_byte_limit_for_each_arm_and_each_step(monkeypatch):
+    import lecture_questions
     from lecture_questions import SavedReply, score_replies
 
     from pjt03.adapters.models import _http_request
@@ -437,7 +465,16 @@ def test_score_tracks_real_byte_limit_for_each_arm_and_each_step():
         return QUESTION_LIMITS[0] - len(wire) - 512
 
     t = trial("paper-a")
-    t = replace(t, draft=replace(t.draft, detail=t.draft.detail + "x" * room(t)))
+    # Pin the wire size so a template or envelope change requires an explicit review.
+    assert QUESTION_LIMITS[0] - 512 - room(t) == 4786
+    # Pad the common instructions, keeping the draft valid for the article checker.
+    extra = "x" * room(t)
+    original = lecture_questions._text
+
+    def padded(name):
+        return original(name) + (extra if name in ("pair-a.txt", "pair-b.txt") else "")
+
+    monkeypatch.setattr(lecture_questions, "_text", padded)
     assert room(t) == 0
     q = stub(t)
     # Cross the second request's own limit by exactly one byte.
@@ -458,7 +495,7 @@ def test_score_tracks_real_byte_limit_for_each_arm_and_each_step():
     assert rows[key]["b"] == "INPUT_TOO_LARGE" and rows[base]["a"] == "UNRUN"
     with pytest.raises(Hold, match="PAIR_MISMATCH"):
         score_replies(drafts, {key: (first, first)}, banned=())
-    drafts[key[:2]] = replace(t.draft, detail=t.draft.detail + "x")
+    extra += "x"
     rows = score_replies(drafts, {}, banned=())
     assert rows[key]["a"] == "INPUT_TOO_LARGE" and rows[base]["a"] == "UNRUN"
     with pytest.raises(Hold, match="PAIR_MISMATCH"):
@@ -585,6 +622,7 @@ def test_short_record_keeps_reported_values_separate_from_hypothetical_scenario(
         ),
         ({"status": "incomplete", "incomplete_details": {"reason": "content_filter"}}, "FILTERED"),
         ({"status": "unexpected", "error": {"message": "private"}}, "UNKNOWN"),
+        ({"status": "completed", "error": {"message": "private"}}, "UNKNOWN"),
     ],
 )
 def test_completion_diagnostic_cannot_echo_provider_data(body, expected):
@@ -602,6 +640,13 @@ def test_missing_text_is_a_sent_failure_not_an_unrun_question():
     rows = score_replies({key[:2]: t.draft}, {key: (failed, None)}, banned=())
     assert rows[key]["a"] == "INVALID_OUTPUT" and rows[key]["b"] == "UNRUN"
     assert rows[(*key[:2], "baseline")]["a"] == "UNRUN"
+    empty = replace(failed, raw="{}")
+    assert (
+        score_replies({key[:2]: t.draft}, {key: (empty, None)}, banned=())[key]["a"]
+        == "MODEL_ABSTAINED"
+    )
+    with pytest.raises(Hold, match="INVALID_FINISH"):
+        replace(failed, finish="completed")
 
 
 @pytest.mark.parametrize("finish", ["UNKNOWN", "FILTERED", "OUTPUT_LIMIT", "INCOMPLETE"])
@@ -613,6 +658,12 @@ def test_partial_json_never_counts_even_when_parseable(finish):
     reply = SavedReply(t.reply_key(), json.dumps(stub(t)), finish)
     rows = score_replies({key[:2]: t.draft}, {key: (reply, None)}, banned=())
     assert rows[key]["a"] == "INCOMPLETE_RESPONSE" and rows[key]["b"] == "UNRUN"
+    assert rows[key]["a_finish"] == finish and "b_finish" not in rows[key]
+    first = replace(reply, finish="COMPLETED")
+    second = replace(reply, request_key=t.reply_key(t.assess(first.raw)))
+    row = score_replies({key[:2]: t.draft}, {key: (first, second)}, banned=())[key]
+    assert row["a_finish"] == "COMPLETED" and row["b_finish"] == finish
+    assert row["b"] == "INCOMPLETE_RESPONSE" and row["decision"] == "UNRUN"
     with pytest.raises(Hold, match="PAIR_MISMATCH"):
         score_replies(
             {key[:2]: t.draft}, {key: (replace(reply, request_key=smoke_key(t)), None)}, banned=()

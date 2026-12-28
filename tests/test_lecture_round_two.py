@@ -143,3 +143,15 @@ def test_department_retrieval_condition_is_explicit_only_in_revised_input():
     assert revised.facts[:-1] == ORIGINAL["bulletin-a"].facts
     assert "no replacements" in revised.facts[-1]
     assert "six relevant" in revised.facts[-1]
+
+
+def test_common_price_basis_keeps_each_amount_and_unit_together():
+    from pjt03.editorial.checks import unmatched_facts
+
+    case = next(c for c in ROUND_TWO if c.name == "record-a")
+    prompt, _ = comparison_request(case, "candidate", match="一致", evidence=(1,))
+    assert "各数値から単位を切り離さず" in prompt
+    basis = "Standard pricing is $2 per million input tokens and $8 per million output tokens."
+    assert unmatched_facts("百万トークン当たりの米ドル単価は、入力が2、出力が8である。", basis)
+    assert not unmatched_facts("百万トークン当たり、入力が2ドル、出力が8ドルである。", basis)
+    assert unmatched_facts("百万トークン当たり、入力が8ドル、出力が2ドルである。", basis)

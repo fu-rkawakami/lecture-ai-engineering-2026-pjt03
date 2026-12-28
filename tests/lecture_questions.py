@@ -13,6 +13,7 @@ from lecture_round_two import ROUND_TWO
 from pjt03.adapters.models import _http_request
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.editorial import checks, claims, paper_pilot
+from pjt03.editorial.bulletin_policy import check_detail
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import ROOT, exact
 from pjt03.run_control.costs import SOL
@@ -30,7 +31,7 @@ SETTINGS = {
 
 
 def trials():
-    """Both arms use the same frozen improved draft for each (case, run), even if held."""
+    """Keep every (case, run) slot. Both arms share its draft or hold."""
     for run in (1, 2):
         for case in ROUND_TWO:
             if case.name in SETTINGS:
@@ -130,7 +131,7 @@ class Outcome:
     hits: tuple = ()
 
 
-def comparison_plan(drafts):
+def comparison_plan(drafts, *, banned):
     """Keep missing drafts as holds in both arms. No automatic replacement."""
     slots = list(trials())
     if set(drafts) - {(c.name, r) for c, r in slots}:
@@ -143,6 +144,10 @@ def comparison_plan(drafts):
         for arm in arms:
             try:
                 row = Trial(case, draft, arm, run)
+                values = asdict(draft)
+                if case.name.startswith("bulletin-"):
+                    check_detail(values)
+                checks.article(values, case.selection(), banned)
                 row.request()
             except Hold as exc:
                 row = exc.reason
@@ -369,6 +374,7 @@ def question_preflight(*, approved, smoke_draft, smoke_replies, available_micros
     case = next(c for c in ROUND_TWO if c.name == "record-a")
     for arm, reply in smoke_replies.items():
         row = Trial(case, smoke_draft, arm)
+        checks.article(asdict(smoke_draft), case.selection(), banned)
         if (
             not isinstance(reply, SavedReply)
             or reply.request_key != smoke_key(row)
@@ -379,12 +385,12 @@ def question_preflight(*, approved, smoke_draft, smoke_replies, available_micros
         if result.normal_hold or result.pair_hold:
             raise Hold("SMOKE_FAILED")
     # Keep the denominator at eight. A missing or oversize draft cannot be replaced.
-    possible = sum(
-        arm == "candidate" and isinstance(row, Trial)
-        for (_, _, arm), row in comparison_plan(drafts)
-    )
-    if possible < 7:
+    possible = {"baseline": 0, "candidate": 0}
+    for (_, _, arm), row in comparison_plan(drafts, banned=banned):
+        possible[arm] += int(isinstance(row, Trial))
+    if possible["candidate"] < 7:
         raise Hold("INSUFFICIENT_PAIRS")
+    return possible
 
 
 @dataclass(frozen=True)
@@ -392,6 +398,10 @@ class SavedReply:
     request_key: str
     raw: str | None
     finish: str
+
+    def __post_init__(self):
+        if self.finish not in ("COMPLETED", "OUTPUT_LIMIT", "FILTERED", "INCOMPLETE", "UNKNOWN"):
+            raise Hold("INVALID_FINISH")
 
 
 def _replay(trial, reply, banned, a=None):
@@ -404,7 +414,7 @@ def _replay(trial, reply, banned, a=None):
 
 def score_replies(drafts, replies, *, banned):
     """Replay local responses, never send a request. Each unrun slot remains visible."""
-    plan = dict(comparison_plan(drafts))
+    plan = dict(comparison_plan(drafts, banned=banned))
     if set(replies) - set(plan):
         raise Hold("UNKNOWN_TRIAL")
     rows = {}
@@ -413,7 +423,7 @@ def score_replies(drafts, replies, *, banned):
         row = dict(a="UNRUN", change="UNRUN", b="UNRUN", decision="UNRUN")
         rows[key] = row
         if isinstance(trial, str):
-            row["a"] = trial
+            row["a" if trial == "INPUT_TOO_LARGE" else "draft"] = trial
             if raw_a is not None or raw_b is not None:
                 raise Hold("PAIR_MISMATCH")
             continue
@@ -422,7 +432,7 @@ def score_replies(drafts, replies, *, banned):
                 raise Hold("PAIR_MISMATCH")
             continue
         a = _replay(trial, raw_a, banned)
-        row.update(a=a.normal_hold or "OK", a_hits=a.hits)
+        row.update(a=a.normal_hold or "OK", a_hits=a.hits, a_finish=raw_a.finish)
         if not a.normal_hold:
             row["change"] = a.pair_hold or "OK"
         if row["change"] == "OK":
@@ -438,7 +448,7 @@ def score_replies(drafts, replies, *, banned):
         if raw_b is None:
             continue
         b = _replay(trial, raw_b, banned, a)
-        row.update(b=b.normal_hold or "OK", b_hits=b.hits)
+        row.update(b=b.normal_hold or "OK", b_hits=b.hits, b_finish=raw_b.finish)
         if not b.normal_hold:
             row["decision"] = b.pair_hold or "OK"
     return rows
@@ -446,7 +456,7 @@ def score_replies(drafts, replies, *, banned):
 
 def summarize(rows):
     """Structural diagnostics only. No automatic approval of semantic correctness."""
-    if set(rows) != set(dict(comparison_plan({}))):
+    if set(rows) != set(dict(comparison_plan({}, banned=()))):
         raise Hold("INCOMPLETE_PLAN")
     return {
         arm: {
