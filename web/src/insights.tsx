@@ -6,7 +6,9 @@ import { duration } from "./review";
 import { names, reason } from "./discovery";
 import { firstRunReason } from "./edition";
 import {
+  PIPELINE_LABELS,
   evaluateDaySummary,
+  formatPreExclusionNote,
   jstDateKey,
   summarizeMonitorRate,
   summarizePipeline,
@@ -107,8 +109,9 @@ function StageReport({ d }: { d: Day }) {
   const intakePairs: [string, string][] = [
     ["選定前の素材（論文・利用可能な製品発表）", count(d.received)],
     ["除外後の選定対象", count(d.eligible)],
-    ["講義との関連あり・既存原稿", count(d.related)],
+    ["関連あり＋処理開始時の既存原稿", count(d.related)],
   ];
+  const preExclusionNote = formatPreExclusionNote(d.received, d.eligible);
   return (
     <section id="insights-pipeline" className={ui.group} aria-label="選定と照合の内訳">
       <h3 tabIndex={-1}>選定と照合の内訳</h3>
@@ -121,12 +124,37 @@ function StageReport({ d }: { d: Day }) {
           </p>
           {hasIntakeCounts && <Pairs rows={intakePairs} />}
         </>
+      ) : summary.selectedTotal === 0 ? (
+        <>
+          <p className={ui.note}>新たに選定した素材はありません。</p>
+          {preExclusionNote && <p className={ui.note}>{preExclusionNote}</p>}
+          {(summary.repaired > 0 || summary.previous > 0) && (
+            <p className={ui.note}>
+              {summary.repaired > 0 && (
+                <>
+                  自動修正を試みた原稿 {summary.repaired.toLocaleString("ja-JP")} 件（うち通過{" "}
+                  {summary.repairedPassed.toLocaleString("ja-JP")} 件）。
+                </>
+              )}
+              {summary.previous > 0 && (
+                <>
+                  {summary.repaired > 0 ? " " : ""}
+                  処理開始時の既存原稿が {summary.previous.toLocaleString("ja-JP")} 件あります。
+                </>
+              )}
+            </p>
+          )}
+        </>
       ) : (
         <>
           <dl className={ui.flowGrid}>
             <div>
               <dt>今回の選定対象</dt>
               <dd>{count(summary.selectedTotal)}</dd>
+            </div>
+            <div>
+              <dt>講義との関連あり</dt>
+              <dd>{count(summary.selectedRelevant)}</dd>
             </div>
             <div>
               <dt>{summary.generatedLabel}</dt>
@@ -137,58 +165,83 @@ function StageReport({ d }: { d: Day }) {
               <dd>{count(summary.passed)}</dd>
             </div>
           </dl>
-          <div className={ui.steps}>
-            <div>
-              {summary.stops.length ? (
-                <>
-                  {summary.preCheckStops.length > 0 && (
-                    <div className={ui.stageGroup}>
-                      <h4>選定〜生成前の見送り・保留（計 {count(summary.preCheckStoppedTotal)}）</h4>
-                      <Pairs rows={summary.preCheckStops.map((s) => [s.label, count(s.count)])} />
-                    </div>
+          {preExclusionNote && <p className={ui.note}>{preExclusionNote}</p>}
+          {summary.stops.length ? (
+            <div className={ui.stages}>
+              {summary.selectionStops.length > 0 && (
+                <div className={ui.stageGroup}>
+                  <h4>
+                    選定で見送り（計 {count(summary.selectionStoppedTotal)}・
+                    {summary.selectedTotal.toLocaleString("ja-JP")} →{" "}
+                    {summary.selectedRelevant.toLocaleString("ja-JP")}）
+                  </h4>
+                  <Pairs rows={summary.selectionStops.map((s) => [s.label, count(s.count)])} />
+                  {summary.selectionHoldCount > 0 && (
+                    <p className={ui.note}>
+                      AIの応答不備や通信エラーなどで関連を判定できず、今回は自動で見送りました（個別の操作は不要です）。
+                    </p>
                   )}
-                  {summary.checkStops.length > 0 && (
-                    <div className={ui.stageGroup}>
-                      <h4>照合での保留・未完了（計 {count(summary.checkStoppedTotal)}）</h4>
-                      <Pairs rows={summary.checkStops.map((s) => [s.label, count(s.count)])} />
-                    </div>
+                </div>
+              )}
+              {summary.generationStops.length > 0 && (
+                <div className={ui.stageGroup}>
+                  <h4>
+                    生成で見送り（計 {count(summary.generationStoppedTotal)}・
+                    {summary.selectedRelevant.toLocaleString("ja-JP")} →{" "}
+                    {summary.generatedForCheck.toLocaleString("ja-JP")}）
+                  </h4>
+                  <Pairs rows={summary.generationStops.map((s) => [s.label, count(s.count)])} />
+                  {d.pipeline && d.pipeline.generation_hold > 0 && (
+                    <p className={ui.note}>
+                      原稿の生成に至らなかった理由　
+                      {d.generation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+                    </p>
                   )}
-                </>
-              ) : (
-                <p className={ui.note}>
-                  {summary.selectedTotal
-                    ? "全件が照合を通過しました。"
-                    : "新たに選定した素材はありません。"}
-                </p>
+                </div>
+              )}
+              {summary.checkStops.length > 0 && (
+                <div className={ui.stageGroup}>
+                  <h4>
+                    照合で見送り・未完了（計 {count(summary.checkStoppedTotal)}・
+                    {summary.generatedForCheck.toLocaleString("ja-JP")} →{" "}
+                    {summary.passed.toLocaleString("ja-JP")}）
+                  </h4>
+                  <Pairs rows={summary.checkStops.map((s) => [s.label, count(s.count)])} />
+                  {d.pipeline && d.pipeline.validation_hold > 0 && (
+                    <p className={ui.note}>
+                      機械検査で不合格の理由　
+                      {d.validation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+                    </p>
+                  )}
+                  {d.pipeline && d.pipeline.check_error > 0 && (
+                    <p className={ui.note}>
+                      照合・再修正が完了しなかった理由　
+                      {d.check_error_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
-            <div className={ui.stageGroup}>
-              <h4>素材と選定の規模</h4>
-              <Pairs rows={intakePairs} />
-            </div>
-          </div>
-          {d.pipeline && d.pipeline.generation_hold > 0 && (
+          ) : (
+            <p className={ui.note}>全件が照合を通過しました。</p>
+          )}
+          {(summary.repaired > 0 || summary.previous > 0) && (
             <p className={ui.note}>
-              生成保留の内訳　
-              {d.generation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+              {summary.repaired > 0 && (
+                <>
+                  自動修正を試みた原稿 {summary.repaired.toLocaleString("ja-JP")} 件（うち通過{" "}
+                  {summary.repairedPassed.toLocaleString("ja-JP")} 件）。
+                </>
+              )}
+              {summary.previous > 0 && (
+                <>
+                  {summary.repaired > 0 ? " " : ""}
+                  このほか、処理開始時の既存原稿が {summary.previous.toLocaleString("ja-JP")}{" "}
+                  件あります（上の件数には含みません）。
+                </>
+              )}
             </p>
           )}
-          {d.pipeline && d.pipeline.check_error > 0 && (
-            <p className={ui.note}>
-              照合・再修正が未完了の内訳　
-              {d.check_error_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
-            </p>
-          )}
-          {d.pipeline && d.pipeline.validation_hold > 0 && (
-            <p className={ui.note}>
-              機械検査の内訳　
-              {d.validation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
-            </p>
-          )}
-          <p className={ui.note}>
-            自動修正を試みた原稿 {summary.repaired} 件（うち通過 {summary.repairedPassed} 件）。
-            処理開始時の既存原稿 {summary.previous} 件は上の内訳に含みません。
-          </p>
         </>
       )}
     </section>
@@ -217,9 +270,9 @@ function CheckSummary({ days }: { days: Day[] }) {
         />
         <Pairs
           rows={[
-            ["照合AIが指摘", count(sum("judge_hold"))],
-            ["プログラムの検査で保留", count(sum("validation_hold"))],
-            ["照合・再修正が未完了", count(sum("check_error"))],
+            [PIPELINE_LABELS.judge_hold, count(sum("judge_hold"))],
+            [PIPELINE_LABELS.validation_hold, count(sum("validation_hold"))],
+            [PIPELINE_LABELS.check_error, count(sum("check_error"))],
           ]}
         />
       </div>

@@ -133,12 +133,18 @@
 .sources .pairs dd {text-align: right}
 
 .flowGrid {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px 16px; margin: 12px 0; padding: 10px 0; border-bottom: 1px solid #dce4ed;
 }
 .flowGrid > div {min-width: 0}
 .flowGrid dt {font-size: 13px; color: #485b70}
+.flowGrid > div + div dt::before {content: "→ "; content: "→ " / ""}
 .flowGrid dd {font-size: 20px; font-weight: 700; color: #174f91; margin-top: 2px}
+.stages {display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 760px; margin: 12px 0}
+.stages .pairs div {align-items: baseline}
+.stages .pairs dd {color: #485b70}
+.stages .stageGroup + .stageGroup {margin-top: 0}
+.stages .note {margin: 6px 0 0}
 
 .diagnostics details {scroll-margin-top: 18px}
 .diagnostics summary {cursor: pointer; padding: 12px 0; font-size: 15px; min-height: 44px; font-weight: 600}
@@ -157,5 +163,7 @@
   .sourceCounts {grid-column: 1 / -1; justify-content: flex-start; text-align: left}
   .flowGrid {grid-template-columns: 1fr; gap: 6px}
   .flowGrid > div {display: flex; justify-content: space-between; align-items: baseline}
+  .flowGrid > div + div dt::before {content: "↓ "; content: "↓ " / ""}
   .flowGrid dd {font-size: 17px}
+  .stages .pairs div {font-size: 14px; padding: 7px 0}
 }

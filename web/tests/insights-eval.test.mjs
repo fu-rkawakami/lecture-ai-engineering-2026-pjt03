@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PIPELINE_LABELS,
   UNIT_LABELS,
   classifyTrendCell,
   evaluateDaySummary,
   evaluateSchedule,
   extractAttentionItems,
+  formatPreExclusionNote,
   isStaleUpdate,
   jstDateKey,
   normalizeSourceOutcomes,
@@ -234,11 +236,44 @@ test("operationStartDay excludes pre-operation days from monitor rate, alerts, a
   );
 });
 
-test("summarizePipeline totals all 8 exclusive outcomes and includes check_error in generatedForCheck", () => {
+test("summarizePipeline models 4-stage funnel and 3 stop groups with exact invariants", () => {
   assert.equal(summarizePipeline(null), null);
   assert.equal(summarizePipeline(undefined), null);
 
-  const summary = summarizePipeline({
+  const realCase = summarizePipeline({
+    excluded: 21,
+    selection_hold: 3,
+    deferred: 34,
+    generation_hold: 0,
+    judge_hold: 0,
+    validation_hold: 0,
+    check_error: 4,
+    passed: 2,
+    repaired: 4,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(realCase.selectedTotal, 64);
+  assert.equal(realCase.selectedRelevant, 40);
+  assert.equal(realCase.generatedForCheck, 6);
+  assert.equal(realCase.generatedLabel, "照合に回した原稿");
+  assert.equal(realCase.passed, 2);
+  assert.equal(realCase.selectionStoppedTotal, 24);
+  assert.equal(realCase.selectionHoldCount, 3);
+  assert.equal(realCase.generationStoppedTotal, 34);
+  assert.equal(realCase.checkStoppedTotal, 4);
+  assert.deepEqual(realCase.selectionStops, [
+    { label: PIPELINE_LABELS.excluded, count: 21 },
+    { label: PIPELINE_LABELS.selection_hold, count: 3 },
+  ]);
+  assert.deepEqual(realCase.generationStops, [
+    { label: PIPELINE_LABELS.deferred, count: 34 },
+  ]);
+  assert.deepEqual(realCase.checkStops, [
+    { label: PIPELINE_LABELS.check_error, count: 4 },
+  ]);
+
+  const withPrevious = summarizePipeline({
     excluded: 4,
     selection_hold: 2,
     deferred: 1,
@@ -249,28 +284,83 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
     passed: 5,
     repaired: 3,
     repaired_passed: 2,
-    previous: 1,
+    previous: 7,
   });
-  assert.equal(summary.selectedTotal, 20);
-  assert.equal(summary.generatedForCheck, 10);
-  assert.equal(summary.generatedLabel, "原稿を生成して照合へ");
-  assert.equal(summary.passed, 5);
-  assert.equal(summary.preCheckStoppedTotal, 10);
-  assert.equal(summary.checkStoppedTotal, 5);
-  assert.equal(summary.selectedTotal - summary.generatedForCheck, summary.preCheckStoppedTotal);
-  assert.equal(summary.generatedForCheck - summary.passed, summary.checkStoppedTotal);
-  assert.deepEqual(summary.preCheckStops, [
-    { label: "講義との関連なし", count: 4 },
-    { label: "選定を保留", count: 2 },
-    { label: "作成枠の上限", count: 1 },
-    { label: "照合前に生成を保留", count: 3 },
+  assert.equal(withPrevious.selectedTotal, 20);
+  assert.equal(withPrevious.selectedRelevant, 14);
+  assert.equal(withPrevious.generatedForCheck, 10);
+  assert.equal(withPrevious.passed, 5);
+  assert.equal(withPrevious.previous, 7);
+  assert.equal(
+    withPrevious.selectedTotal - withPrevious.selectedRelevant,
+    withPrevious.selectionStoppedTotal,
+  );
+  assert.equal(
+    withPrevious.selectedRelevant - withPrevious.generatedForCheck,
+    withPrevious.generationStoppedTotal,
+  );
+  assert.equal(
+    withPrevious.generatedForCheck - withPrevious.passed,
+    withPrevious.checkStoppedTotal,
+  );
+  assert.deepEqual(withPrevious.selectionStops, [
+    { label: PIPELINE_LABELS.excluded, count: 4 },
+    { label: PIPELINE_LABELS.selection_hold, count: 2 },
   ]);
-  assert.deepEqual(summary.checkStops, [
-    { label: "照合AIが指摘", count: 2 },
-    { label: "プログラムの検査で保留", count: 1 },
-    { label: "照合・再修正が未完了", count: 2 },
+  assert.deepEqual(withPrevious.generationStops, [
+    { label: PIPELINE_LABELS.deferred, count: 1 },
+    { label: PIPELINE_LABELS.generation_hold, count: 3 },
   ]);
-  assert.equal(summary.stops.length, 7);
+  assert.deepEqual(withPrevious.checkStops, [
+    { label: PIPELINE_LABELS.judge_hold, count: 2 },
+    { label: PIPELINE_LABELS.validation_hold, count: 1 },
+    { label: PIPELINE_LABELS.check_error, count: 2 },
+  ]);
+  assert.equal(withPrevious.stops.length, 7);
+
+  const generationOnly = summarizePipeline({
+    excluded: 2,
+    selection_hold: 0,
+    deferred: 0,
+    generation_hold: 1,
+    judge_hold: 0,
+    validation_hold: 0,
+    check_error: 0,
+    passed: 0,
+    repaired: 0,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(generationOnly.selectedTotal, 3);
+  assert.equal(generationOnly.selectedRelevant, 1);
+  assert.equal(generationOnly.generatedForCheck, 0);
+  assert.deepEqual(generationOnly.generationStops, [
+    { label: PIPELINE_LABELS.generation_hold, count: 1 },
+  ]);
+  assert.deepEqual(generationOnly.checkStops, []);
+
+  const allSelectionHold = summarizePipeline({
+    excluded: 0,
+    selection_hold: 5,
+    deferred: 0,
+    generation_hold: 0,
+    judge_hold: 0,
+    validation_hold: 0,
+    check_error: 0,
+    passed: 0,
+    repaired: 0,
+    repaired_passed: 0,
+    previous: 0,
+  });
+  assert.equal(allSelectionHold.selectedTotal, 5);
+  assert.equal(allSelectionHold.selectedRelevant, 0);
+  assert.equal(allSelectionHold.generatedForCheck, 0);
+  assert.equal(allSelectionHold.selectionHoldCount, 5);
+  assert.deepEqual(allSelectionHold.selectionStops, [
+    { label: PIPELINE_LABELS.selection_hold, count: 5 },
+  ]);
+  assert.deepEqual(allSelectionHold.generationStops, []);
+  assert.deepEqual(allSelectionHold.checkStops, []);
 
   const checkOnly = summarizePipeline({
     excluded: 0,
@@ -285,10 +375,12 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
     repaired_passed: 0,
     previous: 0,
   });
-  assert.equal(checkOnly.preCheckStoppedTotal, 0);
-  assert.deepEqual(checkOnly.preCheckStops, []);
+  assert.equal(checkOnly.selectionStoppedTotal, 0);
+  assert.equal(checkOnly.generationStoppedTotal, 0);
+  assert.deepEqual(checkOnly.selectionStops, []);
+  assert.deepEqual(checkOnly.generationStops, []);
   assert.equal(checkOnly.checkStoppedTotal, 3);
-  assert.equal(checkOnly.selectedTotal - checkOnly.generatedForCheck, 0);
+  assert.equal(checkOnly.selectedRelevant, checkOnly.selectedTotal);
   assert.equal(checkOnly.generatedForCheck - checkOnly.passed, 3);
 
   const allPassed = summarizePipeline({
@@ -304,28 +396,10 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
     repaired_passed: 0,
     previous: 0,
   });
-  assert.equal(allPassed.preCheckStoppedTotal, 0);
-  assert.equal(allPassed.checkStoppedTotal, 0);
+  assert.equal(allPassed.selectedTotal, 2);
+  assert.equal(allPassed.selectedRelevant, 2);
+  assert.equal(allPassed.generatedForCheck, 2);
   assert.deepEqual(allPassed.stops, []);
-
-  const preCheckOnly = summarizePipeline({
-    excluded: 2,
-    selection_hold: 0,
-    deferred: 0,
-    generation_hold: 1,
-    judge_hold: 0,
-    validation_hold: 0,
-    check_error: 0,
-    passed: 0,
-    repaired: 0,
-    repaired_passed: 0,
-    previous: 0,
-  });
-  assert.equal(preCheckOnly.selectedTotal, 3);
-  assert.equal(preCheckOnly.preCheckStoppedTotal, 3);
-  assert.equal(preCheckOnly.generatedForCheck, 0);
-  assert.equal(preCheckOnly.checkStoppedTotal, 0);
-  assert.deepEqual(preCheckOnly.checkStops, []);
 
   const empty = summarizePipeline({
     excluded: 0,
@@ -341,8 +415,22 @@ test("summarizePipeline totals all 8 exclusive outcomes and includes check_error
     previous: 0,
   });
   assert.equal(empty.selectedTotal, 0);
+  assert.equal(empty.selectedRelevant, 0);
   assert.equal(empty.generatedForCheck, 0);
   assert.deepEqual(empty.stops, []);
+});
+
+test("formatPreExclusionNote renders only when received exceeds eligible", () => {
+  assert.equal(
+    formatPreExclusionNote(80, 64),
+    "選定前の素材 80 件のうち 16 件は、選定前に対象外となりました（鮮度切れ・除外記録・処理済み・重複など）。",
+  );
+  assert.equal(formatPreExclusionNote(64, 64), null);
+  assert.equal(formatPreExclusionNote(60, 64), null);
+  assert.equal(formatPreExclusionNote(null, 64), null);
+  assert.equal(formatPreExclusionNote(80, null), null);
+  assert.equal(formatPreExclusionNote(undefined, undefined), null);
+  assert.equal(formatPreExclusionNote(Number.NaN, 10), null);
 });
 
 test("summarizeRates keeps edit and question approval rates unmeasured when reviewed is 0 or null", () => {
