@@ -8,9 +8,10 @@ import {
   evaluateSchedule,
   extractAttentionItems,
   formatPreExclusionNote,
+  formatSourceCountText,
   formatSourceDatedText,
-  formatSourceGuideNote,
   formatSourceReason,
+  formatSourcesSummaryLabel,
   isOfficialSevenDayFeed,
   isStaleUpdate,
   jstDateKey,
@@ -19,11 +20,10 @@ import {
   resolveArticleProvenance,
   resolveReferenceNowMs,
   shouldShowSourceDatedCount,
-  shouldShowSourceReached,
+  summarizeInitialReachedSources,
   summarizeMonitorRate,
   summarizePipeline,
   summarizeRates,
-  summarizeSourceCounts,
 } from "../src/insights-eval.ts";
 
 const jst = (day, clock) => Date.parse(`${day}T${clock}+09:00`);
@@ -995,42 +995,257 @@ test("orderSourceOutcomesForDisplay stably orders DONE/PARTIAL before EMPTY befo
   );
 });
 
-test("shouldShowSourceReached hides zero or null reached on non-acquired rows", () => {
-  assert.equal(shouldShowSourceReached({ status: "DONE", reached: 0 }, "structured"), true);
-  assert.equal(shouldShowSourceReached({ status: "PARTIAL", reached: null }, "structured"), true);
-  assert.equal(shouldShowSourceReached({ status: "FAILED", reached: 1 }, "structured"), true);
-  assert.equal(shouldShowSourceReached({ status: "HELD", reached: 1 }, "structured"), true);
-  assert.equal(shouldShowSourceReached({ status: "EMPTY", reached: 1 }, "structured"), true);
-  assert.equal(shouldShowSourceReached({ status: "FAILED", reached: 0 }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "FAILED", reached: null }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "HELD", reached: 0 }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "EMPTY", reached: 0 }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "NOT_RUN", reached: null }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "PENDING", reached: null }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "UNRECORDED", reached: null }, "structured"), false);
-  assert.equal(shouldShowSourceReached({ status: "DONE", reached: 2 }, "legacy"), false);
+test("formatSourcesSummaryLabel distinguishes issue hints, legacy, empty, unrecorded, and none without claiming normal", () => {
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [{ status: "DONE" }, { status: "EMPTY" }],
+    }),
+    "情報源の取得状況",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [{ status: "UNRECORDED" }, { status: "NOT_RUN" }, { status: "PENDING" }],
+    }),
+    "情報源の取得状況",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [
+        { status: "PARTIAL" },
+        { status: "HELD" },
+        { status: "FAILED" },
+        { status: "FAILED" },
+      ],
+    }),
+    "情報源の取得状況（失敗あり・見送りあり・一部取得あり）",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [{ status: "HELD" }],
+    }),
+    "情報源の取得状況（見送りあり）",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [],
+    }),
+    "情報源の取得状況（有効な情報源なし）",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "unrecorded",
+      unrecordedStructured: true,
+      items: [],
+    }),
+    "情報源の取得状況（未記録）",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "none",
+      unrecordedStructured: false,
+      items: [],
+    }),
+    "情報源の取得状況（記録なし）",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "legacy",
+      unrecordedStructured: true,
+      items: [{ status: "DONE" }, { status: "EMPTY" }],
+    }),
+    "情報源の取得状況（旧記録）",
+  );
+  assert.equal(
+    formatSourcesSummaryLabel({
+      mode: "legacy",
+      unrecordedStructured: true,
+      items: [{ status: "FAILED" }, { status: "PARTIAL" }, { status: "DONE" }],
+    }),
+    "情報源の取得状況（旧記録・失敗あり・一部取得あり）",
+  );
 });
 
-test("formatSourceGuideNote covers structured positive/zero/null and legacy modes", () => {
-  assert.equal(
-    formatSourceGuideNote(64, "structured"),
-    "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが下の「② 選定対象（64 件）」に進みます。",
+test("summarizeInitialReachedSources handles positive, non-acquired positive, mixed unmeasured, and omission cases", () => {
+  const row = (sourceId, status, reached, displayName = sourceId) => ({
+    sourceId,
+    displayName,
+    status,
+    reached,
+  });
+
+  // Positive DONE/PARTIAL without null
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [row("arxiv", "DONE", 2, "arXiv"), row("hf_hub", "PARTIAL", 1, "HF Hub")],
+    }),
+    {
+      kind: "entries",
+      items: [
+        { sourceId: "arxiv", displayName: "arXiv", reached: 2 },
+        { sourceId: "hf_hub", displayName: "HF Hub", reached: 1 },
+      ],
+      hasUnmeasuredAcquired: false,
+    },
   );
-  assert.equal(
-    formatSourceGuideNote(0, "structured"),
-    "今回の選定対象は 0 件でした。取得済みの素材があっても、重複・鮮度切れ・対象外や処理済みとして除かれた場合は 0 件になります。",
+
+  // Mixed positive + DONE/PARTIAL null -> entries + hasUnmeasuredAcquired=true
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [
+        row("failed", "FAILED", 1, "失敗経路"),
+        row("held", "HELD", 2, "見送り経路"),
+        row("empty", "EMPTY", 3, "該当なし経路"),
+        row("not_run", "NOT_RUN", 4, "未実行経路"),
+        row("weird", "FUTURE_STATUS", 5, "未知状態経路"),
+        row("partial_null", "PARTIAL", null, "一部取得未測定"),
+        row("done_zero", "DONE", 0, "完了ゼロ"),
+      ],
+    }),
+    {
+      kind: "entries",
+      items: [
+        { sourceId: "empty", displayName: "該当なし経路", reached: 3 },
+        { sourceId: "failed", displayName: "失敗経路", reached: 1 },
+        { sourceId: "held", displayName: "見送り経路", reached: 2 },
+        { sourceId: "not_run", displayName: "未実行経路", reached: 4 },
+        { sourceId: "weird", displayName: "未知状態経路", reached: 5 },
+      ],
+      hasUnmeasuredAcquired: true,
+    },
   );
-  assert.equal(
-    formatSourceGuideNote(null, "structured"),
-    "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが選定に進みます。",
+
+  // Positive on FAILED + null on FAILED (no DONE/PARTIAL null) -> hasUnmeasuredAcquired=false
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [row("f1", "FAILED", 1), row("f2", "FAILED", null)],
+    }),
+    {
+      kind: "entries",
+      items: [{ sourceId: "f1", displayName: "f1", reached: 1 }],
+      hasUnmeasuredAcquired: false,
+    },
   );
-  assert.equal(
-    formatSourceGuideNote(64, "legacy"),
-    "各情報源の取得件数と、下の「② 選定・生成・照合（AI）」の件数は集計単位や対象が異なります。",
+
+  // No positive + DONE/PARTIAL null -> unmeasured
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [row("done_zero", "DONE", 0), row("partial_null", "PARTIAL", null)],
+    }),
+    { kind: "unmeasured", items: [], hasUnmeasuredAcquired: true },
+  );
+
+  // Omission cases: all 0, mixed 0 + non-acquired nulls, empty [], legacy, unrecorded, none
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [row("a", "DONE", 0), row("b", "PARTIAL", 0)],
+    }),
+    { kind: "hidden", items: [], hasUnmeasuredAcquired: false },
+  );
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "structured",
+      unrecordedStructured: false,
+      items: [
+        row("a", "DONE", 0),
+        row("b", "FAILED", null),
+        row("c", "NOT_RUN", null),
+        row("d", "UNRECORDED", null),
+        row("e", "HELD", null),
+        row("f", "PENDING", null),
+      ],
+    }),
+    { kind: "hidden", items: [], hasUnmeasuredAcquired: false },
+  );
+  assert.deepEqual(
+    summarizeInitialReachedSources({ mode: "structured", unrecordedStructured: false, items: [] }),
+    { kind: "hidden", items: [], hasUnmeasuredAcquired: false },
+  );
+  assert.deepEqual(
+    summarizeInitialReachedSources({
+      mode: "legacy",
+      unrecordedStructured: true,
+      items: [row("a", "DONE", 2)],
+    }),
+    { kind: "hidden", items: [], hasUnmeasuredAcquired: false },
+  );
+  assert.deepEqual(
+    summarizeInitialReachedSources({ mode: "unrecorded", unrecordedStructured: true, items: [] }),
+    { kind: "hidden", items: [], hasUnmeasuredAcquired: false },
+  );
+  assert.deepEqual(
+    summarizeInitialReachedSources({ mode: "none", unrecordedStructured: false, items: [] }),
+    { kind: "hidden", items: [], hasUnmeasuredAcquired: false },
   );
 });
 
-test("isOfficialSevenDayFeed, shouldShowSourceDatedCount, and summarizeSourceCounts", () => {
+test("formatSourceCountText covers regular units, official feeds, Durability Curve, and null counts", () => {
+  assert.equal(
+    formatSourceCountText({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 5 }, "structured"),
+    "論文 5 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "cloud_notes", unitLabel: "更新項目", count: 3, datedCount: 3 }, "structured"),
+    "更新項目 3 件（直近7日・処理済みを含む）",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "cloud_notes", unitLabel: "", count: 3, datedCount: null }, "legacy"),
+    "3 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "モデル", count: 222, datedCount: 1 }, "structured"),
+    "モデル 期間内 1 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "モデル", count: 222, datedCount: 0 }, "structured"),
+    "モデル 期間内 0 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "モデル", count: 0, datedCount: null }, "structured"),
+    "モデル 期間内 0 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "モデル", count: 222, datedCount: null }, "structured"),
+    "期間内件数は未記録",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "", count: 222, datedCount: 1 }, "legacy"),
+    "期間内 1 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "", count: 222, datedCount: 0 }, "legacy"),
+    "期間内 0 件",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "durability", unitLabel: "", count: 222, datedCount: null }, "legacy"),
+    "期間内件数は未記録",
+  );
+  assert.equal(
+    formatSourceCountText({ sourceId: "web_search.en", unitLabel: "検索結果", count: null, datedCount: null }, "structured"),
+    "",
+  );
+});
+
+test("isOfficialSevenDayFeed and shouldShowSourceDatedCount / formatSourceDatedText", () => {
   for (const id of [
     "cloud_notes",
     "bulletin.gcp",
@@ -1092,42 +1307,6 @@ test("isOfficialSevenDayFeed, shouldShowSourceDatedCount, and summarizeSourceCou
   assert.equal(
     formatSourceDatedText({ sourceId: "hf_hub", unitLabel: "モデル", count: 6, datedCount: null }, "legacy"),
     "",
-  );
-
-  assert.equal(
-    summarizeSourceCounts({ mode: "unrecorded", unrecordedStructured: true, items: [] }),
-    "旧記録（情報源一覧は未記録）",
-  );
-  assert.equal(
-    summarizeSourceCounts({
-      mode: "legacy",
-      unrecordedStructured: true,
-      items: [{ status: "DONE" }, { status: "EMPTY" }],
-    }),
-    "旧記録・取得済み 1・該当なし 1",
-  );
-  assert.equal(
-    summarizeSourceCounts({ mode: "none", unrecordedStructured: false, items: [] }),
-    "",
-  );
-  assert.equal(
-    summarizeSourceCounts({ mode: "structured", unrecordedStructured: false, items: [] }),
-    "有効な情報源なし",
-  );
-  assert.equal(
-    summarizeSourceCounts({
-      mode: "structured",
-      unrecordedStructured: false,
-      items: [
-        { status: "DONE" },
-        { status: "DONE" },
-        { status: "FAILED" },
-        { status: "HELD" },
-        { status: "HELD" },
-        { status: "WEIRD" },
-      ],
-    }),
-    "取得済み 2・失敗 1・見送り 2・その他 1",
   );
 });
 

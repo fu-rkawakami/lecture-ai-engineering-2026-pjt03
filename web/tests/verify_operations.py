@@ -1584,6 +1584,8 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         sources = page.locator("#insights-sources")
         expect(stages).to_be_visible()
         expect(sources).not_to_have_attribute("open", "")
+        expect(sources.locator(":scope > summary")).to_have_text("情報源の取得状況")
+        expect(page.locator("#insights-stage-collect")).not_to_contain_text("情報源：")
         assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
         assert stages.bounding_box()["y"] < review_stage.bounding_box()["y"]
         assert review_stage.bounding_box()["y"] < timeline.bounding_box()["y"]
@@ -1591,13 +1593,20 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         sources.locator(":scope > summary").click()
         expect(sources).to_have_attribute("open", "")
         expect(sources).to_contain_text("モデル 6 件")
-        expect(sources).to_contain_text("モデル 1 件")
+        expect(sources).to_contain_text("モデル 期間内 1 件")
         expect(sources).not_to_contain_text("222")
         expect(sources.locator("ul")).not_to_contain_text("日付確認済み")
         expect(sources.locator("li").filter(has_text="Hugging Face Hub")).to_contain_text(
             "日付確認 未測定"
         )
-        expect(sources).to_contain_text("この情報源が関わった原稿 3 件")
+        expect(sources).not_to_contain_text("この情報源が関わった原稿")
+        expect(sources).not_to_contain_text("各情報源で取得した素材から")
+        reached_block = review_stage.locator("#insights-initial-reached")
+        expect(reached_block).to_contain_text("初回に確認待ちになった原稿の情報源（重複あり）")
+        expect(reached_block.locator("li")).to_have_count(1)
+        expect(reached_block.locator("li").first).to_contain_text("Hugging Face Hub")
+        expect(reached_block.locator("li").first).to_contain_text("3 件")
+        expect(reached_block).not_to_contain_text("一部未測定")
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_be_hidden()
         sources.get_by_text("Web検索の操作詳細", exact=True).click()
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_contain_text(
@@ -1729,12 +1738,15 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         expect(missing_durability).to_contain_text("期間内件数は未記録")
         expect(missing_durability).not_to_contain_text("222")
         expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
+        expect(page.locator("#insights-initial-reached")).to_have_count(0)
+        expect(review_stage).not_to_contain_text("全件0")
         stops_details = page.locator("#insights-discovery-stops")
         expect(stops_details).to_be_visible()
         expect(stops_details).not_to_have_attribute("open", "")
+        expect(stops_details.locator(":scope > summary")).to_have_text("製品候補の処理状況と停止理由")
         stops_details.locator(":scope > summary").click()
         expect(stops_details).to_have_attribute("open", "")
-        expect(stops_details).to_contain_text("②の選定・照合や原稿数とは合算しません")
+        expect(stops_details).to_contain_text("②の見送り件数とは合算できません。")
         expect(stops_details.locator("dt")).to_have_text(
             [
                 "選定の入力上限",
@@ -2187,6 +2199,335 @@ def check_shared_daily_twenty_boundary(page, posts, early_desk):
             expect(page.get_by_label("配信日", exact=True)).to_have_value("2026-12-20")
 
 
+def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
+    posts_before = len(posts)
+    orig_insights = early_desk["insights"]
+    orig_day = early_desk["manual_day"]
+    orig_now = early_desk["manual_now"]
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    picker = page.get_by_label("配信日", exact=True)
+    long_name = "Google Cloud Vertex AI Agent Builder 公式リリースノート（日本語・英語統合）"
+
+    try:
+        unrecorded_day = empty_shared_day(
+            "2026-12-20",
+            state="DONE",
+            monitor="OK",
+            published=0,
+            visible=0,
+            source_outcomes=None,
+            route_outcomes=None,
+        )
+        none_day = empty_shared_day(
+            "2026-12-19",
+            state="DONE",
+            monitor="OK",
+            published=0,
+            visible=0,
+            route_outcomes=None,
+            discovery_stops={"照合不通過": 1},
+        )
+        none_day.pop("source_outcomes", None)
+        early_desk.update(
+            manual_day="2026-12-25",
+            manual_now="2026-12-25T18:03:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 2,
+                "days": [
+                    none_day,
+                    unrecorded_day,
+                    empty_shared_day(
+                        "2026-12-21",
+                        state="DONE",
+                        monitor="OK",
+                        published=0,
+                        visible=0,
+                        source_outcomes=None,
+                        durability_dated_count=0,
+                        route_outcomes=dict(
+                            durability=dict(status="DONE", count=222, reason=""),
+                            hf_hub=dict(status="PARTIAL", count=2, reason="TEMPORARY_FAILURE"),
+                        ),
+                    ),
+                    empty_shared_day(
+                        "2026-12-22",
+                        state="DONE",
+                        monitor="OK",
+                        published=0,
+                        visible=0,
+                        source_outcomes=[],
+                    ),
+                    empty_shared_day(
+                        "2026-12-23",
+                        state="DONE",
+                        monitor="OK",
+                        published=0,
+                        visible=0,
+                        source_outcomes=[
+                            dict(
+                                source_id="arxiv",
+                                display_name="arXiv",
+                                status="DONE",
+                                count=2,
+                                unit="PAPER",
+                                reached=0,
+                                dated_count=2,
+                                reason_code=None,
+                            ),
+                            dict(
+                                source_id="web_search.en",
+                                display_name="Web検索（英語）",
+                                status="FAILED",
+                                count=None,
+                                unit="SEARCH_RESULT",
+                                reached=None,
+                                dated_count=None,
+                                reason_code="TEMPORARY_FAILURE",
+                            ),
+                            dict(
+                                source_id="k8s",
+                                display_name="Kubernetes",
+                                status="NOT_RUN",
+                                count=None,
+                                unit="UPDATE",
+                                reached=None,
+                                dated_count=None,
+                                reason_code=None,
+                            ),
+                            dict(
+                                source_id="dc",
+                                display_name="The Durability Curve",
+                                status="UNRECORDED",
+                                count=None,
+                                unit="MODEL",
+                                reached=None,
+                                dated_count=None,
+                                reason_code=None,
+                            ),
+                        ],
+                    ),
+                    empty_shared_day(
+                        "2026-12-24",
+                        state="DONE",
+                        monitor="OK",
+                        published=0,
+                        visible=0,
+                        source_outcomes=[
+                            dict(
+                                source_id="arxiv",
+                                display_name="arXiv",
+                                status="DONE",
+                                count=1,
+                                unit="PAPER",
+                                reached=0,
+                                dated_count=1,
+                                reason_code=None,
+                            ),
+                            dict(
+                                source_id="hf_hub",
+                                display_name="Hugging Face Hub",
+                                status="PARTIAL",
+                                count=2,
+                                unit="MODEL",
+                                reached=None,
+                                dated_count=None,
+                                reason_code="TEMPORARY_FAILURE",
+                            ),
+                        ],
+                    ),
+                    empty_shared_day(
+                        "2026-12-25",
+                        state="PARTIAL",
+                        monitor="OK",
+                        published=1,
+                        visible=1,
+                        drafts=3,
+                        pending=1,
+                        approved=1,
+                        source_outcomes=[
+                            dict(
+                                source_id="cloud_notes",
+                                display_name=long_name,
+                                status="DONE",
+                                count=4,
+                                unit="UPDATE",
+                                reached=2,
+                                dated_count=4,
+                                reason_code=None,
+                            ),
+                            dict(
+                                source_id="hf_hub",
+                                display_name="Hugging Face Hub",
+                                status="PARTIAL",
+                                count=3,
+                                unit="MODEL",
+                                reached=None,
+                                dated_count=2,
+                                reason_code="TEMPORARY_FAILURE",
+                            ),
+                            dict(
+                                source_id="web_search.en",
+                                display_name="Web検索（英語）",
+                                status="FAILED",
+                                count=None,
+                                unit="SEARCH_RESULT",
+                                reached=1,
+                                dated_count=None,
+                                reason_code="TEMPORARY_FAILURE",
+                            ),
+                            dict(
+                                source_id="bulletin.gcp",
+                                display_name="Google Cloud 全製品",
+                                status="HELD",
+                                count=None,
+                                unit="UPDATE",
+                                reached=None,
+                                dated_count=None,
+                                reason_code="INVALID_RESPONSE",
+                            ),
+                        ],
+                        discovery_stops={
+                            "照合不通過": 4,
+                            "原稿生成の出力上限": 2,
+                            "作成枠の上限": 0,
+                            "未知キー": 9,
+                        },
+                    ),
+                ],
+            },
+        )
+        refresh.click()
+        expect(picker).to_have_value("2026-12-25")
+
+        # 2026-12-25: mixed positive + unmeasured, non-acquired positive, long name wrapping, discovery_stops
+        sources = page.locator("#insights-sources")
+        if sources.get_attribute("open") is not None:
+            sources.locator(":scope > summary").click()
+        expect(sources).not_to_have_attribute("open", "")
+        expect(sources.locator(":scope > summary")).to_have_text(
+            "情報源の取得状況（失敗あり・見送りあり・一部取得あり）"
+        )
+        attention = page.get_by_role("region", name="確認・対応する項目")
+        attention.get_by_role("button", name="情報源へ").first.click()
+        expect(sources).to_have_attribute("open", "")
+        expect(sources.locator(":scope > summary")).to_be_focused()
+        expect(sources).to_contain_text("更新項目 4 件（直近7日・処理済みを含む）")
+        expect(sources).to_contain_text("日付確認済み 2 件")
+        expect(sources).not_to_contain_text("この情報源が関わった原稿")
+
+        stops_details = page.locator("#insights-discovery-stops")
+        expect(stops_details).not_to_have_attribute("open", "")
+        expect(stops_details.locator(":scope > summary")).to_have_text("製品候補の処理状況と停止理由")
+        stops_details.locator(":scope > summary").click()
+        expect(stops_details).to_contain_text("②の見送り件数とは合算できません。")
+        expect(stops_details.locator("dt")).to_have_text(["照合不通過", "原稿生成の出力上限"])
+        expect(stops_details.locator("dd")).to_have_text(["4 件", "2 件"])
+        expect(stops_details).not_to_contain_text("作成枠の上限")
+        expect(stops_details).not_to_contain_text("未知キー")
+
+        reached = page.locator("#insights-stage-review #insights-initial-reached")
+        expect(reached).to_contain_text("初回に確認待ちになった原稿の情報源（重複あり）")
+        expect(reached).to_contain_text(long_name)
+        expect(reached).to_contain_text("Web検索（英語）")
+        expect(reached).to_contain_text("一部未測定")
+        expect(reached).to_contain_text(
+            "発見経路別の初回実績です（現在値・②の通過数・根拠出典の内訳ではなく、経路間で合算しません）。"
+        )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        layout = page.evaluate("""() => {
+          const block = document.querySelector('#insights-initial-reached');
+          const bRect = block.getBoundingClientRect();
+          const items = Array.from(block.querySelectorAll('li')).map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              text: el.textContent,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+              overflow: el.scrollWidth > el.clientWidth + 1,
+            };
+          });
+          return { bRight: bRect.right, items };
+        }""")
+        assert len(layout["items"]) == 3, layout
+        for item in layout["items"]:
+            assert not item["overflow"], item
+            assert item["right"] <= layout["bRight"] + 1, (item, layout["bRight"])
+        prev_item, partial_item = layout["items"][-2], layout["items"][-1]
+        overlaps = (
+            partial_item["left"] < prev_item["right"] - 1
+            and prev_item["left"] < partial_item["right"] - 1
+            and partial_item["top"] < prev_item["bottom"] - 1
+            and prev_item["top"] < partial_item["bottom"] - 1
+        )
+        assert not overlaps, layout
+
+        # 2026-12-24: no positive + PARTIAL null -> 未測定
+        picker.select_option("2026-12-24")
+        expect(sources.locator(":scope > summary")).to_have_text(
+            "情報源の取得状況（一部取得あり）"
+        )
+        expect(reached).to_be_visible()
+        expect(reached).to_contain_text("未測定")
+        expect(reached).not_to_contain_text("一部未測定")
+
+        # 2026-12-23: DONE 0 + FAILED/NOT_RUN/UNRECORDED null -> omitted, no 全件0
+        picker.select_option("2026-12-23")
+        expect(sources.locator(":scope > summary")).to_have_text(
+            "情報源の取得状況（失敗あり）"
+        )
+        expect(page.locator("#insights-initial-reached")).to_have_count(0)
+        expect(page.locator("#insights-stage-review")).not_to_contain_text("全件0")
+        for status_text in ("取得失敗", "未実行", "未記録"):
+            expect(sources).to_contain_text(status_text)
+
+        # 2026-12-22: structured empty array []
+        picker.select_option("2026-12-22")
+        expect(sources.locator(":scope > summary")).to_have_text(
+            "情報源の取得状況（有効な情報源なし）"
+        )
+        expect(sources.locator(":scope > summary")).not_to_contain_text("異常なし")
+        expect(sources).to_contain_text("この配信日に有効な情報源はありませんでした。")
+        expect(page.locator("#insights-initial-reached")).to_have_count(0)
+
+        # 2026-12-21: legacy route_outcomes + durability 0
+        picker.select_option("2026-12-21")
+        expect(sources.locator(":scope > summary")).to_have_text(
+            "情報源の取得状況（旧記録・一部取得あり）"
+        )
+        expect(sources).to_contain_text("期間内 0 件")
+        expect(sources).to_contain_text(
+            "旧記録のため、一部経路の内訳・単位・初回に確認待ちになった原稿数は記録されていません。"
+        )
+        expect(page.locator("#insights-initial-reached")).to_have_count(0)
+
+        # 2026-12-20: unrecorded (source_outcomes=None, route_outcomes=None)
+        picker.select_option("2026-12-20")
+        expect(sources.locator(":scope > summary")).to_have_text("情報源の取得状況（未記録）")
+        expect(sources).to_contain_text("旧記録のため、当日有効な情報源の一覧を確認できません。")
+        expect(page.locator("#insights-initial-reached")).to_have_count(0)
+
+        # 2026-12-19: none (no source_outcomes key, discovery_stops reset to closed)
+        picker.select_option("2026-12-19")
+        expect(sources.locator(":scope > summary")).to_have_text("情報源の取得状況（記録なし）")
+        expect(sources).to_contain_text("情報源ごとの取得記録はありません。")
+        stops_details = page.locator("#insights-discovery-stops")
+        expect(stops_details).not_to_have_attribute("open", "")
+        stops_details.locator(":scope > summary").click()
+        expect(stops_details.locator("dt")).to_have_text(["照合不通過"])
+        expect(stops_details.locator("dd")).to_have_text(["1 件"])
+        expect(page.locator("#insights-initial-reached")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(posts) == posts_before
+    finally:
+        early_desk["insights"] = orig_insights
+        early_desk["manual_day"] = orig_day
+        early_desk["manual_now"] = orig_now
+        refresh.click()
+
+
 def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None):
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
     expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 1件")
@@ -2270,6 +2611,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(usage).to_contain_text("本人の閲覧と回答")
     check_shared_daily_insights(page, early_desk, posts)
     check_shared_daily_twenty_boundary(page, posts, early_desk)
+    check_shared_daily_collect_cleanup_83(page, early_desk, posts)
     assert len(posts) == posts_before_settings
     menu.get_by_text("AI評価").click()
     expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
@@ -3211,6 +3553,9 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(notices).to_contain_text("未記録の情報源が1件")
             expect(notices).to_contain_text("Google Cloud 全製品の取得を見送り")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            expect(sources.locator(":scope > summary")).to_have_text(
+                "情報源の取得状況（失敗あり・見送りあり・一部取得あり）"
+            )
             attention.get_by_role("button", name="情報源へ").first.click()
             expect(sources).to_have_attribute("open", "")
             expect(sources.locator(":scope > summary")).to_be_focused()
@@ -3219,15 +3564,27 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             attention.get_by_role("button", name="情報源へ").first.click()
             expect(sources).to_have_attribute("open", "")
             expect(sources.locator(":scope > summary")).to_be_focused()
-            expect(sources).to_contain_text(
-                "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが"
-            )
+            expect(sources).not_to_contain_text("各情報源で取得した素材から")
+            expect(sources).not_to_contain_text("取得件数は各情報源の単位")
+            expect(sources).not_to_contain_text("この情報源が関わった原稿")
+            expect(
+                page.get_by_text(
+                    "①の取得件数は情報源ごとに単位が異なるため合算できません",
+                    exact=False,
+                )
+            ).to_be_visible()
             expect(sources).to_contain_text("論文 5 件")
             expect(sources.locator("ul")).not_to_contain_text("日付確認済み 5 件")
             expect(
                 sources.locator("li").filter(has_text="Hugging Face Hub")
             ).to_contain_text("日付確認 未測定")
-            expect(sources).to_contain_text("この情報源が関わった原稿 2 件")
+            reached_block = page.locator("#insights-stage-review #insights-initial-reached")
+            expect(reached_block.locator("li")).to_have_count(2)
+            expect(reached_block.locator("li").nth(0)).to_contain_text("arXiv")
+            expect(reached_block.locator("li").nth(0)).to_contain_text("2 件")
+            expect(reached_block.locator("li").nth(1)).to_contain_text("Hugging Face Hub")
+            expect(reached_block.locator("li").nth(1)).to_contain_text("1 件")
+            expect(reached_block).not_to_contain_text("一部未測定")
             expect(sources).to_contain_text("一部取得")
             expect(sources).to_contain_text(
                 "通信エラーや一時的な障害により、一部を取得できませんでした。続く場合は確認してください。"
@@ -3378,15 +3735,19 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(sources).to_have_attribute("open", "")
             assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
             expect(sources).to_contain_text("Hugging Face Hub")
-            expect(collect_stage).to_contain_text("情報源：旧記録・")
+            expect(collect_stage).not_to_contain_text("情報源：旧記録・")
+            expect(sources.locator(":scope > summary")).to_have_text(
+                "情報源の取得状況（旧記録）"
+            )
             durability_row = sources.locator("li").filter(has_text="The Durability Curve")
-            expect(durability_row.locator("span span").first).to_have_text("1 件")
+            expect(durability_row.locator("span span").first).to_have_text("期間内 1 件")
             expect(durability_row).not_to_contain_text("222")
             expect(durability_row).not_to_contain_text("全期間")
             expect(durability_row).not_to_contain_text("直近")
             expect(sources).to_contain_text(
-                "旧記録のため、経路別の関わった原稿数や一部経路の内訳は記録されていません。"
+                "旧記録のため、一部経路の内訳・単位・初回に確認待ちになった原稿数は記録されていません。"
             )
+            expect(page.locator("#insights-initial-reached")).to_have_count(0)
             expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
             day = page.get_by_label("配信日", exact=True)
             day.select_option("2027-02-06")
@@ -3400,7 +3761,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(stages).to_contain_text("この配信日には選定・照合の内訳が記録されていません。")
             expect(stages).to_contain_text("AI段階で止まった 計 1 件（内訳の記録なし）")
             durability_zero = sources.locator("li").filter(has_text="The Durability Curve")
-            expect(durability_zero.locator("span span").first).to_have_text("0 件")
+            expect(durability_zero.locator("span span").first).to_have_text("期間内 0 件")
             expect(durability_zero).not_to_contain_text("222")
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(page.get_by_text("追加情報源の取得状況")).to_have_count(0)

@@ -139,7 +139,6 @@
   margin: 0; font: 700 15px/1.45 sans-serif; color: #1f3347;
 }
 .stageHeading:focus-visible {outline: 2px solid #145da8; outline-offset: 3px}
-.stageSummary {margin: 0; font-size: 14px; font-weight: 600; color: #3a4c5e}
 .flowBoundary {
   margin: 10px 0; padding: 5px 10px;
   border-top: 1px dashed #b9c7d6; border-bottom: 1px dashed #b9c7d6;
@@ -160,6 +159,36 @@
 }
 .reviewGrid dt {font-size: 13px; color: #485b70}
 .reviewGrid dd {margin: 2px 0 0; font-size: 20px; font-weight: 700; color: #174f91}
+.reachedBlock {
+  margin: 10px 0 6px; padding: 10px 12px; max-width: 760px;
+  border: 1px solid #dce4ed; border-radius: 6px; background: #f8fafc;
+}
+.reachedHeading {
+  margin: 0 0 6px; font-size: 13px; font-weight: 700; line-height: 1.45;
+  color: #3a4c5e; overflow-wrap: anywhere;
+}
+.reachedUnmeasured {
+  margin: 0 0 4px; font-size: 14px; font-weight: 650; color: #485b70;
+}
+.reachedList {
+  list-style: none; margin: 0 0 4px; padding: 0;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px;
+}
+.reachedItem {
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px;
+  max-width: 100%; min-width: 0; padding: 3px 8px;
+  border: 1px solid #d5e0ec; border-radius: 5px; background: #fff;
+  font-size: 13px; line-height: 1.45;
+}
+.reachedName {font-weight: 600; color: #1f3347; min-width: 0; overflow-wrap: anywhere}
+.reachedCount {font-weight: 700; color: #174f91; white-space: nowrap}
+.reachedPartialNote {
+  display: inline-flex; align-items: center; max-width: 100%;
+  padding: 3px 8px; border-radius: 5px;
+  background: #f9e6c9; color: #7c4009; font-size: 12px; font-weight: 700;
+  line-height: 1.45; overflow-wrap: anywhere;
+}
+.reachedBlock .note {margin: 4px 0 0}
 .timeline {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px 14px; margin: 10px 0 4px; padding: 10px 12px;

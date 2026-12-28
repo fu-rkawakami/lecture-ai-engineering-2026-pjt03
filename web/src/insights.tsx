@@ -9,17 +9,16 @@ import {
   PIPELINE_LABELS,
   evaluateDaySummary,
   formatPreExclusionNote,
+  formatSourceCountText,
   formatSourceDatedText,
-  formatSourceGuideNote,
   formatSourceReason,
-  isOfficialSevenDayFeed,
+  formatSourcesSummaryLabel,
   jstDateKey,
   orderSourceOutcomesForDisplay,
-  shouldShowSourceReached,
+  summarizeInitialReachedSources,
   summarizeMonitorRate,
   summarizePipeline,
   summarizeRates,
-  summarizeSourceCounts,
   type AttentionTarget,
   type NormalizedSourceOutcomes,
   type PipelineStopItem,
@@ -441,7 +440,6 @@ function SourceOutcomes({
   }
 
   const orderedItems = orderSourceOutcomesForDisplay(sources.items);
-  const pipelineSummary = summarizePipeline(d.pipeline);
 
   return (
     <details
@@ -450,7 +448,7 @@ function SourceOutcomes({
       open={open}
       onToggle={(e) => onOpenChange(e.currentTarget.open)}
     >
-      <summary>情報源の取得状況</summary>
+      <summary>{formatSourcesSummaryLabel(sources)}</summary>
       {sources.mode === "none" && (
         <p className={ui.note}>情報源ごとの取得記録はありません。</p>
       )}
@@ -462,30 +460,10 @@ function SourceOutcomes({
       )}
       {orderedItems.length > 0 && (
         <>
-          <p className={ui.note}>
-            {formatSourceGuideNote(pipelineSummary?.selectedTotal ?? null, sources.mode)}
-          </p>
           <ul className={ui.sourceList}>
             {orderedItems.map((row) => {
-              let countText = "";
-              if (row.count !== null) {
-                if (row.sourceId === "durability") {
-                  const inWindow = row.datedCount ?? (row.count === 0 ? 0 : null);
-                  countText =
-                    inWindow === null
-                      ? "期間内件数は未記録"
-                      : (row.unitLabel ? row.unitLabel + " " : "") + count(inWindow);
-                } else if (sources.mode === "structured" && isOfficialSevenDayFeed(row.sourceId)) {
-                  countText = `更新項目 ${count(row.count)}（直近7日・処理済みを含む）`;
-                } else {
-                  countText =
-                    (row.unitLabel ? row.unitLabel + " " : "") + count(row.count);
-                }
-              }
+              const countText = formatSourceCountText(row, sources.mode);
               const datedText = formatSourceDatedText(row, sources.mode);
-              const reachedText = shouldShowSourceReached(row, sources.mode)
-                ? `この情報源が関わった原稿 ${row.reached === null ? "未測定" : count(row.reached)}`
-                : "";
               const reasonText = formatSourceReason(row, reason);
               return (
                 <li key={row.sourceId} className={ui.sourceRow}>
@@ -500,21 +478,17 @@ function SourceOutcomes({
                   <span className={ui.sourceCounts}>
                     {countText && <span>{countText}</span>}
                     {datedText && <span>{datedText}</span>}
-                    {reachedText && <span>{reachedText}</span>}
                   </span>
                   {reasonText && <span className={ui.sourceMeta}>{reasonText}</span>}
                 </li>
               );
             })}
           </ul>
-          <p className={ui.note}>
-            {sources.mode === "structured"
-              ? "取得件数は各情報源の単位（論文・モデル・検索結果・更新項目）で集計しています。日付確認済みは取得件数と一致する場合は省略し、差異がある行のみ件数（0件を含む）を表示し、未記録・未測定の行は「日付確認 未測定」と表示します（Durability Curveは期間内件数を表示）。「この情報源が関わった原稿」は複数経路に重複する原稿や過去の処理分を含むため、経路間で合算せず、②の「照合通過」とも一致しません。"
-              : "各情報源の取得件数には、ほかの情報源と重複する候補も含みます。"}
-            {sources.mode === "legacy" && sources.unrecordedStructured && (
-              <>　旧記録のため、経路別の関わった原稿数や一部経路の内訳は記録されていません。</>
-            )}
-          </p>
+          {sources.mode === "legacy" && (
+            <p className={ui.note}>
+              旧記録のため、一部経路の内訳・単位・初回に確認待ちになった原稿数は記録されていません。
+            </p>
+          )}
         </>
       )}
       {searchRows.length > 0 && (
@@ -529,9 +503,9 @@ function SourceOutcomes({
           id="insights-discovery-stops"
           className={ui.discoveryStops}
         >
-          <summary>製品ニュース探索で止まった理由（別集計）</summary>
+          <summary>製品候補の処理状況と停止理由</summary>
           <p className={ui.note}>
-            製品ニュース探索の候補について止まった理由別の件数です（②の選定・照合や原稿数とは合算しません）。
+            ②の見送り件数とは合算できません。
           </p>
           <Pairs rows={discoveryStops.map(([label, n]) => [label, count(n)])} />
         </details>
@@ -732,7 +706,7 @@ export function Performance({
 
   const preExclusionNote = formatPreExclusionNote(d.received, d.eligible);
   const showReceivedFallback = d.pipeline == null && d.received != null;
-  const sourceSummary = summarizeSourceCounts(summary.sources);
+  const initialReached = summarizeInitialReachedSources(summary.sources);
   const hasCutoffDiff =
     d.approved != null &&
     d.approved_at_cutoff != null &&
@@ -914,12 +888,7 @@ export function Performance({
               <h2 className={ui.sectionTitle}>記事の流れ</h2>
 
               <section id="insights-stage-collect" className={ui.stageSection} aria-label="収集">
-                <div className={ui.stageHeader}>
-                  <h3 className={ui.stageHeading}>① 収集</h3>
-                  {sourceSummary && (
-                    <p className={ui.stageSummary}>情報源：{sourceSummary}</p>
-                  )}
-                </div>
+                <h3 className={ui.stageHeading}>① 収集</h3>
                 {hasSourcesBlock ? (
                   <SourceOutcomes
                     d={d}
@@ -940,7 +909,7 @@ export function Performance({
               </section>
 
               <p className={ui.flowBoundary}>
-                ここからは、この配信日で新しく選定にかけた素材の件数（重複・鮮度切れ・処理済み等を除外後）
+                ①の取得件数は情報源ごとに単位が異なるため合算できません。ここからは、重複・鮮度切れ・処理済み等を除いた新規の選定対象です。
               </p>
 
               <StageReport
@@ -984,6 +953,31 @@ export function Performance({
                     </div>
                   )}
                 </dl>
+                {initialReached.kind !== "hidden" && (
+                  <div id="insights-initial-reached" className={ui.reachedBlock}>
+                    <h4 className={ui.reachedHeading}>
+                      初回に確認待ちになった原稿の情報源（重複あり）
+                    </h4>
+                    {initialReached.kind === "unmeasured" ? (
+                      <p className={ui.reachedUnmeasured}>未測定</p>
+                    ) : (
+                      <ul className={ui.reachedList}>
+                        {initialReached.items.map((item) => (
+                          <li key={item.sourceId} className={ui.reachedItem}>
+                            <span className={ui.reachedName}>{item.displayName}</span>
+                            <span className={ui.reachedCount}>{count(item.reached)}</span>
+                          </li>
+                        ))}
+                        {initialReached.hasUnmeasuredAcquired && (
+                          <li className={ui.reachedPartialNote}>一部未測定</li>
+                        )}
+                      </ul>
+                    )}
+                    <p className={ui.note}>
+                      発見経路別の初回実績です（現在値・②の通過数・根拠出典の内訳ではなく、経路間で合算しません）。
+                    </p>
+                  </div>
+                )}
                 {hasCutoffDiff && (
                   <p className={ui.note}>
                     06:45 締切時の承認（{count(d.approved_at_cutoff)}）と現在の承認済み（
