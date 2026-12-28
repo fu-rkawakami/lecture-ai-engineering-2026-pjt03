@@ -969,7 +969,7 @@ def check_monitor_jump(page, *, early):
         expect(notice).to_be_focused()
         expect(notice).to_be_in_viewport()
         expect(notice).to_contain_text("選定・原稿作成の一部が完了しませんでした。")
-        expect(notice).to_contain_text("照合・再修正が未完了 1 件")
+        expect(notice).to_contain_text("照合・再修正が完了せず 1 件")
         usage = page.get_by_role("region", name="読者の利用状況（全期間）")
         expect(usage.locator("dt")).to_have_text(["記事詳細の閲覧", "理解度チェックの回答"])
         expect(usage.locator("dd")).to_have_text(["0 回", "0 回"] if early else ["5 回", "2 回"])
@@ -1403,8 +1403,9 @@ def check_shared_daily_insights(page, early_desk):
         refresh.click()
         expect(picker).to_have_value("2026-12-18")
         expect(result).to_have_attribute("data-tone", "warn")
-        for text in ("朝の掲載結果を確認できません", "朝の記録が揃っていません。", "記録なし"):
+        for text in ("朝の掲載結果を確認できません", "朝の記録が揃っていません。"):
             expect(result).to_contain_text(text)
+        expect(page.get_by_role("region", name="掲載と監視")).to_contain_text("記録なし")
         expect(result).not_to_contain_text("初日の実績はまだありません")
         expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
         expect(page.get_by_role("region", name="7日推移")).to_have_count(0)
@@ -1427,7 +1428,7 @@ def check_shared_daily_insights(page, early_desk):
         refresh.click()
         expect(result).to_have_attribute("data-tone", "normal")
         expect(result).to_contain_text("日次原稿1件のうち、承認済みは0件です")
-        expect(result).to_contain_text("掲載前")
+        expect(page.get_by_role("region", name="掲載と監視")).to_contain_text("掲載前")
         trend = page.get_by_role("region", name="配信日の推移")
         expect(trend).to_be_visible()
         received_btn = trend.get_by_role("button", name="選定前の素材", exact=True)
@@ -1553,31 +1554,40 @@ def check_shared_daily_insights(page, early_desk):
         expect(result).to_contain_text("朝に2件掲載しました")
         expect(page.locator("dl[aria-label='当日の主要指標']")).to_have_count(0)
         expect(result.get_by_role("button", name=re.compile("原稿一覧へ|情報源へ"))).to_have_count(0)
-        expect(result.locator("dl dt")).to_have_text(
-            ["06:45 締切", "07:00 掲載", "07:15 監視", "現在公開中"]
+        timeline = page.get_by_role("region", name="掲載と監視")
+        expect(timeline.locator("dl dt")).to_have_text(
+            ["06:45 締切時の承認", "07:00 朝の掲載", "07:15 日次監視", "現在公開中"]
         )
-        expect(result.locator("dl div").filter(has_text="06:45 締切").locator("dd")).to_have_text(
-            "承認 2 件"
-        )
-        expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_have_text(
-            "2 件（上限 3 件・承認記録と一致）"
-        )
-        expect(result.locator("dl div").filter(has_text="現在公開中").locator("dd")).to_have_text(
+        expect(
+            timeline.locator("dl div").filter(has_text="06:45 締切時の承認").locator("dd")
+        ).to_have_text("承認 2 件")
+        expect(
+            timeline.locator("dl div").filter(has_text="07:00 朝の掲載").locator("dd")
+        ).to_have_text("2 件（上限 3 件・承認記録と一致）")
+        expect(timeline.locator("dl div").filter(has_text="現在公開中").locator("dd")).to_have_text(
             "1 件"
         )
-        stages = page.get_by_role("region", name="選定と照合の内訳")
+        review_stage = page.get_by_role("region", name="確認・承認の状況")
+        expect(review_stage.locator("dl div").filter(has_text="確認待ち").locator("dd")).to_have_text("1 件")
+        expect(
+            review_stage.locator("dl div").filter(has_text="承認済み（掲載済みを含む）").locator("dd")
+        ).to_have_text("4 件")
+        expect(review_stage).to_contain_text("06:45 締切時の承認（2 件）と現在の承認済み（4 件）に差があります")
+        stages = page.get_by_role("region", name="② 選定・生成・照合（AI）")
         sources = page.locator("#insights-sources")
         expect(stages).to_be_visible()
         expect(sources).not_to_have_attribute("open", "")
-        assert stages.bounding_box()["y"] < sources.bounding_box()["y"]
+        assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
+        assert stages.bounding_box()["y"] < review_stage.bounding_box()["y"]
+        assert review_stage.bounding_box()["y"] < timeline.bounding_box()["y"]
         expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
         sources.locator(":scope > summary").click()
         expect(sources).to_have_attribute("open", "")
         expect(sources).to_contain_text("モデル 6 件")
         expect(sources).to_contain_text("モデル 1 件")
         expect(sources).not_to_contain_text("222")
-        expect(sources).not_to_contain_text("日付確認済み")
-        expect(sources).to_contain_text("確認待ち到達 原稿 3 件")
+        expect(sources.locator("ul")).not_to_contain_text("日付確認済み")
+        expect(sources).to_contain_text("この情報源が関わった原稿 3 件")
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_be_hidden()
         sources.get_by_text("Web検索の操作詳細", exact=True).click()
         expect(sources.get_by_text("報告 4 件、完了 4 件", exact=False)).to_contain_text(
@@ -1683,8 +1693,9 @@ def check_shared_daily_insights(page, early_desk):
         expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
         expect(result.get_by_role("button", name=re.compile("本日分|原稿一覧へ|情報源へ"))).to_have_count(0)
         expect(result).not_to_contain_text("に要対応が")
-        for text in ("次回配信の準備", "掲載前", "確認前"):
-            expect(result).to_contain_text(text)
+        expect(result).to_contain_text("次回配信の準備")
+        for text in ("掲載前", "確認前"):
+            expect(timeline).to_contain_text(text)
         expect(result).not_to_contain_text("朝の掲載結果を確認できません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -1693,12 +1704,12 @@ def check_shared_daily_insights(page, early_desk):
         for text in (
             "朝の掲載はありませんでした",
             "承認済みの原稿がありませんでした。",
-            "正常終了",
         ):
             expect(result).to_contain_text(text)
-        expect(result.locator("dl div").filter(has_text="07:00 掲載").locator("dd")).to_have_text(
-            "0 件"
-        )
+        expect(timeline).to_contain_text("正常終了")
+        expect(
+            timeline.locator("dl div").filter(has_text="07:00 朝の掲載").locator("dd")
+        ).to_have_text("0 件")
         expect(sources).to_have_attribute("open", "")
         missing_durability = sources.locator("li").filter(has_text="Durability Curve")
         expect(missing_durability).to_contain_text("期間内件数は未記録")
@@ -1709,21 +1720,21 @@ def check_shared_daily_insights(page, early_desk):
         picker.select_option("2026-12-19")
         expect(result).to_have_attribute("data-tone", "critical")
         expect(result).to_contain_text("朝に1件掲載しました")
-        expect(result).to_contain_text("要確認")
+        expect(timeline).to_contain_text("要確認")
         notice = page.get_by_role("region", name="2026-12-19 日次処理の詳細")
         expect(notice).to_be_visible()
         for text in (
             "選定・原稿作成の一部が完了しませんでした。",
-            "生成保留 1 件",
-            "照合・再修正が未完了 2 件",
+            "原稿の生成に至らず 1 件",
+            "照合・再修正が完了せず 2 件",
         ):
             expect(notice).to_contain_text(text)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         picker.select_option("2026-12-18")
         expect(result).to_have_attribute("data-tone", "warn")
-        for text in ("朝の掲載結果を確認できません", "記録なし"):
-            expect(result).to_contain_text(text)
+        expect(result).to_contain_text("朝の掲載結果を確認できません")
+        expect(timeline).to_contain_text("記録なし")
         expect(result).not_to_contain_text("初日の実績はまだありません")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
@@ -1759,7 +1770,7 @@ def check_shared_daily_insights(page, early_desk):
         )
         refresh.click()
         expect(picker).to_have_value("2026-12-22")
-        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.locator("h3")).to_have_text("確認待ちの原稿が2件あります（締切 06:45）")
         expect(result.get_by_role("button", name=re.compile("本日分|原稿一覧へ|情報源へ"))).to_have_count(0)
         expect(result).not_to_contain_text("に要対応が")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1791,7 +1802,7 @@ def check_shared_daily_insights(page, early_desk):
         }
         refresh.click()
         expect(picker).to_have_value("2026-12-22")
-        expect(result.locator("h3")).to_have_text("次回配信の収集・選定が完了しました")
+        expect(result.locator("h3")).to_have_text("確認待ちの原稿が2件あります（締切 06:45）")
         expect(result.get_by_role("button", name=re.compile("本日分|原稿一覧へ|情報源へ"))).to_have_count(0)
         expect(result).to_contain_text(
             "本日分（2026-12-21）に要対応が 1 件あります。配信日の選択欄から確認してください。"
@@ -1906,7 +1917,7 @@ def check_shared_daily(page, posts, confirmations, early_desk):
     picker = page.get_by_label("配信日", exact=True)
     expect(picker).to_have_value("2026-12-20")
     result = page.get_by_role("region", name="配信の状況")
-    expect(result).to_contain_text("掲載前")
+    expect(page.get_by_role("region", name="掲載と監視")).to_contain_text("掲載前")
     picker.select_option("2026-12-19")
     expect(result).to_contain_text("朝に1件掲載しました")
     usage = page.get_by_role("region", name="読者の利用状況（全期間）")
@@ -2825,9 +2836,15 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             sources = page.locator("#insights-sources")
             expect(sources).not_to_have_attribute("open", "")
             expect(page.get_by_text("一次資料の確認を待っています")).to_be_visible()
-            attention = page.get_by_role("region", name="要確認の項目")
+            attention = page.get_by_role("region", name="確認・対応する項目")
             expect(attention).to_be_visible()
-            expect(attention).to_contain_text("未記録の情報源が1件")
+            notices = page.locator("#insights-notices")
+            expect(notices).not_to_have_attribute("open", "")
+            expect(notices).to_contain_text("お知らせ（2件・取得見送りや未記録の情報源）")
+            notices.locator(":scope > summary").click()
+            expect(notices).to_contain_text("未記録の情報源が1件")
+            expect(notices).to_contain_text("Google Cloud 全製品の取得を見送り")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             attention.get_by_role("button", name="情報源へ").first.click()
             expect(sources).to_have_attribute("open", "")
             expect(sources.locator(":scope > summary")).to_be_focused()
@@ -2840,8 +2857,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが"
             )
             expect(sources).to_contain_text("論文 5 件")
-            expect(sources).to_contain_text("日付確認済み 5 件")
-            expect(sources).to_contain_text("確認待ち到達 原稿 2 件")
+            expect(sources).not_to_contain_text("日付確認済み 5 件")
+            expect(sources).to_contain_text("この情報源が関わった原稿 2 件")
             expect(sources).to_contain_text("一部取得")
             expect(sources).to_contain_text(
                 "通信エラーや一時的な障害により、一部を取得できませんでした。続く場合は確認してください。"
@@ -2858,13 +2875,13 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(gcp_row).to_contain_text(
                 "詳しい理由は記録されていません。今回は取り込みを見送りました。"
             )
-            expect(gcp_row).not_to_contain_text("確認待ち到達")
+            expect(gcp_row).not_to_contain_text("この情報源が関わった原稿")
             expect(
                 sources.locator("li").filter(has_text="Web検索（日本語）")
-            ).not_to_contain_text("確認待ち到達")
+            ).not_to_contain_text("この情報源が関わった原稿")
             expect(
                 sources.locator("li").filter(has_text="Web検索（英語）")
-            ).not_to_contain_text("確認待ち到達")
+            ).not_to_contain_text("この情報源が関わった原稿")
             source_order = sources.locator("li").evaluate_all(
                 "(els) => els.map((el) => el.querySelector('span')?.textContent || '')"
             )
@@ -2887,18 +2904,25 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             )
             page.get_by_role("button", name="推論費用", exact=True).click()
             expect(page.get_by_role("button", name="2027-02-09 推論費用 未測定")).to_be_visible()
-            page.get_by_text("確認時間・修正率・推論費用", exact=True).click()
+            expect(page.locator("#insights-budget")).to_contain_text("本日（実日付）の予算状態")
+            expect(page.locator("#insights-budget")).to_contain_text("残額あり")
+            expect(
+                page.get_by_text("ここから下は、選択中の配信分に限らない数字", exact=True)
+            ).to_be_visible()
             ops_details = page.locator("#insights-ops")
-            expect(ops_details).to_contain_text("本日（実日付）の予算状態")
-            expect(ops_details).to_contain_text("残額あり")
+            ops_details.locator(":scope > summary").click()
+            expect(ops_details).not_to_contain_text("本日（実日付）の予算状態")
+            expect(ops_details.locator("dt").filter(has_text="保留")).to_have_count(0)
             expect(
                 ops_details.locator("dl div").filter(has_text="原稿・設問の修正率").locator("dd")
             ).to_have_text("未測定")
             page.get_by_label("配信日", exact=True).select_option("2027-02-08")
             expect(ops_details).to_contain_text("$0.095000")
-            expect(ops_details).not_to_contain_text("本日（実日付）の予算状態")
-            stages = page.get_by_role("region", name="選定と照合の内訳")
-            expect(stages).to_contain_text("今回の選定対象8 件")
+            expect(page.locator("#insights-budget")).to_contain_text("本日（実日付）の予算状態")
+            expect(page.locator("#insights-budget")).to_contain_text("残額あり")
+            collect_stage = page.locator("#insights-stage-collect")
+            stages = page.get_by_role("region", name="② 選定・生成・照合（AI）")
+            expect(stages).to_contain_text("選定対象8 件")
             expect(stages).to_contain_text("講義との関連あり5 件")
             expect(stages).to_contain_text("照合に回した原稿4 件")
             expect(stages).to_contain_text("照合通過1 件")
@@ -2938,17 +2962,24 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 assert max(rights) - min(rights) <= 2, flow_check
                 for a, b in zip(flow_check["ddRects"], flow_check["ddRects"][1:], strict=False):
                     assert a["top"] < b["top"], flow_check
-            expect(stages).to_contain_text("選定前の素材 17 件のうち 9 件は、選定前に対象外となりました")
+            expect(collect_stage).to_contain_text("選定前の素材 17 件のうち 9 件は、選定前に対象外となりました")
+            expect(stages).not_to_contain_text("選定前の素材 17 件のうち 9 件は、選定前に対象外となりました")
+            stops_details = page.locator("#insights-pipeline-stops")
+            expect(stops_details).not_to_have_attribute("open", "")
+            expect(stops_details.locator(":scope > summary")).to_contain_text(
+                "見送り・未完了の内訳（計 7 件：基準見送り 4 件・枠上限 1 件・処理未完了 2 件）"
+            )
+            stops_details.locator(":scope > summary").click()
             expect(stages.get_by_role("heading", level=4)).to_have_text(
                 [
-                    "選定で見送り（計 3 件・8 → 5）",
+                    "選定で見送り・未完了（計 3 件・8 → 5）",
                     "生成で見送り（計 1 件・5 → 4）",
                     "照合で見送り・未完了（計 3 件・4 → 1）",
                 ]
             )
             expect(stages).not_to_contain_text("素材と選定の規模")
             selection_group = stages.get_by_role(
-                "heading", level=4, name="選定で見送り（計 3 件・8 → 5）"
+                "heading", level=4, name="選定で見送り・未完了（計 3 件・8 → 5）"
             ).locator("..")
             generation_group = stages.get_by_role(
                 "heading", level=4, name="生成で見送り（計 1 件・5 → 4）"
@@ -2957,10 +2988,13 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 "heading", level=4, name="照合で見送り・未完了（計 3 件・4 → 1）"
             ).locator("..")
             expect(selection_group).to_contain_text("講義との関連なし")
+            expect(selection_group).to_contain_text("基準見送り")
             expect(selection_group).to_contain_text("関連を自動判定できず")
+            expect(selection_group).to_contain_text("処理未完了")
             expect(selection_group).to_contain_text("個別の操作は不要です")
             expect(selection_group).not_to_contain_text("照合AIが指摘")
             expect(generation_group).to_contain_text("作成枠の上限")
+            expect(generation_group).to_contain_text("枠上限")
             expect(generation_group).not_to_contain_text("講義との関連なし")
             expect(check_group).to_contain_text("照合AIが指摘")
             expect(check_group).to_contain_text("機械検査で不合格")
@@ -2968,11 +3002,12 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(check_group).to_contain_text("日付の用途 1件")
             expect(check_group).to_contain_text("照合の出力上限 1件")
             expect(check_group).not_to_contain_text("講義との関連なし")
+            expect(check_group.get_by_text("照合・再修正が完了せず")).to_be_visible()
             assert page.evaluate(
                 "document.documentElement.scrollWidth<=document.documentElement.clientWidth"
             )
             expect(sources).to_have_attribute("open", "")
-            assert stages.bounding_box()["y"] < sources.bounding_box()["y"]
+            assert sources.bounding_box()["y"] < stages.bounding_box()["y"]
             expect(sources).to_contain_text("Hugging Face Hub")
             durability_row = sources.locator("li").filter(has_text="The Durability Curve")
             expect(durability_row.locator("span span").first).to_have_text("1 件")
@@ -2980,7 +3015,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(durability_row).not_to_contain_text("全期間")
             expect(durability_row).not_to_contain_text("直近")
             expect(sources).to_contain_text(
-                "旧記録のため、経路別の確認待ち到達数や一部経路の内訳は記録されていません。"
+                "旧記録のため、経路別の関わった原稿数や一部経路の内訳は記録されていません。"
             )
             expect(page.get_by_text("参考：製品ニュース探索の詳細（別集計）")).to_have_count(0)
             day = page.get_by_label("配信日", exact=True)
@@ -2993,6 +3028,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(result).to_contain_text("朝に2件掲載しました")
             page.get_by_label("配信日", exact=True).select_option("2027-02-07")
             expect(stages).to_contain_text("この配信日には選定・照合の内訳が記録されていません。")
+            expect(stages).to_contain_text("AI段階で止まった 計 1 件（内訳の記録なし）")
             durability_zero = sources.locator("li").filter(has_text="The Durability Curve")
             expect(durability_zero.locator("span span").first).to_have_text("0 件")
             expect(durability_zero).not_to_contain_text("222")

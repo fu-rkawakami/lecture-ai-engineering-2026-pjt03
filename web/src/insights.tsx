@@ -11,14 +11,18 @@ import {
   formatPreExclusionNote,
   formatSourceGuideNote,
   formatSourceReason,
+  isOfficialSevenDayFeed,
   jstDateKey,
   orderSourceOutcomesForDisplay,
+  shouldShowSourceDatedCount,
   shouldShowSourceReached,
   summarizeMonitorRate,
   summarizePipeline,
   summarizeRates,
+  summarizeSourceCounts,
   type AttentionTarget,
   type NormalizedSourceOutcomes,
+  type PipelineStopItem,
 } from "./insights-eval";
 import {
   isInitialEmptySharedDay,
@@ -106,19 +110,76 @@ const count = (n: number | null | undefined) =>
 const checked = (p: Pipeline) =>
   p.judge_hold + p.validation_hold + p.check_error + p.passed;
 
-function StageReport({ d }: { d: Day }) {
+const STOP_KIND_LABELS = {
+  filter: "基準見送り",
+  cap: "枠上限",
+  incomplete: "処理未完了",
+} as const;
+
+const stageStopHeading = (
+  base: string,
+  items: PipelineStopItem[],
+  total: number,
+  from: number,
+  to: number,
+) => {
+  const hasIncomplete = items.some((item) => item.kind === "incomplete");
+  const title = hasIncomplete ? `${base}・未完了` : base;
+  return `${title}（計 ${count(total)}・${from.toLocaleString("ja-JP")} → ${to.toLocaleString("ja-JP")}）`;
+};
+
+function StopPairs({ items }: { items: PipelineStopItem[] }) {
+  return (
+    <dl className={ui.pairs}>
+      {items.map((item) => (
+        <div key={item.key}>
+          <dt className={ui.stopLabel}>
+            <span className={ui.stopKindBadge} data-kind={item.kind}>
+              {STOP_KIND_LABELS[item.kind]}
+            </span>
+            <span>{item.label}</span>
+          </dt>
+          <dd>{count(item.count)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function StageReport({
+  d,
+  stopsOpen,
+  onStopsOpenChange,
+}: {
+  d: Day;
+  stopsOpen: boolean;
+  onStopsOpenChange: (open: boolean) => void;
+}) {
   const summary = summarizePipeline(d.pipeline);
   const pending = d.state === "RUNNING" || d.state === "WAITING";
-  const hasIntakeCounts = d.received != null || d.eligible != null || d.related != null;
-  const intakePairs: [string, string][] = [
-    ["選定前の素材（論文・利用可能な製品発表）", count(d.received)],
+  const hasPostExclusionCounts = d.eligible != null || d.related != null;
+  const postExclusionPairs: [string, string][] = [
     ["除外後の選定対象", count(d.eligible)],
     ["関連あり＋処理開始時の既存原稿", count(d.related)],
   ];
-  const preExclusionNote = formatPreExclusionNote(d.received, d.eligible);
+  const stopParts = summary
+    ? ([
+        summary.filterStoppedTotal > 0 ? `基準見送り ${count(summary.filterStoppedTotal)}` : "",
+        summary.capStoppedTotal > 0 ? `枠上限 ${count(summary.capStoppedTotal)}` : "",
+        summary.incompleteStoppedTotal > 0
+          ? `処理未完了 ${count(summary.incompleteStoppedTotal)}`
+          : "",
+      ].filter(Boolean))
+    : [];
   return (
-    <section id="insights-pipeline" className={ui.group} aria-label="選定と照合の内訳">
-      <h3 tabIndex={-1}>選定と照合の内訳</h3>
+    <section
+      id="insights-pipeline"
+      className={ui.stageSection}
+      aria-labelledby="insights-pipeline-heading"
+    >
+      <h3 id="insights-pipeline-heading" className={ui.stageHeading} tabIndex={-1}>
+        ② 選定・生成・照合（AI）
+      </h3>
       {!summary ? (
         <>
           <p className={ui.note}>
@@ -126,12 +187,16 @@ function StageReport({ d }: { d: Day }) {
               ? "選定・照合の内訳は処理が終わると表示されます。"
               : "この配信日には選定・照合の内訳が記録されていません。"}
           </p>
-          {hasIntakeCounts && <Pairs rows={intakePairs} />}
+          {!pending && d.held != null && d.held > 0 && (
+            <p className={ui.heldFallback}>
+              AI段階で止まった 計 {count(d.held)}（内訳の記録なし）
+            </p>
+          )}
+          {hasPostExclusionCounts && <Pairs rows={postExclusionPairs} />}
         </>
       ) : summary.selectedTotal === 0 ? (
         <>
           <p className={ui.note}>新たに選定した素材はありません。</p>
-          {preExclusionNote && <p className={ui.note}>{preExclusionNote}</p>}
           {(summary.repaired > 0 || summary.previous > 0) && (
             <p className={ui.note}>
               {summary.repaired > 0 && (
@@ -153,7 +218,7 @@ function StageReport({ d }: { d: Day }) {
         <>
           <dl className={ui.flowGrid}>
             <div>
-              <dt>今回の選定対象</dt>
+              <dt>選定対象</dt>
               <dd>{count(summary.selectedTotal)}</dd>
             </div>
             <div>
@@ -169,63 +234,85 @@ function StageReport({ d }: { d: Day }) {
               <dd>{count(summary.passed)}</dd>
             </div>
           </dl>
-          {preExclusionNote && <p className={ui.note}>{preExclusionNote}</p>}
           {summary.stops.length ? (
-            <div className={ui.stages}>
-              {summary.selectionStops.length > 0 && (
-                <div className={ui.stageGroup}>
-                  <h4>
-                    選定で見送り（計 {count(summary.selectionStoppedTotal)}・
-                    {summary.selectedTotal.toLocaleString("ja-JP")} →{" "}
-                    {summary.selectedRelevant.toLocaleString("ja-JP")}）
-                  </h4>
-                  <Pairs rows={summary.selectionStops.map((s) => [s.label, count(s.count)])} />
-                  {summary.selectionHoldCount > 0 && (
-                    <p className={ui.note}>
-                      AIの応答不備や通信エラーなどで関連を判定できず、今回は自動で見送りました（個別の操作は不要です）。
-                    </p>
-                  )}
-                </div>
-              )}
-              {summary.generationStops.length > 0 && (
-                <div className={ui.stageGroup}>
-                  <h4>
-                    生成で見送り（計 {count(summary.generationStoppedTotal)}・
-                    {summary.selectedRelevant.toLocaleString("ja-JP")} →{" "}
-                    {summary.generatedForCheck.toLocaleString("ja-JP")}）
-                  </h4>
-                  <Pairs rows={summary.generationStops.map((s) => [s.label, count(s.count)])} />
-                  {d.pipeline && d.pipeline.generation_hold > 0 && (
-                    <p className={ui.note}>
-                      原稿の生成に至らなかった理由　
-                      {d.generation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
-                    </p>
-                  )}
-                </div>
-              )}
-              {summary.checkStops.length > 0 && (
-                <div className={ui.stageGroup}>
-                  <h4>
-                    照合で見送り・未完了（計 {count(summary.checkStoppedTotal)}・
-                    {summary.generatedForCheck.toLocaleString("ja-JP")} →{" "}
-                    {summary.passed.toLocaleString("ja-JP")}）
-                  </h4>
-                  <Pairs rows={summary.checkStops.map((s) => [s.label, count(s.count)])} />
-                  {d.pipeline && d.pipeline.validation_hold > 0 && (
-                    <p className={ui.note}>
-                      機械検査で不合格の理由　
-                      {d.validation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
-                    </p>
-                  )}
-                  {d.pipeline && d.pipeline.check_error > 0 && (
-                    <p className={ui.note}>
-                      照合・再修正が完了しなかった理由　
-                      {d.check_error_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+            <details
+              id="insights-pipeline-stops"
+              className={ui.stopsDetails}
+              open={stopsOpen}
+              onToggle={(e) => onStopsOpenChange(e.currentTarget.open)}
+            >
+              <summary>
+                見送り・未完了の内訳（計 {count(summary.stoppedTotal)}
+                {stopParts.length > 0 ? `：${stopParts.join("・")}` : ""}）
+              </summary>
+              <div className={ui.stages}>
+                {summary.selectionStops.length > 0 && (
+                  <div className={ui.stageGroup}>
+                    <h4>
+                      {stageStopHeading(
+                        "選定で見送り",
+                        summary.selectionStops,
+                        summary.selectionStoppedTotal,
+                        summary.selectedTotal,
+                        summary.selectedRelevant,
+                      )}
+                    </h4>
+                    <StopPairs items={summary.selectionStops} />
+                    {summary.selectionHoldCount > 0 && (
+                      <p className={ui.note}>
+                        AIの応答不備や通信エラーなどで関連を判定できず、今回は自動で見送りました（個別の操作は不要です）。
+                      </p>
+                    )}
+                  </div>
+                )}
+                {summary.generationStops.length > 0 && (
+                  <div className={ui.stageGroup}>
+                    <h4>
+                      {stageStopHeading(
+                        "生成で見送り",
+                        summary.generationStops,
+                        summary.generationStoppedTotal,
+                        summary.selectedRelevant,
+                        summary.generatedForCheck,
+                      )}
+                    </h4>
+                    <StopPairs items={summary.generationStops} />
+                    {d.pipeline && d.pipeline.generation_hold > 0 && (
+                      <p className={ui.note}>
+                        原稿の生成に至らなかった理由　
+                        {d.generation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {summary.checkStops.length > 0 && (
+                  <div className={ui.stageGroup}>
+                    <h4>
+                      {stageStopHeading(
+                        "照合で見送り",
+                        summary.checkStops,
+                        summary.checkStoppedTotal,
+                        summary.generatedForCheck,
+                        summary.passed,
+                      )}
+                    </h4>
+                    <StopPairs items={summary.checkStops} />
+                    {d.pipeline && d.pipeline.validation_hold > 0 && (
+                      <p className={ui.note}>
+                        機械検査で不合格の理由　
+                        {d.validation_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+                      </p>
+                    )}
+                    {d.pipeline && d.pipeline.check_error > 0 && (
+                      <p className={ui.note}>
+                        照合・再修正が完了しなかった理由　
+                        {d.check_error_summary ?? "この配信日の詳しい理由は記録から確認できません。"}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </details>
           ) : (
             <p className={ui.note}>全件が照合を通過しました。</p>
           )}
@@ -358,7 +445,7 @@ function SourceOutcomes({
       open={open}
       onToggle={(e) => onOpenChange(e.currentTarget.open)}
     >
-      <summary>情報源別の取得結果</summary>
+      <summary>情報源の取得状況</summary>
       {sources.mode === "unrecorded" && (
         <p className={ui.note}>旧記録のため、当日有効な情報源の一覧を確認できません。</p>
       )}
@@ -380,19 +467,18 @@ function SourceOutcomes({
                     inWindow === null
                       ? "期間内件数は未記録"
                       : (row.unitLabel ? row.unitLabel + " " : "") + count(inWindow);
+                } else if (sources.mode === "structured" && isOfficialSevenDayFeed(row.sourceId)) {
+                  countText = `更新項目 ${count(row.count)}（直近7日・処理済みを含む）`;
                 } else {
                   countText =
                     (row.unitLabel ? row.unitLabel + " " : "") + count(row.count);
                 }
               }
-              const datedText =
-                row.sourceId !== "durability" &&
-                row.unitLabel !== "" &&
-                row.datedCount !== null
-                  ? `日付確認済み ${count(row.datedCount)}`
-                  : "";
+              const datedText = shouldShowSourceDatedCount(row)
+                ? `日付確認済み ${count(row.datedCount)}`
+                : "";
               const reachedText = shouldShowSourceReached(row, sources.mode)
-                ? `確認待ち到達 ${row.reached === null ? "未測定" : "原稿 " + count(row.reached)}`
+                ? `この情報源が関わった原稿 ${row.reached === null ? "未測定" : count(row.reached)}`
                 : "";
               const reasonText = formatSourceReason(row, reason);
               return (
@@ -417,10 +503,10 @@ function SourceOutcomes({
           </ul>
           <p className={ui.note}>
             {sources.mode === "structured"
-              ? "取得件数は各情報源の単位（論文・モデル・検索結果・更新項目）で集計しています。確認待ち到達（原稿単位）は複数経路に重複する原稿を含むため、経路間で合算しません。"
+              ? "取得件数は各情報源の単位（論文・モデル・検索結果・更新項目）で集計しています。日付確認済みは取得件数と一致する場合は省略し、差異がある行のみ表示しています。「この情報源が関わった原稿」は複数経路に重複する原稿や過去の処理分を含むため、経路間で合算せず、②の「照合通過」とも一致しません。"
               : "各情報源の取得件数には、ほかの情報源と重複する候補も含みます。"}
             {sources.mode === "legacy" && sources.unrecordedStructured && (
-              <>　旧記録のため、経路別の確認待ち到達数や一部経路の内訳は記録されていません。</>
+              <>　旧記録のため、経路別の関わった原稿数や一部経路の内訳は記録されていません。</>
             )}
           </p>
         </>
@@ -441,6 +527,7 @@ const targetLabels: Record<AttentionTarget, string> = {
   ops: "費用・詳細へ",
   monitor: "監視詳細へ",
   review: "原稿へ",
+  budget: "予算状態へ",
 };
 
 const snapshotClock = (ms: number): string | null => {
@@ -498,7 +585,9 @@ export function Performance({
   choose: (day: string) => void;
 }) {
   const notice = useRef<HTMLDivElement>(null);
+  const [noticesOpen, setNoticesOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [stopsOpen, setStopsOpen] = useState(false);
   const [opsOpen, setOpsOpen] = useState(false);
 
   useEffect(() => {
@@ -523,12 +612,14 @@ export function Performance({
   const isLatestDay = d.day === days[days.length - 1].day;
   // Note: BE excludes pre-start days for shared_daily; pass operationStartDay: null until API provides it.
   const operationStartDay: string | null = null;
+  const showBudgetStatus = budgetStatus != null && sharedDaily !== true;
   const summary = evaluateDaySummary(d, {
     referenceNowMs: snapshot,
     budgetStatus: budgetStatus ?? null,
     sharedDaily: sharedDaily === true,
     isLatestDay,
     hasOpsSection: true,
+    hasBudgetSection: showBudgetStatus,
     operationStartDay,
     legacyDisplayNames: names,
   });
@@ -593,10 +684,19 @@ export function Performance({
       openDetails("insights-ops", setOpsOpen);
       return;
     }
-    const section = document.getElementById("insights-pipeline");
-    const headingEl = section?.querySelector("h3");
-    headingEl?.focus({ preventScroll: true });
-    section?.scrollIntoView({ block: "start" });
+    if (target === "budget") {
+      const el = document.getElementById("insights-budget");
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "start" });
+      return;
+    }
+    setStopsOpen(true);
+    window.requestAnimationFrame(() => {
+      const section = document.getElementById("insights-pipeline");
+      const headingEl = section?.querySelector("h3");
+      headingEl?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+    });
   };
 
   const integrityText =
@@ -611,8 +711,20 @@ export function Performance({
     pubMetaParts.push(integrityText);
   }
 
-  const showBudgetStatus =
-    budgetStatus != null && isLatestDay && sharedDaily !== true;
+  const preExclusionNote = formatPreExclusionNote(d.received, d.eligible);
+  const showReceivedFallback = d.pipeline == null && d.received != null;
+  const sourceSummary = summarizeSourceCounts(summary.sources);
+  const hasCutoffDiff =
+    d.approved != null &&
+    d.approved_at_cutoff != null &&
+    d.approved !== d.approved_at_cutoff;
+  const hasSourcesBlock = summary.sources.mode !== "none" || Boolean(d.search_counts);
+  const budgetLabel =
+    budgetStatus != null && Object.hasOwn(budgetLabels, budgetStatus)
+      ? budgetLabels[budgetStatus]
+      : budgetStatus ?? "";
+  const severityLabel = (severity: "critical" | "warn" | "info") =>
+    severity === "critical" ? "要対応" : severity === "info" ? "締切前" : "注意";
 
   return (
     <section className={ui.report}>
@@ -678,67 +790,85 @@ export function Performance({
                 )}
               </div>
             </div>
-            <dl className={ui.milestones}>
-              {summary.milestones.map((m) => (
-                <div key={m.label}>
-                  <dt>{m.label}</dt>
-                  <dd>
-                    {m.label === "07:00 掲載" && pubMetaParts.length > 0
-                      ? `${m.value}（${pubMetaParts.join("・")}）`
-                      : m.value}
-                  </dd>
-                </div>
-              ))}
-              <div>
-                <dt>現在公開中</dt>
-                <dd>{visibleSummary(d, summary.schedule.publicationMissing)}</dd>
-              </div>
-            </dl>
           </section>
 
-          {d.monitor === "CHECK_REQUIRED" && (
-            <div
-              className={ui.monitorNotice}
-              tabIndex={-1}
-              ref={notice}
-              role="region"
-              aria-label={`${d.day} 日次処理の詳細`}
-            >
-              <strong>
-                {d.day} 配信分　
-                {d.monitor_note ?? "朝の監視で確認が必要な項目がありました。"}
-              </strong>
-              {d.pipeline &&
-                (d.pipeline.generation_hold > 0 || d.pipeline.check_error > 0) && (
-                  <div>
-                    {d.pipeline.generation_hold > 0 && (
-                      <span>生成保留 {count(d.pipeline.generation_hold)}　</span>
-                    )}
-                    {d.pipeline.check_error > 0 && (
-                      <span>照合・再修正が未完了 {count(d.pipeline.check_error)}</span>
-                    )}
-                  </div>
-                )}
-            </div>
+          {summary.actionItems.length > 0 && (
+            <section className={ui.attention} aria-label="確認・対応する項目">
+              <h3>確認・対応する項目（{summary.actionItems.length}件）</h3>
+              <ul className={ui.attentionList}>
+                {summary.actionItems.map((item) => {
+                  const isMonitorDetail = item.code === "MONITOR_CHECK_REQUIRED";
+                  const showJump = item.targetSection && !isMonitorDetail;
+                  return (
+                    <li
+                      key={item.code}
+                      className={ui.attentionItem}
+                      data-severity={item.severity}
+                    >
+                      <div
+                        className={ui.attentionBody}
+                        ref={isMonitorDetail ? notice : undefined}
+                        tabIndex={isMonitorDetail ? -1 : undefined}
+                        role={isMonitorDetail ? "region" : undefined}
+                        aria-label={isMonitorDetail ? `${d.day} 日次処理の詳細` : undefined}
+                      >
+                        <div className={ui.attentionTitle}>
+                          <span className={ui.severityBadge}>
+                            {severityLabel(item.severity)}
+                          </span>
+                          <span>{item.title}</span>
+                        </div>
+                        <p>{item.reasonCode ? reason(item.reasonCode) : item.detail}</p>
+                        {isMonitorDetail &&
+                          d.pipeline &&
+                          (d.pipeline.generation_hold > 0 || d.pipeline.check_error > 0) && (
+                            <p className={ui.monitorDetailCounts}>
+                              {d.pipeline.generation_hold > 0 && (
+                                <span>
+                                  {PIPELINE_LABELS.generation_hold}{" "}
+                                  {count(d.pipeline.generation_hold)}
+                                </span>
+                              )}
+                              {d.pipeline.check_error > 0 && (
+                                <span>
+                                  {PIPELINE_LABELS.check_error}{" "}
+                                  {count(d.pipeline.check_error)}
+                                </span>
+                              )}
+                            </p>
+                          )}
+                      </div>
+                      {showJump && (
+                        <button
+                          type="button"
+                          className={ui.attentionJump}
+                          onClick={() => jumpTo(item.targetSection!)}
+                        >
+                          {targetLabels[item.targetSection!]}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           )}
 
-          {summary.attention.length > 0 && (
-            <section className={ui.attention} aria-label="要確認の項目">
-              <h3>要確認の項目（{summary.attention.length}件）</h3>
-              <ul className={ui.attentionList}>
-                {summary.attention.map((item) => (
-                  <li
-                    key={item.code}
-                    className={ui.attentionItem}
-                    data-severity={item.severity}
-                  >
+          {summary.noticeItems.length > 0 && (
+            <details
+              id="insights-notices"
+              className={ui.notices}
+              open={noticesOpen}
+              onToggle={(e) => setNoticesOpen(e.currentTarget.open)}
+            >
+              <summary>
+                お知らせ（{summary.noticeItems.length}件・取得見送りや未記録の情報源）
+              </summary>
+              <ul className={ui.noticeList}>
+                {summary.noticeItems.map((item) => (
+                  <li key={item.code} className={ui.noticeItem}>
                     <div className={ui.attentionBody}>
-                      <div className={ui.attentionTitle}>
-                        <span className={ui.severityBadge}>
-                          {item.severity === "critical" ? "要対応" : "注意"}
-                        </span>
-                        <span>{item.title}</span>
-                      </div>
+                      <div className={ui.noticeTitle}>{item.title}</div>
                       <p>{item.reasonCode ? reason(item.reasonCode) : item.detail}</p>
                     </div>
                     {item.targetSection && (
@@ -753,36 +883,146 @@ export function Performance({
                   </li>
                 ))}
               </ul>
-            </section>
-          )}
-
-          {d.fact_replay && (
-            <p className={ui.note}>
-              補完分（当日の原稿・承認に含む）　原稿 {count(d.fact_replay.drafts)}　承認済み{" "}
-              {count(d.fact_replay.approved)}　朝の掲載{" "}
-              {count(d.fact_replay.published)}。初回集計には含みません。
-            </p>
+            </details>
           )}
 
           <div key={d.day} className={ui.diagnostics}>
-            <StageReport d={d} />
-            <SourceOutcomes
-              d={d}
-              sources={summary.sources}
-              open={sourcesOpen}
-              onOpenChange={setSourcesOpen}
-            />
+            <section className={ui.flowSection} aria-label="記事の流れ">
+              <h2 className={ui.sectionTitle}>記事の流れ</h2>
+
+              <section id="insights-stage-collect" className={ui.stageSection} aria-label="収集">
+                <div className={ui.stageHeader}>
+                  <h3 className={ui.stageHeading}>① 収集</h3>
+                  {sourceSummary && (
+                    <p className={ui.stageSummary}>情報源：{sourceSummary}</p>
+                  )}
+                </div>
+                {hasSourcesBlock ? (
+                  <SourceOutcomes
+                    d={d}
+                    sources={summary.sources}
+                    open={sourcesOpen}
+                    onOpenChange={setSourcesOpen}
+                  />
+                ) : (
+                  <p className={ui.note}>情報源ごとの取得記録はありません。</p>
+                )}
+                {preExclusionNote && <p className={ui.note}>{preExclusionNote}</p>}
+                {!preExclusionNote && showReceivedFallback && (
+                  <p className={ui.note}>
+                    選定前の素材（論文・利用可能な製品発表）　{count(d.received)}
+                  </p>
+                )}
+              </section>
+
+              <p className={ui.flowBoundary}>
+                ここからは、この配信日で新しく選定にかけた素材の件数（重複・鮮度切れ・処理済み等を除外後）
+              </p>
+
+              <StageReport
+                d={d}
+                stopsOpen={stopsOpen}
+                onStopsOpenChange={setStopsOpen}
+              />
+
+              <p className={ui.flowBoundary}>
+                ここからは、この配信分の全原稿の現在の状態（以前の処理分・再開分・補完分を含む）
+              </p>
+
+              <section
+                id="insights-stage-review"
+                className={ui.stageSection}
+                aria-label="確認・承認の状況"
+              >
+                <div className={ui.stageHeader}>
+                  <h3 className={ui.stageHeading}>③ 確認・承認（運営）</h3>
+                  <button
+                    type="button"
+                    className={ui.attentionJump}
+                    onClick={() => openTab("原稿")}
+                  >
+                    原稿タブで開く
+                  </button>
+                </div>
+                <dl className={ui.reviewGrid}>
+                  <div>
+                    <dt>確認待ち</dt>
+                    <dd>{count(d.pending)}</dd>
+                  </div>
+                  <div>
+                    <dt>承認済み（掲載済みを含む）</dt>
+                    <dd>{count(d.approved)}</dd>
+                  </div>
+                  {d.drafts != null && (
+                    <div>
+                      <dt>この配信分の原稿</dt>
+                      <dd>{count(d.drafts)}</dd>
+                    </div>
+                  )}
+                </dl>
+                {hasCutoffDiff && (
+                  <p className={ui.note}>
+                    06:45 締切時の承認（{count(d.approved_at_cutoff)}）と現在の承認済み（
+                    {count(d.approved)}）に差があります（締切後の承認・取り下げ等）。
+                  </p>
+                )}
+                {d.fact_replay && (
+                  <p className={ui.note}>
+                    補完分（当日の原稿・承認・朝の掲載に含む／二重加算しません）：原稿{" "}
+                    {count(d.fact_replay.drafts)}・承認済み {count(d.fact_replay.approved)}・
+                    朝の掲載 {count(d.fact_replay.published)}。初回集計には含みません。
+                  </p>
+                )}
+              </section>
+
+              <p className={ui.flowBoundary}>
+                ここからは、各時刻の確定記録と現在の公開状況
+              </p>
+
+              <section
+                id="insights-stage-publish"
+                className={ui.stageSection}
+                aria-label="掲載と監視"
+              >
+                <h3 className={ui.stageHeading}>④ 掲載と監視</h3>
+                <dl className={ui.timeline}>
+                  {summary.milestones.map((m) => (
+                    <div key={m.key}>
+                      <dt>{m.label}</dt>
+                      <dd>
+                        {m.key === "published" && pubMetaParts.length > 0
+                          ? `${m.value}（${pubMetaParts.join("・")}）`
+                          : m.value}
+                      </dd>
+                    </div>
+                  ))}
+                  <div>
+                    <dt>現在公開中</dt>
+                    <dd>{visibleSummary(d, summary.schedule.publicationMissing)}</dd>
+                  </div>
+                </dl>
+              </section>
+            </section>
+
             <details
               id="insights-ops"
+              className={ui.opsDetails}
               open={opsOpen}
               onToggle={(e) => setOpsOpen(e.currentTarget.open)}
             >
-              <summary>確認時間・修正率・推論費用</summary>
+              <summary>
+                <span className={ui.opsSummaryRow}>
+                  <span>確認の手間と費用</span>
+                  <span className={ui.opsSummary}>
+                    確認時間 {d.seconds == null ? "未測定" : duration(d.seconds)}・推論費用（推定）{" "}
+                    {money(d.cost ?? null)}
+                  </span>
+                </span>
+              </summary>
               <div className={ui.split}>
                 <Pairs
                   rows={[
-                    ["保留", count(d.held)],
-                    ["確認済み原稿", count(rates.reviewed)],
+                    ["確認した原稿", count(rates.reviewed)],
                     ["原稿・設問の修正率", rates.editRateLabel],
                     ["設問承認率", rates.questionApprovalRateLabel],
                   ]}
@@ -800,44 +1040,54 @@ export function Performance({
                         ? money(d.cost / d.published)
                         : "未測定",
                     ],
-                    ...(showBudgetStatus
-                      ? [
-                          [
-                            "本日（実日付）の予算状態",
-                            Object.hasOwn(budgetLabels, budgetStatus)
-                              ? budgetLabels[budgetStatus]
-                              : budgetStatus,
-                          ] as [string, string],
-                        ]
-                      : []),
                   ]}
                 />
               </div>
               <p className={ui.note}>
-                確認時間は保存した操作の合計です。推論費用は失敗を含む配信分の推定額です。精算待ちの間は未確定です。日額上限は日本時間の予約日で集計するため、配信分費用とは直接比較しません。
+                確認した原稿は差し戻し後に確認待ちと重複し得るため、合算しません。確認時間は保存した操作の合計です。推論費用は失敗を含む配信分の推定額です。精算待ちの間は未確定です。
               </p>
             </details>
           </div>
         </>
       )}
 
-      {showTrend && (
+      {(showTrend || showBudgetStatus) && (
         <>
-          <h2>
-            {sharedDaily && days.length < 7
-              ? `開始からの配信日（${days.length}日）`
-              : "直近の7配信日"}
-          </h2>
-          <p className={ui.note}>
-            全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　
-            日次監視の正常率　{monitorRate.label}
-          </p>
-          <Trend
-            days={days}
-            sharedDaily={sharedDaily}
-            referenceNowMs={snapshot}
-            operationStartDay={operationStartDay}
-          />
+          <div className={ui.scopeDivider}>
+            <span>ここから下は、選択中の配信分に限らない数字</span>
+          </div>
+          <section
+            className={ui.overallSection}
+            aria-label={showTrend ? "全体の推移" : "本日の予算状態"}
+          >
+            <h2>
+              {showTrend
+                ? sharedDaily && days.length < 7
+                  ? `開始からの配信日（${days.length}日）`
+                  : "直近の7配信日"
+                : "本日の予算状態"}
+            </h2>
+            {showTrend && (
+              <p className={ui.note}>
+                全期間の現在公開中　{data.visible_total.toLocaleString("ja-JP")} 件　　
+                日次監視の正常率　{monitorRate.label}
+              </p>
+            )}
+            {showBudgetStatus && (
+              <p id="insights-budget" tabIndex={-1} className={ui.budgetLine}>
+                本日（実日付）の予算状態：<strong>{budgetLabel}</strong>
+                （日額上限は日本時間の予約日で集計するため、配信分費用とは直接比較しません）
+              </p>
+            )}
+            {showTrend && (
+              <Trend
+                days={days}
+                sharedDaily={sharedDaily}
+                referenceNowMs={snapshot}
+                operationStartDay={operationStartDay}
+              />
+            )}
+          </section>
         </>
       )}
     </section>

@@ -1,9 +1,4 @@
 .report {font-variant-numeric:tabular-nums}
-.monitorNotice {
-  scroll-margin-top: 18px; margin: 12px 0; padding: 12px 16px;
-  background: #fff5e6; border-left: 3px solid #b65610; color: #733807; font-size: 15px;
-}
-.monitorNotice:focus-visible {outline: 2px solid currentColor; outline-offset: 3px}
 .heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:22px 0 10px}
 .heading h2 {margin:0}
 .heading select {border:1px solid #a6bace;background:white;padding:10px 12px;border-radius:6px;font-size:15px}
@@ -90,14 +85,21 @@
   background: #fffaf2; flex-wrap: wrap;
 }
 .attentionItem[data-severity="critical"] {border-left-color: #9f1d1d; background: #fdf4f4}
+.attentionItem[data-severity="info"] {border-left-color: #1c5799; background: #f2f7fd}
+.attentionItem:focus-visible,
+.attentionBody:focus-visible {outline: 2px solid #145da8; outline-offset: 2px}
+.attentionItem,
+.attentionBody {scroll-margin-top: 18px}
 .attentionBody {flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere}
 .attentionTitle {display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 14px; font-weight: 700}
 .attentionItem p {margin: 2px 0 0; font-size: 13px; line-height: 1.55; color: #485b70}
+.attentionItem .monitorDetailCounts {display: flex; flex-wrap: wrap; gap: 4px 14px; font-weight: 600; color: #733807}
 .severityBadge {
   display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
   background: #f4dec0; color: #733807;
 }
 .attentionItem[data-severity="critical"] .severityBadge {background: #f8d2d2; color: #8c1717}
+.attentionItem[data-severity="info"] .severityBadge {background: #d8e7f8; color: #154f8e}
 .attentionJump {
   align-self: center; font-size: 13px; font-weight: 650; color: #17589e;
   background: #fff; border: 1px solid #b6c8dc; border-radius: 5px;
@@ -105,6 +107,110 @@
 }
 .attentionJump:hover {text-decoration: underline}
 .todayAlert {color: #9f1d1d; font-weight: 650}
+
+.notices {
+  margin: 10px 0 6px; border: 1px solid #dce4ed; border-radius: 6px;
+  background: #f7f9fb; padding: 0 12px;
+}
+.notices > summary {
+  cursor: pointer; padding: 10px 0; min-height: 44px;
+  font-size: 14px; font-weight: 600; color: #485b70;
+}
+.notices[open] {padding-bottom: 10px}
+.noticeList {list-style: none; margin: 0; padding: 0; border-top: 1px solid #dce4ed}
+.noticeItem {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 14px;
+  padding: 8px 0; border-bottom: 1px solid #e6edf4; flex-wrap: wrap;
+}
+.noticeItem:last-child {border-bottom: none}
+.noticeTitle {font-size: 14px; font-weight: 600; color: #3a4c5e}
+.noticeItem p {margin: 2px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted)}
+
+.flowSection {margin: 18px 0 10px}
+.sectionTitle {
+  font: 700 17px/1.4 sans-serif; margin: 0 0 10px; padding-bottom: 6px;
+  border-bottom: 2px solid #425c76; color: #1f3347;
+}
+.stageSection {scroll-margin-top: 18px; padding: 8px 0}
+.stageHeader {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+}
+.stageHeading {
+  margin: 0; font: 700 15px/1.45 sans-serif; color: #1f3347;
+}
+.stageHeading:focus-visible {outline: 2px solid #145da8; outline-offset: 3px}
+.stageSummary {margin: 0; font-size: 14px; font-weight: 600; color: #3a4c5e}
+.flowBoundary {
+  margin: 10px 0; padding: 5px 10px;
+  border-top: 1px dashed #b9c7d6; border-bottom: 1px dashed #b9c7d6;
+  background: #f6f8fb; color: #485b70;
+  font-size: 12px; font-weight: 600; line-height: 1.45;
+}
+.heldFallback {
+  margin: 8px 0 0; padding: 8px 12px;
+  background: #fff5e6; border-left: 3px solid #b65610; color: #733807;
+  font-size: 14px; font-weight: 650;
+}
+.reviewGrid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 16px; max-width: 760px; margin: 10px 0 4px;
+}
+.reviewGrid > div {
+  padding: 10px 12px; border: 1px solid #dce4ed; border-radius: 6px; background: #fbfcfe;
+}
+.reviewGrid dt {font-size: 13px; color: #485b70}
+.reviewGrid dd {margin: 2px 0 0; font-size: 20px; font-weight: 700; color: #174f91}
+.timeline {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 14px; margin: 10px 0 4px; padding: 10px 12px;
+  border: 1px solid #dce4ed; border-radius: 6px; background: #fbfcfe;
+}
+.timeline > div {min-width: 0}
+.timeline dt {font-size: 12px; font-weight: 600; color: #485b70}
+.timeline dd {margin: 3px 0 0; font-size: 14px; font-weight: 700; color: #1f3347; overflow-wrap: anywhere}
+
+.stopLabel {display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px}
+.stopKindBadge {
+  display: inline-block; padding: 1px 6px; border-radius: 4px;
+  font-size: 11px; font-weight: 700; white-space: nowrap;
+  background: #e9eff5; color: #3d5266;
+}
+.stopKindBadge[data-kind="cap"] {background: #eef2f6; color: #4b5c6e}
+.stopKindBadge[data-kind="incomplete"] {background: #f9e6c9; color: #7c4009}
+.stopsDetails {margin: 6px 0 8px; border-top: 1px solid #dce4ed; border-bottom: 1px solid #dce4ed; padding: 0 2px}
+.stopsDetails > summary {
+  cursor: pointer; padding: 9px 0; min-height: 44px;
+  font-size: 14px; font-weight: 600; color: #17589e;
+}
+.stopsDetails[open] {padding-bottom: 10px}
+
+.opsDetails {
+  margin: 14px 0 10px; border: 1px solid #dce4ed; border-radius: 6px; padding: 0 12px;
+  background: #fbfcfe;
+}
+.opsDetails > summary {
+  cursor: pointer; padding: 10px 0; min-height: 44px; font-size: 15px; font-weight: 650;
+}
+.opsSummaryRow {
+  display: inline-flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 4px 14px; width: calc(100% - 20px); vertical-align: middle;
+}
+.opsSummary {font-size: 13px; font-weight: 600; color: #485b70}
+.opsDetails[open] {padding-bottom: 12px}
+.opsDetails .split {margin: 6px 0 8px}
+
+.scopeDivider {
+  display: flex; align-items: center; gap: 10px; margin: 26px 0 12px;
+  border-top: 2px solid #425c76; padding-top: 8px;
+  font-size: 13px; font-weight: 700; color: #334a60;
+}
+.overallSection h2 {margin: 0 0 6px; font: 700 18px/1.4 sans-serif}
+.budgetLine {
+  margin: 8px 0 10px; padding: 8px 12px; border-radius: 6px;
+  background: #f3f6fa; border: 1px solid #dce4ed; font-size: 14px; line-height: 1.55;
+  scroll-margin-top: 18px;
+}
+.budgetLine:focus-visible {outline: 2px solid #145da8; outline-offset: 2px}
 
 .sourceList {list-style: none; margin: 0; padding: 0}
 .sourceRow {
@@ -134,7 +240,7 @@
 
 .flowGrid {
   display: grid; grid-template-columns: minmax(0, 0.85fr) repeat(3, minmax(0, 1fr));
-  gap: 8px 12px; max-width: 760px; margin: 12px 0; padding: 12px 0;
+  gap: 6px 12px; max-width: 760px; margin: 8px 0 6px; padding: 8px 0;
   border-bottom: 1px solid #dce4ed;
 }
 .flowGrid > div {min-width: 0; display: grid; grid-template-rows: 1fr auto}
@@ -171,6 +277,10 @@
   .milestones div {justify-content: space-between}
   .sourceRow {grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px}
   .sourceCounts {grid-column: 1 / -1; justify-content: flex-start; text-align: left}
+  .reviewGrid {grid-template-columns: repeat(2, minmax(0, 1fr))}
+  .timeline {grid-template-columns: 1fr; gap: 6px}
+  .timeline > div {display: flex; justify-content: space-between; align-items: baseline; gap: 10px}
+  .timeline dd {margin-top: 0; text-align: right}
   .flowGrid {grid-template-columns: 1fr; max-width: none; gap: 6px}
   .flowGrid > div {display: flex; justify-content: space-between; align-items: baseline; gap: 8px}
   .flowGrid > div + div {
