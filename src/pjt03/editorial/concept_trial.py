@@ -34,6 +34,15 @@ CONCEPT_CHECK_KEYS: tuple[str, ...] = (
     "no_must_not_claim",
     "no_fact_in_principle",
 )
+CONCEPT_CHECK_CRITERIA: dict[str, str] = {
+    "principle_match": "explanation の先頭が固定した仕組み本文と一字一句一致していること。",
+    "relation_match": "接続および判定の関係区分が selection.relation・pin.expected_relation と一致していること。",
+    "correspondence_match": "news_target・lecture_target・decision_impact と接続1文が揃い、explanation が固定仕組み本文と接続1文の完全一致であること。",
+    "condition_preserved": "固定した仕組みの holds_when が示す成立条件を省略・歪曲せず保っていること。",
+    "causal_valid": "一次情報の事実と仕組みから接続1文・判断影響への因果関係に飛躍がないこと。",
+    "no_must_not_claim": "固定した仕組みの must_not_claim が禁止する主張を含んでいないこと。",
+    "no_fact_in_principle": "原理記述に当該ニュース固有の事実や数値を混入させていないこと。",
+}
 _CHECK_HOLD_REASONS = {
     "principle_match": "PRINCIPLE_MISMATCH",
     "relation_match": "RELATION_MISMATCH",
@@ -49,6 +58,10 @@ _CHECK_HOLD_REASONS = {
 class ApplicabilityPin:
     applicable: bool
     reason: str
+    event_id: str
+    source_url: str
+    source_version: str
+    facts_digest: str
     fact_indices: tuple[int, ...] = ()
     expected_relation: str | None = None
     mechanism_version: str | None = None
@@ -87,6 +100,7 @@ class ConceptProof:
     article_digest: str
     mechanism_version: str
     pin_digest: str
+    connection_digest: str
     manual_pin: bool
 
 
@@ -96,7 +110,39 @@ class ApprovalRecord:
     article_digest: str
     mechanism_version: str
     pin_digest: str
+    connection_digest: str
     owner_approved: bool
+
+
+def facts_digest(selection: Selection) -> str:
+    """Return canonical digest of the lead story facts for pin revision binding."""
+    return digest(encoded(list(selection.event.lead.facts)))
+
+
+def pin_for(
+    selection: Selection,
+    *,
+    applicable: bool,
+    reason: str,
+    fact_indices: tuple[int, ...] = (),
+    expected_relation: str | None = None,
+    mechanism_version: str | None = None,
+    manual_pin: bool = True,
+) -> ApplicabilityPin:
+    """Construct an ApplicabilityPin bound to one exact event, source version, and fact list."""
+    lead = selection.event.lead
+    return ApplicabilityPin(
+        applicable=applicable,
+        reason=reason,
+        event_id=selection.event.event_id,
+        source_url=lead.url,
+        source_version=lead.version,
+        facts_digest=facts_digest(selection),
+        fact_indices=fact_indices,
+        expected_relation=expected_relation,
+        mechanism_version=mechanism_version,
+        manual_pin=manual_pin,
+    )
 
 
 def _require_fixture_event(selection: Selection) -> None:
@@ -108,13 +154,32 @@ def _pin_digest(pin: ApplicabilityPin) -> str:
     return digest(
         encoded(
             [
-                "concept-pin-v1",
+                "concept-pin-v2",
                 pin.applicable,
                 pin.reason,
+                pin.event_id,
+                pin.source_url,
+                pin.source_version,
+                pin.facts_digest,
                 list(pin.fact_indices),
                 pin.expected_relation,
                 pin.mechanism_version,
                 pin.manual_pin,
+            ]
+        )
+    )
+
+
+def _connection_digest(connection: ConceptConnection) -> str:
+    return digest(
+        encoded(
+            [
+                "concept-connection-v1",
+                connection.relation,
+                connection.news_target,
+                connection.lecture_target,
+                connection.decision_impact,
+                connection.sentence,
             ]
         )
     )
@@ -129,6 +194,14 @@ def validate_pin(selection: Selection, pin: ApplicabilityPin) -> ConceptDecision
     _require_fixture_event(selection)
     if type(pin.applicable) is not bool or type(pin.manual_pin) is not bool or not pin.manual_pin:
         raise Hold("PURPOSE_DENIED")
+    lead = selection.event.lead
+    if (
+        pin.event_id != selection.event.event_id
+        or pin.source_url != lead.url
+        or pin.source_version != lead.version
+        or pin.facts_digest != facts_digest(selection)
+    ):
+        raise Hold("REVISION_MISMATCH")
     if not pin.applicable:
         if pin.reason not in NOT_APPLICABLE_REASONS or pin.fact_indices != ():
             raise Hold("INVALID_PIN")
@@ -217,17 +290,38 @@ def assemble_article(
     )
 
 
+def _check_explanation_exact(article: Article, entry: dict, connection: ConceptConnection) -> None:
+    if not article.explanation.startswith(entry["mechanism"]):
+        raise Hold("PRINCIPLE_MISMATCH")
+    if article.explanation != entry["mechanism"] + connection.sentence:
+        raise Hold("CORRESPONDENCE_MISSING")
+
+
 def concept_reference(
     selection: Selection,
     article: Article,
     grants: tuple[str, ...],
     pin: ApplicabilityPin,
     entry: dict,
+    connection: ConceptConnection,
 ) -> str:
-    """Bind claims reference, pinned mechanism version, pin metadata, and check instructions."""
+    """Bind claims reference, pinned mechanism, pin, connection, check instructions, and criteria."""
     base_ref = claims.reference(selection, article, grants)
     rule = digest(mechanisms.guide("check").encode("utf-8"))
-    return digest(encoded(["concept-trial-v1", base_ref, entry["version"], _pin_digest(pin), rule]))
+    criteria_digest = digest(encoded(CONCEPT_CHECK_CRITERIA))
+    return digest(
+        encoded(
+            [
+                "concept-trial-v2",
+                base_ref,
+                entry["version"],
+                _pin_digest(pin),
+                _connection_digest(connection),
+                rule,
+                criteria_digest,
+            ]
+        )
+    )
 
 
 def build_check_bundle(
@@ -243,15 +337,17 @@ def build_check_bundle(
         raise Hold(decision.reason)
     entry = decision.entry
     _validate_connection(selection, pin, connection)
+    _check_explanation_exact(article, entry, connection)
     lead = selection.event.lead
     return dict(
-        reference=concept_reference(selection, article, grants, pin, entry),
+        reference=concept_reference(selection, article, grants, pin, entry, connection),
         source_data=dict(
             facts=list(lead.facts),
             title=lead.title,
             url=lead.url,
             version=lead.version,
         ),
+        pinned_fact_indices=list(pin.fact_indices),
         pinned_principle=dict(
             concept=entry["concept"],
             mechanism=entry["mechanism"],
@@ -266,6 +362,7 @@ def build_check_bundle(
             lecture_target=connection.lecture_target,
             decision_impact=connection.decision_impact,
         ),
+        concept_check_criteria=dict(CONCEPT_CHECK_CRITERIA),
         criteria=claims.criteria(selection, article),
         sentences=claims.sentences(article),
     )
@@ -285,13 +382,12 @@ def verify_check_reply(
         raise Hold(decision.reason)
     entry = decision.entry
     _validate_connection(selection, pin, connection)
+    _check_explanation_exact(article, entry, connection)
     if not isinstance(reply, dict) or reply.keys() != {"reference", "claims", "concept_check"}:
         raise Hold("UNVERIFIED")
-    expected_ref = concept_reference(selection, article, grants, pin, entry)
+    expected_ref = concept_reference(selection, article, grants, pin, entry, connection)
     if reply["reference"] != expected_ref:
         raise Hold("REVISION_MISMATCH")
-    if not article.explanation.startswith(entry["mechanism"]):
-        raise Hold("PRINCIPLE_MISMATCH")
     check = reply["concept_check"]
     if not isinstance(check, dict) or set(check) != set(CONCEPT_CHECK_KEYS):
         raise Hold("UNVERIFIED")
@@ -313,6 +409,7 @@ def verify_check_reply(
         article_digest=_article_digest(article),
         mechanism_version=entry["version"],
         pin_digest=_pin_digest(pin),
+        connection_digest=_connection_digest(connection),
         manual_pin=True,
     )
 
@@ -328,6 +425,7 @@ def approve(article: Article, proof: ConceptProof, *, owner_approved: bool) -> A
         article_digest=proof.article_digest,
         mechanism_version=proof.mechanism_version,
         pin_digest=proof.pin_digest,
+        connection_digest=proof.connection_digest,
         owner_approved=True,
     )
 
@@ -337,10 +435,11 @@ def can_publish(
     selection: Selection,
     grants: tuple[str, ...],
     pin: ApplicabilityPin,
+    connection: ConceptConnection,
     proof: ConceptProof | None,
     approval: ApprovalRecord | None,
 ) -> bool:
-    """Return True only when current article, pin, mechanism version, proof, and approval match."""
+    """Return True only when current article, pin, connection, mechanism, proof, and approval match."""
     if proof is None or approval is None or approval.owner_approved is not True:
         return False
     try:
@@ -348,9 +447,12 @@ def can_publish(
         if decision.status != "APPLICABLE" or decision.entry is None:
             return False
         entry = decision.entry
-        expected_ref = concept_reference(selection, article, grants, pin, entry)
+        _validate_connection(selection, pin, connection)
+        _check_explanation_exact(article, entry, connection)
+        expected_ref = concept_reference(selection, article, grants, pin, entry, connection)
         expected_art = _article_digest(article)
         expected_pin = _pin_digest(pin)
+        expected_conn = _connection_digest(connection)
     except Hold:
         return False
     return (
@@ -362,4 +464,6 @@ def can_publish(
         and approval.mechanism_version == entry["version"]
         and proof.pin_digest == expected_pin
         and approval.pin_digest == expected_pin
+        and proof.connection_digest == expected_conn
+        and approval.connection_digest == expected_conn
     )

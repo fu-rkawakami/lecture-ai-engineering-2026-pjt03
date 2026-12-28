@@ -26,6 +26,7 @@ def _make_selection(
     facts: tuple[str, ...],
     *,
     relation: str = "実践",
+    strength: str = "強",
     url: str | None = None,
 ):
     target_url = url or f"https://journal.invalid/concept/{name}"
@@ -49,7 +50,7 @@ def _make_selection(
             primary=lecture,
             topic=topic,
             related=[],
-            strength="強",
+            strength=strength,
             relation=relation,
             reason="架空の資料変更と主講義の論点が対応する。",
             evidence=0,
@@ -74,7 +75,8 @@ def _k03_fixture():
         relation="実践",
     )
     entry = mechanisms.lookup(sel)
-    pin = concept_trial.ApplicabilityPin(
+    pin = concept_trial.pin_for(
+        sel,
         applicable=True,
         reason="MATCHED",
         fact_indices=(0, 1),
@@ -110,7 +112,8 @@ def _k04_fixture():
         relation="更新",
     )
     entry = mechanisms.lookup(sel)
-    pin = concept_trial.ApplicabilityPin(
+    pin = concept_trial.pin_for(
+        sel,
         applicable=True,
         reason="MATCHED",
         fact_indices=(0, 1),
@@ -171,6 +174,9 @@ def test_k03_and_k04_assemble_verify_and_publish_gate(factory):
     assert assembled.explanation_focus_chars == len(art.explanation) + len(art.focus)
 
     bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+    assert bundle["pinned_fact_indices"] == [0, 1]
+    assert bundle["concept_check_criteria"] == concept_trial.CONCEPT_CHECK_CRITERIA
+    assert set(bundle["concept_check_criteria"]) == set(concept_trial.CONCEPT_CHECK_KEYS)
     assert bundle["pinned_principle"]["mechanism"] == entry["mechanism"]
     assert bundle["pinned_principle"]["holds_when"] == entry["holds_when"]
     assert bundle["pinned_principle"]["must_not_claim"] == entry["must_not_claim"]
@@ -180,28 +186,84 @@ def test_k03_and_k04_assemble_verify_and_publish_gate(factory):
     proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
     assert proof.manual_pin is True
     # Unapproved drafts must never be publishable.
-    assert concept_trial.can_publish(art, sel, GRANTS, pin, proof, None) is False
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, None) is False
     with pytest.raises(Hold, match="UNAPPROVED"):
         concept_trial.approve(art, proof, owner_approved=False)
 
     approval = concept_trial.approve(art, proof, owner_approved=True)
-    assert concept_trial.can_publish(art, sel, GRANTS, pin, proof, approval) is True
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
 
 
 @pytest.mark.parametrize(
-    "reason",
+    "reason,lecture,topic,relation,facts",
     [
-        "RATE_LIMIT_ONLY",
-        "SCORE_UPDATE_ONLY",
-        "NO_TOPIC",
-        "OTHER_VIEWPOINT_ONLY",
-        "AMBIGUOUS",
-        "INSUFFICIENT_FACTS",
+        (
+            "RATE_LIMIT_ONLY",
+            3,
+            "K03",
+            "実践",
+            ("毎分の要求数を制限した。", "上限は毎分60回。"),
+        ),
+        (
+            "SCORE_UPDATE_ONLY",
+            4,
+            "K04",
+            "更新",
+            ("同じベンチマークの点数が2点上がったと公表した。", "評価集合の内訳変更は記載がない。"),
+        ),
+        (
+            "NO_TOPIC",
+            3,
+            None,
+            "実践",
+            ("架空サービスのロゴ配色を変更した。", "機能や評価条件の変更はない。"),
+        ),
+        (
+            "OTHER_VIEWPOINT_ONLY",
+            3,
+            "K03",
+            "実践",
+            (
+                "利用者向けの利用規約の問い合わせ窓口を統合した。",
+                "探索の停止条件に関する記述はない。",
+            ),
+        ),
+        (
+            "AMBIGUOUS",
+            4,
+            "K04",
+            "更新",
+            ("評価手順を改善したと発表した。", "重複除去か採点基準変更かは明記されていない。"),
+        ),
+        (
+            "INSUFFICIENT_FACTS",
+            3,
+            "K03",
+            "実践",
+            ("新しい設定項目を追加予定と予告した。",),
+        ),
     ],
 )
-def test_not_applicable_cases_stop_before_assembly(reason):
-    sel, _, _, conn, base = _k03_fixture()
-    pin = concept_trial.ApplicabilityPin(applicable=False, reason=reason, manual_pin=True)
+def test_not_applicable_cases_stop_before_assembly(reason, lecture, topic, relation, facts):
+    strength = "中" if len(facts) < 2 else "強"
+    sel = _make_selection(
+        f"na-{reason.lower()}", lecture, topic, facts, relation=relation, strength=strength
+    )
+    pin = concept_trial.pin_for(sel, applicable=False, reason=reason, manual_pin=True)
+    conn = concept_trial.ConceptConnection(
+        relation=relation,
+        news_target="対象外イベントの変更",
+        lecture_target="主講義の論点",
+        decision_impact="判断への影響なし",
+        sentence="対象外の架空イベントなので仕組み接続は組み立てない。",
+    )
+    base = Article(
+        title="対象外の架空変更",
+        summary="対象外の架空変更をまとめた。",
+        explanation="仮の解説。",
+        focus="対象外判定の確認。",
+        discussion="なぜ対象外か。",
+    )
     decision = concept_trial.validate_pin(sel, pin)
     assert decision.status == "NOT_APPLICABLE"
     assert decision.reason == reason
@@ -216,7 +278,8 @@ def test_not_applicable_cases_stop_before_assembly(reason):
 def test_unsupported_concepts_are_rejected(lecture, topic):
     sel = _make_selection(f"other-{topic}", lecture, topic, ("架空の仕様変更。", "追加の条件。"))
     entry = mechanisms.lookup(sel)
-    pin = concept_trial.ApplicabilityPin(
+    pin = concept_trial.pin_for(
+        sel,
         applicable=True,
         reason="MATCHED",
         fact_indices=(0,),
@@ -249,13 +312,19 @@ def test_relation_correspondence_and_principle_swap_holds():
         concept_trial.assemble_article(
             base, sel, (), pin, conn, principle_text=k04_entry["mechanism"]
         )
-    # Tampering explanation after assembly is caught at verification
+    # Tampering explanation after assembly is caught at bundle build and verification
     assembled = concept_trial.assemble_article(base, sel, (), pin, conn)
     swapped = replace(assembled.article, explanation=k04_entry["mechanism"] + conn.sentence)
-    bundle = concept_trial.build_check_bundle(swapped, sel, GRANTS, pin, conn)
+    with pytest.raises(Hold, match="PRINCIPLE_MISMATCH"):
+        concept_trial.build_check_bundle(swapped, sel, GRANTS, pin, conn)
     with pytest.raises(Hold, match="PRINCIPLE_MISMATCH"):
         concept_trial.verify_check_reply(
-            swapped, sel, GRANTS, pin, conn, _valid_check_reply(bundle)
+            swapped,
+            sel,
+            GRANTS,
+            pin,
+            conn,
+            dict(reference="dummy", claims=[], concept_check={}),
         )
     assert assembled.article.explanation.startswith(entry["mechanism"])
 
@@ -291,6 +360,107 @@ def test_concept_check_failures_and_unverified_replies_hold(flag, expected_reaso
         concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, null_flag)
 
 
+def test_connection_fields_and_exact_explanation_binding():
+    sel, entry, pin, conn, base = _k03_fixture()
+    art = concept_trial.assemble_article(base, sel, (), pin, conn).article
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+    reply = _valid_check_reply(bundle)
+    proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    approval = concept_trial.approve(art, proof, owner_approved=True)
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
+
+    # Changing each metadata field one by one must invalidate old reply and publish gate.
+    for field, value in (
+        ("news_target", "別のニュース対象"),
+        ("lecture_target", "別の講義対象"),
+        ("decision_impact", "別の判断影響"),
+    ):
+        altered_conn = replace(conn, **{field: value})
+        with pytest.raises(Hold, match="REVISION_MISMATCH"):
+            concept_trial.verify_check_reply(art, sel, GRANTS, pin, altered_conn, reply)
+        assert (
+            concept_trial.can_publish(art, sel, GRANTS, pin, altered_conn, proof, approval) is False
+        )
+
+    # Changing sentence without updating article fails exact match; updating article invalidates reply.
+    new_sentence = "最大試行回数を下げると費用は減るが未完了で止まり、探索漏れが増える。"
+    altered_sentence_conn = replace(conn, sentence=new_sentence)
+    with pytest.raises(Hold, match="CORRESPONDENCE_MISSING"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, altered_sentence_conn, reply)
+    assert (
+        concept_trial.can_publish(art, sel, GRANTS, pin, altered_sentence_conn, proof, approval)
+        is False
+    )
+    rebuilt_art = replace(art, explanation=entry["mechanism"] + new_sentence)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(
+            rebuilt_art, sel, GRANTS, pin, altered_sentence_conn, reply
+        )
+    assert (
+        concept_trial.can_publish(
+            rebuilt_art, sel, GRANTS, pin, altered_sentence_conn, proof, approval
+        )
+        is False
+    )
+
+    # Replacing only the tail after entry["mechanism"] must fail bundle, verify, and can_publish.
+    tail_tampered = replace(art, explanation=entry["mechanism"] + "一般に上限は重要である。")
+    with pytest.raises(Hold, match="CORRESPONDENCE_MISSING"):
+        concept_trial.build_check_bundle(tail_tampered, sel, GRANTS, pin, conn)
+    with pytest.raises(Hold, match="CORRESPONDENCE_MISSING"):
+        concept_trial.verify_check_reply(tail_tampered, sel, GRANTS, pin, conn, reply)
+    assert (
+        concept_trial.can_publish(tail_tampered, sel, GRANTS, pin, conn, proof, approval) is False
+    )
+
+
+def test_pin_cannot_be_reused_across_events_versions_or_facts():
+    sel, _, pin, conn, base = _k03_fixture()
+    art = concept_trial.assemble_article(base, sel, (), pin, conn).article
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+    reply = _valid_check_reply(bundle)
+    proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    approval = concept_trial.approve(art, proof, owner_approved=True)
+
+    # Different rate-limit event with same lecture 3 / topic K03 / relation 実践.
+    rate_limit_sel = _make_selection(
+        "k03-rate-limit",
+        3,
+        "K03",
+        ("毎分の要求数を制限した。", "上限は毎分60回。"),
+        relation="実践",
+    )
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.validate_pin(rate_limit_sel, pin)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.assemble_article(base, rate_limit_sel, (), pin, conn)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.build_check_bundle(art, rate_limit_sel, GRANTS, pin, conn)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, rate_limit_sel, GRANTS, pin, conn, reply)
+    assert (
+        concept_trial.can_publish(art, rate_limit_sel, GRANTS, pin, conn, proof, approval) is False
+    )
+
+    # Same event/URL but updated source_version.
+    lead = sel.event.lead
+    new_ver_story = replace(lead, version=digest(encoded(["v2", lead.facts])))
+    new_ver_sel = replace(sel, event=replace(sel.event, stories=(new_ver_story,)))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.validate_pin(new_ver_sel, pin)
+
+    # Same event_id/URL/version but swapped facts.
+    swapped_facts_story = replace(lead, facts=("毎分の要求数を制限した。", "上限は毎分60回。"))
+    swapped_facts_sel = replace(sel, event=replace(sel.event, stories=(swapped_facts_story,)))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.validate_pin(swapped_facts_sel, pin)
+
+    # NOT_APPLICABLE pin also cannot be reused on another event.
+    na_pin = concept_trial.pin_for(rate_limit_sel, applicable=False, reason="RATE_LIMIT_ONLY")
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.validate_pin(sel, na_pin)
+
+
 def test_version_changes_invalidate_prior_proof_and_approval(monkeypatch):
     sel, entry, pin, conn, base = _k03_fixture()
     art = concept_trial.assemble_article(base, sel, (), pin, conn).article
@@ -298,11 +468,11 @@ def test_version_changes_invalidate_prior_proof_and_approval(monkeypatch):
     reply = _valid_check_reply(bundle)
     proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
     approval = concept_trial.approve(art, proof, owner_approved=True)
-    assert concept_trial.can_publish(art, sel, GRANTS, pin, proof, approval) is True
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
 
     # Editing article summary invalidates both proof and approval.
     edited = replace(art, summary=art.summary + "追記。")
-    assert concept_trial.can_publish(edited, sel, GRANTS, pin, proof, approval) is False
+    assert concept_trial.can_publish(edited, sel, GRANTS, pin, conn, proof, approval) is False
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         concept_trial.verify_check_reply(edited, sel, GRANTS, pin, conn, reply)
 
@@ -315,7 +485,7 @@ def test_version_changes_invalidate_prior_proof_and_approval(monkeypatch):
         for r in rows
     ]
     monkeypatch.setattr(mechanisms, "_catalog", lambda: mechanisms.validate(altered))
-    assert concept_trial.can_publish(art, sel, GRANTS, pin, proof, approval) is False
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
     monkeypatch.undo()
@@ -325,7 +495,18 @@ def test_version_changes_invalidate_prior_proof_and_approval(monkeypatch):
     monkeypatch.setattr(
         mechanisms, "guide", lambda name: orig_guide(name) + ("追補" if name == "check" else "")
     )
-    assert concept_trial.can_publish(art, sel, GRANTS, pin, proof, approval) is False
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    monkeypatch.undo()
+
+    # Updating CONCEPT_CHECK_CRITERIA invalidates old verdict and approval.
+    monkeypatch.setitem(
+        concept_trial.CONCEPT_CHECK_CRITERIA,
+        "causal_valid",
+        concept_trial.CONCEPT_CHECK_CRITERIA["causal_valid"] + "追補。",
+    )
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
 
