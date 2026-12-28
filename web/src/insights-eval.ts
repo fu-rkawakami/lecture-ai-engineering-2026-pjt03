@@ -747,60 +747,84 @@ export function shouldShowSourceDatedCount(
   );
 }
 
-export function summarizeSourceCounts(sources: NormalizedSourceOutcomes): string {
-  if (sources.mode === "unrecorded") return "旧記録（情報源一覧は未記録）";
-  if (sources.mode === "none") return "";
-  if (sources.mode === "structured" && sources.items.length === 0) return "有効な情報源なし";
-  const counts = new Map<string, number>();
-  for (const row of sources.items) {
-    const key = hasOwn(SOURCE_STATUS_META, row.status) ? row.status : "OTHER";
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+export type InitialReachedItem = {
+  sourceId: string;
+  displayName: string;
+  reached: number;
+};
+
+export type InitialReachedSummary = {
+  kind: "entries" | "unmeasured" | "hidden";
+  items: InitialReachedItem[];
+  hasUnmeasuredAcquired: boolean;
+};
+
+export function formatSourcesSummaryLabel(sources: NormalizedSourceOutcomes): string {
+  const hasFailed = sources.items.some((row) => row.status === "FAILED");
+  const hasHeld = sources.items.some((row) => row.status === "HELD");
+  const hasPartial = sources.items.some((row) => row.status === "PARTIAL");
+  const issueFlags: string[] = [];
+  if (hasFailed) issueFlags.push("失敗あり");
+  if (hasHeld) issueFlags.push("見送りあり");
+  if (hasPartial) issueFlags.push("一部取得あり");
+
+  if (sources.mode === "none") return "情報源の取得状況（記録なし）";
+  if (sources.mode === "unrecorded") return "情報源の取得状況（未記録）";
+  if (sources.mode === "structured" && sources.items.length === 0) {
+    return "情報源の取得状況（有効な情報源なし）";
   }
-  const order: [string, string][] = [
-    ["DONE", "取得済み"],
-    ["PARTIAL", "一部取得"],
-    ["EMPTY", "該当なし"],
-    ["FAILED", "失敗"],
-    ["HELD", "見送り"],
-    ["PENDING", "待機中"],
-    ["NOT_RUN", "未実行"],
-    ["UNRECORDED", "未記録"],
-    ["OTHER", "その他"],
-  ];
-  const summary = order
-    .flatMap(([status, label]) => {
-      const n = counts.get(status) ?? 0;
-      return n > 0 ? [`${label} ${n}`] : [];
-    })
-    .join("・");
-  if (!summary) return "";
-  return sources.mode === "legacy" ? `旧記録・${summary}` : summary;
+  if (sources.mode === "legacy") {
+    return `情報源の取得状況（${["旧記録", ...issueFlags].join("・")}）`;
+  }
+  return issueFlags.length > 0
+    ? `情報源の取得状況（${issueFlags.join("・")}）`
+    : "情報源の取得状況";
 }
 
-export function shouldShowSourceReached(
-  row: Pick<NormalizedSourceItem, "status" | "reached">,
-  mode: NormalizedSourceOutcomes["mode"],
-): boolean {
-  if (mode !== "structured") return false;
-  return (
-    (row.reached !== null && row.reached > 0) || row.status === "DONE" || row.status === "PARTIAL"
+export function summarizeInitialReachedSources(
+  sources: NormalizedSourceOutcomes,
+): InitialReachedSummary {
+  if (sources.mode !== "structured") {
+    return { kind: "hidden", items: [], hasUnmeasuredAcquired: false };
+  }
+  const ordered = orderSourceOutcomesForDisplay(sources.items);
+  const items: InitialReachedItem[] = [];
+  for (const row of ordered) {
+    if (typeof row.reached === "number" && Number.isFinite(row.reached) && row.reached > 0) {
+      items.push({
+        sourceId: row.sourceId,
+        displayName: row.displayName,
+        reached: row.reached,
+      });
+    }
+  }
+  const hasUnmeasuredAcquired = ordered.some(
+    (row) => (row.status === "DONE" || row.status === "PARTIAL") && row.reached === null,
   );
+  if (items.length > 0) {
+    return { kind: "entries", items, hasUnmeasuredAcquired };
+  }
+  if (hasUnmeasuredAcquired) {
+    return { kind: "unmeasured", items: [], hasUnmeasuredAcquired: true };
+  }
+  return { kind: "hidden", items: [], hasUnmeasuredAcquired: false };
 }
 
-export function formatSourceGuideNote(
-  selectedTotal: number | null | undefined,
+export function formatSourceCountText(
+  row: Pick<NormalizedSourceItem, "sourceId" | "unitLabel" | "count" | "datedCount">,
   mode: NormalizedSourceOutcomes["mode"],
 ): string {
-  if (mode === "legacy") {
-    return "各情報源の取得件数と、下の「② 選定・生成・照合（AI）」の件数は集計単位や対象が異なります。";
+  if (row.count === null) return "";
+  const fmtCount = (n: number) => `${n.toLocaleString("ja-JP")} 件`;
+  if (row.sourceId === "durability") {
+    const inWindow = row.datedCount ?? (row.count === 0 ? 0 : null);
+    if (inWindow === null) return "期間内件数は未記録";
+    return `${row.unitLabel ? `${row.unitLabel} ` : ""}期間内 ${fmtCount(inWindow)}`;
   }
-  if (selectedTotal == null) {
-    return "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが選定に進みます。";
+  if (mode === "structured" && isOfficialSevenDayFeed(row.sourceId)) {
+    return `更新項目 ${fmtCount(row.count)}（直近7日・処理済みを含む）`;
   }
-  if (selectedTotal === 0) {
-    return "今回の選定対象は 0 件でした。取得済みの素材があっても、重複・鮮度切れ・対象外や処理済みとして除かれた場合は 0 件になります。";
-  }
-  return `各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが下の「② 選定対象（${selectedTotal.toLocaleString("ja-JP")} 件）」に進みます。`;
+  return `${row.unitLabel ? `${row.unitLabel} ` : ""}${fmtCount(row.count)}`;
 }
 
 export function formatSourceReason(
