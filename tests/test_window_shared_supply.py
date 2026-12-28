@@ -14,7 +14,7 @@ from test_operations import env as env
 from pjt03.adapters import models
 from pjt03.adapters.feed_http import HttpsFeed
 from pjt03.common.clock import JST, millis
-from pjt03.common.config import Hold
+from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import Desk, minute
@@ -22,7 +22,17 @@ from pjt03.daily.policy import OWNER_POLICY, OWNER_STOP
 from pjt03.operations import discovery, manual, shared_io, shared_run
 from pjt03.operations.owner_window import Window, prepare
 from pjt03.run_control.allocations import breakdown
-from pjt03.run_control.costs import LUNA, SOL, Budget, Usage, owner_window_supply
+from pjt03.run_control.costs import (
+    LUNA,
+    SOL,
+    Attempt,
+    Budget,
+    TerminalHold,
+    Usage,
+    draft_slot_key,
+    owner_window_supply,
+    scheduled_editorial,
+)
 
 REAL_DAY = "2026-12-27"
 VIRTUAL_START = manual.START  # 2026-12-18
@@ -290,14 +300,36 @@ def test_window_real_day_rollover_cancels_before_send_and_settles_sent_on_origin
     assert t27["reserved_micro_usd"] == 0 and t27["spent_micro_usd"] == 0
     assert not store.get("PROBE_DAY#2026-12-28", "TOTAL")
 
-    # Case B: rollover happens DURING send_once -> settles on original cost_day (2026-12-27).
+    # Natural resume attempts at virtual 18:18 and 18:33 without manual state reset.
     monkeypatch.setattr(Budget, "reserve", orig_reserve)
+    shared_run.move(run, minute(run.day, 18, 18))
+    run = manual.current(win, clock, "owner")
+    res_1818 = shared_run.execute(run)
+    shared_run.move(run, minute(run.day, 18, 33))
+    run = manual.current(win, clock, "owner")
+    res_1833 = shared_run.execute(run)
+    assert res_1818["state"] == "PARTIAL"
+    assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "DISCOVERY_PARTIAL"
+    assert res_1833["state"] == "PARTIAL"
+    assert sent_count == 4
+    assert {k: calls.count(k) for k in ("select", "article", "check", "question")} == dict(
+        select=1, article=1, check=1, question=1
+    )
+    t27_after = store.get("PROBE_DAY#2026-12-27", "TOTAL")
+    assert t27_after["reserved_micro_usd"] == 0 and t27_after["spent_micro_usd"] == 0
+    t28 = store.get("PROBE_DAY#2026-12-28", "TOTAL")
+    expected_28 = LUNA.micros(300, 155) * 2 + SOL.micros(300, 155) * 2
+    assert t28["spent_micro_usd"] == expected_28 and t28["reserved_micro_usd"] == 0
+    cancel_records = list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+    assert len(cancel_records) == 1
+    assert cancel_records[0]["consumed"] is True
+    assert cancel_records[0]["successor_attempt_no"] == 2
+    assert cancel_records[0]["reserved_cost_day"] == "2026-12-27"
+    assert cancel_records[0]["observed_real_day"] == "2026-12-28"
+    assert cancel_records[0]["successor_cost_day"] == "2026-12-28"
+
+    # Case B: rollover happens DURING send_once -> settles on original cost_day (2026-12-27).
     clock.at = datetime(2026, 12, 27, 23, 59, 59, tzinfo=JST)
-    # Reset NIGHT state so the single paper executes once.
-    night = store.get("NIGHT", VIRTUAL_DUE)
-    night.update(state="READY", retry_at=0, until=0)
-    store.commit(night)
-    # Clear the cancelled attempt's RUN? Wait: cancelled attempt keeps RUN status WAITING (attempt_no=1), so direct Budget test is cleaner.
     store2, sim2, permit2 = shared_run.session(run)
     b = Budget(store2, permit2.limit, 8192, 16384)
     with shared_io.isolated(store2, sim2, None):
@@ -316,7 +348,8 @@ def test_window_real_day_rollover_cancels_before_send_and_settles_sent_on_origin
     settled_27 = store2.get("PROBE_DAY#2026-12-27", "TOTAL")
     assert settled_27["spent_micro_usd"] == SOL.micros(300, 155)
     assert settled_27["reserved_micro_usd"] == 0
-    assert not store2.get("PROBE_DAY#2026-12-28", "TOTAL")
+    settled_28 = store2.get("PROBE_DAY#2026-12-28", "TOTAL")
+    assert settled_28["spent_micro_usd"] == expected_28 and settled_28["reserved_micro_usd"] == 0
 
 
 @pytest.mark.parametrize("stop_mode", ["dev_stop", "provider_stop", "paused", "expired"])
@@ -371,6 +404,10 @@ def test_window_pre_send_rechecks_stop_pause_expiry_and_indeterminate_scope(
             # Mutated/expired Window fails closed before send (ApiError from Scoped check).
             with pytest.raises((Hold, ApiError)):
                 call_obj(event, "select", lectures=list(range(1, 14)), topics={})
+            if stop_mode == "expired":
+                raw_total = base.get(store.prefix + "PROBE_DAY#" + REAL_DAY, "TOTAL")
+                assert raw_total["reserved_micro_usd"] > 0
+                assert raw_total["spent_micro_usd"] == 0
     assert send_calls == 0
 
 
@@ -717,3 +754,518 @@ def test_scheduled_retry_at_not_delayed_by_dev_stop_while_window_respects_dev_st
         assert exc_win.value.reason == "RETRY_BLOCKED"
         assert exc_win.value.retry_at == win_long
     assert date_due == early.START.replace(day=27).date()
+
+
+def _select_key(event_id: str) -> str:
+    return digest(encoded([event_id, "select", None]))
+
+
+def test_window_rollover_exhausts_at_three_attempts_with_terminal_hold(isolated, monkeypatch):
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, _ = shared_run.session(run)
+    calls = _n_papers((store, sim), monkeypatch, 1)
+    orig_send = models.send_once
+    sent = 0
+
+    def fail_if_sent(*args, **kwargs):
+        nonlocal sent
+        sent += 1
+        return orig_send(*args, **kwargs)
+
+    orig_reserve = Budget.reserve
+
+    def roll_each_time(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        clock.at = (clock.at + timedelta(days=1)).replace(hour=0, minute=0, second=1)
+        return ticket
+
+    monkeypatch.setattr(models, "send_once", fail_if_sent)
+    monkeypatch.setattr(Budget, "reserve", roll_each_time)
+
+    # Attempt 1 (12/27 -> 12/28) and attempt 2 (12/28 -> 12/29) remain WAITING.
+    r1 = shared_run.execute(run)
+    assert r1["state"] == "WAITING"
+    assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+    shared_run.move(run, minute(run.day, 18, 18))
+    run = manual.current(win, clock, "owner")
+    r2 = shared_run.execute(run)
+    assert r2["state"] == "WAITING"
+    assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+
+    # Attempt 3 (12/29 -> 12/30) hits ceiling -> RUN STOPPED, terminal HELD, no infinite WAITING.
+    shared_run.move(run, minute(run.day, 18, 33))
+    run = manual.current(win, clock, "owner")
+    r3 = shared_run.execute(run)
+    assert r3["state"] in ("DONE", "PARTIAL")
+    reviews = list(store.query("REVIEW", ""))
+    assert len(reviews) == 1
+    assert reviews[0]["state"] == "HELD" and reviews[0]["reason"] == "RETRY_BLOCKED"
+    eid = reviews[0]["sk"]
+    run_row = store.get("PROBE#" + VIRTUAL_DUE, "RUN#" + _select_key(eid))
+    assert run_row["status"] == "STOPPED" and run_row["attempt_no"] == 3
+    assert "rollover_cancel_sk" not in run_row
+    assert sent == 0 and calls == []
+    for d in ("2026-12-27", "2026-12-28", "2026-12-29"):
+        tot = store.get("PROBE_DAY#" + d, "TOTAL")
+        assert tot["spent_micro_usd"] == 0 and tot["reserved_micro_usd"] == 0
+    assert not store.get("PROBE_DAY#2026-12-30", "TOTAL")
+
+    # A 4th wake never sends or re-enters WAITING.
+    shared_run.move(run, minute(run.day, 18, 48))
+    run = manual.current(win, clock, "owner")
+    r4 = shared_run.execute(run)
+    assert r4["state"] in ("DONE", "PARTIAL")
+    assert sent == 0 and calls == []
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["unapplied_exc", "applied_exc", "conflict", "send_exc", "post_re_reserve_abort"],
+)
+def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, monkeypatch, mode):
+    from pjt03.adapters.dynamo import Conflict
+
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, _ = shared_run.session(run)
+    calls = _n_papers((store, sim), monkeypatch, 1)
+    orig_send = models.send_once
+    orig_reserve = Budget.reserve
+    sent = 0
+
+    def tracked_send(*args, **kwargs):
+        nonlocal sent
+        sent += 1
+        if mode == "send_exc":
+            raise RuntimeError("boom during send")
+        return orig_send(*args, **kwargs)
+
+    def advance_after_first_reserve(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        if clock.at.date().isoformat() == "2026-12-27":
+            clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        elif mode == "post_re_reserve_abort":
+            raise RuntimeError("crash right after successor reserve")
+        return ticket
+
+    monkeypatch.setattr(models, "send_once", tracked_send)
+    monkeypatch.setattr(Budget, "reserve", advance_after_first_reserve)
+
+    if mode in ("unapplied_exc", "applied_exc", "conflict"):
+        from pjt03.adapters.dynamo import Store as BaseStore
+
+        orig_store_commit = BaseStore.commit
+        injected = False
+
+        def intercept_commit(self, *rows, **conds):
+            nonlocal injected
+            if not injected and any(r.get("kind") == "PRE_SEND_DAY_ROLLOVER_CANCEL" for r in rows):
+                injected = True
+                if mode == "conflict":
+                    raise Conflict()
+                if mode == "unapplied_exc":
+                    raise RuntimeError("network lost before commit")
+                if mode == "applied_exc":
+                    orig_store_commit(self, *rows, **conds)
+                    raise RuntimeError("network lost after commit")
+            return orig_store_commit(self, *rows, **conds)
+
+        monkeypatch.setattr(BaseStore, "commit", intercept_commit)
+
+    if mode in ("unapplied_exc", "applied_exc", "conflict"):
+        res1 = shared_run.execute(run)
+        assert sent == 0 and calls == []
+        t27 = store.get("PROBE_DAY#2026-12-27", "TOTAL")
+        if mode == "applied_exc":
+            # Confirmed committed cancel -> WAITING, still 0 sends in this call; next wake sends once.
+            assert res1["state"] == "WAITING"
+            assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+            assert t27["reserved_micro_usd"] == 0 and t27["spent_micro_usd"] == 0
+            monkeypatch.setattr(Budget, "reserve", orig_reserve)
+            shared_run.move(run, minute(run.day, 18, 18))
+            run = manual.current(win, clock, "owner")
+            res2 = shared_run.execute(run)
+            assert res2["state"] == "PARTIAL"
+            assert sent == 4 and calls.count("select") == 1
+            assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["spent_micro_usd"] > 0
+        else:
+            # Unconfirmed / conflicted -> terminal OUTCOME_UNKNOWN/RESERVATION_CONFLICT, reservation held.
+            expected = "RESERVATION_CONFLICT" if mode == "conflict" else "OUTCOME_UNKNOWN"
+            assert res1["state"] in ("DONE", "PARTIAL")
+            [review] = list(store.query("REVIEW", ""))
+            assert review["state"] == "HELD" and review["reason"] == expected
+            assert t27["reserved_micro_usd"] > 0 and t27["spent_micro_usd"] == 0
+            shared_run.move(run, minute(run.day, 18, 18))
+            run = manual.current(win, clock, "owner")
+            shared_run.execute(run)
+            assert sent == 0
+    elif mode == "send_exc":
+        res1 = shared_run.execute(run)
+        assert res1["state"] == "WAITING"
+        assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+        assert sent == 0
+        shared_run.move(run, minute(run.day, 18, 18))
+        run = manual.current(win, clock, "owner")
+        res2 = shared_run.execute(run)
+        assert res2["state"] in ("DONE", "PARTIAL")
+        [review] = list(store.query("REVIEW", ""))
+        assert review["state"] == "HELD" and review["reason"] == "OUTCOME_UNKNOWN"
+        assert sent == 1
+        assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["reserved_micro_usd"] > 0
+        shared_run.move(run, minute(run.day, 18, 33))
+        run = manual.current(win, clock, "owner")
+        shared_run.execute(run)
+        assert sent == 1
+    else:  # post_re_reserve_abort
+        res1 = shared_run.execute(run)
+        assert res1["state"] == "WAITING"
+        assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+        shared_run.move(run, minute(run.day, 18, 18))
+        run = manual.current(win, clock, "owner")
+        with pytest.raises(RuntimeError, match="crash right after successor reserve"):
+            shared_run.execute(run)
+        assert sent == 0
+        [rec] = list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+        assert rec["consumed"] is True and rec["successor_attempt_no"] == 2
+        assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["reserved_micro_usd"] > 0
+        # Next wake refuses to resend or cancel because reservation is still RESERVED/held.
+        monkeypatch.setattr(Budget, "reserve", orig_reserve)
+        shared_run.move(run, minute(run.day, 18, 33))
+        run = manual.current(win, clock, "owner")
+        shared_run.execute(run)
+        assert sent == 0
+
+
+def test_window_rollover_rejects_reacquired_or_forged_reservation(isolated, monkeypatch):
+    from pjt03.daily.inbox import collect
+
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, permit = shared_run.session(run)
+    _n_papers((store, sim), monkeypatch, 1)
+    send_calls = 0
+
+    def fail_if_sent(*args, **kwargs):
+        nonlocal send_calls
+        send_calls += 1
+        raise AssertionError("send_once must not be called")
+
+    orig_reserve = Budget.reserve
+
+    def strip_fresh_token(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        # Simulate returning a re-acquired Attempt without the in-memory fresh token.
+        return Attempt(ticket.pk, ticket.key, ticket.number)
+
+    monkeypatch.setattr(models, "send_once", fail_if_sent)
+    monkeypatch.setattr(Budget, "reserve", strip_fresh_token)
+    with shared_io.isolated(store, sim, None):
+        desk = Desk(store, sim, permit)
+        event = collect(store, sim.now(), purpose="early", grant=permit.grant)[0]
+        call_obj = Calls(desk, VIRTUAL_START + timedelta(days=1), night_papers=True)
+        with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
+            call_obj(event, "select", lectures=list(range(1, 14)), topics={})
+        # Reservation stays RESERVED (neither cancelled nor sent).
+        run_row = store.get("PROBE#" + VIRTUAL_DUE, "RUN#" + _select_key(event.event_id))
+        assert run_row["status"] == "RESERVED"
+        assert store.get("PROBE_DAY#2026-12-27", "TOTAL")["reserved_micro_usd"] > 0
+
+        # Direct call to cancel_day_rollover with forged Attempt is rejected.
+        b = Budget(store, permit.limit, 12288, 4096)
+        with pytest.raises(TerminalHold, match="ROUTE_DENIED"):
+            b.cancel_day_rollover(
+                Attempt("PROBE#" + VIRTUAL_DUE, _select_key(event.event_id), 1),
+                sim.now(),
+                day=VIRTUAL_START + timedelta(days=1),
+                event_id=event.event_id,
+                stage="select",
+                request_hash=run_row["request_hash"],
+                observed_real_day="2026-12-28",
+            )
+    assert send_calls == 0
+
+
+def test_window_rollover_successor_reserve_cas_allows_only_one(isolated, monkeypatch):
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, permit = shared_run.session(run)
+    due = VIRTUAL_START + timedelta(days=1)
+    eid = "f" * 64
+    b = Budget(store, permit.limit, 12288, 4096)
+    with shared_io.isolated(store, sim, None):
+        t1 = b.reserve(due, sim.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
+        clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        assert (
+            b.cancel_day_rollover(
+                t1,
+                sim.now(),
+                day=due,
+                event_id=eid,
+                stage="select",
+                request_hash="h" * 64,
+                observed_real_day="2026-12-28",
+            )
+            is True
+        )
+        # Reusing the same ticket fails with ROUTE_DENIED.
+        with pytest.raises(TerminalHold, match="ROUTE_DENIED"):
+            b.cancel_day_rollover(
+                t1,
+                sim.now(),
+                day=due,
+                event_id=eid,
+                stage="select",
+                request_hash="h" * 64,
+                observed_real_day="2026-12-28",
+            )
+
+        orig_commit = store.commit
+        won = []
+
+        def interleave_successor(*rows, **conds):
+            monkeypatch.setattr(store, "commit", orig_commit)
+            won.append(
+                b.reserve(due, sim.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
+            )
+            orig_commit(*rows, **conds)
+
+        monkeypatch.setattr(store, "commit", interleave_successor)
+        with pytest.raises(Hold, match="RESERVATION_CONFLICT"):
+            b.reserve(due, sim.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
+    assert len(won) == 1 and won[0].number == 2
+    [rec] = list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+    assert rec["consumed"] is True and rec["successor_attempt_no"] == 2
+
+
+def test_window_clock_rollback_stops_without_resume(isolated, monkeypatch):
+    # Case 1: rollback before send (12/27 -> 12/26) stops RUN without creating ROLLOVER_CANCEL.
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 10, 0, tzinfo=JST),
+    )
+    store, sim, _ = shared_run.session(run)
+    calls = _n_papers((store, sim), monkeypatch, 1)
+    orig_reserve = Budget.reserve
+
+    def rollback_before_send(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        clock.at = datetime(2026, 12, 26, 23, 59, 0, tzinfo=JST)
+        return ticket
+
+    monkeypatch.setattr(Budget, "reserve", rollback_before_send)
+    res = shared_run.execute(run)
+    assert res["state"] in ("DONE", "PARTIAL")
+    [review] = list(store.query("REVIEW", ""))
+    assert review["state"] == "HELD" and review["reason"] == "RESERVATION_DAY_CHANGED"
+    assert not list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+    run_row = store.get("PROBE#" + VIRTUAL_DUE, "RUN#" + _select_key(review["sk"]))
+    assert run_row["status"] == "STOPPED"
+    assert calls == []
+
+
+def test_window_clock_rollback_after_rollover_cancel_refuses_successor_reserve(
+    isolated, monkeypatch
+):
+    # Case 2: rollback after rollover cancel (12/28 -> 12/27) refuses successor reserve.
+    _, clock2, win2, run2 = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store2, sim2, permit2 = shared_run.session(run2)
+    due = VIRTUAL_START + timedelta(days=1)
+    eid = "d" * 64
+    b = Budget(store2, permit2.limit, 12288, 4096)
+    with shared_io.isolated(store2, sim2, None):
+        t1 = b.reserve(due, sim2.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
+        clock2.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        assert (
+            b.cancel_day_rollover(
+                t1,
+                sim2.now(),
+                day=due,
+                event_id=eid,
+                stage="select",
+                request_hash="h" * 64,
+                observed_real_day="2026-12-28",
+            )
+            is True
+        )
+        clock2.at = datetime(2026, 12, 27, 23, 59, 0, tzinfo=JST)
+        with pytest.raises(TerminalHold, match="RESERVATION_DAY_CHANGED"):
+            b.reserve(due, sim2.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
+
+
+def test_window_rollover_rejects_legacy_stopped_tampered_and_out_of_scope(isolated, monkeypatch):
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, permit = shared_run.session(run)
+    due = VIRTUAL_START + timedelta(days=1)
+    b = Budget(store, permit.limit, 12288, 4096)
+
+    with shared_io.isolated(store, sim, None):
+        # 1. Generic CANCELLED with reason RESERVATION_DAY_CHANGED leaves STOPPED -> terminal RETRY_BLOCKED.
+        t_gen = b.reserve(due, sim.now(), "1" * 64, "select", "h1", route=LUNA, simulated=False)
+        b.settle(t_gen, sim.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+        assert store.get("PROBE#" + VIRTUAL_DUE, "RUN#" + t_gen.key)["status"] == "STOPPED"
+        with pytest.raises(TerminalHold, match="RETRY_BLOCKED"):
+            b.reserve(due, sim.now(), "1" * 64, "select", "h1", route=LUNA, simulated=False)
+
+        # 2. Tampered rollover record (mismatched run_id) -> terminal OUTCOME_UNKNOWN.
+        t_tamper = b.reserve(due, sim.now(), "2" * 64, "select", "h2", route=LUNA, simulated=False)
+        clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        assert b.cancel_day_rollover(
+            t_tamper,
+            sim.now(),
+            day=due,
+            event_id="2" * 64,
+            stage="select",
+            request_hash="h2",
+            observed_real_day="2026-12-28",
+        )
+        rec = store.get("PROBE#" + VIRTUAL_DUE, f"ROLLOVER_CANCEL#{t_tamper.key}#1")
+        store.commit(dict(rec, run_id="0" * 32))
+        with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
+            b.reserve(due, sim.now(), "2" * 64, "select", "h2", route=LUNA, simulated=False)
+
+        # 3. Missing rollover record -> terminal OUTCOME_UNKNOWN.
+        t_missing = b.reserve(due, sim.now(), "3" * 64, "select", "h3", route=LUNA, simulated=False)
+        run_missing = store.get("PROBE#" + VIRTUAL_DUE, "RUN#" + t_missing.key)
+        row_missing = store.get("PROBE#" + VIRTUAL_DUE, t_missing.sk)
+        pending = store.get("PROBE_PENDING", "PENDING#" + digest(encoded(["3" * 64, "select"])))
+        pending.pop("active", None)
+        run_missing.update(
+            status="WAITING", rollover_cancel_sk=f"ROLLOVER_CANCEL#{t_missing.key}#1"
+        )
+        row_missing.update(status="SETTLED", outcome="CANCELLED", actual_micro_usd=0)
+        store.commit(run_missing, row_missing, pending)
+        with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
+            b.reserve(due, sim.now(), "3" * 64, "select", "h3", route=LUNA, simulated=False)
+
+    # 4. Non-Window shared_daily is rejected by cancel_day_rollover.
+    base, base_clock, non_win_run = _setup_non_window_shared(isolated)
+    nw_store, nw_sim, nw_permit = shared_run.session(non_win_run)
+    nw_b = Budget(nw_store, nw_permit.limit, 12288, 4096)
+    with shared_io.isolated(nw_store, nw_sim, None):
+        t_nw = nw_b.reserve(
+            due, nw_sim.now(), "4" * 64, "select", "h4", route=LUNA, simulated=False
+        )
+        with pytest.raises(TerminalHold, match="ROUTE_DENIED"):
+            nw_b.cancel_day_rollover(
+                t_nw,
+                nw_sim.now(),
+                day=due,
+                event_id="4" * 64,
+                stage="select",
+                request_hash="h4",
+                observed_real_day="2026-12-27",
+            )
+
+
+def test_window_rollover_new_day_budget_blocked_keeps_unknown_and_cancel_record(
+    isolated, monkeypatch
+):
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, _ = shared_run.session(run)
+    calls = _n_papers((store, sim), monkeypatch, 1)
+    orig_reserve = Budget.reserve
+
+    def roll_once(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        return ticket
+
+    monkeypatch.setattr(Budget, "reserve", roll_once)
+    res1 = shared_run.execute(run)
+    assert res1["state"] == "WAITING"
+    assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+    monkeypatch.setattr(Budget, "reserve", orig_reserve)
+
+    # Consume almost the entire 2026-12-28 dev cap with an UNKNOWN reservation.
+    with shared_io.isolated(store, sim, None):
+        dev_cap = breakdown({}, 3_500_000, day="2026-12-28")["openai"]["development_limit"]
+    unknown_reserved = dev_cap - 100
+    store.commit(
+        dict(
+            pk="PROBE_DAY#2026-12-28",
+            sk="TOTAL",
+            limit_micro_usd=3_500_000,
+            spent_micro_usd=0,
+            reserved_micro_usd=unknown_reserved,
+            providers={"openai": dict(spent=0, reserved=unknown_reserved)},
+            allocation={"development": {"openai": dict(spent=0, reserved=unknown_reserved)}},
+        )
+    )
+    shared_run.move(run, minute(run.day, 18, 18))
+    run = manual.current(win, clock, "owner")
+    res2 = shared_run.execute(run)
+    assert res2["state"] == "WAITING"
+    assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "BUDGET_BLOCKED"
+    assert calls == []
+    t28 = store.get("PROBE_DAY#2026-12-28", "TOTAL")
+    assert t28["reserved_micro_usd"] == unknown_reserved and t28["spent_micro_usd"] == 0
+    [rec] = list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+    assert rec["consumed"] is False and rec.get("successor_attempt_no") is None
+
+
+def test_draft_slot_key_matches_budget_reserve_across_paths(isolated, monkeypatch):
+    due = VIRTUAL_START + timedelta(days=1)
+
+    # 1. Window shared_daily -> DEV_DRAFTS
+    _, _, _, win_run = _setup_window_shared(isolated, monkeypatch)
+    w_store, w_sim, w_permit = shared_run.session(win_run)
+    assert draft_slot_key(w_store, due) == "DEV_DRAFTS"
+    with shared_io.isolated(w_store, w_sim, None):
+        Budget(w_store, w_permit.limit, 8192, 16384).reserve(
+            due, w_sim.now(), "a" * 64, "article", "ha", route=SOL, simulated=False
+        )
+    assert w_store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"] == ["a" * 64]
+    assert not w_store.get("PROBE#" + VIRTUAL_DUE, "DRAFTS")
+
+    # 2. Non-Window shared_daily -> DEV_DRAFTS
+    _, _, nw_run = _setup_non_window_shared(isolated)
+    nw_store, nw_sim, nw_permit = shared_run.session(nw_run)
+    assert draft_slot_key(nw_store, due) == "DEV_DRAFTS"
+    with shared_io.isolated(nw_store, nw_sim, None):
+        Budget(nw_store, nw_permit.limit, 8192, 16384).reserve(
+            due, nw_sim.now(), "b" * 64, "article", "hb", route=SOL, simulated=False
+        )
+    assert nw_store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"] == ["b" * 64]
+    assert not nw_store.get("PROBE#" + VIRTUAL_DUE, "DRAFTS")
+
+    # 3. Scheduled early -> DRAFTS
+    from pjt03.operations import runtime
+
+    base, clock = isolated
+    clock.at = early.START.replace(day=26, hour=16, minute=0)
+    early_due = clock.at.date() + timedelta(days=1)
+    permit = runtime.active(base, clock.now())
+    assert draft_slot_key(base, early_due) == "DRAFTS"
+    with scheduled_editorial(base, clock.now()):
+        Budget(base, permit.limit, 8192, 16384).reserve(
+            early_due, clock.now(), "c" * 64, "article", "hc", route=SOL, simulated=False
+        )
+    assert base.get("PROBE#" + str(early_due), "DRAFTS")["events"] == ["c" * 64]
+    assert not base.get("PROBE#" + str(early_due), "DEV_DRAFTS")
