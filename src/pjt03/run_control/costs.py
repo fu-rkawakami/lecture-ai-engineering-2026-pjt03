@@ -32,6 +32,7 @@ _OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_L
 REPAIR_POLICY = "owner-repair-v1"
 MAX_DRAFT_EVENTS = 6  # Legacy, development and simulated batches.
 SUPPLY_EDITION = date(2026, 12, 25)
+_owner_supply = ContextVar("owner_window_supply", default=None)
 
 
 def budgeted_supply(settings, day):
@@ -40,6 +41,67 @@ def budgeted_supply(settings, day):
         OperationsLedger("early"),
         OperationsLedger("daily"),
     )
+
+
+def draft_slot_key(store, day: date, *, development: bool = False) -> str:
+    """Return the exact draft slot key used by Budget.reserve for this store and day."""
+    pk = "PROBE#" + day.isoformat()
+    if type(store.settings) is OperationsLedger and (
+        development
+        or store.settings.purpose == "rehearsal"
+        or store.partition(pk).removeprefix("DAILY#") != pk
+    ):
+        return "DEV_DRAFTS"
+    return "DRAFTS"
+
+
+def _owner_window_state(store, day: date) -> str:
+    """Classify Window-backed shared_daily supply; raise Hold on any indeterminate state."""
+    from pjt03.operations.owner_window import window
+    from pjt03.operations.shared_run import Scoped
+
+    if not isinstance(store, Scoped) or window(store) is None:
+        return "out_of_scope"
+    io = rehearsal.get()
+    if io is None or io.store is not store:
+        raise Hold("ROUTE_DENIED")
+    marker = getattr(getattr(store, "run", None), "marker", None)
+    if not isinstance(marker, dict) or marker.get("shared_daily") is not True:
+        raise Hold("ROUTE_DENIED")
+    if store.settings != OperationsLedger("early"):
+        raise Hold("ROUTE_DENIED")
+    try:
+        store.check()
+        binding = store.get("SETUP", "READY")
+        if not binding or "paused" in binding or "revoked" in binding:
+            raise Hold("PERMISSION_CHANGED")
+        raw_policy = marker.get("policy_day")
+        if (
+            type(raw_policy) is not str
+            or date.fromisoformat(raw_policy).isoformat() != raw_policy
+            or io.policy_day != date.fromisoformat(raw_policy)
+        ):
+            raise Hold("PERMISSION_CHANGED")
+    except Hold:
+        raise
+    except Exception:
+        raise Hold("PERMISSION_CHANGED") from None
+    if not budgeted_supply(store.settings, day):
+        return "out_of_scope"
+    return "eligible"
+
+
+@contextmanager
+def owner_window_supply(store, day: date, *, phase: str):
+    """Opt only verified Window shared_daily initial/refill passes out of the 6-draft cap."""
+    if phase not in ("initial", "refill"):
+        raise Hold("ROUTE_DENIED")
+    state = _owner_window_state(store, day)
+    token = _owner_supply.set((store, day, phase) if state == "eligible" else None)
+    try:
+        yield state == "eligible"
+    finally:
+        _owner_supply.reset(token)
 
 
 def check_provider_totals(total):
@@ -354,14 +416,23 @@ class Budget:
         if trial:
             io = rehearsal.get()
             if io is not None:
-                from pjt03.operations.owner_window import window
-
-                if window(self.store):
-                    development = True
-                    cost_day = io.store.run.clock.now().astimezone(JST).date().isoformat()
                 authorized = io.store is self.store and self.store.settings == OperationsLedger(
                     "early"
                 )
+                from pjt03.operations.owner_window import window
+
+                if authorized and window(self.store):
+                    try:
+                        self.store.check()
+                        binding = self.store.get("SETUP", "READY")
+                    except Hold:
+                        raise
+                    except Exception:
+                        raise Hold("PERMISSION_CHANGED") from None
+                    if not binding or "paused" in binding or "revoked" in binding:
+                        raise Hold("PERMISSION_CHANGED")
+                    development = True
+                    cost_day = io.store.run.clock.now().astimezone(JST).date().isoformat()
             else:
                 authorized = _scheduled_store.get() is self.store
                 if authorized and not temporary_limits(cost_day):
@@ -677,10 +748,30 @@ class Budget:
             slot_key = "DEV_DRAFTS" if dev_stop is not None else "DRAFTS"
             slots = self.store.get(pk, slot_key) or dict(pk=pk, sk=slot_key, events=[])
             if event_id not in slots["events"]:
+                active_supply = _owner_supply.get()
+                allow_owner_supply = False
+                if active_supply is not None:
+                    ctx_store, ctx_day, ctx_phase = active_supply
+                    if (
+                        ctx_store is not self.store
+                        or ctx_day != day
+                        or ctx_phase not in ("initial", "refill")
+                    ):
+                        raise Hold("ROUTE_DENIED")
+                    if (
+                        not simulated
+                        and not comparison
+                        and rewrite_version is None
+                        and correction_version is None
+                        and repair_phase in (None, "initial")
+                    ):
+                        if _owner_window_state(self.store, day) != "eligible":
+                            raise Hold("ROUTE_DENIED")
+                        allow_owner_supply = True
                 if len(slots["events"]) >= MAX_DRAFT_EVENTS and (
                     simulated
-                    or development
                     or comparison
+                    or (development and not allow_owner_supply)
                     or not budgeted_supply(self.store.settings, day)
                 ):
                     raise Hold("DRAFT_LIMIT")

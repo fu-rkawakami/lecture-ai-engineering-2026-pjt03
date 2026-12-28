@@ -34,7 +34,9 @@ from pjt03.run_control.costs import (
     SOL,
     budgeted_supply,
     can_repair,
+    draft_slot_key,
     editorial_route,
+    owner_window_supply,
 )
 from pjt03.run_control.policy import LEASE_MS
 
@@ -235,7 +237,7 @@ def _night(desk, day):
         resumed = [r for r in existing if r.get("night_pass", {}).get("day") == key]
         # An interrupted event may still be eligible. Replaying its cache uses
         # its original slot. Budget.reserve enforces the limit atomically.
-        started = store.get("PROBE#" + key, "DRAFTS").get("events", ())
+        started = store.get("PROBE#" + key, draft_slot_key(store, day)).get("events", ())
         elsewhere = len(set(started).difference(eligible))
         limit = desk.review_limit(day)
         budgeted = budgeted_supply(store.settings, day)
@@ -329,26 +331,29 @@ def _night(desk, day):
                     repairable=can_repair(store, day, event, paper_calls),
                 )
 
-        rows = edit_events(
-            eligible.values(),
-            permit.grant,
-            release,
-            invoke,
-            refill=True,
-            on_draft=checkpoint,
-            prefer_tied=_product_preference(desk, day, run, calls),
-            on_hold=capture,
-            product_review=policy_day(day) >= GROUNDED_EDITION,
-            uses_detail=lambda event: getattr(calls.get(event.event_id), "detail_premises", False),
-            can_repair=lambda event: can_repair(
-                store, day, event, calls.get(event.event_id, paper_calls)
-            ),
-            draft_limit=limit,
-            already=saved,
-            started_elsewhere=elsewhere,
-            budgeted=budgeted,
-            banned=permit.banned,
-        )
+        with owner_window_supply(store, day, phase="initial"):
+            rows = edit_events(
+                eligible.values(),
+                permit.grant,
+                release,
+                invoke,
+                refill=True,
+                on_draft=checkpoint,
+                prefer_tied=_product_preference(desk, day, run, calls),
+                on_hold=capture,
+                product_review=policy_day(day) >= GROUNDED_EDITION,
+                uses_detail=lambda event: getattr(
+                    calls.get(event.event_id), "detail_premises", False
+                ),
+                can_repair=lambda event: can_repair(
+                    store, day, event, calls.get(event.event_id, paper_calls)
+                ),
+                draft_limit=limit,
+                already=saved,
+                started_elsewhere=elsewhere,
+                budgeted=budgeted,
+                banned=permit.banned,
+            )
         if calls and permit.purpose == "early":
             from pjt03.operations.release_edit import save_hold
 

@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
-from pjt03.common.clock import millis
+from pjt03.common.clock import JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early
@@ -417,12 +417,48 @@ class Calls:
             if exc.reason == "BUDGET_BLOCKED":
                 raise Pause(exc.reason, millis(minute(now.date() + timedelta(days=1), 0))) from None
             if exc.reason in ("RETRY_BLOCKED", "RESERVATION_CONFLICT"):
-                raise Pause(
-                    exc.reason, store.get("PROBE_STOP", route.provider).get("retry_at", 0)
-                ) from None
+                retry_at = max(
+                    store.get("PROBE_STOP", route.provider).get("retry_at", 0),
+                    store.get("PROBE_STOP", "dev_" + route.provider).get("retry_at", 0),
+                )
+                raise Pause(exc.reason, retry_at) from None
             raise
         try:
             at = self.guard(event)
+            if type(store.settings) is OperationsLedger:
+                binding = store.get("SETUP", "READY")
+                if not binding or "paused" in binding or "revoked" in binding:
+                    raise Hold("PERMISSION_CHANGED")
+                now_ms = millis(at)
+                stop_row = store.get("PROBE_STOP", route.provider) or {}
+                if stop_row.get("retry_at", 0) > now_ms:
+                    raise Pause("RETRY_BLOCKED", stop_row["retry_at"])
+                if stop_row.get("stopped"):
+                    stop_reason = stop_row.get("reason")
+                    raise Hold(
+                        stop_reason
+                        if stop_reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
+                        else "ROUTE_BLOCKED"
+                    )
+                attempt_row = store.get(ticket.pk, ticket.sk) or {}
+                if attempt_row.get("development"):
+                    dev_stop = store.get("PROBE_STOP", "dev_" + route.provider) or {}
+                    if dev_stop.get("stopped"):
+                        raise Hold("ROUTE_BLOCKED")
+                    if dev_stop.get("retry_at", 0) > now_ms:
+                        raise Pause("RETRY_BLOCKED", dev_stop["retry_at"])
+                from pjt03.operations.owner_window import window
+
+                if window(store):
+                    try:
+                        store.check()
+                    except Hold:
+                        raise
+                    except Exception:
+                        raise Hold("PERMISSION_CHANGED") from None
+                    real_day = store.run.clock.now().astimezone(JST).date().isoformat()
+                    if attempt_row.get("cost_day") != real_day:
+                        raise Pause("RESERVATION_DAY_CHANGED")
             if matches and hints(event, stage, route.provider, at) != matches:
                 raise Hold("PERMISSION_CHANGED")
             if repair_phase and store.get("NEWS", event.event_id):
