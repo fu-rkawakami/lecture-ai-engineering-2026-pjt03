@@ -26,7 +26,7 @@ const rows: [string, keyof Line][] = [
   ["今月の未精算", "month_reserved"],
 ];
 
-export function CostTable({ data }: { data: ApiCosts }) {
+export function CostTable({ data, sharedDaily }: { data: ApiCosts; sharedDaily?: boolean }) {
   return (
     <section aria-label="API費用の内訳" className={styles.costs}>
       <div tabIndex={0} role="region" aria-label="提供元別の費用">
@@ -38,7 +38,9 @@ export function CostTable({ data }: { data: ApiCosts }) {
           <tbody>
             {rows.map(([label, key]) => (
               <tr key={key}>
-                <th scope="row">{label}</th>
+                <th scope="row">
+                  {key === "ceiling" && sharedDaily ? "日額上限（実日付基準）" : label}
+                </th>
                 <td>{fmt(data.providers.openai[key])}</td>
                 <td>{fmt(data.providers.google[key])}</td>
                 <td>{fmt(data.total[key])}</td>
@@ -47,6 +49,11 @@ export function CostTable({ data }: { data: ApiCosts }) {
           </tbody>
         </table>
       </div>
+      {sharedDaily && (
+        <p>
+          手動運転では、費用の集計日（{data.day}）が仮想日の場合があり、日額上限は実日付基準で適用されます。両者が同じ日の値とは限りません。
+        </p>
+      )}
       {data.allocation && <div tabIndex={0} role="region" aria-label="本日の用途別予算">
         <table>
           <caption>本日の用途別予算</caption>

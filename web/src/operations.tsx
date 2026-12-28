@@ -18,6 +18,7 @@ import { CostTable, type ApiCosts } from "./api-costs";
 import { EarlyReport } from "./early-report";
 import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel } from "./insights";
 import { resolveReferenceNowMs } from "./insights-eval";
+import { parseSettingsSnapshot, formatSettingsUntilJst } from "./settings-snapshot";
 import type { AdminDesk } from "./insights-model";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
@@ -433,9 +434,10 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     try {
       setNotice(await task());
     } catch (e) {
-      if (e === 401 || e === 403) {
+      if (e === 401 || e === 403 || (sharedDaily && e === 409)) {
         setDesk(undefined);
         setBatch(undefined);
+        setCosts(undefined);
       }
       setNotice(
         e === 409
@@ -465,9 +467,18 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       for (const result of [daily, features]) {
         if (result.status === "rejected" && [401, 403].includes(result.reason)) throw result.reason;
       }
+      if (sharedDaily && daily.status === "rejected" && daily.reason === 409) {
+        setDesk(undefined);
+        setCosts(undefined);
+        setSection("原稿");
+        throw 409;
+      }
       const latest = daily.status === "fulfilled" ? daily.value : undefined;
       const special = features.status === "fulfilled" ? features.value : null;
       if (stale && (!latest || special === null)) {
+        if (sharedDaily && !latest) {
+          setDesk(current => current && { ...current, settings_snapshot: undefined });
+        }
         return "再取得できませんでした。原稿を更新するまで操作を停止しています。";
       }
       setStale(false);
@@ -521,8 +532,12 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
         // Remove the affected row and block writes until the next successful refresh.
         if (saved && (feature || path === "decision") && "id" in payload) {
           if (feature) setBatch(null);
-          else setDesk(d => d && { ...d, articles: d.articles.filter(a => a.id !== payload.id).map(a =>
-            a.reserve_suggestion ? { ...a, reserve_suggestion: false } : a) });
+          else setDesk(d => d && {
+            ...d,
+            ...(sharedDaily ? { settings_snapshot: undefined } : {}),
+            articles: d.articles.filter(a => a.id !== payload.id).map(a =>
+              a.reserve_suggestion ? { ...a, reserve_suggestion: false } : a),
+          });
           setStale(true);
           return "保存しましたが、表示は更新前です。「更新」で最新の原稿を取得してください。";
         }
@@ -701,7 +716,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     if (legacyManual) return false;
     if (t === "AI評価") return !!desk?.insights;
     if (t === "情報源") return !limited || (desk?.discovery_enabled && !archive && !desk.preview);
-    return !sharedDaily && (!limited || (t === "設定" && !archive));
+    if (t === "試読") return !sharedDaily && !limited;
+    return !limited || !archive;
   });
   return (
     <main className={"shell " + styles.page}>
@@ -834,7 +850,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
               })}
             </div>
             <div className={styles.mainPanel}>
-              <div id="api-costs" ref={costPanel} className={styles.costPanel}>{!archive && !desk.preview && costs && <CostTable data={costs} />}</div>
+              <div id="api-costs" ref={costPanel} className={styles.costPanel}>{!archive && !desk.preview && costs && <CostTable data={costs} sharedDaily={isSharedDaily} />}</div>
               {desk.manual_day ? null : desk.preview ? (
                 <p className={styles.note}>過去の原稿のプレビューです。日次配信には反映されません。</p>
               ) : !control ? (
@@ -989,7 +1005,60 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   )}
                 </>
               )}
-              {section === "設定" && (
+              {section === "設定" && isSharedDaily && (() => {
+                const settings = parseSettingsSnapshot(desk.settings_snapshot);
+                return (
+                  <section aria-label="この運転で参照する許可設定（実時刻基準）">
+                    <h2>日次配信</h2>
+                    <p><strong>この運転で参照する許可設定（実時刻基準）</strong></p>
+                    <Explanation>
+                      手動運転中は読み取り専用です。通常台帳との横断参照は行いません。設定の変更・定期起動・仮想日の変更は行えません。
+                    </Explanation>
+                    {limited && <p>公開範囲　本人限定</p>}
+                    {settings ? (
+                      <>
+                        <p>
+                          設定上の利用期限　{formatSettingsUntilJst(settings.until)}
+                        </p>
+                        <Explanation>
+                          手動セッションの利用期限とは区別します。
+                        </Explanation>
+                        <p>
+                          設定上の1日総上限　{dollars(settings.limit_micro_usd)}
+                        </p>
+                        <Explanation>
+                          実時刻の日本時間基準です。使える残額・開発枠・実課金額とは区別します。
+                        </Explanation>
+                        <p>
+                          許可設定の状態　
+                          {settings.enabled
+                            ? "有効（一時停止・失効なし・期限内）"
+                            : "無効（一時停止・失効・または期限切れ）"}
+                        </p>
+                        <Explanation>
+                          定期実行の稼働中を意味しません。
+                        </Explanation>
+                        <p>
+                          定期実行の環境フラグ（LIVE_ENABLED）　
+                          {settings.live ? "有効" : "無効"}
+                        </p>
+                        <Explanation>
+                          手動運転中は定期実行されません。
+                        </Explanation>
+                        <Button variant="outline" disabled>
+                          {settings.enabled ? "一時停止する" : "再開する"}
+                        </Button>
+                        <Explanation>手動運転中は停止・再開できません。</Explanation>
+                      </>
+                    ) : (
+                      <p role="status">
+                        この運転で参照する許可設定（実時刻基準）は取得できませんでした（未対応のAPI応答または未記録）。
+                      </p>
+                    )}
+                  </section>
+                );
+              })()}
+              {section === "設定" && !isSharedDaily && (
                 <>
                   <h2>日次配信</h2>
                   {limited && <p>公開範囲　本人限定</p>}
