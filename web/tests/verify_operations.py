@@ -1898,7 +1898,7 @@ def check_shared_daily_insights(page, early_desk):
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
 
 
-def check_shared_daily(page, posts, confirmations, early_desk):
+def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None):
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
     expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 1件")
     expect(page.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
@@ -1914,7 +1914,60 @@ def check_shared_daily(page, posts, confirmations, early_desk):
     page.get_by_role("button", name="運営画面へ").click()
     expect(page.get_by_text("手動運転　仮想日 2026-12-19 18:03", exact=False)).to_be_visible()
     menu = page.get_by_role("group", name="運営メニュー")
-    expect(menu.get_by_role("button")).to_have_text(["原稿", "運転実績", "AI評価", "情報源"])
+    expect(menu.get_by_role("button")).to_have_text(["原稿", "運転実績", "AI評価", "情報源", "設定"])
+    expect(page.get_by_role("button", name="試読", exact=True)).to_have_count(0)
+    expect(page.locator("#metrics dt").filter(has_text="定期実行")).to_have_count(0)
+    posts_before_settings = len(posts)
+    menu.get_by_role("button", name="設定", exact=True).click()
+    settings = page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
+    expect(settings).to_be_visible()
+    expect(settings).to_contain_text("この運転で参照する許可設定（実時刻基準）")
+    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
+    expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
+    expect(settings).to_contain_text("有効（一時停止・失効なし・期限内）")
+    expect(settings).to_contain_text("取得時点の状態です。定期実行の稼働状態は示しません。")
+    expect(settings).not_to_contain_text("手動運転中は定期実行されません。")
+    expect(settings).to_contain_text("定期実行の環境フラグ（LIVE_ENABLED）　有効")
+    expect(settings.get_by_role("button", name="一時停止する")).to_be_disabled()
+    expect(settings.locator("form")).to_have_count(0)
+    expect(settings).not_to_contain_text("運転と費用の記録")
+    expect(settings).not_to_contain_text("要照合の記録を反映")
+    assert len(posts) == posts_before_settings
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # Cost breakdown shows virtual day vs real-date ceiling distinction
+    compact = page.get_by_role("button", name="集計・費用")
+    if compact.is_visible() and compact.get_attribute("aria-expanded") == "false":
+        compact.click()
+    page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
+    costs = page.get_by_role("region", name="API費用の内訳")
+    expect(costs).to_contain_text("日額上限（実日付基準）")
+    expect(costs).to_contain_text("費用の集計日（2026-12-19）が仮想日の場合があり")
+    assert len(posts) == posts_before_settings
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
+    if compact.is_visible() and compact.get_attribute("aria-expanded") == "true":
+        compact.click()
+    # Legacy API response omitting settings_snapshot never reuses previous values
+    saved_snapshot = early_desk.pop("settings_snapshot")
+    page.get_by_role("button", name="更新", exact=True).click()
+    expect(settings).to_contain_text("取得できませんでした（未対応のAPI応答または未記録）")
+    expect(settings).not_to_contain_text("$3.500000")
+    expect(settings).not_to_contain_text("2026-12-28")
+    early_desk["settings_snapshot"] = saved_snapshot
+    # Restore normal response and confirm values reappear before testing 409 denial
+    page.get_by_role("button", name="更新", exact=True).click()
+    expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
+    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
+    # 409 denial clears previous settings instead of keeping stale values
+    if shared_state is not None:
+        shared_state["desk_status"] = 409
+        page.get_by_role("button", name="更新", exact=True).click()
+        expect(page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")).to_have_count(0)
+        expect(page.get_by_text("$3.500000")).to_have_count(0)
+        shared_state["desk_status"] = 200
+        page.get_by_role("button", name="更新", exact=True).click()
+        expect(menu.get_by_role("button", name="設定", exact=True)).to_be_visible()
+    assert len(posts) == posts_before_settings
     menu.get_by_text("運転実績").click()
     expect(page.get_by_label("収集日", exact=True)).to_have_count(0)
     picker = page.get_by_label("配信日", exact=True)
@@ -1944,6 +1997,12 @@ def check_shared_daily(page, posts, confirmations, early_desk):
     row.get_by_text("設問を編集", exact=True).click()
     row.locator('textarea[name="rationale"]').fill("出典に照らした解説")
     row.get_by_label("変更理由").last.fill("根拠を追記")
+    # 409 conflict on article edit preserves unsaved inputs without clearing the desk
+    page.route("**/api/admin/edit", lambda r: r.fulfill(status=409), times=1)
+    row.get_by_role("button", name="変更を保存").click()
+    expect(page.get_by_text("状態が変わりました。最新の情報に更新してから操作してください。")).to_be_visible()
+    expect(row.locator('textarea[name="rationale"]')).to_have_value("出典に照らした解説")
+    expect(row.get_by_label("変更理由").last).to_have_value("根拠を追記")
     row.get_by_role("button", name="変更を保存").click()
     expect(page.get_by_text("更新しました。")).to_be_visible()
     path, data = posts[-1]
@@ -2106,12 +2165,21 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         flags = dict(manual_day=feature["listed"], shared_daily=True, private_features=True)
         tomorrow = dict(DRAFT, date="2026-12-20", question={**feature["q"], **marks}, judge="pass")
         early_desk.update(
-            **flags, manual_now="2026-12-19T18:03:00+09:00", control=None,
+            **flags,
+            manual_now="2026-12-19T18:03:00+09:00",
+            control=None,
+            settings_snapshot=dict(
+                until="2026-12-28T00:00:00+09:00",
+                limit_micro_usd=3_500_000,
+                enabled=True,
+                live=True,
+            ),
             articles=[
                 dict(tomorrow, returnable=True, release_granted=True),
                 dict(tomorrow, id="5" * 64, title="承認用の記事"),
             ],
         )
+        shared_state = dict(desk_status=200)
         early_desk["metrics"].update(
             last_monitor="OK",
             monitor_day=feature["listed"],
@@ -2149,7 +2217,11 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 if path == "/api/v1/session":
                     return r.fulfill(json=dict(role="operator", **flags))
                 if path == "/api/admin/desk":
+                    if shared_state["desk_status"] != 200:
+                        return r.fulfill(status=shared_state["desk_status"], json=dict(ok=False))
                     return r.fulfill(json=early_desk)
+                if path == "/api/admin/costs":
+                    return r.fulfill(json=dict(COSTS, day="2026-12-19"))
                 if path == DISCOVERY:
                     return r.fulfill(json=dict(
                         CANDIDATES, can_register=False, can_draft=False,
@@ -2486,7 +2558,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
     page.get_by_text("ログイン →").click()
     page.get_by_text("Confirm").click()
     if shared:
-        check_shared_daily(page, posts, confirmations, early_desk)
+        check_shared_daily(page, posts, confirmations, early_desk, shared_state)
         assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.close()
         return

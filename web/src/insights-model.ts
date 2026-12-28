@@ -1,6 +1,7 @@
 import type { components } from "./generated/admin-api.d.ts";
 
 export type AdminDesk = components["schemas"]["Desk"];
+export type AdminSettingsSnapshot = components["schemas"]["SettingsSnapshot"];
 export type AdminMetrics = components["schemas"]["Metrics"];
 export type AdminInsights = components["schemas"]["Insights"];
 export type AdminDay = components["schemas"]["Day"];
