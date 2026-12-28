@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from dataclasses import field as dataclass_field
 from datetime import date, datetime
 
 from pjt03.adapters.dynamo import Conflict, Store
@@ -32,6 +33,7 @@ _OUTPUT_LIMITS = ("SELECT_OUTPUT_LIMIT", "ARTICLE_OUTPUT_LIMIT", "CHECK_OUTPUT_L
 REPAIR_POLICY = "owner-repair-v1"
 MAX_DRAFT_EVENTS = 6  # Legacy, development and simulated batches.
 SUPPLY_EDITION = date(2026, 12, 25)
+_owner_supply = ContextVar("owner_window_supply", default=None)
 
 
 def budgeted_supply(settings, day):
@@ -40,6 +42,67 @@ def budgeted_supply(settings, day):
         OperationsLedger("early"),
         OperationsLedger("daily"),
     )
+
+
+def draft_slot_key(store, day: date, *, development: bool = False) -> str:
+    """Return the exact draft slot key used by Budget.reserve for this store and day."""
+    pk = "PROBE#" + day.isoformat()
+    if type(store.settings) is OperationsLedger and (
+        development
+        or store.settings.purpose == "rehearsal"
+        or store.partition(pk).removeprefix("DAILY#") != pk
+    ):
+        return "DEV_DRAFTS"
+    return "DRAFTS"
+
+
+def _owner_window_state(store, day: date) -> str:
+    """Classify Window-backed shared_daily supply; raise Hold on any indeterminate state."""
+    from pjt03.operations.owner_window import window
+    from pjt03.operations.shared_run import Scoped
+
+    if not isinstance(store, Scoped) or window(store) is None:
+        return "out_of_scope"
+    io = rehearsal.get()
+    if io is None or io.store is not store:
+        raise Hold("ROUTE_DENIED")
+    marker = getattr(getattr(store, "run", None), "marker", None)
+    if not isinstance(marker, dict) or marker.get("shared_daily") is not True:
+        raise Hold("ROUTE_DENIED")
+    if store.settings != OperationsLedger("early"):
+        raise Hold("ROUTE_DENIED")
+    try:
+        store.check()
+        binding = store.get("SETUP", "READY")
+        if not binding or "paused" in binding or "revoked" in binding:
+            raise Hold("PERMISSION_CHANGED")
+        raw_policy = marker.get("policy_day")
+        if (
+            type(raw_policy) is not str
+            or date.fromisoformat(raw_policy).isoformat() != raw_policy
+            or io.policy_day != date.fromisoformat(raw_policy)
+        ):
+            raise Hold("PERMISSION_CHANGED")
+    except Hold:
+        raise
+    except Exception:
+        raise Hold("PERMISSION_CHANGED") from None
+    if not budgeted_supply(store.settings, day):
+        return "out_of_scope"
+    return "eligible"
+
+
+@contextmanager
+def owner_window_supply(store, day: date, *, phase: str):
+    """Opt only verified Window shared_daily initial/refill passes out of the 6-draft cap."""
+    if phase not in ("initial", "refill"):
+        raise Hold("ROUTE_DENIED")
+    state = _owner_window_state(store, day)
+    token = _owner_supply.set((store, day, phase) if state == "eligible" else None)
+    try:
+        yield state == "eligible"
+    finally:
+        _owner_supply.reset(token)
 
 
 def check_provider_totals(total):
@@ -278,11 +341,113 @@ def can_repair(store, day, event, sender):
     return not initial or initial.get("repair_policy") == REPAIR_POLICY
 
 
+class TerminalHold(Hold):
+    """Permanent stop/exhaustion/unverified state; must never turn into a Pause retry."""
+
+
+class _FreshReservation:
+    """In-memory single-use proof that this synchronous call acquired a new reservation."""
+
+    __slots__ = (
+        "store_id",
+        "pk",
+        "key",
+        "number",
+        "request_hash",
+        "cost_day",
+        "run_id",
+        "day",
+        "used",
+    )
+
+    def __init__(
+        self,
+        store_id: int,
+        pk: str,
+        key: str,
+        number: int,
+        request_hash: str,
+        cost_day: str,
+        run_id: str,
+        day: str,
+    ):
+        self.store_id = store_id
+        self.pk = pk
+        self.key = key
+        self.number = number
+        self.request_hash = request_hash
+        self.cost_day = cost_day
+        self.run_id = run_id
+        self.day = day
+        self.used = False
+
+
+def _rollover_cancel_sk(key: str, number: int) -> str:
+    return f"ROLLOVER_CANCEL#{key}#{number}"
+
+
+def _strict_iso_date(value: object) -> date:
+    if type(value) is not str:
+        raise TerminalHold("OUTCOME_UNKNOWN")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise TerminalHold("OUTCOME_UNKNOWN") from None
+    if parsed.isoformat() != value:
+        raise TerminalHold("OUTCOME_UNKNOWN")
+    return parsed
+
+
+def _is_window_shared_store(store) -> bool:
+    from pjt03.operations.owner_window import window
+    from pjt03.operations.shared_run import Scoped
+
+    if not isinstance(store, Scoped) or window(store) is None:
+        return False
+    marker = getattr(getattr(store, "run", None), "marker", None)
+    return isinstance(marker, dict) and marker.get("shared_daily") is True
+
+
+def _verified_window_shared(store) -> tuple[str, str]:
+    """Re-verify an active Window-backed shared_daily scope and return (run_id, real_jst_day)."""
+    from pjt03.operations.owner_window import Window, window
+    from pjt03.operations.shared_run import Scoped
+
+    if not isinstance(store, Scoped) or not isinstance(store.run.base, Window):
+        raise TerminalHold("ROUTE_DENIED")
+    if window(store) is None or store.settings != OperationsLedger("early"):
+        raise TerminalHold("ROUTE_DENIED")
+    io = rehearsal.get()
+    if io is None or io.store is not store:
+        raise TerminalHold("ROUTE_DENIED")
+    marker = getattr(getattr(store, "run", None), "marker", None)
+    if (
+        not isinstance(marker, dict)
+        or marker.get("shared_daily") is not True
+        or marker.get("run_id") != store.run.base.run_id
+    ):
+        raise TerminalHold("ROUTE_DENIED")
+    try:
+        store.check()
+        binding = store.get("SETUP", "READY")
+    except Hold:
+        raise
+    except Exception:
+        raise TerminalHold("PERMISSION_CHANGED") from None
+    if not binding or "paused" in binding or "revoked" in binding:
+        raise TerminalHold("PERMISSION_CHANGED")
+    real_day = store.run.clock.now().astimezone(JST).date().isoformat()
+    return marker["run_id"], real_day
+
+
 @dataclass(frozen=True)
 class Attempt:
     pk: str
     key: str
     number: int
+    _fresh_token: _FreshReservation | None = dataclass_field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def sk(self):
@@ -314,6 +479,229 @@ class Budget:
             self.store.commit(*rows)
         except Conflict:
             raise Hold("RESERVATION_CONFLICT") from None
+
+    def is_fresh_reservation(
+        self,
+        ticket: object,
+        day: date,
+        event_id: str,
+        stage: str,
+        request_hash: str,
+    ) -> bool:
+        if not isinstance(ticket, Attempt):
+            return False
+        token = ticket._fresh_token
+        if (
+            not isinstance(token, _FreshReservation)
+            or token.used
+            or token.store_id != id(self.store)
+            or token.pk != ticket.pk
+            or ticket.pk != "PROBE#" + day.isoformat()
+            or token.key != ticket.key
+            or token.number != ticket.number
+            or token.request_hash != request_hash
+            or token.day != day.isoformat()
+        ):
+            return False
+        marker = getattr(getattr(getattr(self.store, "run", None), "marker", None), "get", None)
+        if marker is None or marker("run_id") != token.run_id:
+            return False
+        return True
+
+    def consume_fresh_reservation(
+        self,
+        ticket: Attempt,
+        day: date,
+        event_id: str,
+        stage: str,
+        request_hash: str,
+    ) -> None:
+        if not self.is_fresh_reservation(ticket, day, event_id, stage, request_hash):
+            raise TerminalHold("OUTCOME_UNKNOWN")
+        ticket._fresh_token.used = True
+
+    def _rollover_cancel_confirmed(
+        self,
+        ticket: Attempt,
+        *,
+        run_id: str,
+        day: date,
+        event_id: str,
+        stage: str,
+        request_hash: str,
+        reserved_cost_day: str,
+        observed_real_day: str,
+        rollover_sk: str,
+        expected_resumable: bool,
+    ) -> bool:
+        try:
+            record = self.store.get(ticket.pk, rollover_sk)
+            row = self.store.get(ticket.pk, ticket.sk)
+            run = self.store.get(ticket.pk, "RUN#" + ticket.key)
+            pending_key = "PENDING#" + digest(encoded([event_id, stage]))
+            pending = self.store.get("PROBE_PENDING", pending_key)
+        except Exception:
+            return False
+        if not (
+            record
+            and record.get("kind") == "PRE_SEND_DAY_ROLLOVER_CANCEL"
+            and record.get("unsent") is True
+            and record.get("resumable") is expected_resumable
+            and record.get("consumed") is False
+            and record.get("successor_attempt_no") is None
+            and record.get("run_id") == run_id
+            and record.get("day") == day.isoformat()
+            and record.get("event_id") == event_id
+            and record.get("stage") == stage
+            and record.get("key") == ticket.key
+            and record.get("attempt_no") == ticket.number
+            and record.get("request_hash") == request_hash
+            and record.get("reserved_cost_day") == reserved_cost_day
+            and record.get("observed_real_day") == observed_real_day
+        ):
+            return False
+        if not (
+            row
+            and row.get("status") == "SETTLED"
+            and row.get("outcome") == "CANCELLED"
+            and row.get("actual_micro_usd") == 0
+            and row.get("rollover_cancel_sk") == rollover_sk
+            and row.get("cost_day") == reserved_cost_day
+            and row.get("request_hash") == request_hash
+        ):
+            return False
+        expected_status = "WAITING" if expected_resumable else "STOPPED"
+        expected_run_sk = rollover_sk if expected_resumable else None
+        if not (
+            run
+            and run.get("attempt_no") == ticket.number
+            and run.get("status") == expected_status
+            and run.get("rollover_cancel_sk") == expected_run_sk
+        ):
+            return False
+        if pending.get("active") == ticket.key:
+            return False
+        return True
+
+    def cancel_day_rollover(
+        self,
+        ticket: Attempt,
+        now: datetime,
+        *,
+        day: date,
+        event_id: str,
+        stage: str,
+        request_hash: str,
+        observed_real_day: str,
+    ) -> bool:
+        """Atomically cancel an unsent Window shared_daily reservation across a real JST rollover."""
+        if not self.is_fresh_reservation(ticket, day, event_id, stage, request_hash):
+            raise TerminalHold("ROUTE_DENIED")
+        token = ticket._fresh_token
+        # Consume immediately so neither success nor any failure path can reuse this token.
+        token.used = True
+        run_id, current_real_day = _verified_window_shared(self.store)
+        if token.run_id != run_id:
+            raise TerminalHold("ROUTE_DENIED")
+        reserved_d = _strict_iso_date(token.cost_day)
+        observed_d = _strict_iso_date(observed_real_day)
+        if observed_real_day != current_real_day or observed_d <= reserved_d:
+            raise TerminalHold("RESERVATION_DAY_CHANGED")
+        row = self.store.get(ticket.pk, ticket.sk)
+        run = self.store.get(ticket.pk, "RUN#" + ticket.key)
+        pending_key = "PENDING#" + digest(encoded([event_id, stage]))
+        pending = self.store.get("PROBE_PENDING", pending_key)
+        total_pk = "PROBE_DAY#" + token.cost_day
+        total = self.store.get(total_pk, "TOTAL")
+        if row:
+            _strict_iso_date(row.get("cost_day"))
+        if (
+            not row
+            or not run
+            or not total
+            or row.get("status") != "RESERVED"
+            or run.get("status") != "RESERVED"
+            or run.get("attempt_no") != ticket.number
+            or row.get("simulated") is not False
+            or row.get("comparison")
+            or row.get("development") is not True
+            or row.get("event_id") != event_id
+            or row.get("stage") != stage
+            or row.get("request_hash") != request_hash
+            or run.get("request_hash") != request_hash
+            or row.get("cost_day") != token.cost_day
+            or row.get("route") != run.get("route")
+            or pending.get("active") != ticket.key
+        ):
+            raise TerminalHold("OUTCOME_UNKNOWN")
+        route = Route(**row["route"])
+        amount = row["reserved_micro_usd"]
+        if (
+            total.get("reserved_micro_usd", -1) < amount
+            or total.get("providers", {}).get(route.provider, {}).get("reserved", -1) < amount
+        ):
+            raise TerminalHold("OUTCOME_UNKNOWN")
+        at = millis(now)
+        resumable = ticket.number < 3
+        rollover_sk = _rollover_cancel_sk(ticket.key, ticket.number)
+        total["reserved_micro_usd"] -= amount
+        settle_share(total, row, route.provider, 0)
+        provider = total["providers"][route.provider]
+        provider["reserved"] -= amount
+        row.update(
+            status="SETTLED",
+            outcome="CANCELLED",
+            finished_at=at,
+            actual_micro_usd=0,
+            overrun_micro_usd=0,
+            reason="RESERVATION_DAY_CHANGED",
+            rollover_cancel_sk=rollover_sk,
+        )
+        if resumable:
+            run.update(status="WAITING", retry_at=0, rollover_cancel_sk=rollover_sk)
+        else:
+            run.pop("rollover_cancel_sk", None)
+            run.update(status="STOPPED")
+        pending.pop("active")
+        record = dict(
+            pk=ticket.pk,
+            sk=rollover_sk,
+            kind="PRE_SEND_DAY_ROLLOVER_CANCEL",
+            run_id=run_id,
+            day=day.isoformat(),
+            event_id=event_id,
+            stage=stage,
+            key=ticket.key,
+            attempt_no=ticket.number,
+            request_hash=request_hash,
+            route=row["route"],
+            reserved_cost_day=row["cost_day"],
+            observed_real_day=observed_real_day,
+            cancelled_at=at,
+            unsent=True,
+            resumable=resumable,
+            consumed=False,
+        )
+        try:
+            self.store.commit(run, row, total, pending, record)
+        except Conflict:
+            raise TerminalHold("RESERVATION_CONFLICT") from None
+        except Exception:
+            if self._rollover_cancel_confirmed(
+                ticket,
+                run_id=run_id,
+                day=day,
+                event_id=event_id,
+                stage=stage,
+                request_hash=request_hash,
+                reserved_cost_day=row["cost_day"],
+                observed_real_day=observed_real_day,
+                rollover_sk=rollover_sk,
+                expected_resumable=resumable,
+            ):
+                return resumable
+            raise TerminalHold("OUTCOME_UNKNOWN") from None
+        return resumable
 
     def reserve(
         self,
@@ -351,17 +739,30 @@ class Budget:
         )
         cost_day = now.astimezone(JST).date().isoformat()
         trial = openai_editorial()
+        window_shared = not simulated and not comparison and _is_window_shared_store(self.store)
+        window_run_id = ""
         if trial:
             io = rehearsal.get()
             if io is not None:
-                from pjt03.operations.owner_window import window
-
-                if window(self.store):
-                    development = True
-                    cost_day = io.store.run.clock.now().astimezone(JST).date().isoformat()
                 authorized = io.store is self.store and self.store.settings == OperationsLedger(
                     "early"
                 )
+                from pjt03.operations.owner_window import window
+
+                if authorized and window(self.store):
+                    try:
+                        self.store.check()
+                        binding = self.store.get("SETUP", "READY")
+                    except Hold:
+                        raise
+                    except Exception:
+                        raise Hold("PERMISSION_CHANGED") from None
+                    if not binding or "paused" in binding or "revoked" in binding:
+                        raise Hold("PERMISSION_CHANGED")
+                    development = True
+                    cost_day = io.store.run.clock.now().astimezone(JST).date().isoformat()
+                    if window_shared:
+                        window_run_id, _ = _verified_window_shared(self.store)
             else:
                 authorized = _scheduled_store.get() is self.store
                 if authorized and not temporary_limits(cost_day):
@@ -371,6 +772,8 @@ class Budget:
             selected = expected
         else:
             selected = _approved_route(stage, route)
+        if window_shared and not window_run_id:
+            window_run_id, _ = _verified_window_shared(self.store)
         amount = selected.micros(self.max_inputs, self.max_outputs)
         now_ms = millis(now)
         pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
@@ -561,12 +964,68 @@ class Budget:
                     if reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
                     else "ROUTE_BLOCKED"
                 )
-        if (
-            run["status"] not in ("READY", "WAITING")
-            or run["attempt_no"] >= 3
-            or now_ms < run.get("retry_at", 0)
-        ):
-            raise Hold("RETRY_BLOCKED")
+        rollover_record = None
+        rollover_sk = run.get("rollover_cancel_sk")
+        if rollover_sk is not None:
+            if not window_shared:
+                raise TerminalHold("ROUTE_DENIED")
+            if run["status"] != "WAITING":
+                raise TerminalHold("OUTCOME_UNKNOWN")
+            if run["attempt_no"] >= 3:
+                raise TerminalHold("RETRY_BLOCKED")
+            if now_ms < run.get("retry_at", 0):
+                raise Hold("RETRY_BLOCKED")
+            expected_sk = _rollover_cancel_sk(key, run["attempt_no"])
+            if rollover_sk != expected_sk:
+                raise TerminalHold("OUTCOME_UNKNOWN")
+            rec = self.store.get(pk, expected_sk)
+            prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+            if (
+                not rec
+                or not prior
+                or rec.get("kind") != "PRE_SEND_DAY_ROLLOVER_CANCEL"
+                or rec.get("unsent") is not True
+                or rec.get("resumable") is not True
+                or rec.get("consumed") is not False
+                or rec.get("successor_attempt_no") is not None
+                or rec.get("run_id") != window_run_id
+                or rec.get("day") != day.isoformat()
+                or rec.get("event_id") != event_id
+                or rec.get("stage") != stage
+                or rec.get("key") != key
+                or rec.get("attempt_no") != run["attempt_no"]
+                or rec.get("request_hash") != request_hash
+                or run.get("request_hash") != request_hash
+                or prior.get("request_hash") != request_hash
+                or rec.get("route") != asdict(selected)
+                or run.get("route") != asdict(selected)
+                or prior.get("route") != asdict(selected)
+                or prior.get("status") != "SETTLED"
+                or prior.get("outcome") != "CANCELLED"
+                or prior.get("actual_micro_usd") != 0
+                or prior.get("rollover_cancel_sk") != expected_sk
+                or prior.get("cost_day") != rec.get("reserved_cost_day")
+            ):
+                raise TerminalHold("OUTCOME_UNKNOWN")
+            reserved_d = _strict_iso_date(rec.get("reserved_cost_day"))
+            observed_d = _strict_iso_date(rec.get("observed_real_day"))
+            current_d = _strict_iso_date(cost_day)
+            if not (reserved_d < observed_d <= current_d):
+                raise TerminalHold("RESERVATION_DAY_CHANGED")
+            rollover_record = rec
+        else:
+            if window_shared and (run["status"] == "STOPPED" or run["attempt_no"] >= 3):
+                raise TerminalHold("RETRY_BLOCKED")
+            if (
+                run["status"] not in ("READY", "WAITING")
+                or run["attempt_no"] >= 3
+                or now_ms < run.get("retry_at", 0)
+            ):
+                raise Hold("RETRY_BLOCKED")
+            if window_shared and run["status"] == "WAITING" and run["attempt_no"] > 0:
+                prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
+                if prior.get("outcome") != "TEMPORARY_FAILURE":
+                    raise TerminalHold("OUTCOME_UNKNOWN")
         if run.get("request_hash", request_hash) != request_hash:
             raise Hold("REVISION_MISMATCH")
         if "route" in run and run["route"] != asdict(selected):
@@ -641,7 +1100,29 @@ class Budget:
         )
         if repair_phase is not None:
             run.update(repair_policy=REPAIR_POLICY, repair_phase=repair_phase)
-        ticket = Attempt(pk, key, run["attempt_no"])
+        if rollover_record is not None:
+            run.pop("rollover_cancel_sk", None)
+            rollover_record.update(
+                consumed=True,
+                successor_attempt_no=run["attempt_no"],
+                consumed_at=now_ms,
+                successor_cost_day=cost_day,
+            )
+        token = (
+            _FreshReservation(
+                id(self.store),
+                pk,
+                key,
+                run["attempt_no"],
+                request_hash,
+                cost_day,
+                window_run_id,
+                day.isoformat(),
+            )
+            if window_shared
+            else None
+        )
+        ticket = Attempt(pk, key, run["attempt_no"], _fresh_token=token)
         attempt = dict(
             pk=pk,
             sk=ticket.sk,
@@ -669,18 +1150,42 @@ class Budget:
         if comparison:
             attempt["comparison"] = True
         changes = [run, attempt, total, pending]
+        if rollover_record is not None:
+            changes.append(rollover_record)
         if stop_row is not None:
             changes.append(stop_row)
         if dev_stop is not None:
             changes.append(dev_stop)
         if stage == "article":
-            slot_key = "DEV_DRAFTS" if dev_stop is not None else "DRAFTS"
+            slot_key = (
+                "DRAFTS" if simulated else draft_slot_key(self.store, day, development=development)
+            )
             slots = self.store.get(pk, slot_key) or dict(pk=pk, sk=slot_key, events=[])
             if event_id not in slots["events"]:
+                active_supply = _owner_supply.get()
+                allow_owner_supply = False
+                if active_supply is not None:
+                    ctx_store, ctx_day, ctx_phase = active_supply
+                    if (
+                        ctx_store is not self.store
+                        or ctx_day != day
+                        or ctx_phase not in ("initial", "refill")
+                    ):
+                        raise Hold("ROUTE_DENIED")
+                    if (
+                        not simulated
+                        and not comparison
+                        and rewrite_version is None
+                        and correction_version is None
+                        and repair_phase in (None, "initial")
+                    ):
+                        if _owner_window_state(self.store, day) != "eligible":
+                            raise Hold("ROUTE_DENIED")
+                        allow_owner_supply = True
                 if len(slots["events"]) >= MAX_DRAFT_EVENTS and (
                     simulated
-                    or development
                     or comparison
+                    or (development and not allow_owner_supply)
                     or not budgeted_supply(self.store.settings, day)
                 ):
                     raise Hold("DRAFT_LIMIT")

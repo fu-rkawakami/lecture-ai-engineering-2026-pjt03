@@ -14,7 +14,13 @@ from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import GROUNDED_EDITION, generate_selected
 from pjt03.editorial.selection import Selection, check_exclusions
-from pjt03.run_control.costs import MAX_DRAFT_EVENTS, budgeted_supply, can_repair
+from pjt03.run_control.costs import (
+    MAX_DRAFT_EVENTS,
+    budgeted_supply,
+    can_repair,
+    draft_slot_key,
+    owner_window_supply,
+)
 
 
 def _capacity(desk, key, until):
@@ -54,7 +60,9 @@ def save_spares(desk, day, rows, eligible, calls):
     if desk.permit.purpose not in ("daily", "early"):
         return
     store = desk.store
-    started = set(store.get("PROBE#" + day.isoformat(), "DRAFTS").get("events", ()))
+    started = set(
+        store.get("PROBE#" + day.isoformat(), draft_slot_key(store, day)).get("events", ())
+    )
     remaining = (
         None if budgeted_supply(store.settings, day) else max(0, MAX_DRAFT_EVENTS - len(started))
     )
@@ -342,7 +350,8 @@ def _refill(desk, day, rows):
             ):
                 continue
         try:
-            result, event = _generate(desk, day, row, rewrite=False)
+            with owner_window_supply(store, day, phase="refill"):
+                result, event = _generate(desk, day, row, rewrite=False)
         except Hold as exc:
             result = dict(status="HELD", reason=exc.reason)
         except Pause as exc:

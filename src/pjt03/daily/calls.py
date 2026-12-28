@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
-from pjt03.common.clock import millis
+from pjt03.common.clock import JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early
@@ -26,7 +26,15 @@ from pjt03.editorial.paper_pilot import (
 )
 from pjt03.editorial.response import parse_paper_response, parse_response
 from pjt03.editorial.selection import TOPIC_HASH, Hold
-from pjt03.run_control.costs import REPAIR_POLICY, Budget, Usage, editorial_route, openai_editorial
+from pjt03.run_control.costs import (
+    REPAIR_POLICY,
+    Budget,
+    TerminalHold,
+    Usage,
+    _strict_iso_date,
+    editorial_route,
+    openai_editorial,
+)
 from pjt03.run_control.model_policy import classify_failure
 
 
@@ -388,6 +396,16 @@ class Calls:
             raise Pause("MISSING_KEY")
         budget = Budget(store, permit.limit, *limits)
         now = self.guard(event)
+        window_shared = False
+        if type(store.settings) is OperationsLedger and not getattr(self, "comparison", False):
+            from pjt03.operations.owner_window import window
+
+            marker = getattr(getattr(store, "run", None), "marker", None)
+            window_shared = (
+                window(store) is not None
+                and isinstance(marker, dict)
+                and marker.get("shared_daily") is True
+            )
         try:
             ticket = budget.reserve(
                 self.day,
@@ -412,17 +430,59 @@ class Calls:
                 ),
             )
         except Hold as exc:
+            if isinstance(exc, TerminalHold):
+                raise
             if exc.reason == "RESERVATION_DAY_CHANGED":
                 raise Pause(exc.reason) from None
             if exc.reason == "BUDGET_BLOCKED":
                 raise Pause(exc.reason, millis(minute(now.date() + timedelta(days=1), 0))) from None
             if exc.reason in ("RETRY_BLOCKED", "RESERVATION_CONFLICT"):
-                raise Pause(
-                    exc.reason, store.get("PROBE_STOP", route.provider).get("retry_at", 0)
-                ) from None
+                retry_at = store.get("PROBE_STOP", route.provider).get("retry_at", 0)
+                if type(store.settings) is OperationsLedger:
+                    from pjt03.operations.owner_window import window
+
+                    if window(store):
+                        retry_at = max(
+                            retry_at,
+                            store.get("PROBE_STOP", "dev_" + route.provider).get("retry_at", 0),
+                        )
+                raise Pause(exc.reason, retry_at) from None
             raise
+        if window_shared and not budget.is_fresh_reservation(
+            ticket, self.day, event.event_id, stage, fingerprint
+        ):
+            raise TerminalHold("OUTCOME_UNKNOWN")
         try:
             at = self.guard(event)
+            if type(store.settings) is OperationsLedger:
+                from pjt03.operations.owner_window import window
+
+                if window(store):
+                    try:
+                        store.check()
+                    except Hold:
+                        raise
+                    except Exception:
+                        raise Hold("PERMISSION_CHANGED") from None
+                    binding = store.get("SETUP", "READY")
+                    if not binding or "paused" in binding or "revoked" in binding:
+                        raise Hold("PERMISSION_CHANGED")
+                    now_ms = millis(at)
+                    stop_row = store.get("PROBE_STOP", route.provider) or {}
+                    if stop_row.get("retry_at", 0) > now_ms:
+                        raise Pause("RETRY_BLOCKED", stop_row["retry_at"])
+                    if stop_row.get("stopped"):
+                        stop_reason = stop_row.get("reason")
+                        raise Hold(
+                            stop_reason
+                            if stop_reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
+                            else "ROUTE_BLOCKED"
+                        )
+                    dev_stop = store.get("PROBE_STOP", "dev_" + route.provider) or {}
+                    if dev_stop.get("stopped"):
+                        raise Hold("ROUTE_BLOCKED")
+                    if dev_stop.get("retry_at", 0) > now_ms:
+                        raise Pause("RETRY_BLOCKED", dev_stop["retry_at"])
             if matches and hints(event, stage, route.provider, at) != matches:
                 raise Hold("PERMISSION_CHANGED")
             if repair_phase and store.get("NEWS", event.event_id):
@@ -452,6 +512,35 @@ class Calls:
         except (Hold, Pause) as exc:
             budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
             raise
+        if type(store.settings) is OperationsLedger:
+            from pjt03.operations.owner_window import window
+
+            if window(store):
+                attempt_row = store.get(ticket.pk, ticket.sk) or {}
+                real_day = store.run.clock.now().astimezone(JST).date().isoformat()
+                reserved_d = _strict_iso_date(attempt_row.get("cost_day"))
+                observed_d = _strict_iso_date(real_day)
+                if observed_d < reserved_d:
+                    budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+                    raise TerminalHold("RESERVATION_DAY_CHANGED")
+                if observed_d > reserved_d:
+                    if window_shared:
+                        resumable = budget.cancel_day_rollover(
+                            ticket,
+                            desk.now(),
+                            day=self.day,
+                            event_id=event.event_id,
+                            stage=stage,
+                            request_hash=fingerprint,
+                            observed_real_day=real_day,
+                        )
+                        if resumable:
+                            raise Pause("RESERVATION_DAY_CHANGED")
+                        raise TerminalHold("RETRY_BLOCKED")
+                    budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+                    raise Pause("RESERVATION_DAY_CHANGED")
+        if window_shared:
+            budget.consume_fresh_reservation(ticket, self.day, event.event_id, stage, fingerprint)
         try:
             wire = {"stage": stage} if openai_editorial() else {}
             reply = models.send_once(route, prompt, data, limits[1], api_key=key, **wire)
