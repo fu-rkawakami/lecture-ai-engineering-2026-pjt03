@@ -5,7 +5,9 @@ from dataclasses import asdict, replace
 
 import pytest
 from lecture_questions import (
+    QUESTION_LIMITS,
     SETTINGS,
+    SOL,
     Trial,
     blind_card,
     comparison_plan,
@@ -27,7 +29,9 @@ def trial(name="record-a", arm="candidate"):
     if not case.short:
         draft = DetailedArticle(
             **asdict(draft),
-            detail="手法の説明。",
+            detail="手法の説明。"
+            if name != "bulletin-a"
+            else "部署の条件を順位付けの前に適用して文書を絞り込んだ。残った文書と除かれた文書について、それぞれ必要なものがいくつ含まれるかを比較した。",
             significance="利用時の注意。",
             example="仮定の事例。",
         )
@@ -178,7 +182,7 @@ def test_shuffling_never_changes_the_scored_text_or_conditions():
 
 def test_frozen_slot_order_and_binding():
     t = trial()
-    slots = list(comparison_plan({("record-a", 1): t.draft}))
+    slots = list(comparison_plan({("record-a", 1): t.draft}, banned=()))
     assert len(slots) == 16 and len(dict(slots)) == 16
     assert sum(row == "NO_DRAFT" for _, row in slots) == 14
     for name in SETTINGS:
@@ -186,7 +190,7 @@ def test_frozen_slot_order_and_binding():
             "baseline",
             "candidate",
         ]
-    assert question_ceiling() == 32 * 46080
+    assert question_ceiling() == 32 * 66560
     a = t.assess(json.dumps(stub(t)))
     for other in (
         replace(t, arm="baseline"),
@@ -238,18 +242,20 @@ def test_score_keeps_all_slots_and_distinguishes_stages():
     qa = stub(t)
     qb = stub(t, second=True)
     base = replace(t, arm="baseline")
-    first = SavedReply(t.reply_key(), json.dumps(qa))
-    second = SavedReply(t.reply_key(t.assess(first.raw)), json.dumps(qb))
+    first = SavedReply(t.reply_key(), json.dumps(qa), "COMPLETED")
+    second = SavedReply(t.reply_key(t.assess(first.raw)), json.dumps(qb), "COMPLETED")
     replies = {
         ("record-a", 1, "baseline"): (
-            SavedReply(base.reply_key(), json.dumps(dict(qa, situation="条件が不明。"))),
+            SavedReply(
+                base.reply_key(), json.dumps(dict(qa, situation="条件が不明。")), "COMPLETED"
+            ),
             None,
         ),
         ("record-a", 1, "candidate"): (first, second),
     }
     rows = score_replies(drafts, replies, banned=())
     assert len(rows) == 16
-    assert rows["paper-a", 1, "candidate"]["a"] == "NO_DRAFT"
+    assert rows["paper-a", 1, "candidate"]["draft"] == "NO_DRAFT"
     assert summarize(rows) == {
         "baseline": dict(a=1, change=0, b=0, decision=0),
         "candidate": dict(a=1, change=1, b=1, decision=1),
@@ -274,16 +280,74 @@ def test_score_keeps_all_slots_and_distinguishes_stages():
 
 
 def test_question_preflight():
-    from lecture_questions import question_preflight
+    from lecture_questions import SavedReply, question_preflight, score_replies, smoke_key
 
+    drafts = {(case.name, run): trial(case.name).draft for case, run in trials()}
     limit = question_ceiling()
+    t = trial()
+    replies = {
+        arm: SavedReply(smoke_key(trial(arm=arm)), json.dumps(stub(t)), "COMPLETED")
+        for arm in ("baseline", "candidate")
+    }
+
+    def start(*, funds=limit, approval=True, smoke=replies, banned=()):
+        return question_preflight(
+            drafts=drafts,
+            approved=approval,
+            smoke_draft=t.draft,
+            smoke_replies=smoke,
+            available_micros=funds,
+            banned=banned,
+        )
+
     for funds in (0, limit - 1, True, -1):
         with pytest.raises(Hold, match="BUDGET_BLOCKED"):
-            question_preflight(approved=True, smoke_passed=True, available_micros=funds)
-    for approval, smoke in ((False, True), (True, False), (1, True)):
+            start(funds=funds)
+    for approval, smoke in ((False, replies), (True, {}), (1, replies), (True, True)):
         with pytest.raises(Hold, match="PURPOSE_DENIED"):
-            question_preflight(approved=approval, smoke_passed=smoke, available_micros=limit)
-    question_preflight(approved=True, smoke_passed=True, available_micros=limit)
+            start(approval=approval, smoke=smoke)
+    for arm, reply in replies.items():
+        for failed in (
+            replace(reply, raw="{}"),
+            replace(reply, raw=None),
+            replace(reply, finish="OUTPUT_LIMIT"),
+            replace(reply, request_key=trial(arm=arm).reply_key()),
+            replace(reply, raw=json.dumps(dict(stub(t), situation="指定なし。"))),
+        ):
+            with pytest.raises(Hold, match="SMOKE_FAILED"):
+                start(smoke={**replies, arm: failed})
+    assert start() == {"baseline": 8, "candidate": 8}
+    banned = (drafts["paper-a", 1].title,)
+    with pytest.raises(Hold, match="INSUFFICIENT_PAIRS"):
+        start(banned=banned)
+
+    rejected = score_replies(drafts, {}, banned=banned)["paper-a", 1, "candidate"]
+    assert rejected["draft"] == "EXCLUDED_TERM" and rejected["a"] == "UNRUN"
+    with pytest.raises(Hold, match="EXCLUDED_TERM"):
+        start(banned=(t.draft.title,))
+    invalid = replace(drafts["bulletin-a", 1], detail="短い。")
+    slot = ("bulletin-a", 1)
+    plan = dict(comparison_plan({slot: invalid}, banned=()))
+    assert plan[(*slot, "candidate")] == "DETAIL_NOT_DISTINCT"
+    copied = replace(t.draft, summary=t.case.facts[0])
+    for run in (1, 2):
+        drafts["record-a", run] = copied
+    plan = dict(comparison_plan(drafts, banned=()))
+    assert all(
+        plan["record-a", run, arm] == "COPY_REVIEW"
+        for run in (1, 2)
+        for arm in ("baseline", "candidate")
+    )
+    with pytest.raises(Hold, match="INSUFFICIENT_PAIRS"):
+        start()
+    drafts["record-a", 2] = t.draft
+    assert start() == {"baseline": 7, "candidate": 7}
+    drafts.pop(("record-a", 1))
+    start()
+    drafts.pop(("record-a", 2))
+    with pytest.raises(Hold, match="INSUFFICIENT_PAIRS"):
+        start()
+    assert len(list(comparison_plan(drafts, banned=()))) == 16
 
 
 @pytest.mark.parametrize(
@@ -387,28 +451,39 @@ def test_unpaired_questions_can_be_shuffled_after_normal_validation():
     assert len(seen) == 6
 
 
-def test_score_tracks_real_byte_limit_for_each_arm_and_each_step():
+def test_score_tracks_real_byte_limit_for_each_arm_and_each_step(monkeypatch):
+    import lecture_questions
     from lecture_questions import SavedReply, score_replies
 
-    from pjt03.editorial.paper_pilot import DAILY_LIMITS
+    from pjt03.adapters.models import _http_request
+
+    def room(row, outcome=None):
+        prompt, data = row.request(outcome)
+        wire = _http_request(
+            SOL, prompt, data.decode(), QUESTION_LIMITS[1], "fixture", stage="question"
+        )[1]
+        return QUESTION_LIMITS[0] - len(wire) - 512
 
     t = trial("paper-a")
-    prompt, data = t.request()
-    room = (
-        DAILY_LIMITS["question"][0]
-        - len(prompt.encode())
-        - len(data)
-        - 512
-        - len(b'{"type":"json_object"}')
-    )
-    t = replace(t, draft=replace(t.draft, detail=t.draft.detail + "x" * room))
+    # Pin the wire size so a template or envelope change requires an explicit review.
+    assert QUESTION_LIMITS[0] - 512 - room(t) == 4786
+    # Pad the common instructions, keeping the draft valid for the article checker.
+    extra = "x" * room(t)
+    original = lecture_questions._text
+
+    def padded(name):
+        return original(name) + (extra if name in ("pair-a.txt", "pair-b.txt") else "")
+
+    monkeypatch.setattr(lecture_questions, "_text", padded)
+    assert room(t) == 0
     q = stub(t)
-    q["situation"] += "候補ごとの指標を仮定する。" * 8
+    # Cross the second request's own limit by exactly one byte.
+    q["situation"] += "x" * (room(t, t.assess(json.dumps(q))) + 1)
     raw = json.dumps(q)
     key = ("paper-a", 1, "candidate")
     base = ("paper-a", 1, "baseline")
     drafts = {key[:2]: t.draft}
-    first = SavedReply(t.reply_key(), raw)
+    first = SavedReply(t.reply_key(), raw, "COMPLETED")
     a = t.assess(raw)
     assert not (a.normal_hold or a.pair_hold)
     with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
@@ -420,7 +495,7 @@ def test_score_tracks_real_byte_limit_for_each_arm_and_each_step():
     assert rows[key]["b"] == "INPUT_TOO_LARGE" and rows[base]["a"] == "UNRUN"
     with pytest.raises(Hold, match="PAIR_MISMATCH"):
         score_replies(drafts, {key: (first, first)}, banned=())
-    drafts[key[:2]] = replace(t.draft, detail=t.draft.detail + "x")
+    extra += "x"
     rows = score_replies(drafts, {}, banned=())
     assert rows[key]["a"] == "INPUT_TOO_LARGE" and rows[base]["a"] == "UNRUN"
     with pytest.raises(Hold, match="PAIR_MISMATCH"):
@@ -480,3 +555,132 @@ def test_target_must_be_the_one_affirmative_setting():
         assert not (a.normal_hold or a.pair_hold)
     raw["conditions"][2] = "他の条件も変えて" + target + "の場合"
     assert t.assess(json.dumps(raw)).pair_hold == "PAIR_CONDITION"
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_second_step_only_solves_frozen_problem(arm):
+    from pjt03.editorial.paper_pilot import DAILY_LIMITS
+
+    assert DAILY_LIMITS["question"] == (10240, 2560)
+    assert QUESTION_LIMITS == (10240, 4608)
+    for name in SETTINGS:
+        t = trial(name, arm)
+        a = t.assess(json.dumps(stub(t)))
+        prompt, data = t.request(a)
+        assert "数値、優先順、判断案は変更禁止" in prompt
+        assert "指定した論点を別の状況で" not in prompt
+        assert "元の論点を新しい業務で" not in prompt
+        assert set(json.loads(data)["fixed"]) == {"topic", "situation", "choices"}
+
+
+def test_replay_binds_trial_limits_and_reasons(monkeypatch):
+    import lecture_questions as questions
+
+    t = trial()
+    key = t.reply_key()
+    with monkeypatch.context() as m:
+        m.setattr(questions, "QUESTION_LIMITS", (10240, 2560))
+        assert key != t.reply_key()
+    original = questions._text
+    baseline = replace(t, arm="baseline")
+    old = baseline.reply_key()
+    monkeypatch.setattr(
+        questions, "_text", lambda name: "新版" if name == "reasons.txt" else original(name)
+    )
+    assert key != t.reply_key()
+    assert old == baseline.reply_key()
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_short_record_keeps_reported_values_separate_from_hypothetical_scenario(arm):
+    t = trial("record-a", arm)
+    article, _ = t.case.request(lesson_trial=t.case.selection())
+    assert "5項目だけ" in article and "数値を仮定せず" in article
+    assert "discussion はその確認方法を問う" not in article
+    assert "60字以内" in article and "未知の数量" in article
+    a = t.assess(json.dumps(stub(t)))
+    first = t.request()[0]
+    second = t.request(a)[0]
+    for prompt in (first, second):
+        assert "数値を仮定せず" not in prompt and "予算を置かない" not in prompt
+        assert prompt.index("提供元と媒体を区別") < prompt.index("開発比較用")
+    assert "上限をまたいで" in first and "仮定を調整" in first
+    assert "仮定を調整" not in second
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        (None, "UNKNOWN"),
+        ({"status": "completed", "incomplete_details": None}, "COMPLETED"),
+        ({"status": "completed", "incomplete_details": {}}, "UNKNOWN"),
+        ({"status": "incomplete"}, "INCOMPLETE"),
+        ({"status": "incomplete", "incomplete_details": {"reason": "unknown"}}, "INCOMPLETE"),
+        (
+            {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}},
+            "OUTPUT_LIMIT",
+        ),
+        ({"status": "incomplete", "incomplete_details": {"reason": "content_filter"}}, "FILTERED"),
+        ({"status": "unexpected", "error": {"message": "private"}}, "UNKNOWN"),
+        ({"status": "completed", "error": {"message": "private"}}, "UNKNOWN"),
+    ],
+)
+def test_completion_diagnostic_cannot_echo_provider_data(body, expected):
+    from lecture_status import completion
+
+    assert completion(body) == expected
+
+
+def test_missing_text_is_a_sent_failure_not_an_unrun_question():
+    from lecture_questions import SavedReply, score_replies
+
+    t = trial()
+    key = (t.case.name, 1, "candidate")
+    failed = SavedReply(t.reply_key(), None, "COMPLETED")
+    rows = score_replies({key[:2]: t.draft}, {key: (failed, None)}, banned=())
+    assert rows[key]["a"] == "INVALID_OUTPUT" and rows[key]["b"] == "UNRUN"
+    assert rows[(*key[:2], "baseline")]["a"] == "UNRUN"
+    empty = replace(failed, raw="{}")
+    assert (
+        score_replies({key[:2]: t.draft}, {key: (empty, None)}, banned=())[key]["a"]
+        == "MODEL_ABSTAINED"
+    )
+    with pytest.raises(Hold, match="INVALID_FINISH"):
+        replace(failed, finish="completed")
+
+
+@pytest.mark.parametrize("finish", ["UNKNOWN", "FILTERED", "OUTPUT_LIMIT", "INCOMPLETE"])
+def test_partial_json_never_counts_even_when_parseable(finish):
+    from lecture_questions import SavedReply, score_replies, smoke_key
+
+    t = trial()
+    key = (t.case.name, 1, "candidate")
+    reply = SavedReply(t.reply_key(), json.dumps(stub(t)), finish)
+    rows = score_replies({key[:2]: t.draft}, {key: (reply, None)}, banned=())
+    assert rows[key]["a"] == "INCOMPLETE_RESPONSE" and rows[key]["b"] == "UNRUN"
+    assert rows[key]["a_finish"] == finish and "b_finish" not in rows[key]
+    first = replace(reply, finish="COMPLETED")
+    second = replace(reply, request_key=t.reply_key(t.assess(first.raw)))
+    row = score_replies({key[:2]: t.draft}, {key: (first, second)}, banned=())[key]
+    assert row["a_finish"] == "COMPLETED" and row["b_finish"] == finish
+    assert row["b"] == "INCOMPLETE_RESPONSE" and row["decision"] == "UNRUN"
+    with pytest.raises(Hold, match="PAIR_MISMATCH"):
+        score_replies(
+            {key[:2]: t.draft}, {key: (replace(reply, request_key=smoke_key(t)), None)}, banned=()
+        )
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_pair_requires_single_paragraph_and_literal_alternative(arm):
+    t = trial(arm=arm)
+    first = t.request()[0]
+    a = t.assess(json.dumps(stub(t)))
+    second = t.request(a)[0]
+    assert all("改行・タブなし" in p for p in (first, second))
+    assert f'"{SETTINGS["record-a"][1]}の場合" の文字列だけ' in first
+    multi = stub(t)
+    multi["situation"] += "\n\n架空の比較をする。"
+    assert t.assess(json.dumps(multi)).normal_hold == "UNSAFE_TEXT"
+    appended = stub(t)
+    appended["conditions"][2] += "、その案が最も安い。"
+    assert t.assess(json.dumps(appended)).pair_hold == "PAIR_CONDITION"

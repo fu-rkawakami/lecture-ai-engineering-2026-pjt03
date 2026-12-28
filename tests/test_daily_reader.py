@@ -7,6 +7,7 @@ from test_daily_desk import MORNING, night, queue
 from test_daily_desk import desk as desk
 
 from pjt03.common.clock import FixtureClock
+from pjt03.common.config import Hold
 from pjt03.reader.contract import ApiError
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Reader, Role
@@ -230,3 +231,33 @@ def test_related_note_only_visible_on_the_approved_detail(desk, decision):
     original = proof_binding(row)
     row["item"]["related_note"] = "承認後に変わった視点。"
     assert proof_binding(row) != original and not is_approved(row)
+
+
+@pytest.mark.parametrize("detailed", [False, True], ids=["brief", "full"])
+@pytest.mark.parametrize("issue", ["QUESTION_OUTPUT_LIMIT", "MODEL_ABSTAINED", "ANSWER_HINT"])
+def test_failed_quiz_keeps_approval_separate_and_reason_private(desk, detailed, issue):
+    body = (
+        dict(detail="質問ごとに集計した。", significance="比較対象に注意。", example="架空の例。")
+        if detailed
+        else {}
+    )
+    queue(desk, "solo", body=body, question_issue=issue)
+    night(desk)
+    (item,) = desk.admin()
+    assert item["state"] == "READY" and item["question_issue"] == issue
+    assert item["question"] is None and bool(item.get("detail")) == detailed
+    with pytest.raises(Hold, match="NO_QUESTION"):
+        desk.decide("solo", 1, "approve_both", "確認")
+    assert desk.admin()[0]["state"] == "READY"
+    api = _api(desk)
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        api.detail("solo")
+    desk.decide("solo", 1, "approve", "記事を確認")
+    desk.clock.at = MORNING
+    desk.publish()
+    public = api.detail("solo")
+    assert public["kind"] == "article" and "question" not in public
+    assert issue not in str(public) and "question_issue" not in desk.detail("solo")
+    listing = api.news()
+    assert len(listing["items"]) == 1
+    assert issue not in str(listing) and "question_issue" not in str(listing)
