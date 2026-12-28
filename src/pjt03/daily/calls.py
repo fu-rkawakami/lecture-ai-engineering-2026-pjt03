@@ -31,6 +31,7 @@ from pjt03.run_control.costs import (
     Budget,
     TerminalHold,
     Usage,
+    _strict_iso_date,
     editorial_route,
     openai_editorial,
 )
@@ -451,8 +452,6 @@ class Calls:
             ticket, self.day, event.event_id, stage, fingerprint
         ):
             raise TerminalHold("OUTCOME_UNKNOWN")
-        rollover_branch = False
-        rollover_real_day = ""
         try:
             at = self.guard(event)
             if type(store.settings) is OperationsLedger:
@@ -510,42 +509,36 @@ class Calls:
                     raise Hold("REVISION_MISMATCH")
             if at.date() != now.date():
                 raise Pause("RESERVATION_DAY_CHANGED")
-            if type(store.settings) is OperationsLedger:
-                from pjt03.operations.owner_window import window
-
-                if window(store):
-                    attempt_row = store.get(ticket.pk, ticket.sk) or {}
-                    real_day = store.run.clock.now().astimezone(JST).date().isoformat()
-                    reserved_day = attempt_row.get("cost_day", "")
-                    try:
-                        reserved_d = date.fromisoformat(reserved_day)
-                        observed_d = date.fromisoformat(real_day)
-                    except ValueError:
-                        raise TerminalHold("OUTCOME_UNKNOWN") from None
-                    if observed_d < reserved_d:
-                        raise TerminalHold("RESERVATION_DAY_CHANGED")
-                    if observed_d > reserved_d:
-                        if window_shared:
-                            rollover_branch = True
-                            rollover_real_day = real_day
-                        else:
-                            raise Pause("RESERVATION_DAY_CHANGED")
         except (Hold, Pause) as exc:
             budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
             raise
-        if rollover_branch:
-            resumable = budget.cancel_day_rollover(
-                ticket,
-                desk.now(),
-                day=self.day,
-                event_id=event.event_id,
-                stage=stage,
-                request_hash=fingerprint,
-                observed_real_day=rollover_real_day,
-            )
-            if resumable:
-                raise Pause("RESERVATION_DAY_CHANGED")
-            raise TerminalHold("RETRY_BLOCKED")
+        if type(store.settings) is OperationsLedger:
+            from pjt03.operations.owner_window import window
+
+            if window(store):
+                attempt_row = store.get(ticket.pk, ticket.sk) or {}
+                real_day = store.run.clock.now().astimezone(JST).date().isoformat()
+                reserved_d = _strict_iso_date(attempt_row.get("cost_day"))
+                observed_d = _strict_iso_date(real_day)
+                if observed_d < reserved_d:
+                    budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+                    raise TerminalHold("RESERVATION_DAY_CHANGED")
+                if observed_d > reserved_d:
+                    if window_shared:
+                        resumable = budget.cancel_day_rollover(
+                            ticket,
+                            desk.now(),
+                            day=self.day,
+                            event_id=event.event_id,
+                            stage=stage,
+                            request_hash=fingerprint,
+                            observed_real_day=real_day,
+                        )
+                        if resumable:
+                            raise Pause("RESERVATION_DAY_CHANGED")
+                        raise TerminalHold("RETRY_BLOCKED")
+                    budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+                    raise Pause("RESERVATION_DAY_CHANGED")
         if window_shared:
             budget.consume_fresh_reservation(ticket, self.day, event.event_id, stage, fingerprint)
         try:

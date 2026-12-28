@@ -824,7 +824,14 @@ def test_window_rollover_exhausts_at_three_attempts_with_terminal_hold(isolated,
 
 @pytest.mark.parametrize(
     "mode",
-    ["unapplied_exc", "applied_exc", "conflict", "send_exc", "post_re_reserve_abort"],
+    [
+        "unapplied_exc",
+        "applied_exc",
+        "conflict",
+        "send_exc",
+        "post_initial_reserve_abort",
+        "post_re_reserve_abort",
+    ],
 )
 def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, monkeypatch, mode):
     from pjt03.adapters.dynamo import Conflict
@@ -849,6 +856,8 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
 
     def advance_after_first_reserve(self, *args, **kwargs):
         ticket = orig_reserve(self, *args, **kwargs)
+        if mode == "post_initial_reserve_abort":
+            raise RuntimeError("crash right after initial reserve")
         if clock.at.date().isoformat() == "2026-12-27":
             clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
         elif mode == "post_re_reserve_abort":
@@ -923,23 +932,63 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
         run = manual.current(win, clock, "owner")
         shared_run.execute(run)
         assert sent == 1
+    elif mode == "post_initial_reserve_abort":
+        crash_at = minute(run.day, 18, 3)
+        with pytest.raises(RuntimeError, match="crash right after initial reserve"):
+            shared_run.execute(run)
+        assert sent == 0
+        crashed_night = store.get("NIGHT", VIRTUAL_DUE)
+        assert crashed_night["state"] == "RUNNING"
+        assert crashed_night["until"] > millis(crash_at)
+        assert store.get("PROBE_DAY#2026-12-27", "TOTAL")["reserved_micro_usd"] > 0
+        assert store.get("PROBE_DAY#2026-12-27", "TOTAL")["spent_micro_usd"] == 0
+        assert not list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+        # Next wake is after lease expiry -> re-evaluates and lands in terminal OUTCOME_UNKNOWN.
+        monkeypatch.setattr(Budget, "reserve", orig_reserve)
+        next_wake = minute(run.day, 18, 18)
+        assert millis(next_wake) >= crashed_night["until"]
+        shared_run.move(run, next_wake)
+        run = manual.current(win, clock, "owner")
+        res2 = shared_run.execute(run)
+        assert res2["state"] in ("DONE", "PARTIAL")
+        after_night = store.get("NIGHT", VIRTUAL_DUE)
+        assert after_night["owner"] != crashed_night["owner"]
+        [review] = list(store.query("REVIEW", ""))
+        assert review["state"] == "HELD" and review["reason"] == "OUTCOME_UNKNOWN"
+        assert store.get("PROBE_DAY#2026-12-27", "TOTAL")["reserved_micro_usd"] > 0
+        assert store.get("PROBE_DAY#2026-12-27", "TOTAL")["spent_micro_usd"] == 0
+        assert sent == 0
     else:  # post_re_reserve_abort
         res1 = shared_run.execute(run)
         assert res1["state"] == "WAITING"
         assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
-        shared_run.move(run, minute(run.day, 18, 18))
+        crash_at = minute(run.day, 18, 18)
+        shared_run.move(run, crash_at)
         run = manual.current(win, clock, "owner")
         with pytest.raises(RuntimeError, match="crash right after successor reserve"):
             shared_run.execute(run)
         assert sent == 0
+        crashed_night = store.get("NIGHT", VIRTUAL_DUE)
+        assert crashed_night["state"] == "RUNNING"
+        assert crashed_night["until"] > millis(crash_at)
         [rec] = list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
         assert rec["consumed"] is True and rec["successor_attempt_no"] == 2
         assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["reserved_micro_usd"] > 0
-        # Next wake refuses to resend or cancel because reservation is still RESERVED/held.
+        assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["spent_micro_usd"] == 0
+        # Next wake is after lease expiry -> re-evaluates and lands in terminal OUTCOME_UNKNOWN.
         monkeypatch.setattr(Budget, "reserve", orig_reserve)
-        shared_run.move(run, minute(run.day, 18, 33))
+        next_wake = minute(run.day, 18, 33)
+        assert millis(next_wake) >= crashed_night["until"]
+        shared_run.move(run, next_wake)
         run = manual.current(win, clock, "owner")
-        shared_run.execute(run)
+        res2 = shared_run.execute(run)
+        assert res2["state"] in ("DONE", "PARTIAL")
+        after_night = store.get("NIGHT", VIRTUAL_DUE)
+        assert after_night["owner"] != crashed_night["owner"]
+        [review] = list(store.query("REVIEW", ""))
+        assert review["state"] == "HELD" and review["reason"] == "OUTCOME_UNKNOWN"
+        assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["reserved_micro_usd"] > 0
+        assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["spent_micro_usd"] == 0
         assert sent == 0
 
 
@@ -1269,3 +1318,130 @@ def test_draft_slot_key_matches_budget_reserve_across_paths(isolated, monkeypatc
         )
     assert base.get("PROBE#" + str(early_due), "DRAFTS")["events"] == ["c" * 64]
     assert not base.get("PROBE#" + str(early_due), "DEV_DRAFTS")
+
+
+@pytest.mark.parametrize(
+    "field_name,mutation,bad_value",
+    [
+        ("observed_real_day", "pop", None),
+        ("observed_real_day", "set", None),
+        ("observed_real_day", "set", 20261228),
+        ("observed_real_day", "set", "bad-date"),
+        ("reserved_cost_day", "pop", None),
+        ("reserved_cost_day", "set", None),
+        ("reserved_cost_day", "set", 20261227),
+        ("reserved_cost_day", "set", "2026-13-40"),
+    ],
+)
+def test_window_rollover_corrupt_cancel_record_dates_fail_closed(
+    isolated, monkeypatch, field_name, mutation, bad_value
+):
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 23, 59, 58, tzinfo=JST),
+    )
+    store, sim, permit = shared_run.session(run)
+    calls = _n_papers((store, sim), monkeypatch, 1)
+    orig_send = models.send_once
+    sent = 0
+
+    def tracked_send(*args, **kwargs):
+        nonlocal sent
+        sent += 1
+        return orig_send(*args, **kwargs)
+
+    orig_reserve = Budget.reserve
+
+    def roll_once(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
+        return ticket
+
+    monkeypatch.setattr(models, "send_once", tracked_send)
+    monkeypatch.setattr(Budget, "reserve", roll_once)
+    res1 = shared_run.execute(run)
+    assert res1["state"] == "WAITING"
+    assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
+    monkeypatch.setattr(Budget, "reserve", orig_reserve)
+
+    [rec] = list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+    corrupted = dict(rec)
+    if mutation == "pop":
+        corrupted.pop(field_name, None)
+    else:
+        corrupted[field_name] = bad_value
+    store.commit(corrupted)
+
+    # Direct Budget.reserve raises TerminalHold("OUTCOME_UNKNOWN"), never KeyError/TypeError.
+    with shared_io.isolated(store, sim, None):
+        with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
+            Budget(store, permit.limit, 12288, 4096).reserve(
+                VIRTUAL_START + timedelta(days=1),
+                sim.now(),
+                rec["event_id"],
+                rec["stage"],
+                rec["request_hash"],
+                route=LUNA,
+                simulated=False,
+            )
+
+    # Full execute path lands in terminal HELD / OUTCOME_UNKNOWN with 0 sends and no successor.
+    shared_run.move(run, minute(run.day, 18, 18))
+    run = manual.current(win, clock, "owner")
+    res2 = shared_run.execute(run)
+    assert res2["state"] in ("DONE", "PARTIAL")
+    [review] = list(store.query("REVIEW", ""))
+    assert review["state"] == "HELD" and review["reason"] == "OUTCOME_UNKNOWN"
+    assert sent == 0 and calls == []
+    assert not store.get("PROBE#" + VIRTUAL_DUE, f"TRY#{rec['key']}#2")
+    rec_after = store.get("PROBE#" + VIRTUAL_DUE, rec["sk"])
+    assert rec_after["consumed"] is False
+    assert rec_after.get("successor_attempt_no") is None
+
+
+@pytest.mark.parametrize(
+    "mutation,bad_value", [("pop", None), ("set", None), ("set", 20261227), ("set", "bad-date")]
+)
+def test_window_pre_send_corrupt_cost_day_fails_closed(isolated, monkeypatch, mutation, bad_value):
+    from pjt03.daily.inbox import collect
+
+    _, clock, win, run = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=datetime(2026, 12, 27, 10, 0, tzinfo=JST),
+    )
+    store, sim, permit = shared_run.session(run)
+    _n_papers((store, sim), monkeypatch, 1)
+    send_calls = 0
+
+    def fail_if_sent(*args, **kwargs):
+        nonlocal send_calls
+        send_calls += 1
+        raise AssertionError("send_once must not be called")
+
+    orig_reserve = Budget.reserve
+
+    def corrupt_cost_day_after_reserve(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        row = store.get(ticket.pk, ticket.sk)
+        if mutation == "pop":
+            row.pop("cost_day", None)
+        else:
+            row["cost_day"] = bad_value
+        store.commit(row)
+        return ticket
+
+    monkeypatch.setattr(models, "send_once", fail_if_sent)
+    monkeypatch.setattr(Budget, "reserve", corrupt_cost_day_after_reserve)
+    with shared_io.isolated(store, sim, None):
+        desk = Desk(store, sim, permit)
+        event = collect(store, sim.now(), purpose="early", grant=permit.grant)[0]
+        call_obj = Calls(desk, VIRTUAL_START + timedelta(days=1), night_papers=True)
+        with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
+            call_obj(event, "select", lectures=list(range(1, 14)), topics={})
+        run_row = store.get("PROBE#" + VIRTUAL_DUE, "RUN#" + _select_key(event.event_id))
+        assert run_row["status"] == "RESERVED"
+        assert store.get("PROBE_DAY#" + REAL_DAY, "TOTAL")["reserved_micro_usd"] > 0
+        assert not list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
+    assert send_calls == 0

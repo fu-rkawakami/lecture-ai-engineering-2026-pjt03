@@ -386,6 +386,18 @@ def _rollover_cancel_sk(key: str, number: int) -> str:
     return f"ROLLOVER_CANCEL#{key}#{number}"
 
 
+def _strict_iso_date(value: object) -> date:
+    if type(value) is not str:
+        raise TerminalHold("OUTCOME_UNKNOWN")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise TerminalHold("OUTCOME_UNKNOWN") from None
+    if parsed.isoformat() != value:
+        raise TerminalHold("OUTCOME_UNKNOWN")
+    return parsed
+
+
 def _is_window_shared_store(store) -> bool:
     from pjt03.operations.owner_window import window
     from pjt03.operations.shared_run import Scoped
@@ -591,11 +603,8 @@ class Budget:
         run_id, current_real_day = _verified_window_shared(self.store)
         if token.run_id != run_id:
             raise TerminalHold("ROUTE_DENIED")
-        try:
-            reserved_d = date.fromisoformat(token.cost_day)
-            observed_d = date.fromisoformat(observed_real_day)
-        except ValueError:
-            raise TerminalHold("OUTCOME_UNKNOWN") from None
+        reserved_d = _strict_iso_date(token.cost_day)
+        observed_d = _strict_iso_date(observed_real_day)
         if observed_real_day != current_real_day or observed_d <= reserved_d:
             raise TerminalHold("RESERVATION_DAY_CHANGED")
         row = self.store.get(ticket.pk, ticket.sk)
@@ -604,6 +613,8 @@ class Budget:
         pending = self.store.get("PROBE_PENDING", pending_key)
         total_pk = "PROBE_DAY#" + token.cost_day
         total = self.store.get(total_pk, "TOTAL")
+        if row:
+            _strict_iso_date(row.get("cost_day"))
         if (
             not row
             or not run
@@ -996,12 +1007,9 @@ class Budget:
                 or prior.get("cost_day") != rec.get("reserved_cost_day")
             ):
                 raise TerminalHold("OUTCOME_UNKNOWN")
-            try:
-                reserved_d = date.fromisoformat(rec["reserved_cost_day"])
-                observed_d = date.fromisoformat(rec["observed_real_day"])
-                current_d = date.fromisoformat(cost_day)
-            except ValueError:
-                raise TerminalHold("OUTCOME_UNKNOWN") from None
+            reserved_d = _strict_iso_date(rec.get("reserved_cost_day"))
+            observed_d = _strict_iso_date(rec.get("observed_real_day"))
+            current_d = _strict_iso_date(cost_day)
             if not (reserved_d < observed_d <= current_d):
                 raise TerminalHold("RESERVATION_DAY_CHANGED")
             rollover_record = rec
@@ -1014,12 +1022,10 @@ class Budget:
                 or now_ms < run.get("retry_at", 0)
             ):
                 raise Hold("RETRY_BLOCKED")
-            if run["status"] == "WAITING" and run["attempt_no"] > 0:
+            if window_shared and run["status"] == "WAITING" and run["attempt_no"] > 0:
                 prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
                 if prior.get("outcome") != "TEMPORARY_FAILURE":
-                    if window_shared:
-                        raise TerminalHold("OUTCOME_UNKNOWN")
-                    raise Hold("RETRY_BLOCKED")
+                    raise TerminalHold("OUTCOME_UNKNOWN")
         if run.get("request_hash", request_hash) != request_hash:
             raise Hold("REVISION_MISMATCH")
         if "route" in run and run["route"] != asdict(selected):
