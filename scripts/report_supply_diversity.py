@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +22,17 @@ def _load_json(path: Path) -> object:
         raise SupplyReportError("INVALID_JSON") from None
 
 
+def _is_same_path(src: Path, dst: Path) -> bool:
+    try:
+        if src.resolve() == dst.resolve():
+            return True
+        if dst.exists() and src.exists() and os.path.samefile(src, dst):
+            return True
+    except OSError:
+        return False
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate sanitized supply-diversity report.")
     parser.add_argument("--input", required=True, help="Local JSON snapshot path")
@@ -28,7 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", help="Optional output file path")
     args = parser.parse_args(argv)
     try:
-        payload = _load_json(Path(args.input))
+        in_path = Path(args.input)
+        out_path = Path(args.output) if args.output else None
+        if out_path is not None and _is_same_path(in_path, out_path):
+            raise SupplyReportError("SAME_INPUT_OUTPUT")
+        payload = _load_json(in_path)
         report = build_report(payload)
         if args.format == "json":
             rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
@@ -38,9 +54,9 @@ def main(argv: list[str] | None = None) -> int:
             rendered = (
                 json.dumps(report, ensure_ascii=False, indent=2) + "\n\n" + render_markdown(report)
             )
-        if args.output:
+        if out_path is not None:
             try:
-                Path(args.output).write_text(rendered, encoding="utf-8")
+                out_path.write_text(rendered, encoding="utf-8")
             except OSError:
                 raise SupplyReportError("FILE_ERROR") from None
         else:

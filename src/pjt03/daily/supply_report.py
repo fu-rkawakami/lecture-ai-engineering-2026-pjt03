@@ -19,7 +19,6 @@ from pjt03.discovery.publishers import (
     RESEARCH_POSTS,
     publication_key,
     recognized_issuer,
-    review_issuer,
 )
 from pjt03.editorial.selection import LECTURES, TOPICS
 from pjt03.operations.release_identity import announcement_key
@@ -56,20 +55,20 @@ _BULLETIN_ISSUERS = {
     "gateway": "Cloudflare",
     "kubernetes": "Kubernetes",
 }
-_PRESS_ISSUERS = {
+# Official primary press sources only. Media outlets (CodeZine, Publickey) are NOT issuers.
+_PRESS_OFFICIAL_ISSUERS = {
     "openai": "OpenAI",
     "deepmind": "Google DeepMind",
     "anthropic": "Anthropic",
     "github": "GitHub",
-    "codezine": "CodeZine",
-    "publickey": "Publickey",
 }
+_PRESS_MEDIA_OUTLETS = frozenset({"codezine", "publickey"})
 _ALLOWED_ISSUERS = (
     frozenset(ANNOUNCEMENTS.values())
     | frozenset(ORGANIZATIONS.values())
     | frozenset(_BULLETIN_ISSUERS.values())
-    | frozenset(_PRESS_ISSUERS.values())
-    | frozenset({"arXiv", "Shopify", "Cognizant"})
+    | frozenset(_PRESS_OFFICIAL_ISSUERS.values())
+    | frozenset({"arXiv"})
 )
 _ALLOWED_MEDIA = frozenset({"paper", "official", "report", "model_card", "release_record"})
 _ALLOWED_HOLD_REASONS = frozenset(
@@ -183,11 +182,7 @@ def _normalize_issuer(raw: object) -> str:
 
 def _normalize_medium(row: dict) -> str:
     release = row.get("release")
-    item = row.get("item") if isinstance(row.get("item"), dict) else {}
     if release is None:
-        url = item.get("url")
-        if isinstance(url, str) and url.startswith("https://arxiv.org/abs/"):
-            return "paper"
         return "paper"
     if not isinstance(release, dict):
         return "unknown"
@@ -197,11 +192,17 @@ def _normalize_medium(row: dict) -> str:
         return kind
     if rights.get("record_grant"):
         return "release_record"
+    if rights.get("press") in _PRESS_MEDIA_OUTLETS:
+        return "report"
     if rights.get("bulletin") or rights.get("press") or rights.get("rule_id"):
         return "official"
     if rights.get("routes") == ["cloud_notes"]:
         return "official"
     return "unknown"
+
+
+def _is_media_report(rights: dict) -> bool:
+    return rights.get("source_kind") == "report" or rights.get("press") in _PRESS_MEDIA_OUTLETS
 
 
 def _article_issuer(row: dict) -> str:
@@ -216,17 +217,21 @@ def _article_issuer(row: dict) -> str:
     # original issuer cannot be recovered without an expired BRIEFS cache.
     if rights.get("record_grant"):
         return "unknown"
+    # Never treat a news/media outlet as the announcement issuer. Only trust an
+    # explicit allowlisted rights.issuer on media report items.
+    if _is_media_report(rights):
+        return _normalize_issuer(rights.get("issuer"))
     bulletin = rights.get("bulletin")
     if type(bulletin) is str and bulletin in _BULLETIN_ISSUERS:
         return _BULLETIN_ISSUERS[bulletin]
     press = rights.get("press")
-    if type(press) is str and press in _PRESS_ISSUERS:
-        return _PRESS_ISSUERS[press]
+    if type(press) is str and press in _PRESS_OFFICIAL_ISSUERS:
+        return _PRESS_OFFICIAL_ISSUERS[press]
     if rights.get("routes") == ["cloud_notes"]:
         return "Google Cloud"
     url = item.get("url")
     if isinstance(url, str):
-        found = review_issuer(url) or recognized_issuer(url)
+        found = recognized_issuer(url)
         if found in _ALLOWED_ISSUERS:
             return found
     return _normalize_issuer(item.get("source"))
@@ -237,22 +242,30 @@ def _candidate_issuer(entry: dict) -> str:
         return "unknown"
     if entry.get("record_grant"):
         return "unknown"
+    if _is_media_report(entry):
+        return _normalize_issuer(entry.get("issuer"))
     bulletin = entry.get("bulletin")
     if type(bulletin) is str and bulletin in _BULLETIN_ISSUERS:
         return _BULLETIN_ISSUERS[bulletin]
     press = entry.get("press")
-    if type(press) is str and press in _PRESS_ISSUERS:
-        return _PRESS_ISSUERS[press]
+    if type(press) is str and press in _PRESS_OFFICIAL_ISSUERS:
+        return _PRESS_OFFICIAL_ISSUERS[press]
     if entry.get("route") == "cloud_notes":
         return "Google Cloud"
     if entry.get("route") == "arxiv":
         return "arXiv"
     url = entry.get("url")
     if isinstance(url, str):
-        found = review_issuer(url) or recognized_issuer(url)
+        found = recognized_issuer(url)
         if found in _ALLOWED_ISSUERS:
             return found
     return _normalize_issuer(entry.get("issuer"))
+
+
+def _resolve_unique_label(values: set[str]) -> str:
+    """Order-independent consensus: conflicting known labels become 'unknown'."""
+    known = values - {"unknown"}
+    return next(iter(known)) if len(known) == 1 else "unknown"
 
 
 def _normalize_lecture(raw: object) -> str:
@@ -294,12 +307,7 @@ def _extract_routes(row: dict) -> list[str]:
 
 
 def _identity_key(row: dict) -> tuple[str, str] | None:
-    """Return a canonical #26 identity tuple, or None if identity is undetermined.
-
-    List URLs alone never identify an announcement. GCP rows require a non-null
-    availability equality hash; other rows without a single official URL require
-    a full 5-field declaration.
-    """
+    """Return a canonical #26 identity tuple, or None if identity is undetermined."""
     release = row.get("release")
     item = row.get("item") if isinstance(row.get("item"), dict) else {}
     url = item.get("url")
@@ -382,18 +390,12 @@ def _night_run_id(night: dict) -> str | None:
     return None
 
 
-def _reconstruct_daily(
+def _tally_news_for_day(
     day_str: str,
     run_id: str,
-    stages: dict[str, int],
     news_rows: list[dict],
-    *,
-    news_complete: bool,
-    news_has_dup_ids: bool,
 ) -> dict[str, int] | None:
-    """Reconstruct missing initial_supply for daily mode only under strict proof."""
-    if not news_complete or news_has_dup_ids:
-        return None
+    """Count initial news rows for one day and run; return None on any malformed row."""
     counts = dict.fromkeys(supply.KINDS, 0)
     for row in news_rows:
         if _row_run_id(row) != run_id:
@@ -411,19 +413,16 @@ def _reconstruct_daily(
         elif due == day_str and "night_pass" in row:
             if not isinstance(np, dict) or np_day is None:
                 return None
-    if sum(counts.values()) != stages["passed"]:
-        return None
     return counts
 
 
-def _has_early_zero_contradiction(day_str: str, run_id: str, news_rows: list[dict]) -> bool:
-    for row in news_rows:
-        if _row_run_id(row) != run_id:
-            continue
-        np = row.get("night_pass")
-        if isinstance(np, dict) and _valid_day_str(np.get("day")) == day_str:
-            return True
-    return False
+def _copy_saved_initial(night: dict) -> dict[str, int] | None:
+    raw = night.get("initial_supply")
+    if type(raw) is not dict or set(raw) != set(supply.KINDS):
+        return None
+    if any(type(v) is not int or v < 0 for v in raw.values()):
+        return None
+    return {k: raw[k] for k in supply.KINDS}
 
 
 def _measure_day_supply(
@@ -433,47 +432,150 @@ def _measure_day_supply(
     *,
     news_complete: bool,
     news_has_dup_ids: bool,
-) -> tuple[str, str | None, dict[str, int] | None, str | None]:
-    """Return (day_status, supply_source, counts, mode)."""
+) -> dict:
+    """Return per-day supply measurement separating missing, unrun, and unmeasured."""
     if night is None:
-        return "unrun", None, None, None
+        return dict(
+            day=day_str,
+            night=None,
+            mode=None,
+            day_status="missing",
+            supply_source=None,
+            supply_consistent=None,
+            saved_initial_supply=None,
+            counts=None,
+        )
     mode = _night_mode(night)
     run_id = _night_run_id(night)
     state = night.get("state")
-    if state in _RUN_STATES_UNRUN or state not in ("DONE", "PARTIAL"):
-        return "unrun", None, None, mode
+    if state in _RUN_STATES_UNRUN:
+        return dict(
+            day=day_str,
+            night=night,
+            mode=mode if mode in _MODES else None,
+            day_status="unrun",
+            supply_source=None,
+            supply_consistent=None,
+            saved_initial_supply=_copy_saved_initial(night) if "initial_supply" in night else None,
+            counts=None,
+        )
     stages = pipeline.measured(night)
-    if stages is None or mode not in _MODES or run_id is None:
-        return "unmeasured", None, None, mode
+    if state not in ("DONE", "PARTIAL") or stages is None or mode not in _MODES or run_id is None:
+        return dict(
+            day=day_str,
+            night=night,
+            mode=mode if mode in _MODES else None,
+            day_status="unmeasured",
+            supply_source=None,
+            supply_consistent=None,
+            saved_initial_supply=_copy_saved_initial(night) if "initial_supply" in night else None,
+            counts=None,
+        )
+
     # Explicit initial_supply always takes precedence; never overwrite damaged data.
     if "initial_supply" in night:
+        saved_copy = _copy_saved_initial(night)
         saved = supply.measured(night)
         if saved is None:
-            return "unmeasured", None, None, mode
+            return dict(
+                day=day_str,
+                night=night,
+                mode=mode,
+                day_status="unmeasured",
+                supply_source="saved_invalid",
+                supply_consistent=False,
+                saved_initial_supply=saved_copy,
+                counts=None,
+            )
+        # When complete, unique news is supplied, verify saved counts match the rows.
+        consistent: bool | None = None
+        if news_complete and not news_has_dup_ids:
+            tallied = _tally_news_for_day(day_str, run_id, news_rows)
+            consistent = tallied == saved
+            if not consistent:
+                return dict(
+                    day=day_str,
+                    night=night,
+                    mode=mode,
+                    day_status="unmeasured",
+                    supply_source="saved_inconsistent",
+                    supply_consistent=False,
+                    saved_initial_supply=saved_copy,
+                    counts=None,
+                )
         status = "zero" if (saved["papers"] == 0 and saved["products"] == 0) else "measured"
-        return status, "saved", saved, mode
+        return dict(
+            day=day_str,
+            night=night,
+            mode=mode,
+            day_status=status,
+            supply_source="saved",
+            supply_consistent=consistent,
+            saved_initial_supply=saved_copy,
+            counts=saved,
+        )
+
     if mode == "early":
-        if stages["passed"] == 0:
-            if not news_complete or _has_early_zero_contradiction(day_str, run_id, news_rows):
-                return "unmeasured", None, None, mode
+        if stages["passed"] == 0 and news_complete and not news_has_dup_ids:
+            tallied = _tally_news_for_day(day_str, run_id, news_rows)
             zero = supply.freeze({})
-            return "zero", "saved", zero, mode
-        return "unmeasured", None, None, mode
+            if tallied == zero:
+                return dict(
+                    day=day_str,
+                    night=night,
+                    mode=mode,
+                    day_status="zero",
+                    supply_source="saved",
+                    supply_consistent=True,
+                    saved_initial_supply=None,
+                    counts=zero,
+                )
+        return dict(
+            day=day_str,
+            night=night,
+            mode=mode,
+            day_status="unmeasured",
+            supply_source=None,
+            supply_consistent=False if news_complete and not news_has_dup_ids else None,
+            saved_initial_supply=None,
+            counts=None,
+        )
+
     # mode == "daily" and "initial_supply" not in night
-    reconstructed = _reconstruct_daily(
-        day_str,
-        run_id,
-        stages,
-        news_rows,
-        news_complete=news_complete,
-        news_has_dup_ids=news_has_dup_ids,
+    if not news_complete or news_has_dup_ids:
+        return dict(
+            day=day_str,
+            night=night,
+            mode=mode,
+            day_status="unmeasured",
+            supply_source=None,
+            supply_consistent=None,
+            saved_initial_supply=None,
+            counts=None,
+        )
+    tallied = _tally_news_for_day(day_str, run_id, news_rows)
+    if tallied is None or sum(tallied.values()) != stages["passed"]:
+        return dict(
+            day=day_str,
+            night=night,
+            mode=mode,
+            day_status="unmeasured",
+            supply_source=None,
+            supply_consistent=False,
+            saved_initial_supply=None,
+            counts=None,
+        )
+    status = "zero" if (tallied["papers"] == 0 and tallied["products"] == 0) else "measured"
+    return dict(
+        day=day_str,
+        night=night,
+        mode=mode,
+        day_status=status,
+        supply_source="reconstructed",
+        supply_consistent=True,
+        saved_initial_supply=None,
+        counts=tallied,
     )
-    if reconstructed is None:
-        return "unmeasured", None, None, mode
-    status = (
-        "zero" if (reconstructed["papers"] == 0 and reconstructed["products"] == 0) else "measured"
-    )
-    return status, "reconstructed", reconstructed, mode
 
 
 def _build_selection_by_issuer(
@@ -517,6 +619,7 @@ def build_report(payload: object) -> dict:
     bulletins = payload.get("bulletins", {})
     reviews = payload.get("reviews", [])
     pending_verified = payload.get("pending_snapshot_verified", False)
+    pending_day_raw = payload.get("pending_snapshot_day")
     if (
         type(issues) is not dict
         or type(bulletins) is not dict
@@ -524,6 +627,9 @@ def build_report(payload: object) -> dict:
         or type(pending_verified) is not bool
     ):
         raise SupplyReportError("INVALID_INPUT")
+    pending_snapshot_day = _valid_day_str(pending_day_raw) if pending_verified else None
+    if pending_verified and pending_snapshot_day not in set(dates):
+        pending_snapshot_day = None
 
     # Detect duplicate/missing IDs across the news snapshot.
     seen_ids: set[str] = set()
@@ -535,7 +641,7 @@ def build_report(payload: object) -> dict:
         else:
             seen_ids.add(rid)
 
-    # First pass: inspect run modes and run IDs across the window.
+    # First pass: inspect run modes, run IDs, and day-level measurements.
     modes_seen: set[str] = set()
     runs_seen: set[str] = set()
     day_results: list[dict] = []
@@ -549,21 +655,13 @@ def build_report(payload: object) -> dict:
             rid = _night_run_id(night)
             if rid is not None:
                 runs_seen.add(rid)
-        status, source, counts, mode = _measure_day_supply(
-            day_str,
-            night,
-            news,
-            news_complete=news_complete,
-            news_has_dup_ids=news_has_dup_ids,
-        )
         day_results.append(
-            dict(
-                day=day_str,
-                night=night,
-                mode=mode if mode in _MODES else None,
-                day_status=status,
-                supply_source=source,
-                counts=counts,
+            _measure_day_supply(
+                day_str,
+                night,
+                news,
+                news_complete=news_complete,
+                news_has_dup_ids=news_has_dup_ids,
             )
         )
 
@@ -572,25 +670,43 @@ def build_report(payload: object) -> dict:
     single_run = len(runs_seen) == 1
     window_run_id = next(iter(runs_seen)) if single_run else None
     mixed_runs = len(modes_seen) > 1 or len(runs_seen) > 1
+    any_inconsistent = any(d["supply_consistent"] is False for d in day_results)
 
     # Stage 1: Initial supply totals and strict mode-separated targets.
     measured_days = sum(d["counts"] is not None for d in day_results)
+    missing_days = sum(d["day_status"] == "missing" for d in day_results)
     unrun_days = sum(d["day_status"] == "unrun" for d in day_results)
     unmeasured_days = sum(d["day_status"] == "unmeasured" for d in day_results)
     zero_days = sum(d["day_status"] == "zero" for d in day_results)
     saved_days = sum(d["supply_source"] == "saved" for d in day_results)
     reconstructed_days = sum(d["supply_source"] == "reconstructed" for d in day_results)
 
-    auto_papers = sum(d["counts"]["papers"] for d in day_results if d["counts"] is not None)
-    auto_products = sum(d["counts"]["products"] for d in day_results if d["counts"] is not None)
-    auto_total = auto_papers + auto_products
-    assisted_total = sum(d["counts"]["assisted"] for d in day_results if d["counts"] is not None)
-    five_with_three_days = sum(
-        d["counts"] is not None
-        and d["counts"]["products"] >= 3
-        and d["counts"]["papers"] + d["counts"]["products"] >= 5
-        for d in day_results
-    )
+    supply_valid = not mixed_runs and single_mode and single_run and measured_days > 0
+    if supply_valid:
+        auto_papers: int | None = sum(
+            d["counts"]["papers"] for d in day_results if d["counts"] is not None
+        )
+        auto_products: int | None = sum(
+            d["counts"]["products"] for d in day_results if d["counts"] is not None
+        )
+        auto_total: int | None = auto_papers + auto_products
+        assisted_total: int | None = sum(
+            d["counts"]["assisted"] for d in day_results if d["counts"] is not None
+        )
+        five_with_three_days: int | None = sum(
+            d["counts"] is not None
+            and d["counts"]["products"] >= 3
+            and d["counts"]["papers"] + d["counts"]["products"] >= 5
+            for d in day_results
+        )
+        supply_scope = "complete" if measured_days == length else "partial"
+    else:
+        auto_papers = None
+        auto_products = None
+        auto_total = None
+        assisted_total = None
+        five_with_three_days = None
+        supply_scope = "none"
 
     complete = (
         measured_days == length
@@ -598,116 +714,170 @@ def build_report(payload: object) -> dict:
         and not news_has_dup_ids
         and single_mode
         and single_run
+        and not any_inconsistent
     )
     daily_target_met = (
         (auto_total >= 21 and auto_products >= 14)
-        if complete and length == 7 and window_mode == "daily"
+        if complete and length == 7 and window_mode == "daily" and auto_total is not None
         else None
     )
     early_week_met = (
-        (five_with_three_days >= 6) if complete and length == 7 and window_mode == "early" else None
+        (five_with_three_days >= 6)
+        if complete and length == 7 and window_mode == "early" and five_with_three_days is not None
+        else None
     )
 
     # Stage 2: #26 deduplicated announcements, separated by issuer, medium, and route.
     date_set = set(dates)
-    unique_announcements: dict[tuple[str, str], dict] = {}
-    unidentified_auto = 0
+    diversity_determinable = (
+        news_complete
+        and not news_has_dup_ids
+        and not mixed_runs
+        and single_mode
+        and single_run
+        and not any_inconsistent
+    )
     manual_or_followup_by_day: Counter[str] = Counter()
     approved_by_day: Counter[str] = Counter()
-    lectures: Counter[str] = Counter()
-    topics: Counter[str] = Counter()
-    carryover_by_day: Counter[str] = Counter()
-    unidentified_rows: list[dict] = []
+    carryover_by_day: dict[str, int | None] = dict.fromkeys(dates)
 
-    for row in news:
-        due = _valid_day_str(row.get("due"))
-        listed = _valid_day_str(row.get("listed"))
-        state = row.get("state")
-        if due in date_set and state in _APPROVED_STATES:
-            approved_by_day[due] += 1
-        np = row.get("night_pass")
-        np_day = _valid_day_str(np.get("day")) if isinstance(np, dict) else None
-        origin = np.get("origin") if isinstance(np, dict) else None
-        same_run = window_run_id is not None and _row_run_id(row) == window_run_id
-        is_initial_auto = (
-            due in date_set
-            and same_run
-            and np_day == due
-            and type(origin) is str
-            and origin in ("papers", "products")
-            and not news_has_dup_ids
-        )
-        if is_initial_auto:
-            ident = _identity_key(row)
-            issuer = _article_issuer(row)
-            medium = _normalize_medium(row)
-            routes = _extract_routes(row)
-            item = row.get("item") if isinstance(row.get("item"), dict) else {}
-            lectures[_normalize_lecture(item.get("primary"))] += 1
-            related = item.get("related")
-            if isinstance(related, list | tuple):
-                for rel in related:
-                    norm = _normalize_lecture(rel)
-                    if norm != "unknown":
-                        lectures[norm] += 1
-            topics[_normalize_topic(item.get("topic"))] += 1
-            if ident is None:
-                unidentified_auto += 1
-                unidentified_rows.append(dict(issuer=issuer, medium=medium, routes=routes))
-            else:
-                slot = unique_announcements.get(ident)
-                if slot is None:
-                    unique_announcements[ident] = dict(
-                        issuer=issuer,
-                        medium=medium,
-                        routes=set(routes),
-                    )
+    if diversity_determinable:
+        unique_announcements: dict[tuple[str, str], dict] = {}
+        unidentified_auto = 0
+        unidentified_rows: list[dict] = []
+        lectures: Counter[str] = Counter()
+        topics: Counter[str] = Counter()
+
+        for row in news:
+            due = _valid_day_str(row.get("due"))
+            listed = _valid_day_str(row.get("listed"))
+            state = row.get("state")
+            same_run = _row_run_id(row) == window_run_id
+            if same_run and due in date_set and state in _APPROVED_STATES:
+                approved_by_day[due] += 1
+            np = row.get("night_pass")
+            np_day = _valid_day_str(np.get("day")) if isinstance(np, dict) else None
+            origin = np.get("origin") if isinstance(np, dict) else None
+            is_initial_auto = (
+                due in date_set
+                and same_run
+                and np_day == due
+                and type(origin) is str
+                and origin in ("papers", "products")
+            )
+            if is_initial_auto:
+                ident = _identity_key(row)
+                issuer = _article_issuer(row)
+                medium = _normalize_medium(row)
+                routes = _extract_routes(row)
+                item = row.get("item") if isinstance(row.get("item"), dict) else {}
+                lectures[_normalize_lecture(item.get("primary"))] += 1
+                related = item.get("related")
+                if isinstance(related, list | tuple):
+                    for rel in related:
+                        norm = _normalize_lecture(rel)
+                        if norm != "unknown":
+                            lectures[norm] += 1
+                topics[_normalize_topic(item.get("topic"))] += 1
+                if ident is None:
+                    unidentified_auto += 1
+                    unidentified_rows.append(dict(routes=routes))
                 else:
-                    if slot["issuer"] == "unknown" and issuer != "unknown":
-                        slot["issuer"] = issuer
-                    if slot["medium"] == "unknown" and medium != "unknown":
-                        slot["medium"] = medium
-                    slot["routes"].update(routes)
+                    slot = unique_announcements.get(ident)
+                    if slot is None:
+                        unique_announcements[ident] = dict(
+                            issuers={issuer},
+                            media={medium},
+                            routes=set(routes),
+                        )
+                    else:
+                        slot["issuers"].add(issuer)
+                        slot["media"].add(medium)
+                        slot["routes"].update(routes)
+            elif same_run:
+                target_day = due if due in date_set else (listed if listed in date_set else None)
+                if target_day is not None and (
+                    origin == "assisted" or "night_pass" not in row or (np_day and due != np_day)
+                ):
+                    manual_or_followup_by_day[target_day] += 1
+
+        # Pending carryover only at the single verified snapshot day (never retroactively).
+        if pending_snapshot_day is not None:
+            carryover_by_day[pending_snapshot_day] = sum(
+                1
+                for row in news
+                if _row_run_id(row) == window_run_id
+                and (due := _valid_day_str(row.get("due"))) is not None
+                and due < pending_snapshot_day
+                and row.get("state") == "READY"
+                and not row.get("expired")
+                and "archived_at" not in row
+            )
+
+        by_issuer_counter: Counter[str] = Counter()
+        by_medium_counter: Counter[str] = Counter()
+        by_route_counter: Counter[str] = Counter()
+        for info in unique_announcements.values():
+            by_issuer_counter[_resolve_unique_label(info["issuers"])] += 1
+            by_medium_counter[_resolve_unique_label(info["media"])] += 1
+            for r in info["routes"]:
+                by_route_counter[r] += 1
+        for info in unidentified_rows:
+            for r in info["routes"]:
+                by_route_counter[r] += 1
+
+        known_issuer_counts = {k: v for k, v in by_issuer_counter.items() if k != "unknown"}
+        known_issuer_total = sum(known_issuer_counts.values())
+        unknown_issuer_count: int | None = by_issuer_counter.get("unknown", 0)
+        if known_issuer_total > 0:
+            top_issuer, top_issuer_count = min(
+                known_issuer_counts.items(), key=lambda kv: (-kv[1], kv[0])
+            )
+            top_issuer_share: float | None = top_issuer_count / known_issuer_total
+            other_issuers_count: int | None = known_issuer_total - top_issuer_count
         else:
-            target_day = due if due in date_set else (listed if listed in date_set else None)
-            if target_day is not None and (
-                origin == "assisted" or "night_pass" not in row or (np_day and due != np_day)
-            ):
-                manual_or_followup_by_day[target_day] += 1
+            top_issuer = None
+            top_issuer_count = 0
+            top_issuer_share = None
+            other_issuers_count = 0
 
-    if pending_verified:
-        for day_str in dates:
-            for row in news:
-                due = _valid_day_str(row.get("due"))
-                if due is not None and due < day_str and row.get("state") == "READY":
-                    carryover_by_day[day_str] += 1
-
-    by_issuer: Counter[str] = Counter()
-    by_medium: Counter[str] = Counter()
-    by_route: Counter[str] = Counter()
-    for info in unique_announcements.values():
-        by_issuer[info["issuer"]] += 1
-        by_medium[info["medium"]] += 1
-        for r in info["routes"]:
-            by_route[r] += 1
-    for info in unidentified_rows:
-        for r in info["routes"]:
-            by_route[r] += 1
-
-    known_issuer_counts = {k: v for k, v in by_issuer.items() if k != "unknown"}
-    known_issuer_total = sum(known_issuer_counts.values())
-    unknown_issuer_count = by_issuer.get("unknown", 0)
-    if known_issuer_total > 0:
-        top_issuer, top_issuer_count = min(
-            known_issuer_counts.items(), key=lambda kv: (-kv[1], kv[0])
+        diversity = dict(
+            scope="complete" if measured_days == length else "partial",
+            unique_identified_total=len(unique_announcements),
+            identified_known_issuer_total=known_issuer_total,
+            unknown_issuer_count=unknown_issuer_count,
+            unidentified_identity_count=unidentified_auto,
+            total_unique_all=len(unique_announcements) + unidentified_auto,
+            issuer_count=len(known_issuer_counts),
+            top_issuer=top_issuer,
+            top_issuer_count=top_issuer_count,
+            top_issuer_share=top_issuer_share,
+            other_issuers_count=other_issuers_count,
+            by_issuer={k: by_issuer_counter[k] for k in sorted(by_issuer_counter)},
+            by_medium={k: by_medium_counter[k] for k in sorted(by_medium_counter)},
+            by_route={k: by_route_counter[k] for k in sorted(by_route_counter)},
         )
-        top_issuer_share: float | None = top_issuer_count / known_issuer_total
-        other_issuers_count = known_issuer_total - top_issuer_count
+        lectures_out: dict[str, int] | None = {k: lectures[k] for k in sorted(lectures)}
+        topics_out: dict[str, int] | None = {k: topics[k] for k in sorted(topics)}
     else:
-        top_issuer = None
-        top_issuer_count = 0
-        top_issuer_share = None
-        other_issuers_count = 0
+        diversity = dict(
+            scope="none",
+            unique_identified_total=None,
+            identified_known_issuer_total=None,
+            unknown_issuer_count=None,
+            unidentified_identity_count=None,
+            total_unique_all=None,
+            issuer_count=None,
+            top_issuer=None,
+            top_issuer_count=None,
+            top_issuer_share=None,
+            other_issuers_count=None,
+            by_issuer=None,
+            by_medium=None,
+            by_route=None,
+        )
+        lectures_out = None
+        topics_out = None
 
     # Hold reasons from REVIEW (paper-side only in existing records).
     hold_reasons_by_day: dict[str, Counter[str]] = {d: Counter() for d in dates}
@@ -721,6 +891,7 @@ def build_report(payload: object) -> dict:
     # Daily breakdown.
     daily_rows: list[dict] = []
     ambiguous_overlap_total = 0
+    overlap_seen_any = False
     for entry in day_results:
         day_str = entry["day"]
         night = entry["night"]
@@ -740,6 +911,7 @@ def build_report(payload: object) -> dict:
         ):
             overlap_held = night["bulletin_overlap_held"]
         if overlap_held is not None:
+            overlap_seen_any = True
             ambiguous_overlap_total += overlap_held
         record_counts = (
             _valid_record_counts(night["record_counts"])
@@ -757,15 +929,19 @@ def build_report(payload: object) -> dict:
                 mode=entry["mode"],
                 day_status=entry["day_status"],
                 supply_source=entry["supply_source"],
+                supply_consistent=entry["supply_consistent"],
+                saved_initial_supply=entry["saved_initial_supply"],
                 papers=counts["papers"] if counts is not None else None,
                 products=counts["products"] if counts is not None else None,
                 assisted=counts["assisted"] if counts is not None else None,
                 automatic_total=(counts["papers"] + counts["products"])
                 if counts is not None
                 else None,
-                manual_or_followup=manual_or_followup_by_day[day_str],
-                carryover_pending=carryover_by_day[day_str] if pending_verified else None,
-                approved=approved_by_day[day_str],
+                manual_or_followup=(
+                    manual_or_followup_by_day[day_str] if diversity_determinable else None
+                ),
+                carryover_pending=carryover_by_day[day_str],
+                approved=approved_by_day[day_str] if diversity_determinable else None,
                 published=published,
                 low_publication=(published <= 2) if published is not None else None,
                 ambiguous_overlap_held=overlap_held,
@@ -777,7 +953,10 @@ def build_report(payload: object) -> dict:
             )
         )
 
-    selection_by_issuer = _build_selection_by_issuer(
+    diversity["ambiguous_overlap_held_total"] = (
+        ambiguous_overlap_total if overlap_seen_any else None
+    )
+    diversity["selection_by_issuer"] = _build_selection_by_issuer(
         dates,
         payload.get("selection_candidates"),
         payload.get("selection_candidates_complete"),
@@ -788,7 +967,9 @@ def build_report(payload: object) -> dict:
         mode=window_mode,
         mixed_runs=mixed_runs,
         news_complete=news_complete and not news_has_dup_ids,
+        supply_scope=supply_scope,
         measured_days=measured_days,
+        missing_days=missing_days,
         unrun_days=unrun_days,
         unmeasured_days=unmeasured_days,
         zero_days=zero_days,
@@ -801,31 +982,25 @@ def build_report(payload: object) -> dict:
         five_with_three_days=five_with_three_days,
         daily_target_met=daily_target_met,
         early_week_met=early_week_met,
-        diversity=dict(
-            unique_identified_total=len(unique_announcements),
-            identified_known_issuer_total=known_issuer_total,
-            unknown_issuer_count=unknown_issuer_count,
-            unidentified_identity_count=unidentified_auto,
-            total_unique_all=len(unique_announcements) + unidentified_auto,
-            issuer_count=len(known_issuer_counts),
-            top_issuer=top_issuer,
-            top_issuer_count=top_issuer_count,
-            top_issuer_share=top_issuer_share,
-            other_issuers_count=other_issuers_count,
-            ambiguous_overlap_held_total=ambiguous_overlap_total,
-            by_issuer={k: by_issuer[k] for k in sorted(by_issuer)},
-            by_medium={k: by_medium[k] for k in sorted(by_medium)},
-            by_route={k: by_route[k] for k in sorted(by_route)},
-            selection_by_issuer=selection_by_issuer,
-        ),
-        lectures={k: lectures[k] for k in sorted(lectures)},
-        topics={k: topics[k] for k in sorted(topics)},
+        diversity=diversity,
+        lectures=lectures_out,
+        topics=topics_out,
         days=daily_rows,
     )
 
 
 def _fmt_opt(value: object) -> str:
     return "-" if value is None else str(value)
+
+
+def _kv_table(heading: str, key_label: str, data: dict[str, int] | None) -> list[str]:
+    lines = [f"### {heading}"]
+    if data is None:
+        lines.append("未判定（入力不完全・混在・矛盾のため算出不可）")
+        return lines
+    lines.extend([f"| {key_label} | 件数 |", "| --- | ---: |"])
+    lines.extend([f"| {k} | {v} |" for k, v in data.items()])
+    return lines
 
 
 def render_markdown(report: dict) -> str:
@@ -836,39 +1011,33 @@ def render_markdown(report: dict) -> str:
         f"{d['top_issuer_share']:.1%} ({d['top_issuer_count']}/{d['identified_known_issuer_total']})"
         if d["top_issuer_share"] is not None
         else "null (0/0)"
+        if d["identified_known_issuer_total"] == 0
+        else "-"
     )
     lines = [
         "# 供給・発表元集計レポート",
         "",
         f"- 期間: {p['start_day']} 〜 {p['end_day']}（{p['days']}日）",
         f"- 運転種別: {_fmt_opt(report['mode'])}（混在: {report['mixed_runs']}）",
-        f"- 測定日数: {report['measured_days']} / 実行不能: {report['unrun_days']} / 未判定: {report['unmeasured_days']} / 測定済み0件: {report['zero_days']}",
+        f"- 供給観測範囲: {report['supply_scope']} / 測定日数: {report['measured_days']} / 欠測: {report['missing_days']} / 未実行: {report['unrun_days']} / 未測定・不正: {report['unmeasured_days']} / 測定済み0件: {report['zero_days']}",
         f"- 保存値日数: {report['saved_days']} / 復元値日数: {report['reconstructed_days']}",
-        f"- 初回自動合計: {report['automatic_total']}（論文 {report['automatic_papers']}・製品 {report['automatic_products']}、突合用assisted {report['assisted_total']}）",
+        f"- 初回自動合計: {_fmt_opt(report['automatic_total'])}（論文 {_fmt_opt(report['automatic_papers'])}・製品 {_fmt_opt(report['automatic_products'])}、突合用assisted {_fmt_opt(report['assisted_total'])}）",
         f"- 通常7日目標（合計21・製品14）: {_fmt_opt(report['daily_target_met'])}",
-        f"- 本人用改善目標（5件以上・製品3件以上が6日以上）: {_fmt_opt(report['early_week_met'])}（達成日数 {report['five_with_three_days']}）",
+        f"- 本人用改善目標（5件以上・製品3件以上が6日以上）: {_fmt_opt(report['early_week_met'])}（達成日数 {_fmt_opt(report['five_with_three_days'])}）",
         "",
         "## 発表元の偏り（#26 重複除外後・目標用原稿数とは別集計）",
         "",
-        f"- 同一性判明の固有発表数: {d['unique_identified_total']}（発表元判明: {d['identified_known_issuer_total']}・発表元不明: {d['unknown_issuer_count']}）",
-        f"- 同一性不明: {d['unidentified_identity_count']} / 総到達数（不明含む）: {d['total_unique_all']}",
-        f"- 曖昧重複保留: {d['ambiguous_overlap_held_total']}",
-        f"- 発表元数: {d['issuer_count']} / 最大発表元: {_fmt_opt(d['top_issuer'])} {share} / 最大以外: {d['other_issuers_count']}",
+        f"- 観測範囲: {d['scope']}",
+        f"- 同一性判明の固有発表数: {_fmt_opt(d['unique_identified_total'])}（発表元判明: {_fmt_opt(d['identified_known_issuer_total'])}・発表元不明: {_fmt_opt(d['unknown_issuer_count'])}）",
+        f"- 同一性不明: {_fmt_opt(d['unidentified_identity_count'])} / 総到達数（不明含む）: {_fmt_opt(d['total_unique_all'])}",
+        f"- 曖昧重複保留: {_fmt_opt(d['ambiguous_overlap_held_total'])}",
+        f"- 発表元数: {_fmt_opt(d['issuer_count'])} / 最大発表元: {_fmt_opt(d['top_issuer'])} {share} / 最大以外: {_fmt_opt(d['other_issuers_count'])}",
         "",
-        "### 発表元別",
-        "| 発表元 | 件数 |",
-        "| --- | ---: |",
-        *[f"| {k} | {v} |" for k, v in d["by_issuer"].items()],
+        *_kv_table("発表元別", "発表元", d["by_issuer"]),
         "",
-        "### 媒体別",
-        "| 媒体 | 件数 |",
-        "| --- | ---: |",
-        *[f"| {k} | {v} |" for k, v in d["by_medium"].items()],
+        *_kv_table("媒体別", "媒体", d["by_medium"]),
         "",
-        "### 発見経路別（経路間で合算不可）",
-        "| 経路 | 件数 |",
-        "| --- | ---: |",
-        *[f"| {k} | {v} |" for k, v in d["by_route"].items()],
+        *_kv_table("発見経路別（経路間で合算不可）", "経路", d["by_route"]),
         "",
         "## 日別内訳",
         "",
@@ -888,7 +1057,7 @@ def render_markdown(report: dict) -> str:
         lines.append(
             f"| {row['day']} | {row['day_status']} | {_fmt_opt(row['supply_source'])} | "
             f"{_fmt_opt(row['automatic_total'])} | {_fmt_opt(row['papers'])} | {_fmt_opt(row['products'])} | "
-            f"{_fmt_opt(row['assisted'])} | {row['manual_or_followup']} | {_fmt_opt(row['carryover_pending'])} | "
-            f"{row['approved']} | {_fmt_opt(row['published'])} | {_fmt_opt(row['ambiguous_overlap_held'])} | {rc} |"
+            f"{_fmt_opt(row['assisted'])} | {_fmt_opt(row['manual_or_followup'])} | {_fmt_opt(row['carryover_pending'])} | "
+            f"{_fmt_opt(row['approved'])} | {_fmt_opt(row['published'])} | {_fmt_opt(row['ambiguous_overlap_held'])} | {rc} |"
         )
     return "\n".join(lines) + "\n"

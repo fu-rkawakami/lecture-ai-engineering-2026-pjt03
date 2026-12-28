@@ -61,7 +61,7 @@ def _paper(
     topic: str = "K02",
     body_canary: str = "SECRET_BODY_TEXT_DO_NOT_LEAK",
 ) -> dict:
-    row = dict(
+    return dict(
         sk=eid,
         run_id=run_id,
         due=day,
@@ -72,7 +72,6 @@ def _paper(
         ),
         discovery_source_ids=routes if routes is not None else ["arxiv"],
     )
-    return row
 
 
 def _product(
@@ -110,6 +109,30 @@ def _product(
     )
 
 
+def _matching_news(
+    days: list[str], counts: list[tuple[int, int]], *, run_id: str = "grant-canary-secret-1"
+) -> list[dict]:
+    rows: list[dict] = []
+    for i, (d, (papers, products)) in enumerate(zip(days, counts, strict=True)):
+        for p in range(papers):
+            rows.append(
+                _paper(
+                    f"p-{i}-{p}", d, f"https://arxiv.org/abs/2612.{i:02d}{p:03d}v1", run_id=run_id
+                )
+            )
+        for r in range(products):
+            rows.append(
+                _product(
+                    f"r-{i}-{r}",
+                    d,
+                    f"https://openai.com/index/d-{i}-{r}/",
+                    "OpenAI",
+                    run_id=run_id,
+                )
+            )
+    return rows
+
+
 def _seven_day_fixture() -> dict:
     days = [f"2026-12-{d:02d}" for d in range(18, 25)]
     nights = {
@@ -122,7 +145,7 @@ def _seven_day_fixture() -> dict:
         days[6]: _night(1, 2),
     }
     news = [
-        # Day 1: paper + same product seen via two routes (not double counted) + another issuer
+        # Day 1: paper + same product seen via two routes (not double counted)
         _paper("e1-paper", days[0], "https://arxiv.org/abs/2612.00001v1", state="PUBLISHED"),
         _product(
             "e1-prod-a",
@@ -171,7 +194,7 @@ def _seven_day_fixture() -> dict:
             "OpenAI",
             routes=["official_rss." + "a" * 16],
         ),
-        # Day 4: 1 auto product + 1 assisted + 1 carryover READY from Day 1 + 1 refill without night_pass
+        # Day 4: 1 auto product + 1 assisted + 1 refill without night_pass
         _product(
             "e4-prod-1",
             days[3],
@@ -247,6 +270,7 @@ def _seven_day_fixture() -> dict:
         bulletins=bulletins,
         reviews=reviews,
         pending_snapshot_verified=True,
+        pending_snapshot_day=days[3],
     )
 
 
@@ -255,7 +279,11 @@ def test_seven_day_table_dedup_and_sanitization():
     report = build_report(payload)
     assert report["mode"] == "daily"
     assert report["mixed_runs"] is False
+    assert report["supply_scope"] == "complete"
     assert report["measured_days"] == 7
+    assert report["missing_days"] == 0
+    assert report["unrun_days"] == 0
+    assert report["unmeasured_days"] == 0
     assert report["zero_days"] == 1
     assert report["automatic_papers"] == 3
     assert report["automatic_products"] == 11
@@ -265,8 +293,7 @@ def test_seven_day_table_dedup_and_sanitization():
     assert report["early_week_met"] is None
 
     div = report["diversity"]
-    # Identified unique announcements: e1-paper, e1-prod-a (dup merged), e2-gcp-1,
-    # e3-paper, e3-prod-1, e3-prod-2, e4-prod-1, e6-known, e7-paper, e7-prod-1, e7-prod-2 = 11
+    assert div["scope"] == "complete"
     assert div["unique_identified_total"] == 11
     assert div["unidentified_identity_count"] == 2  # e2-gcp-ambig, e6-record
     assert div["total_unique_all"] == 13
@@ -283,12 +310,11 @@ def test_seven_day_table_dedup_and_sanitization():
     assert div["top_issuer_share"] == pytest.approx(4 / 11)
     assert div["other_issuers_count"] == 7
     assert div["selection_by_issuer"] is None
-    # Route normalization strips hashes and tracks multi-route hits without inflating unique totals.
     assert div["by_route"]["official_rss"] == 7
     assert div["by_route"]["web_search.ja"] == 1
     assert div["by_route"]["web_search.en"] == 1
 
-    # Check record_counts: {} vs None, low_publication, carryover_pending, manual_or_followup
+    # Pending carryover is ONLY reported on the verified snapshot day, never retroactively.
     days = {r["day"]: r for r in report["days"]}
     assert days["2026-12-18"]["record_counts"] == {"pinned": 1}
     assert days["2026-12-18"]["low_publication"] is True
@@ -298,9 +324,10 @@ def test_seven_day_table_dedup_and_sanitization():
     assert days["2026-12-24"]["low_publication"] is False
     assert days["2026-12-21"]["manual_or_followup"] == 2
     assert days["2026-12-21"]["carryover_pending"] == 1
+    assert days["2026-12-20"]["carryover_pending"] is None
+    assert days["2026-12-24"]["carryover_pending"] is None
     assert days["2026-12-18"]["hold_reasons"] == {"EVIDENCE_REQUIRED": 1}
 
-    # Check no raw body/ID/URL/grant leaks into JSON or Markdown.
     rendered_json = json.dumps(report, ensure_ascii=False)
     rendered_md = render_markdown(report)
     for canary in (
@@ -320,6 +347,8 @@ def test_adding_duplicate_route_does_not_inflate_unique_total():
     base = _seven_day_fixture()
     r1 = build_report(base)
     expanded = _seven_day_fixture()
+    expanded["nights"][base["start_day"]]["initial_supply"]["products"] += 1
+    expanded["nights"][base["start_day"]]["pipeline"]["passed"] += 1
     expanded["news"].append(
         _product(
             "e1-prod-a-route3",
@@ -339,11 +368,7 @@ def test_daily_reconstruction_and_saved_precedence():
     days = [f"2026-12-{d:02d}" for d in range(18, 25)]
     nights = {d: _night(1, 2, include_initial=False) for d in days}
     nights[days[0]] = _night(1, 2, assisted=1, include_initial=False)
-    news = []
-    for i, d in enumerate(days):
-        news.append(_paper(f"p-{i}", d, f"https://arxiv.org/abs/2612.0100{i}v1"))
-        news.append(_product(f"r-{i}-1", d, f"https://openai.com/index/d-{i}-1/", "OpenAI"))
-        news.append(_product(f"r-{i}-2", d, f"https://www.anthropic.com/news/d-{i}-2", "Anthropic"))
+    news = _matching_news(days, [(1, 2)] * 7)
     news.append(
         _product(
             "r-0-assisted",
@@ -370,8 +395,9 @@ def test_daily_reconstruction_and_saved_precedence():
     damaged["nights"][days[0]]["initial_supply"]["papers"] = -1
     bad_saved = build_report(damaged)
     assert bad_saved["days"][0]["day_status"] == "unmeasured"
-    assert bad_saved["days"][0]["supply_source"] is None
+    assert bad_saved["days"][0]["supply_source"] == "saved_invalid"
     assert bad_saved["daily_target_met"] is None
+    assert bad_saved["diversity"]["by_issuer"] is None
 
     # Missing origin or passed mismatch prevents reconstruction.
     bad_origin = json.loads(json.dumps(payload))
@@ -386,19 +412,22 @@ def test_daily_reconstruction_and_saved_precedence():
     assert r_passed["days"][1]["day_status"] == "unmeasured"
     assert r_passed["daily_target_met"] is None
 
-    # Duplicate ID invalidates completeness and reconstruction.
+    # Duplicate ID invalidates completeness, reconstruction, and diversity dicts.
     dup = json.loads(json.dumps(payload))
     dup["news"].append(dict(dup["news"][0]))
     r_dup = build_report(dup)
     assert r_dup["news_complete"] is False
     assert r_dup["daily_target_met"] is None
+    assert r_dup["diversity"]["scope"] == "none"
+    assert r_dup["diversity"]["unique_identified_total"] is None
+    assert r_dup["diversity"]["by_issuer"] is None
 
     # early mode must NOT reconstruct missing initial_supply when passed > 0.
     early_missing = dict(
         start_day=days[0],
         end_day=days[-1],
         nights={d: _night(2, 3, mode="early", include_initial=False) for d in days},
-        news=news,
+        news=_matching_news(days, [(2, 3)] * 7),
         news_complete=True,
     )
     r_early = build_report(early_missing)
@@ -406,7 +435,24 @@ def test_daily_reconstruction_and_saved_precedence():
     assert r_early["early_week_met"] is None
 
 
-def test_target_boundaries_mixed_runs_and_missing_days():
+def test_saved_supply_contradiction_with_complete_news():
+    days = [f"2026-12-{d:02d}" for d in range(18, 25)]
+    nights = {d: _night(1, 2, mode="daily") for d in days}
+    # news=[] with news_complete=True contradicts saved 21/14 counts.
+    res = build_report(
+        dict(start_day=days[0], end_day=days[-1], nights=nights, news=[], news_complete=True)
+    )
+    assert res["daily_target_met"] is None
+    assert res["supply_scope"] == "none"
+    assert res["automatic_total"] is None
+    assert res["days"][0]["supply_consistent"] is False
+    assert res["days"][0]["supply_source"] == "saved_inconsistent"
+    assert res["days"][0]["saved_initial_supply"] == dict(papers=1, products=2, assisted=0)
+    assert res["diversity"]["by_issuer"] is None
+    assert res["diversity"]["total_unique_all"] is None
+
+
+def test_target_boundaries_mixed_runs_and_missing_vs_unrun():
     days = [f"2026-12-{d:02d}" for d in range(18, 25)]
 
     def make_daily(counts):
@@ -417,7 +463,7 @@ def test_target_boundaries_mixed_runs_and_missing_days():
                 nights={
                     d: _night(p, r, mode="daily") for d, (p, r) in zip(days, counts, strict=True)
                 },
-                news=[],
+                news=_matching_news(days, counts),
                 news_complete=True,
             )
         )
@@ -434,7 +480,7 @@ def test_target_boundaries_mixed_runs_and_missing_days():
                 nights={
                     d: _night(p, r, mode="early") for d, (p, r) in zip(days, counts, strict=True)
                 },
-                news=[],
+                news=_matching_news(days, counts),
                 news_complete=True,
             )
         )
@@ -445,48 +491,135 @@ def test_target_boundaries_mixed_runs_and_missing_days():
     ng_early = make_early([(2, 3)] * 5 + [(3, 2), (0, 0)])
     assert ng_early["early_week_met"] is False
 
-    # Missing day, failed day, incomplete news, mixed mode, or mismatched run_id -> None.
+    # Distinguish missing day, explicit unrun state, and unknown/bogus state.
     nights = {d: _night(1, 2, mode="daily") for d in days}
-    missing = dict(nights)
-    missing.pop(days[3])
-    assert (
-        build_report(
-            dict(start_day=days[0], end_day=days[-1], nights=missing, news=[], news_complete=True)
-        )["daily_target_met"]
-        is None
+    news = _matching_news(days, [(1, 2)] * 7)
+    combo = dict(nights)
+    combo.pop(days[1])  # missing
+    combo[days[2]] = _night(1, 2, state="FAILED")  # explicit unrun
+    combo[days[3]] = _night(1, 2, state="BOGUS_STATE")  # unknown -> unmeasured
+    r_combo = build_report(
+        dict(start_day=days[0], end_day=days[-1], nights=combo, news=news, news_complete=True)
     )
-    failed = dict(nights)
-    failed[days[2]] = _night(1, 2, state="FAILED")
-    r_fail = build_report(
-        dict(start_day=days[0], end_day=days[-1], nights=failed, news=[], news_complete=True)
-    )
-    assert r_fail["unrun_days"] == 1
-    assert r_fail["daily_target_met"] is None
+    assert r_combo["missing_days"] == 1
+    assert r_combo["unrun_days"] == 1
+    assert r_combo["unmeasured_days"] == 1
+    assert r_combo["daily_target_met"] is None
+    by_day = {r["day"]: r["day_status"] for r in r_combo["days"]}
+    assert by_day[days[1]] == "missing"
+    assert by_day[days[2]] == "unrun"
+    assert by_day[days[3]] == "unmeasured"
 
-    assert (
-        build_report(
-            dict(start_day=days[0], end_day=days[-1], nights=nights, news=[], news_complete=False)
-        )["daily_target_met"]
-        is None
+    # Incomplete news or mixed runs -> diversity outputs are None, never 0 / {}.
+    r_inc = build_report(
+        dict(start_day=days[0], end_day=days[-1], nights=nights, news=[], news_complete=False)
     )
+    assert r_inc["daily_target_met"] is None
+    assert r_inc["diversity"]["scope"] == "none"
+    assert r_inc["diversity"]["by_issuer"] is None
+    assert r_inc["diversity"]["total_unique_all"] is None
+    assert r_inc["lectures"] is None
+    assert r_inc["topics"] is None
 
     mixed_mode = dict(nights)
     mixed_mode[days[0]] = _night(1, 2, mode="early")
     r_mix = build_report(
-        dict(start_day=days[0], end_day=days[-1], nights=mixed_mode, news=[], news_complete=True)
+        dict(start_day=days[0], end_day=days[-1], nights=mixed_mode, news=news, news_complete=True)
     )
     assert r_mix["mixed_runs"] is True
+    assert r_mix["supply_scope"] == "none"
+    assert r_mix["automatic_total"] is None
+    assert r_mix["diversity"]["by_issuer"] is None
     assert r_mix["daily_target_met"] is None
     assert r_mix["early_week_met"] is None
 
-    mixed_run = dict(nights)
-    mixed_run[days[0]] = _night(1, 2, run_id="other-grant")
-    assert (
-        build_report(
-            dict(start_day=days[0], end_day=days[-1], nights=mixed_run, news=[], news_complete=True)
-        )["daily_target_met"]
-        is None
+    # All days unmeasured -> automatic totals are None, not 0.
+    all_missing = build_report(
+        dict(start_day=days[0], end_day=days[-1], nights={}, news=[], news_complete=True)
     )
+    assert all_missing["supply_scope"] == "none"
+    assert all_missing["automatic_total"] is None
+    assert all_missing["automatic_papers"] is None
+    assert all_missing["automatic_products"] is None
+    assert all_missing["five_with_three_days"] is None
+    assert all_missing["missing_days"] == 7
+
+
+def test_media_outlet_not_issuer_and_order_independent_conflict():
+    days = ["2026-12-18", "2026-12-19"]
+    # Media report with item.source="CodeZine" must NOT become issuer="CodeZine".
+    report_media = build_report(
+        dict(
+            start_day=days[0],
+            end_day=days[1],
+            nights={days[0]: _night(0, 2), days[1]: _night(0, 0)},
+            news=[
+                _product(
+                    "m1",
+                    days[0],
+                    "https://codezine.jp/article/detail/99999",
+                    "CodeZine",
+                    rights=dict(press="codezine", source_kind="report"),
+                    routes=["report_rss." + "d" * 16],
+                ),
+                _product(
+                    "m2",
+                    days[0],
+                    "https://publickey1.jp/blog/26/example.html",
+                    "Publickey",
+                    rights=dict(press="publickey", source_kind="report", issuer="OpenAI"),
+                    routes=["report_rss." + "e" * 16],
+                ),
+            ],
+            news_complete=True,
+        )
+    )
+    assert report_media["diversity"]["unidentified_identity_count"] == 0
+    assert report_media["diversity"]["by_issuer"] == {"OpenAI": 1, "unknown": 1}
+    assert report_media["diversity"]["by_medium"] == {"report": 2}
+    assert "CodeZine" not in report_media["diversity"]["by_issuer"]
+    assert "Publickey" not in report_media["diversity"]["by_issuer"]
+    assert report_media["diversity"]["total_unique_all"] == 2
+
+    # Conflicting issuers on the same announcement must yield "unknown" regardless of input order.
+    r_a = _product(
+        "c1",
+        days[0],
+        "https://example.org/shared-announcement",
+        "OpenAI",
+        rights=dict(
+            source_kind="official",
+            issuer="OpenAI",
+            product="Shared",
+            release="1.0",
+            source_date=days[0],
+            change="GA",
+        ),
+    )
+    r_b = _product(
+        "c2",
+        days[0],
+        "https://example.org/shared-announcement",
+        "Anthropic",
+        rights=dict(
+            source_kind="official",
+            issuer="Anthropic",
+            product="Shared",
+            release="1.0",
+            source_date=days[0],
+            change="GA",
+        ),
+    )
+    nights = {days[0]: _night(0, 2), days[1]: _night(0, 0)}
+    fwd = build_report(
+        dict(start_day=days[0], end_day=days[1], nights=nights, news=[r_a, r_b], news_complete=True)
+    )
+    rev = build_report(
+        dict(start_day=days[0], end_day=days[1], nights=nights, news=[r_b, r_a], news_complete=True)
+    )
+    assert fwd == rev
+    assert fwd["diversity"]["by_issuer"] == {"unknown": 1}
+    assert fwd["diversity"]["top_issuer_share"] is None
 
 
 def test_zero_denominator_and_single_medium_reduction_comparison():
@@ -503,7 +636,6 @@ def test_zero_denominator_and_single_medium_reduction_comparison():
     assert zero_res["diversity"]["top_issuer_share"] is None
     assert zero_res["diversity"]["top_issuer"] is None
 
-    # Compare cutting dominant issuer vs genuine growth: total_unique_all exposes the drop.
     before = build_report(
         dict(
             start_day=days[0],
@@ -546,22 +678,35 @@ def test_selection_candidates_and_cli_sanitized_errors(tmp_path, capsys):
             days[0]: [
                 dict(url="https://openai.com/index/c1/"),
                 dict(record_grant="secret-rg", issuer="SecretLab"),
+                dict(press="codezine", source_kind="report", issuer="CodeZine"),
             ],
             days[1]: [dict(route="arxiv")],
         },
     )
     res = build_report(payload)
-    assert res["diversity"]["selection_by_issuer"] == {"OpenAI": 1, "arXiv": 1, "unknown": 1}
+    assert res["diversity"]["selection_by_issuer"] == {"OpenAI": 1, "arXiv": 1, "unknown": 2}
     assert "SecretLab" not in json.dumps(res)
+    assert "CodeZine" not in json.dumps(res)
 
     src = tmp_path / "canary_input.json"
-    src.write_text(json.dumps(payload), encoding="utf-8")
+    original_text = json.dumps(payload)
+    src.write_text(original_text, encoding="utf-8")
     assert cli.main(["--input", str(src), "--format", "markdown"]) == 0
     out = capsys.readouterr().out
     assert "# 供給・発表元集計レポート" in out
     assert "secret-rg" not in out
 
-    # CLI error paths must emit only fixed error codes, never raw paths or values.
+    # Same file (direct and via symlink) must be rejected without modifying input.
+    assert cli.main(["--input", str(src), "--output", str(src)]) == 1
+    assert capsys.readouterr().err == "ERROR:SAME_INPUT_OUTPUT\n"
+    assert src.read_text(encoding="utf-8") == original_text
+
+    link = tmp_path / "input_link.json"
+    link.symlink_to(src)
+    assert cli.main(["--input", str(src), "--output", str(link)]) == 1
+    assert capsys.readouterr().err == "ERROR:SAME_INPUT_OUTPUT\n"
+    assert src.read_text(encoding="utf-8") == original_text
+
     missing_path = tmp_path / "DO_NOT_LEAK_PATH.json"
     assert cli.main(["--input", str(missing_path)]) == 1
     err = capsys.readouterr().err
