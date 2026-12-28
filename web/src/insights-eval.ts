@@ -206,7 +206,7 @@ const SOURCE_STATUS_META = {
   DONE: { label: "取得済み", severity: "normal" },
   EMPTY: { label: "該当なし", severity: "normal" },
   PARTIAL: { label: "一部取得", severity: "warn" },
-  HELD: { label: "保留", severity: "warn" },
+  HELD: { label: "取得見送り", severity: "warn" },
   FAILED: { label: "取得失敗", severity: "warn" },
   PENDING: { label: "待機中", severity: "normal" },
   NOT_RUN: { label: "未実行", severity: "normal" },
@@ -631,6 +631,76 @@ export function normalizeSourceOutcomes(
   return { mode: "none", unrecordedStructured: false, items: [] };
 }
 
+const sourceDisplayTier = (status: string): number => {
+  if (status === "DONE" || status === "PARTIAL") return 0;
+  if (status === "EMPTY") return 1;
+  return 2;
+};
+
+export function orderSourceOutcomesForDisplay(
+  items: readonly NormalizedSourceItem[],
+): NormalizedSourceItem[] {
+  return items
+    .map((item, index) => ({ item, index, tier: sourceDisplayTier(item.status) }))
+    .sort((a, b) => a.tier - b.tier || a.index - b.index)
+    .map((entry) => entry.item);
+}
+
+export function shouldShowSourceReached(
+  row: Pick<NormalizedSourceItem, "status" | "reached">,
+  mode: NormalizedSourceOutcomes["mode"],
+): boolean {
+  if (mode !== "structured") return false;
+  return (
+    (row.reached !== null && row.reached > 0) || row.status === "DONE" || row.status === "PARTIAL"
+  );
+}
+
+export function formatSourceGuideNote(
+  selectedTotal: number | null | undefined,
+  mode: NormalizedSourceOutcomes["mode"],
+): string {
+  if (mode === "legacy") {
+    return "各情報源の取得件数と、上の「選定と照合の内訳」の件数は集計単位や対象が異なります。";
+  }
+  if (selectedTotal == null) {
+    return "各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが選定に進みます。";
+  }
+  if (selectedTotal === 0) {
+    return "今回の選定対象は 0 件でした。取得済みの素材があっても、重複・鮮度切れ・対象外や処理済みとして除かれた場合は 0 件になります。";
+  }
+  return `各情報源で取得した素材から、重複・鮮度切れ・対象外などを除いたものが上の「今回の選定対象（${selectedTotal.toLocaleString("ja-JP")} 件）」に進みます。`;
+}
+
+export function formatSourceReason(
+  row: Pick<NormalizedSourceItem, "status" | "reasonCode">,
+  lookup: (code: string) => string,
+): string {
+  if (row.reasonCode === "TEMPORARY_FAILURE") {
+    return row.status === "PARTIAL"
+      ? "通信エラーや一時的な障害により、一部を取得できませんでした。続く場合は確認してください。"
+      : "取得先との通信エラーや一時的な障害により取得できませんでした。続く場合は確認してください。";
+  }
+  if (row.reasonCode === "INVALID_RESPONSE") {
+    return row.status === "PARTIAL"
+      ? "一部で想定外の形式のデータが返ったため、その分の取り込みを見送りました。続く場合は取得処理の確認が必要です。"
+      : "取得先から想定外の形式のデータが返ったため、今回の取り込みを見送りました。続く場合は取得処理の確認が必要です。";
+  }
+  if (row.reasonCode) {
+    return lookup(row.reasonCode);
+  }
+  if (row.status === "HELD") {
+    return "詳しい理由は記録されていません。今回は取り込みを見送りました。";
+  }
+  if (row.status === "FAILED") {
+    return "詳しい理由は記録されていません。今回は取り込めませんでした。";
+  }
+  if (row.status === "PARTIAL") {
+    return "一部のみ取得しました（詳しい理由は記録されていません）。";
+  }
+  return "";
+}
+
 export function isExpectedRunDay(
   d: Pick<InsightsEvalDay, "day" | "state" | "published" | "monitor">,
   opts: Pick<DayEvalOptions, "referenceNowMs" | "operationStartDay">,
@@ -864,7 +934,9 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
         push(
           `SOURCE_${row.status}:${row.sourceId}`,
           "warn",
-          `${row.displayName}が${row.statusLabel}`,
+          row.status === "HELD"
+            ? `${row.displayName}の取得を見送り`
+            : `${row.displayName}が${row.statusLabel}`,
           row.reasonCode ? `理由コード: ${row.reasonCode}` : "情報源の状態を確認してください。",
           "sources",
           row.reasonCode ?? undefined,
