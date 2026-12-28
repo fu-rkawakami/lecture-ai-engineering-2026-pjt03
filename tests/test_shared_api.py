@@ -12,11 +12,15 @@ from test_operations import env as env
 from test_operations_inspection import inspect, submit
 from test_operator_quality import save
 
+from pjt03.common.clock import JST, millis
+from pjt03.common.rehearsal import rehearsal
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.desk import Desk, minute
+from pjt03.daily.policy import OWNER_POLICY, OWNER_STOP
 from pjt03.daily.revision import FIELDS
 from pjt03.editorial.selection import Hold
-from pjt03.operations import discovery, manual, shared_run
+from pjt03.operations import console, discovery, manual, shared_io, shared_run
+from pjt03.operations.owner_window import Window, prepare
 from pjt03.reader.contract import ApiError
 
 
@@ -41,6 +45,10 @@ def test_only_rehearsal_routes_and_frozen_time(isolated):
     desk = call(isolated, "admin/desk")
     assert flags.items() <= desk.items()
     assert not desk["articles"] and not desk["reviews"] and desk["control"] is None
+    assert desk["metrics"]["budget_status"] is None
+    assert set(desk["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
+    assert desk["settings_snapshot"]["enabled"] is True
+    assert desk["settings_snapshot"]["live"] is True
     assert desk["metrics"]["views"] == 0 and desk["metrics"]["last_monitor"] == "本日未確認"
     assert desk["inspection"]["day"] == desk["insights"]["days"][-1]["day"] == flags["manual_day"]
     assert call(isolated, "admin/costs")["day"] == flags["manual_day"]
@@ -346,3 +354,305 @@ def test_shared_full_review_queue_commits_in_one_issue(isolated, draft):
     assert len(set(issue["ids"])) == 20
     assert desk.publish() == issue
     assert call(isolated, "v1/news")["today_count"] == 20
+
+
+@pytest.mark.parametrize(
+    "at_iso,limit,expected_limit",
+    [
+        ("2026-12-25T23:59:59+09:00", 4_000_000, 4_000_000),
+        ("2026-12-26T00:00:00+09:00", 4_000_000, 3_500_000),
+        ("2026-12-28T12:00:00+09:00", 4_000_000, 3_500_000),
+        ("2027-01-14T23:59:59+09:00", 4_000_000, 3_500_000),
+        ("2027-01-15T00:00:00+09:00", 4_000_000, 4_000_000),
+        ("2026-12-28T12:00:00+09:00", 3_000_000, 3_000_000),
+    ],
+)
+def test_settings_snapshot_limit_boundaries_and_keys(monkeypatch, at_iso, limit, expected_limit):
+    monkeypatch.setenv("LIVE_ENABLED", "true")
+    until = datetime(2027, 2, 1, 0, 0, 0, 123000, JST)
+    binding = dict(until=millis(until), limit=limit, revision=7, source="ignored")
+    snap = console.settings_snapshot(binding, datetime.fromisoformat(at_iso))
+    assert set(snap) == {"until", "limit_micro_usd", "enabled", "live"}
+    assert snap["until"] == until.isoformat()
+    assert snap["limit_micro_usd"] == expected_limit
+    assert snap["enabled"] is True
+    assert snap["live"] is True
+
+
+@pytest.mark.parametrize(
+    "at_iso,extra,expected_enabled",
+    [
+        ("2026-12-27T06:59:59+09:00", {}, True),
+        ("2026-12-27T07:00:00+09:00", {}, False),
+        ("2026-12-27T07:00:01+09:00", {}, False),
+        ("2026-12-27T06:59:59+09:00", {"paused": True}, False),
+        ("2026-12-27T06:59:59+09:00", {"revoked": True}, False),
+    ],
+)
+def test_settings_snapshot_enabled_and_live(monkeypatch, at_iso, extra, expected_enabled):
+    until = datetime(2026, 12, 27, 7, 0, 0, tzinfo=JST)
+    binding = dict(until=millis(until), limit=4_000_000, **extra)
+    for raw_live, expected_live in [("true", True), ("false", False), (None, False)]:
+        if raw_live is None:
+            monkeypatch.delenv("LIVE_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("LIVE_ENABLED", raw_live)
+        snap = console.settings_snapshot(binding, datetime.fromisoformat(at_iso))
+        assert snap["enabled"] is expected_enabled
+        assert snap["live"] is expected_live
+
+
+def test_settings_snapshot_virtual_vs_real_mismatch_and_isolation(isolated, monkeypatch):
+    # Pure function: both directions of virtual/real mismatch around until.
+    until = datetime(2026, 12, 20, 12, 0, 0, tzinfo=JST)
+    binding = dict(until=millis(until), limit=4_000_000)
+    monkeypatch.setenv("LIVE_ENABLED", "true")
+    # virtual (12/18) < until (12/20) <= real (12/28) -> False
+    assert console.settings_snapshot(binding, datetime(2026, 12, 28, 0, 0, tzinfo=JST)) == dict(
+        until=until.isoformat(),
+        limit_micro_usd=3_500_000,
+        enabled=False,
+        live=True,
+    )
+    # real (12/19) < until (12/20) <= virtual (12/22) -> True
+    assert console.settings_snapshot(binding, datetime(2026, 12, 19, 0, 0, tzinfo=JST)) == dict(
+        until=until.isoformat(),
+        limit_micro_usd=4_000_000,
+        enabled=True,
+        live=True,
+    )
+
+    # Inside isolated() with real clock at 2026-12-26, settings_snapshot must evaluate
+    # strictly at the explicit `at` and restore the exact same rehearsal context.
+    _, clock = isolated
+    clock.at = datetime(2026, 12, 26, 9, 0, tzinfo=JST)
+    shared_run.start(*isolated, "owner")
+    run = manual.current(*isolated, "owner")
+    scoped, virtual, _ = shared_run.session(run)
+    assert virtual.now().date().isoformat() == "2026-12-18"
+    with shared_io.isolated(scoped, virtual, None):
+        before_io = rehearsal.get()
+        assert before_io is not None
+        snap_before = console.settings_snapshot(
+            dict(until=millis(datetime(2026, 12, 28, 0, 0, tzinfo=JST)), limit=4_000_000),
+            datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST),
+        )
+        assert snap_before["limit_micro_usd"] == 4_000_000
+        assert snap_before["enabled"] is True
+        assert rehearsal.get() is before_io
+
+        snap = console.settings_snapshot(
+            dict(until=millis(datetime(2026, 12, 28, 0, 0, tzinfo=JST)), limit=4_000_000),
+            datetime(2026, 12, 26, 9, 0, tzinfo=JST),
+        )
+        assert snap["limit_micro_usd"] == 3_500_000
+        assert snap["enabled"] is True
+        assert rehearsal.get() is before_io
+
+
+def test_shared_desk_real_date_limit_and_read_only_keys(isolated):
+    base, clock = isolated
+    # Normal mode must omit settings_snapshot and keep control.
+    normal = call(isolated, "admin/desk")
+    assert "settings_snapshot" not in normal and normal["control"] is not None
+
+    clock.at = datetime(2026, 12, 25, 23, 30, tzinfo=JST)
+    shared_run.start(*isolated, "owner")
+    before = call(isolated, "admin/desk")
+    assert before["control"] is None
+    assert before["metrics"]["budget_status"] is None
+    assert before["manual_day"] == "2026-12-18"
+    assert before["settings_snapshot"]["limit_micro_usd"] == 4_000_000
+    assert call(isolated, "admin/costs")["total"]["ceiling"] == 4_000_000
+
+    clock.at = datetime(2026, 12, 26, 0, 0, tzinfo=JST)
+    run = manual.current(*isolated, "owner")
+    prefix = "SIM#" + run.marker["run_id"] + "#"
+
+    seen = []
+
+    def check_ops(params, model, **kwargs):
+        assert model.name in ("GetItem", "Query")
+        seen.append(model.name)
+        if model.name == "Query":
+            assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(prefix)
+            return
+        pk, sk = (params["Key"][key]["S"] for key in ("pk", "sk"))
+        assert pk.startswith(prefix) or (pk, sk) in (
+            manual.KEY,
+            ("SETUP", "READY"),
+            ("CONTROL", "PERMISSION"),
+        )
+
+    events = base.client.meta.events
+    events.register("before-parameter-build.dynamodb.*", check_ops)
+    try:
+        after = call(isolated, "admin/desk")
+    finally:
+        events.unregister("before-parameter-build.dynamodb.*", check_ops)
+    assert seen and "GetItem" in seen
+    assert after["control"] is None
+    assert after["metrics"]["budget_status"] is None
+    assert set(after["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
+    assert after["settings_snapshot"]["limit_micro_usd"] == 3_500_000
+    assert after["settings_snapshot"]["enabled"] is True
+    costs = call(isolated, "admin/costs")
+    assert costs["day"] == "2026-12-18"
+    # Inside isolated(), effective_limit() uses review_date() (real clock date 2026-12-26),
+    # while costs["day"] remains the virtual day (2026-12-18) for non-Window runs.
+    assert costs["total"]["ceiling"] == 3_500_000
+
+
+def test_shared_desk_single_server_clock_read(isolated, monkeypatch):
+    _, clock = isolated
+    # Start near the 2026-12-25 -> 2026-12-26 JST boundary and right before binding until.
+    clock.at = datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST)
+    shared_run.start(*isolated, "owner")
+    run = manual.current(*isolated, "owner")
+    scoped, virtual, _ = shared_run.session(run)
+
+    class AdvancingClock:
+        def __init__(self, first, second):
+            self.values = [first, second]
+            self.reads = 0
+
+        def now(self):
+            idx = min(self.reads, len(self.values) - 1)
+            self.reads += 1
+            return self.values[idx]
+
+    # Case 1: crosses 2026-12-25 -> 2026-12-26 if read twice.
+    boundary_clock = AdvancingClock(
+        datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST),
+        datetime(2026, 12, 26, 0, 0, 0, tzinfo=JST),
+    )
+    desk = console.dashboard(
+        scoped, virtual, shared_start=manual.START, server_clock=boundary_clock
+    )
+    assert boundary_clock.reads == 1
+    assert desk["server_now"] == "2026-12-25T23:59:59+09:00"
+    assert desk["settings_snapshot"]["limit_micro_usd"] == 4_000_000
+
+    # Case 2: crosses until if read twice.
+    binding = scoped.get("SETUP", "READY")
+    until_dt = datetime.fromtimestamp(binding["until"] / 1000, JST)
+    until_clock = AdvancingClock(until_dt - timedelta(seconds=1), until_dt)
+    desk2 = console.dashboard(scoped, virtual, shared_start=manual.START, server_clock=until_clock)
+    assert until_clock.reads == 1
+    assert desk2["server_now"] == (until_dt - timedelta(seconds=1)).isoformat()
+    assert desk2["settings_snapshot"]["enabled"] is True
+
+
+def test_window_desk_settings_snapshot_isolated_from_normal_ledger(isolated, monkeypatch):
+    base, clock = isolated
+    clock.at = datetime(2026, 12, 27, 10, 0, 0, tzinfo=JST)
+    monkeypatch.setenv("OWNER_WINDOW_ID", "b" * 32)
+    win = Window(base)
+    data = dict(
+        base.get("CONTROL", "PERMISSION")["data"],
+        policy_id=OWNER_POLICY,
+        expires_at=OWNER_STOP.isoformat(),
+        limit_micro_usd=3_500_000,
+        google_paid=False,
+    )
+    routes = dict(
+        routes=["durability"],
+        metadata=True,
+        policy_id="test",
+        until=millis(OWNER_STOP),
+        min_interval_s=3600,
+        search_bounds_verified=False,
+    )
+    prepare(win, clock, "owner", permit_data=data, routes=routes, bulletins=["gcp"])
+    clock.at += timedelta(seconds=1)
+    shared_run.start(win, clock, "owner")
+    run = manual.current(win, clock, "owner")
+    prefix = "SIM#" + run.marker["run_id"] + "#"
+
+    seen = []
+
+    def check_no_normal_ledger(params, model, **kwargs):
+        assert model.name in ("GetItem", "Query")
+        seen.append(model.name)
+        if model.name == "GetItem":
+            pk = params["Key"]["pk"]["S"]
+            assert pk.startswith(prefix)
+        elif model.name == "Query":
+            assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(prefix)
+
+    events = base.client.meta.events
+    events.register("before-parameter-build.dynamodb.*", check_no_normal_ledger)
+    try:
+        win_desk = call(isolated, "admin/desk")
+    finally:
+        events.unregister("before-parameter-build.dynamodb.*", check_no_normal_ledger)
+    assert seen and "GetItem" in seen
+
+    win_snap = win_desk["settings_snapshot"]
+    assert win_desk["control"] is None
+    assert set(win_snap) == {"until", "limit_micro_usd", "enabled", "live"}
+    assert win_snap["until"] == OWNER_STOP.isoformat()
+    assert win_snap["limit_micro_usd"] == 3_500_000
+    assert win_snap["enabled"] is True
+    assert win_snap["live"] is True
+    assert call(isolated, "admin/costs")["day"] == "2026-12-27"
+
+    # Non-Window with identical binding and real timestamp matches settings_snapshot.
+    non_win_snap = console.settings_snapshot(
+        dict(until=millis(OWNER_STOP), limit=3_500_000),
+        datetime.fromisoformat(win_desk["server_now"]),
+    )
+    assert win_snap == non_win_snap
+
+
+@pytest.mark.parametrize(
+    "mutation", ["until", "limit", "paused", "revoked", "delete_base", "delete_scoped"]
+)
+def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, monkeypatch, mutation):
+    base, clock = isolated
+    clock.at = datetime(2026, 12, 26, 9, 0, tzinfo=JST)
+    shared_run.start(*isolated, "owner")
+    run = manual.current(*isolated, "owner")
+    scoped, _, _ = shared_run.session(run)
+    orig_dashboard = console.dashboard
+
+    if mutation == "delete_scoped":
+        # Missing SETUP/READY in Scoped must fail before returning 200.
+        base.client.delete_item(
+            TableName=base.table,
+            Key={"pk": {"S": scoped.partition("SETUP")}, "sk": {"S": "READY"}},
+        )
+        assert scoped.get("SETUP", "READY") == {}
+        with pytest.raises((ApiError, Hold)):
+            call(isolated, "admin/desk")
+        return
+
+    mutated = False
+
+    def mutate_mid_request(*args, **kwargs):
+        nonlocal mutated
+        result = orig_dashboard(*args, **kwargs)
+        row = base.get("SETUP", "READY")
+        if mutation == "delete_base":
+            base.client.delete_item(
+                TableName=base.table,
+                Key={"pk": {"S": "SETUP"}, "sk": {"S": "READY"}},
+            )
+            mutated = True
+            return result
+        if mutation == "until":
+            row["until"] -= 60_000
+        elif mutation == "limit":
+            row["limit"] = 3_000_000
+        elif mutation == "paused":
+            row["paused"] = True
+        elif mutation == "revoked":
+            row["revoked"] = True
+        base.commit(row)
+        mutated = True
+        return result
+
+    monkeypatch.setattr(console, "dashboard", mutate_mid_request)
+    with pytest.raises((ApiError, Hold)):
+        call(isolated, "admin/desk")
+    assert mutated is True

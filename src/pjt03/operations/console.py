@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, millis, utc
+from pjt03.common.rehearsal import rehearsal
 from pjt03.daily import quality
 from pjt03.daily.desk import Desk
 from pjt03.daily.export import operations_input
@@ -51,6 +52,27 @@ def save_source(store, body):
 
 def _article_defaults(items):
     return [{"discovery_source_ids": None, "evidence_sources": None, **item} for item in items]
+
+
+def settings_snapshot(binding, at):
+    real_now = utc(at).astimezone(JST)
+    # Evaluate strictly at the single real_now instant passed in (match server_now),
+    # without triggering a second clock read via rehearsal.review_date().
+    token = rehearsal.set(None)
+    try:
+        limit = effective_limit(binding["limit"], day=real_now.date().isoformat())
+    finally:
+        rehearsal.reset(token)
+    return dict(
+        until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
+        limit_micro_usd=limit,
+        enabled=(
+            "paused" not in binding
+            and "revoked" not in binding
+            and millis(real_now) < binding["until"]
+        ),
+        live=live(),
+    )
 
 
 def dashboard(store, clock, *, shared_start=None, server_clock=None):
@@ -103,8 +125,12 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
     if early:
         result["early"] = True
         if not binding:
+            if shared_start is not None:
+                raise ApiError(409, "UNAVAILABLE")
             return result
     if not binding:
+        if shared_start is not None:
+            raise ApiError(409, "UNAVAILABLE")
         from pjt03.operations.preview import available
 
         if items := available(store, clock):
@@ -113,18 +139,20 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
     enabled = (
         "paused" not in binding and "revoked" not in binding and millis(now) < binding["until"]
     )
-    result["control"] = dict(
-        enabled=enabled,
-        revision=binding["revision"],
-        source="arXiv cs.IR" if early else "arXiv cs.CL",
-        until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
-        limit_micro_usd=effective_limit(binding["limit"], day=cost_day),
-        live=live(),
-    )
     if shared_start is None:
+        result["control"] = dict(
+            enabled=enabled,
+            revision=binding["revision"],
+            source="arXiv cs.IR" if early else "arXiv cs.CL",
+            until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
+            limit_micro_usd=effective_limit(binding["limit"], day=cost_day),
+            live=live(),
+        )
         metrics["budget_status"] = daily_budget_status(
             binding["limit"], total, day=now.date().isoformat()
         )
+    else:
+        result["settings_snapshot"] = settings_snapshot(binding, real_now)
     if enabled:
         desk = Desk(store, clock, active(store, now))
         admin_rows = desk.admin()
