@@ -381,7 +381,7 @@ def run_for_width(browser, out: Path, width: int) -> None:
         page.locator(f'article.story-card h2 a[id="link-{article["entry_id"]}"]').click()
         title_el = page.locator("#article-title")
         abstract_el = page.locator(".abstract")
-        connection_el = page.locator(".connection")
+        connection_el = page.locator(".connection > p")
         expect(title_el).to_be_visible()
         expect(title_el).to_have_text(article["title"])
         expect(abstract_el).to_be_visible()
@@ -518,8 +518,9 @@ def run_for_width(browser, out: Path, width: int) -> None:
         )
     first_article = READER_ARTICLES[0]
     page.locator(f'article.story-card h2 a[id="link-{first_article["entry_id"]}"]').click()
-    expect(page.locator(".connection")).to_be_visible()
-    expect(page.locator(".connection")).to_contain_text(first_article["explanation"])
+    returned_connection = page.locator(".connection > p")
+    expect(returned_connection).to_be_visible()
+    expect(returned_connection).to_contain_text(first_article["explanation"])
     returned_detail_text = page.locator("body").inner_text()
     for canary in REVIEW_ONLY_CANARIES:
         assert canary not in returned_detail_text, (
