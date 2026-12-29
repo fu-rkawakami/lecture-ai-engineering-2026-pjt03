@@ -119,7 +119,10 @@ def reader_route(
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
         key = detail[1]
-        data = reader.detail(key, **params)
+        if desk.is_published_view_only(key):
+            data = Reader(DailyShelf(desk), clock, lambda: Role.MONITOR).detail(key, **params)
+        else:
+            data = reader.detail(key, **params)
         if role == "monitor":
             return data
         if op := data.get("operation"):
@@ -160,6 +163,8 @@ def reader_route(
             row = store.get("OP", receipt)
             if not row or int(clock.now().timestamp()) >= row["expires_at"]:
                 raise ApiError(409, "OPERATION_EXPIRED")
+            if desk.is_published_view_only(row["entry"]):
+                raise ApiError(404, "UNAVAILABLE")
             expires = datetime.fromtimestamp(row["expires_at"], JST)
             reader.restore_operation(
                 key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)

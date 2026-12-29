@@ -207,7 +207,7 @@ class Desk:
         if window(self.store) is not None:
             self.store.check()
 
-    def _usable(self, row, binding=None, *, at=None):
+    def _usable(self, row, binding=None, *, at=None, published_view=False):
         from pjt03.operations.owner_window import window
 
         real_now = None
@@ -218,6 +218,8 @@ class Desk:
                 if type(ret) is not int or real_now >= datetime.fromtimestamp(ret, UTC):
                     return False
         if "release" not in row:
+            if real_now is not None and millis(real_now) >= self.permit.until:
+                return False
             return True
         from pjt03.operations.releases import allowed
 
@@ -231,6 +233,10 @@ class Desk:
             if not valid_row(self.store, row, binding, at or self.now()):
                 return False
         if real_now is not None and not allowed(binding, rights, real_now):
+            if published_view:
+                from pjt03.operations.published_view import allowed_published_view
+
+                return allowed_published_view(self, row, binding, real_now, at=at or self.now())
             return False
         return (
             self.permit.purpose in ("daily", "early")
@@ -624,7 +630,8 @@ class Desk:
         items = [
             current(r)
             for r in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"]))
-            if self._usable(r) and ("supplement" not in r or is_approved(r))
+            if self._usable(r, published_view=r["state"] == "PUBLISHED")
+            and ("supplement" not in r or is_approved(r))
         ]
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
@@ -762,21 +769,32 @@ class Desk:
                 return issue
         raise Hold("STORE_CONFLICT")
 
-    def detail(self, id):
+    def is_published_view_only(self, id):
+        row = self.store.get(NEWS, id)
+        return bool(
+            row
+            and "archived_at" not in row
+            and row.get("state") == "PUBLISHED"
+            and is_approved(row)
+            and not self._usable(row)
+            and self._usable(row, published_view=True)
+        )
+
+    def detail(self, id, *, allow_published_view=True):
         row = self.store.get(NEWS, id)
         if (
             not row
             or "archived_at" in row
             or row["state"] != "PUBLISHED"
             or not is_approved(row)
-            or not self._usable(row)
+            or not self._usable(row, published_view=allow_published_view)
         ):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
         return _view(row)
 
     def answer(self, id, version, choice, reason):
-        item = self.detail(id)
+        item = self.detail(id, allow_published_view=False)
         quiz = item["question"]
         if type(version) is not int or item["version"] != version or not quiz:
             raise Hold("UNAVAILABLE")
@@ -799,7 +817,11 @@ class Desk:
         today = self.now().date().isoformat()
         visible = 0
         for row in self.rows():
-            if row["state"] != "PUBLISHED" or not is_approved(row) or not self._usable(row):
+            if (
+                row["state"] != "PUBLISHED"
+                or not is_approved(row)
+                or not self._usable(row, published_view=True)
+            ):
                 continue
             item = _view(row)
             visible += int(item["date"] == today)
