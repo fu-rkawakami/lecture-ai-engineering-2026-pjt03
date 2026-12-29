@@ -1,7 +1,7 @@
 """Offline tests for Issue #97: read-only access to published editions via PUBLISHED_VIEW_V1."""
 
 import copy
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from test_early_operations import isolated as isolated
@@ -562,11 +562,7 @@ def test_mixed_issue_and_redacted_evidence_enforced(isolated, monkeypatch):
     clock.at = datetime(2027, 1, 2, 12, 0, tzinfo=JST)
     assert (
         issue_digest(
-            store.get("ISSUE", issue["sk"])
-            if False
-            else shared_run.session(manual.current(store, clock, "owner"))[0].get(
-                "ISSUE", issue["sk"]
-            )
+            shared_run.session(manual.current(store, clock, "owner"))[0].get("ISSUE", issue["sk"])
         )
         == original_hash
     )
@@ -617,9 +613,7 @@ def test_revocation_and_schema_tampering_rejected_immediately(isolated, monkeypa
 
     bad_records = [
         _make_pv_record(ctx, [base_entry], override={"extra": 1}),
-        {k: v for k, v in valid.items() if k != "license"}
-        if False
-        else {k: v for k, v in valid.items() if k != "policy_id"},
+        {k: v for k, v in valid.items() if k != "policy_id"},
         _make_pv_record(ctx, [base_entry], override={"revoked": 0}),
         _make_pv_record(ctx, [base_entry], override={"revision": True}),
         _make_pv_record(ctx, [base_entry], override={"policy_id": "wrong"}),
@@ -810,10 +804,6 @@ def test_source_stop_exclusion_and_issue_tamper_rejected(isolated, monkeypatch):
 
     # OWNER_SUB mismatch denies access.
     monkeypatch.setenv("OWNER_SUB", "someone-else")
-    scoped, _, _ = (
-        shared_run.session(manual.current(store2, clock2, "owner")) if False else (None, None, None)
-    )
-    del scoped
     with pytest.raises(ApiError):
         call(isolated, "v1/news")
     monkeypatch.setenv("OWNER_SUB", "owner")
@@ -843,7 +833,7 @@ def test_writes_approvals_republish_and_answers_refused_after_old_stop(isolated,
     desk = Desk(scoped, sim, permit)
     with pytest.raises(Hold, match="UNAVAILABLE"):
         desk.answer(row["sk"], row["published_revision"], 1, 0)
-    with pytest.raises(ApiError):
+    with pytest.raises(ApiError) as ans_exc:
         call(
             isolated,
             f"v1/practice/{question['question_id']}/answers",
@@ -856,8 +846,11 @@ def test_writes_approvals_republish_and_answers_refused_after_old_stop(isolated,
                 reason=0,
             ),
         )
+    assert ans_exc.value.status == 404
+    assert ans_exc.value.code == "UNAVAILABLE"
 
-    # Admin write actions (approve_question, rewrite, hide/republish) are refused via Desk._usable(published_view=False).
+    # Admin editorial write actions (approve, approve_question, rewrite) are refused via Desk._usable(published_view=False).
+    # Note: hide remains available for withdrawing an article after OWNER_STOP.
     assert not desk._usable(row)
     assert desk._usable(row, published_view=True)
     with pytest.raises(Hold, match="INVALID_ACTION|PERMISSION_CHANGED"):
@@ -908,3 +901,236 @@ def test_unpublished_rejected_and_scheduled_paths_unchanged(isolated, monkeypatc
         )["state"]
         == "EXPIRED"
     )
+
+
+def test_b1_non_window_publish_still_raises_on_damaged_fresh_approved_row(isolated, monkeypatch):
+    base, clock = isolated
+    day = date.fromisoformat("2026-12-20")
+    pub_at = minute(day, 7, 1)
+    clock.at = pub_at
+    from pjt03.operations import runtime as rt
+
+    setup = base.get("SETUP", "READY")
+    permit = rt.active(base, pub_at)
+    damaged = _build_release_article(
+        "d" * 64,
+        grant=setup["grant"],
+        plan={},
+        with_question=False,
+        state="APPROVED",
+    )
+    damaged.pop("release")
+    damaged["due"] = day.isoformat()
+    damaged["published_at"] = millis(pub_at - timedelta(hours=1))
+    damaged["approved_at"] = millis(pub_at - timedelta(minutes=30))
+    damaged["seal"] = article_seal(damaged)
+    damaged["evidence"].pop("facts")
+    base.commit(damaged)
+
+    desk = Desk(base, clock, permit)
+    with pytest.raises(KeyError, match="facts"):
+        desk.publish()
+    assert not base.get("ISSUE", day.isoformat())
+
+
+def test_s1_crossing_old_stop_mid_request_blocks_op_and_answer(isolated, monkeypatch):
+    ctx = _setup_published_window(isolated, monkeypatch)
+    store, clock, row, issue = ctx["store"], ctx["clock"], ctx["rows"][0], ctx["issue"]
+    _set_virtual_now(store, minute(DUE_DAY, 7, 5))
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(row, issue)]))
+
+    # Issue a valid OP receipt before OWNER_STOP.
+    clock.at = OWNER_STOP - timedelta(seconds=30)
+    det_before = call(isolated, f"v1/news/{row['sk']}")
+    op = det_before["operation"]
+    question = det_before["question"]
+    op_sk = digest(encoded(["owner", op["operation_id"]]))
+    scoped_pre, _, _ = shared_run.session(manual.current(store, clock, "owner"))
+    op_count_before = len(list(scoped_pre.query("OP", "")))
+
+    # Advance wall clock to OWNER_STOP right after is_published_view_only returns False.
+    orig_check = Desk.is_published_view_only
+
+    def flip_clock_after_check(self, id):
+        res = orig_check(self, id)
+        if not res:
+            clock.at = OWNER_STOP
+        return res
+
+    monkeypatch.setattr(Desk, "is_published_view_only", flip_clock_after_check)
+
+    # GET must fail with 404 UNAVAILABLE and issue NO new OP.
+    clock.at = OWNER_STOP - timedelta(milliseconds=1)
+    with pytest.raises(ApiError) as get_exc:
+        call(isolated, f"v1/news/{row['sk']}")
+    assert get_exc.value.status == 404
+    assert get_exc.value.code == "UNAVAILABLE"
+    assert len(list(scoped_pre.query("OP", ""))) == op_count_before
+
+    # POST answer must fail with 404 UNAVAILABLE and leave OP.used unset.
+    clock.at = OWNER_STOP - timedelta(milliseconds=1)
+    with pytest.raises(ApiError) as post_exc:
+        call(
+            isolated,
+            f"v1/practice/{question['question_id']}/answers",
+            dict(
+                entry_id=row["sk"],
+                entry_version=det_before["article"]["entry_version"],
+                question_version=question["question_version"],
+                operation_id=op["operation_id"],
+                choice=0,
+                reason=0,
+            ),
+        )
+    assert post_exc.value.status == 404
+    assert post_exc.value.code == "UNAVAILABLE"
+    assert not scoped_pre.get("OP", op_sk).get("used")
+
+
+def test_s2_bulletin_record_grant_and_rights_until_checks(isolated, monkeypatch):
+    from pjt03.operations import bulletin_updates, record_updates
+
+    ctx = _setup_published_window(isolated, monkeypatch, with_rule=False)
+    store, clock, row, issue = ctx["store"], ctx["clock"], ctx["rows"][0], ctx["issue"]
+    _set_virtual_now(store, minute(DUE_DAY, 7, 5))
+    clock.at = datetime(2027, 1, 2, 12, 0, tzinfo=JST)
+    prefix = f"SIM#{store.run_id}#"
+    sim_setup = store.client.get_item(
+        TableName=store.table, Key=pack(dict(pk=prefix + "SETUP", sk="READY")), ConsistentRead=True
+    )["Item"]
+    from pjt03.adapters.dynamo import unpack
+
+    binding = unpack(sim_setup)
+    binding["pk"] = "SETUP"
+    orig_binding = copy.deepcopy(binding)
+    orig_row = copy.deepcopy(row)
+
+    def _apply(new_binding: dict, new_row: dict) -> None:
+        _put_raw(store, prefix + "SETUP", "READY", dict(new_binding, pk=prefix + "SETUP"))
+        _set_raw_news(ctx, new_row)
+        _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(new_row, issue)]))
+
+    def _rebuild_issue(new_row: dict, base_issue: dict) -> dict:
+        from pjt03.daily.publication import _snapshot_digest, _version_token
+
+        rebuilt = copy.deepcopy(base_issue)
+        rebuilt["seals"] = [new_row["seal"]]
+        tok = _version_token(rebuilt["grant"], rebuilt["sk"], new_row["sk"], new_row["seal"])
+        snap = dict(rebuilt["publication_snapshot"])
+        snap.pop("digest", None)
+        snap["expected"] = [tok]
+        snap["approved"] = [tok]
+        snap["digest"] = _snapshot_digest(rebuilt["grant"], rebuilt["sk"], rebuilt["cutoff"], snap)
+        rebuilt["publication_snapshot"] = snap
+        return rebuilt
+
+    # 1. rights["until"] == OWNER_STOP - 1ms -> rejected even with valid PUBLISHED_VIEW_V1.
+    b_short = copy.deepcopy(orig_binding)
+    r_short = copy.deepcopy(orig_row)
+    r_short["release"]["rights"]["until"] = millis(OWNER_STOP) - 1
+    r_short["seal"] = article_seal(r_short)
+    fp = r_short["release"]["rights"]["approval"]
+    b_short["release_grants"][fp] = digest(encoded(r_short["release"]["rights"]))
+    issue_short = _rebuild_issue(r_short, issue)
+    _set_raw_issue(ctx, issue_short)
+    _put_raw(store, prefix + "SETUP", "READY", dict(b_short, pk=prefix + "SETUP"))
+    _set_raw_news(ctx, r_short)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_short, issue_short)]))
+    assert call(isolated, "v1/news")["items"] == []
+    _set_raw_issue(ctx, issue)
+
+    # 2. bulletin grant: allowed when rule.until == OWNER_STOP, rejected when OWNER_STOP - 1ms.
+    b_bul = copy.deepcopy(orig_binding)
+    b_bul["bulletin_grants"] = {}
+    b_key = bulletin_updates.register(
+        b_bul,
+        "gcp",
+        datetime(2026, 12, 16, 10, 0, tzinfo=JST),
+        checked=True,
+        owner_approved=True,
+    )
+    r_bul = copy.deepcopy(orig_row)
+    r_bul["due"] = "2026-12-25"
+    r_bul["release"]["rights"]["day"] = "2026-12-25"
+    r_bul["release"]["rights"]["bulletin"] = "gcp"
+    r_bul["release"]["rights"]["bulletin_key"] = b_key
+    r_bul["release"]["rights"]["version"] = r_bul["evidence"]["source_version"]
+    r_bul["seal"] = article_seal(r_bul)
+    b_bul["release_grants"][fp] = digest(encoded(r_bul["release"]["rights"]))
+    issue_bul = _rebuild_issue(r_bul, issue)
+    _set_raw_issue(ctx, issue_bul)
+    _put_raw(store, prefix + "SETUP", "READY", dict(b_bul, pk=prefix + "SETUP"))
+    _set_raw_news(ctx, r_bul)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_bul, issue_bul)]))
+    scoped_bul, sim_bul, permit_bul = shared_run.session(manual.current(store, clock, "owner"))
+    from pjt03.operations.published_view import allowed_published_view
+
+    desk_bul = Desk(scoped_bul, sim_bul, permit_bul)
+    assert allowed_published_view(
+        desk_bul,
+        scoped_bul.get("NEWS", r_bul["sk"]),
+        scoped_bul.get("SETUP", "READY"),
+        clock.now(),
+        at=sim_bul.now(),
+    )
+    # Shorten bulletin rule.until by 1ms -> rejected.
+    b_bul_short = copy.deepcopy(b_bul)
+    b_bul_short["bulletin_grants"]["gcp"]["rule"]["until"] = millis(OWNER_STOP) - 1
+    _put_raw(store, prefix + "SETUP", "READY", dict(b_bul_short, pk=prefix + "SETUP"))
+    assert not allowed_published_view(
+        desk_bul,
+        scoped_bul.get("NEWS", r_bul["sk"]),
+        scoped_bul.get("SETUP", "READY"),
+        clock.now(),
+        at=sim_bul.now(),
+    )
+    _set_raw_issue(ctx, issue)
+
+    # 3. record_grant: allowed when valid, rejected when until == OWNER_STOP - 1ms or revoked.
+    b_rec = copy.deepcopy(orig_binding)
+    b_rec["discovery_plan"]["routes"] = ["durability"]
+    rg_key, rg_rule = record_updates.new_model_grant(
+        b_rec,
+        issued_at=millis(datetime(2026, 12, 16, 10, 0, tzinfo=JST)),
+        until=millis(OWNER_STOP),
+        terms_and_robots_checked=True,
+        release_day_verified=True,
+        owner_approved=True,
+    )
+    b_rec["record_grants"] = {rg_key: rg_rule}
+    r_rec = copy.deepcopy(orig_row)
+    r_rec["release"]["rights"]["plan"] = digest(encoded(b_rec["discovery_plan"]))
+    r_rec["release"]["rights"]["record_grant"] = rg_key
+    r_rec["release"]["rights"]["version"] = r_rec["evidence"]["source_version"]
+    r_rec["seal"] = article_seal(r_rec)
+    b_rec["release_grants"][fp] = digest(encoded(r_rec["release"]["rights"]))
+    issue_rec = _rebuild_issue(r_rec, issue)
+    _set_raw_issue(ctx, issue_rec)
+    _put_raw(store, prefix + "SETUP", "READY", dict(b_rec, pk=prefix + "SETUP"))
+    _set_raw_news(ctx, r_rec)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_rec, issue_rec)]))
+    scoped_rec, sim_rec, permit_rec = shared_run.session(manual.current(store, clock, "owner"))
+    desk_rec = Desk(scoped_rec, sim_rec, permit_rec)
+    assert allowed_published_view(
+        desk_rec,
+        scoped_rec.get("NEWS", r_rec["sk"]),
+        scoped_rec.get("SETUP", "READY"),
+        clock.now(),
+        at=sim_rec.now(),
+    )
+    for mutate_rg in (
+        lambda g: g.update(until=millis(OWNER_STOP) - 1),
+        lambda g: g.update(revoked=True),
+    ):
+        b_bad = copy.deepcopy(b_rec)
+        mutate_rg(b_bad["record_grants"][rg_key])
+        _put_raw(store, prefix + "SETUP", "READY", dict(b_bad, pk=prefix + "SETUP"))
+        assert not allowed_published_view(
+            desk_rec,
+            scoped_rec.get("NEWS", r_rec["sk"]),
+            scoped_rec.get("SETUP", "READY"),
+            clock.now(),
+            at=sim_rec.now(),
+        )
+    _set_raw_issue(ctx, issue)
+    _apply(orig_binding, orig_row)

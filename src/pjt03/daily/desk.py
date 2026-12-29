@@ -631,7 +631,7 @@ class Desk:
             current(r)
             for r in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"]))
             if self._usable(r, published_view=r["state"] == "PUBLISHED")
-            and ("supplement" not in r or is_approved(r))
+            and ("supplement" not in r or self._reader_approved(r))
         ]
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
@@ -769,13 +769,23 @@ class Desk:
                 return issue
         raise Hold("STORE_CONFLICT")
 
+    def _reader_approved(self, row):
+        from pjt03.operations.owner_window import window
+
+        try:
+            return is_approved(row)
+        except KeyError, TypeError, ValueError, AttributeError:
+            if window(self.store) is None:
+                raise
+            return False
+
     def is_published_view_only(self, id):
         row = self.store.get(NEWS, id)
         return bool(
             row
             and "archived_at" not in row
             and row.get("state") == "PUBLISHED"
-            and is_approved(row)
+            and self._reader_approved(row)
             and not self._usable(row)
             and self._usable(row, published_view=True)
         )
@@ -786,7 +796,7 @@ class Desk:
             not row
             or "archived_at" in row
             or row["state"] != "PUBLISHED"
-            or not is_approved(row)
+            or not self._reader_approved(row)
             or not self._usable(row, published_view=allow_published_view)
         ):
             raise Hold("UNAVAILABLE")
@@ -819,7 +829,7 @@ class Desk:
         for row in self.rows():
             if (
                 row["state"] != "PUBLISHED"
-                or not is_approved(row)
+                or not self._reader_approved(row)
                 or not self._usable(row, published_view=True)
             ):
                 continue

@@ -51,10 +51,7 @@ def article_seal(row):
 
 
 def is_approved(row):
-    try:
-        if row.get("seal") != article_seal(row):
-            return False
-    except KeyError, TypeError, ValueError, AttributeError:
+    if row.get("seal") != article_seal(row):
         return False
     return _valid_supplement(row)
 

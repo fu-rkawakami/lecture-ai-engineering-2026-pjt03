@@ -38,6 +38,7 @@ class DailyEntry:
     news_kind: str
     sources: tuple[dict, ...] = ()
     announced: str | None = None
+    published_view: bool = True
 
     @property
     def current_question(self):
@@ -45,7 +46,10 @@ class DailyEntry:
 
     def visible(self, now):
         try:
-            return self.desk.detail(self.key)["version"] == self.revision
+            return (
+                self.desk.detail(self.key, allow_published_view=self.published_view)["version"]
+                == self.revision
+            )
         except Hold:
             return False
 
@@ -88,12 +92,13 @@ def _version(row):
 
 
 class DailyShelf:
-    def __init__(self, desk: Desk):
+    def __init__(self, desk: Desk, *, published_view: bool = True):
         self.desk = desk
+        self.published_view = published_view
 
     def read(self, key, now):
         try:
-            row = self.desk.detail(key)
+            row = self.desk.detail(key, allow_published_view=self.published_view)
         except Hold:
             return None
         if not row.get("sources") and not (row.get("source") and row.get("url")):
@@ -121,6 +126,7 @@ class DailyShelf:
             row["news_kind"],
             sources,
             row.get("announced"),
+            self.published_view,
         )
 
     def news(self, filters):
