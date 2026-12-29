@@ -503,9 +503,9 @@ function SourceOutcomes({
           id="insights-discovery-stops"
           className={ui.discoveryStops}
         >
-          <summary>製品候補の処理状況と停止理由</summary>
+          <summary>ニュース候補の処理状況と停止理由</summary>
           <p className={ui.note}>
-            ②の見送り件数とは合算できません。
+            ここではニュース候補だけを集計しています。『② 選定・生成・照合（AI）』とは集計対象が異なるため、見送り件数には加えられません。
           </p>
           <Pairs rows={discoveryStops.map(([label, n]) => [label, count(n)])} />
         </details>
@@ -903,7 +903,7 @@ export function Performance({
                 {preExclusionNote && <p className={ui.note}>{preExclusionNote}</p>}
                 {!preExclusionNote && showReceivedFallback && (
                   <p className={ui.note}>
-                    選定前の素材（論文・利用可能な製品発表）　{count(d.received)}
+                    選定前の素材（論文・利用可能なニュース）　{count(d.received)}
                   </p>
                 )}
               </section>
@@ -974,7 +974,7 @@ export function Performance({
                       </ul>
                     )}
                     <p className={ui.note}>
-                      発見経路別の初回実績です（現在値・②の通過数・根拠出典の内訳ではなく、経路間で合算しません）。
+                      発見経路別の初回実績です（現在値・「② 選定・生成・照合（AI）」の照合通過数・根拠出典の内訳ではなく、経路間で合算しません）。
                     </p>
                   </div>
                 )}

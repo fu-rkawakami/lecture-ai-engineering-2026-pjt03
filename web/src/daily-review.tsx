@@ -147,7 +147,7 @@ function HoldFindings({ item, hasCorrection = false }: { item: Draft; hasCorrect
     ["DATE_ROLE_MISMATCH", "開始日や締切日など、日付の用途が出典と一致しません"],
   ]);
   return (
-    <section className={styles.note} data-tone={item.state === "RECHECK" ? "action" : "stop"} aria-label="製品原稿の再照合">
+    <section className={styles.note} data-tone={item.state === "RECHECK" ? "action" : "stop"} aria-label="ニュース原稿の再照合">
       <strong>{item.state === "RECHECK" ? "修正稿の再照合待ち" : "照合で確認が必要な箇所"}</strong>
       {counts && (
         <p>AI修正前後の指摘（文・項目・種類別の推定）　解消 {counts.resolved}件　継続 {counts.persisting}件　新規 {counts.added}件</p>
@@ -196,7 +196,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
   const source = sourceUrl(item.url);
   const provenance = resolveArticleProvenance(item, sourceDisplayNames);
   const position = slotStatus(item);
-  const origin = item.fact_replay ? "製品ニュース・事実補完" : item.release_granted ? "製品ニュース" : "論文";
+  const origin = item.fact_replay ? "ニュース・事実補完" : item.release_granted ? "ニュース" : "論文";
   const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit;
   const canRewrite = item.returnable === true && !audit;
   const reasonLength = Array.from(reason.trim()).length;

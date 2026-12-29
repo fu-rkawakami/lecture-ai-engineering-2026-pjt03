@@ -417,10 +417,12 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         stops_details = page.locator("#insights-discovery-stops")
         expect(stops_details).to_be_visible()
         expect(stops_details).not_to_have_attribute("open", "")
-        expect(stops_details.locator(":scope > summary")).to_have_text("製品候補の処理状況と停止理由")
+        expect(stops_details.locator(":scope > summary")).to_have_text("ニュース候補の処理状況と停止理由")
         stops_details.locator(":scope > summary").click()
         expect(stops_details).to_have_attribute("open", "")
-        expect(stops_details).to_contain_text("②の見送り件数とは合算できません。")
+        expect(stops_details).to_contain_text(
+            "ここではニュース候補だけを集計しています。『② 選定・生成・照合（AI）』とは集計対象が異なるため、見送り件数には加えられません。"
+        )
         expect(stops_details.locator("dt")).to_have_text(
             [
                 "選定の入力上限",
@@ -889,6 +891,8 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
             monitor="OK",
             published=0,
             visible=0,
+            received=5,
+            eligible=5,
             source_outcomes=None,
             route_outcomes=None,
         )
@@ -1092,9 +1096,11 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
 
         stops_details = page.locator("#insights-discovery-stops")
         expect(stops_details).not_to_have_attribute("open", "")
-        expect(stops_details.locator(":scope > summary")).to_have_text("製品候補の処理状況と停止理由")
+        expect(stops_details.locator(":scope > summary")).to_have_text("ニュース候補の処理状況と停止理由")
         stops_details.locator(":scope > summary").click()
-        expect(stops_details).to_contain_text("②の見送り件数とは合算できません。")
+        expect(stops_details).to_contain_text(
+            "ここではニュース候補だけを集計しています。『② 選定・生成・照合（AI）』とは集計対象が異なるため、見送り件数には加えられません。"
+        )
         expect(stops_details.locator("dt")).to_have_text(["照合不通過", "原稿生成の出力上限"])
         expect(stops_details.locator("dd")).to_have_text(["4 件", "2 件"])
         expect(stops_details).not_to_contain_text("作成枠の上限")
@@ -1106,7 +1112,7 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
         expect(reached).to_contain_text("Web検索（英語）")
         expect(reached).to_contain_text("一部未測定")
         expect(reached).to_contain_text(
-            "発見経路別の初回実績です（現在値・②の通過数・根拠出典の内訳ではなく、経路間で合算しません）。"
+            "発見経路別の初回実績です（現在値・「② 選定・生成・照合（AI）」の照合通過数・根拠出典の内訳ではなく、経路間で合算しません）。"
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         layout = page.evaluate("""() => {
@@ -1181,6 +1187,10 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
         picker.select_option("2026-12-20")
         expect(sources.locator(":scope > summary")).to_have_text("情報源の取得状況（未記録）")
         expect(sources).to_contain_text("旧記録のため、当日有効な情報源の一覧を確認できません。")
+        expect(page.locator("#insights-stage-collect")).to_contain_text(
+            "選定前の素材（論文・利用可能なニュース）"
+        )
+        expect(page.locator("#insights-stage-collect")).to_contain_text("5 件")
         expect(page.locator("#insights-initial-reached")).to_have_count(0)
 
         # 2026-12-19: none (no source_outcomes key, discovery_stops reset to closed)
