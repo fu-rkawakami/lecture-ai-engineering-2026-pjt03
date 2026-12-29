@@ -11,6 +11,7 @@ from shared_daily_insights_checks import (
     check_shared_daily_insights,
     check_shared_daily_twenty_boundary,
 )
+from shared_daily_reapproval_checks import check_shared_daily_reapproval_40
 
 HOME = "https://journal.example.test/"
 AUTH = "https://login.example.test"
@@ -3456,6 +3457,9 @@ def check_issue11_corrections(chrome, out, width):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=True)
+        for width in (320, 390, 1180):
+            check_shared_daily_reapproval_40(chrome, Path(sys.argv[1]).resolve(), width)
+            print("reapproval40", width, "OK")
         for width in (320, 390, 1180):
             check_issue11_corrections(chrome, Path(sys.argv[1]).resolve(), width)
             print("issue11", width, "OK")
