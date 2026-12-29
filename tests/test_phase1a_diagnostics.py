@@ -727,19 +727,34 @@ def test_discovery_safe_get_real_http_503_and_oserror_and_deep_json(
         discovery_store.get(runs_tx.partition("hf_hub"), "RUN#createdAt")["detail"] == "TRANSPORT"
     )
 
-    # Deeply nested JSON triggering RecursionError -> INVALID_FORMAT (N1).
-    runs_rec = Runs(
-        discovery_store,
-        FixtureClock(NOW),
-        DAY,
-        "g",
-        get=lambda u, a, **kw: b"[" * 2000 + b"]" * 2000,
-    )
-    runs_rec.discover(p_hf, "trendingScore")
-    assert (
-        discovery_store.get(runs_rec.partition("hf_hub"), "RUN#trendingScore")["detail"]
-        == "INVALID_FORMAT"
-    )
+    # Explicit RecursionError from runs.json.loads -> INVALID_FORMAT (Nit 1).
+    from types import SimpleNamespace
+
+    import pjt03.discovery.runs as runs_mod
+
+    recursion_calls = 0
+
+    def fail_loads(_raw):
+        nonlocal recursion_calls
+        recursion_calls += 1
+        raise RecursionError(f"maximum recursion depth exceeded {SECRET}")
+
+    runs_rec = Runs(discovery_store, FixtureClock(NOW), DAY, "g", get=lambda u, a, **kw: b"[]")
+    before_rec_logs = len(captured_logs)
+    with monkeypatch.context() as mp:
+        mp.setattr(runs_mod, "json", SimpleNamespace(loads=fail_loads))
+        res_rec = runs_rec.discover(p_hf, "trendingScore")
+    assert recursion_calls == 1
+    assert res_rec.status == "INVALID_RESPONSE"
+    rec_row = discovery_store.get(runs_rec.partition("hf_hub"), "RUN#trendingScore")
+    assert rec_row["status"] == "INVALID_RESPONSE"
+    assert rec_row["reason"] == "INVALID_RESPONSE"
+    assert rec_row["detail"] == "INVALID_FORMAT"
+    rec_lines = _parse_lines(captured_logs[before_rec_logs:])
+    assert len(rec_lines) == 1
+    assert rec_lines[0]["status"] == "INVALID_RESPONSE"
+    assert rec_lines[0]["reason"] == "INVALID_RESPONSE"
+    assert rec_lines[0]["detail"] == "INVALID_FORMAT"
     assert SECRET not in json.dumps(_parse_lines(captured_logs))
 
 
@@ -769,15 +784,98 @@ def test_inbox_check_active_recovery_and_commit_count_invariance(
         next_allowed_at=0,
     )
     daily_store.commit(state_row, run_row, try_row)
-    with pytest.raises(HarvestError, match="OUTCOME_UNKNOWN"):
+    commits = []
+    orig_commit = daily_store.commit
+    daily_store.commit = lambda *a, **kw: (commits.append(a), orig_commit(*a, **kw))[1]
+    with pytest.raises(HarvestError, match="OUTCOME_UNKNOWN") as exc_info:
         _check_active(daily_store, daily_store.get(INBOX_PK, "STATE"), millis(AT), day)
+    assert exc_info.value.block is True
+    assert len(commits) == 1
     recovered = daily_store.get(INBOX_PK, f"TRY#{day}#1")
     assert recovered["status"] == "UNKNOWN"
     assert recovered["reason"] == "OUTCOME_UNKNOWN"
     assert recovered["detail"] == "UNCLASSIFIED"
     assert "elapsed_ms" not in recovered
+    recovered_run = daily_store.get(INBOX_PK, "RUN#" + day)
+    assert recovered_run["status"] == "FAILED"
+    assert recovered_run["reason"] == "OUTCOME_UNKNOWN"
+    recovered_state = daily_store.get(INBOX_PK, "STATE")
+    assert recovered_state["active"] == ""
+    assert recovered_state["blocked"] is True
+    assert recovered_state["blocked_reason"] == "OUTCOME_UNKNOWN"
     lines = _parse_lines(captured_logs)
     assert len(lines) == 1
+    assert lines[0]["detail"] == "UNCLASSIFIED"
+    assert "elapsed_ms" not in lines[0]
+
+
+@pytest.mark.parametrize("same_day", [True, False])
+def test_inbox_check_active_candidate_received_branch_and_commit_count(
+    same_day, captured_logs, monkeypatch
+):
+    # candidate + RECEIVED branch: same-day raises STORE_UNAVAILABLE (block=False), prior day returns None.
+    monkeypatch.setattr(DailyLedger, "fetch_enabled", False)
+    day = AT.date().isoformat()
+    run_day = day if same_day else (AT.date() - timedelta(days=1)).isoformat()
+    with mock_aws():
+        client = fixture_client()
+        store = Store(client, DailyLedger("candidate"))
+        create_fixture_table(client, store.table)
+        run_row = dict(
+            pk=INBOX_PK,
+            sk="RUN#" + run_day,
+            day=run_day,
+            purpose="candidate",
+            grant=GRANT,
+            status="CALLING",
+            owner="dead-worker",
+            lease_until=millis(AT) - 1000,
+            attempt_no=1,
+            attempt_key=f"TRY#{run_day}#1",
+        )
+        try_row = dict(
+            pk=INBOX_PK,
+            sk=f"TRY#{run_day}#1",
+            started_at=millis(AT) - 5000,
+            status="RECEIVED",
+        )
+        state_row = dict(
+            pk=INBOX_PK,
+            sk="STATE",
+            active="RUN#" + run_day,
+            lease_until=millis(AT) - 1000,
+            next_allowed_at=0,
+        )
+        store.commit(state_row, run_row, try_row)
+        commits = []
+        orig_commit = store.commit
+        store.commit = lambda *a, **kw: (commits.append(a), orig_commit(*a, **kw))[1]
+        if same_day:
+            with pytest.raises(HarvestError, match="STORE_UNAVAILABLE") as exc_info:
+                _check_active(store, store.get(INBOX_PK, "STATE"), millis(AT), day)
+            assert exc_info.value.block is False
+        else:
+            assert _check_active(store, store.get(INBOX_PK, "STATE"), millis(AT), day) is None
+        assert len(commits) == 1
+        recovered = store.get(INBOX_PK, f"TRY#{run_day}#1")
+        assert recovered["status"] == "SETTLED"
+        assert recovered["reason"] == "STORE_UNAVAILABLE"
+        assert recovered["detail"] == "UNCLASSIFIED"
+        assert "elapsed_ms" not in recovered
+        recovered_run = store.get(INBOX_PK, "RUN#" + run_day)
+        assert recovered_run["status"] == "FAILED"
+        assert recovered_run["reason"] == "STORE_UNAVAILABLE"
+        assert recovered_run["retry_at"] == 0
+        recovered_state = store.get(INBOX_PK, "STATE")
+        assert recovered_state["active"] == ""
+        assert not recovered_state.get("blocked")
+    lines = _parse_lines(captured_logs)
+    assert len(lines) == 1
+    assert lines[0]["purpose"] == "candidate"
+    assert lines[0]["target_day"] == run_day
+    assert lines[0]["source_id"] == "arxiv"
+    assert lines[0]["status"] == "SETTLED"
+    assert lines[0]["reason"] == "STORE_UNAVAILABLE"
     assert lines[0]["detail"] == "UNCLASSIFIED"
     assert "elapsed_ms" not in lines[0]
 
