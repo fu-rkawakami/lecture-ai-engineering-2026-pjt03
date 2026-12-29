@@ -535,6 +535,14 @@ def test_pin_cannot_be_reused_across_events_versions_or_facts():
         concept_trial.can_publish(art, rate_limit_sel, GRANTS, pin, conn, proof, approval) is False
     )
 
+    # event_id / source_url single-field mismatches must also raise REVISION_MISMATCH (N2).
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.validate_pin(sel, replace(pin, event_id=digest(b"other-event")))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.validate_pin(
+            sel, replace(pin, source_url="https://journal.invalid/concept/other")
+        )
+
     # Same event/URL but updated source_version.
     lead = sel.event.lead
     new_ver_story = replace(lead, version=digest(encoded(["v2", lead.facts])))
@@ -1039,6 +1047,22 @@ def test_unconfirmed_seven_pairs_require_empty_facts_and_stop(
     assert decision.reason == reason
     assert decision.manual_pin is True
     assert decision.entry is None
+    dummy_base = Article(
+        title="未確認の架空変更",
+        summary="未確認の架空変更をまとめた。",
+        explanation="仮の解説。",
+        focus="未確認判定の確認。",
+        discussion="何が不足しているか。",
+    )
+    dummy_conn = concept_trial.ConceptConnection(
+        relation=relation,
+        news_target="未確認イベント",
+        lecture_target="主講義の論点",
+        decision_impact="判断への影響なし",
+        sentence="未確認のため仕組み接続は組み立てない。",
+    )
+    with pytest.raises(Hold, match=reason):
+        concept_trial.assemble_article(dummy_base, sel, (), pin, dummy_conn)
 
     bad_facts = concept_trial.pin_for(sel, applicable=False, reason=reason, fact_indices=(0,))
     with pytest.raises(Hold, match="INVALID_PIN"):
@@ -1199,6 +1223,43 @@ def test_v4_invalid_pins_mismatches_facts_and_strict_flags():
                 ),
             )
 
+    # APPLICABLE side direct validate_pin negative tests (S1).
+    for bad_indices in ((), (-1,), (2,), (0, 0), (True,), (False,), ("0",), [0]):
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(k03_sel, replace(k03_pin, fact_indices=bad_indices))
+    for bad_version in ("stale-version", None):
+        with pytest.raises(Hold, match="REVISION_MISMATCH"):
+            concept_trial.validate_pin(k03_sel, replace(k03_pin, mechanism_version=bad_version))
+    for bad_relation in ("反例", None, "不正", 123):
+        with pytest.raises(Hold, match="RELATION_MISMATCH"):
+            concept_trial.validate_pin(k03_sel, replace(k03_pin, expected_relation=bad_relation))
+
+    # Exported constant consistency and disjointness (N1).
+    assert concept_trial.DECISION_STATUSES == {
+        "APPLICABLE",
+        "NOT_APPLICABLE",
+        "UNCONFIRMED",
+        "OUT_OF_SCOPE",
+    }
+    assert sum(len(v) for v in concept_trial.NOT_APPLICABLE_BY_CONCEPT.values()) == 9
+    assert sum(len(v) for v in concept_trial.UNCONFIRMED_BY_CONCEPT.values()) == 7
+    assert concept_trial.OUT_OF_SCOPE_REASONS == {"NO_TOPIC", "UNSUPPORTED_CONCEPT"}
+    assert concept_trial.NOT_APPLICABLE_REASONS == frozenset().union(
+        *concept_trial.NOT_APPLICABLE_BY_CONCEPT.values()
+    )
+    assert concept_trial.UNCONFIRMED_REASONS == frozenset().union(
+        *concept_trial.UNCONFIRMED_BY_CONCEPT.values()
+    )
+    assert concept_trial.K05_NOT_APPLICABLE_REASONS == {
+        "RERANK_ONLY",
+        "QUALITY_CLAIM_ONLY",
+        "PRE_SEARCH_FILTER_ONLY",
+        "WITH_BACKFILL",
+    }
+    assert concept_trial.NOT_APPLICABLE_REASONS.isdisjoint(concept_trial.UNCONFIRMED_REASONS)
+    assert concept_trial.NOT_APPLICABLE_REASONS.isdisjoint(concept_trial.OUT_OF_SCOPE_REASONS)
+    assert concept_trial.UNCONFIRMED_REASONS.isdisjoint(concept_trial.OUT_OF_SCOPE_REASONS)
+
     # Strict bool/manual_pin/selection.included checks
     for bad_pin in (
         replace(k03_pin, manual_pin=False),
@@ -1308,7 +1369,14 @@ def test_downstream_never_runs_for_non_applicable_or_unknown_status(monkeypatch)
     monkeypatch.setattr(claims, "verify_claims", spy("claims.verify_claims"))
 
     k03_sel, entry, k03_pin, conn, base = _k03_fixture()
+    k04_sel, _, _, _, _ = _k04_fixture()
+    k05_sel, _, _, _, _ = _k05_fixture()
     k06_sel = _make_selection("spy-k06", 6, "K06", ("架空。", "条件。"))
+    sel_by_concept = {
+        concept_trial.K03_CONCEPT: k03_sel,
+        concept_trial.K04_CONCEPT: k04_sel,
+        concept_trial.K05_CONCEPT: k05_sel,
+    }
     dummy_art = replace(base, explanation=entry["mechanism"] + conn.sentence)
     valid_proof = concept_trial.ConceptProof(
         reference="r",
@@ -1326,11 +1394,27 @@ def test_downstream_never_runs_for_non_applicable_or_unknown_status(monkeypatch)
         connection_digest="c",
         owner_approved=True,
     )
-    for sel, reason, indices in (
-        (k03_sel, "RATE_LIMIT_ONLY", (0,)),
-        (k03_sel, "INSUFFICIENT_FACTS", ()),
-        (k06_sel, "UNSUPPORTED_CONCEPT", ()),
-    ):
+    cases: list[tuple] = []
+    # All 9 grounded NOT_APPLICABLE pairs
+    for concept, reasons in concept_trial.NOT_APPLICABLE_BY_CONCEPT.items():
+        for reason in sorted(reasons):
+            cases.append((sel_by_concept[concept], reason, (0,)))
+    # All 7 UNCONFIRMED pairs
+    for concept, reasons in concept_trial.UNCONFIRMED_BY_CONCEPT.items():
+        for reason in sorted(reasons):
+            cases.append((sel_by_concept[concept], reason, ()))
+    # Both OUT_OF_SCOPE reasons (NO_TOPIC across lectures 3/4/5 + UNSUPPORTED_CONCEPT)
+    for lecture in (3, 4, 5):
+        cases.append(
+            (
+                _make_selection(f"spy-no-topic-{lecture}", lecture, None, ("架空。", "条件。")),
+                "NO_TOPIC",
+                (),
+            )
+        )
+    cases.append((k06_sel, "UNSUPPORTED_CONCEPT", ()))
+
+    for sel, reason, indices in cases:
         pin = concept_trial.pin_for(sel, applicable=False, reason=reason, fact_indices=indices)
         with pytest.raises(Hold, match=reason):
             concept_trial.assemble_article(base, sel, (), pin, conn)

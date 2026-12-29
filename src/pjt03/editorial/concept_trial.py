@@ -70,13 +70,8 @@ _CHECK_HOLD_REASONS = {
     "no_must_not_claim": "INVALID_INFERENCE",
     "no_fact_in_principle": "FACT_MIXED_IN_PRINCIPLE",
 }
-K05_NOT_APPLICABLE_REASONS: frozenset[str] = frozenset(
-    {
-        "RERANK_ONLY",
-        "QUALITY_CLAIM_ONLY",
-        "PRE_SEARCH_FILTER_ONLY",
-        "WITH_BACKFILL",
-    }
+K05_NOT_APPLICABLE_REASONS: frozenset[str] = (
+    NOT_APPLICABLE_BY_CONCEPT[K05_CONCEPT] - NOT_APPLICABLE_BY_CONCEPT[K03_CONCEPT]
 )
 K05_CHECK_KEYS: tuple[str, ...] = (
     "exclusion_fact_grounded",
@@ -326,7 +321,7 @@ def validate_pin(selection: Selection, pin: ApplicabilityPin) -> ConceptDecision
 def _require_applicable(selection: Selection, pin: ApplicabilityPin) -> dict:
     decision = validate_pin(selection, pin)
     if decision.status != "APPLICABLE" or decision.reason != "MATCHED" or decision.entry is None:
-        if decision.status in ("NOT_APPLICABLE", "UNCONFIRMED", "OUT_OF_SCOPE"):
+        if decision.status in DECISION_STATUSES - {"APPLICABLE"}:
             raise Hold(decision.reason)
         raise Hold("INVALID_PIN")
     return decision.entry
