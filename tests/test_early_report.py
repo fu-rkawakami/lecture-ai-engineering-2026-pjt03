@@ -42,6 +42,8 @@ def test_owner_scope_and_time_bounds(isolated):
     empty = call(isolated, PATH)
     assert empty["due"] == empty["missing"] == 11
     assert "掲載件数が未確認の日は11日" in empty["markdown"]
+    assert "論文・ニュース　｜　2026年12月17日〜27日" in empty["markdown"]
+    assert "研究・製品ニュース" not in empty["markdown"]
     assert "0/11" in empty["markdown"] and all(r["総合"] == "MISSING" for r in rows(empty))
     binding = store.get("SETUP", "READY")
     binding["paused"] = True
