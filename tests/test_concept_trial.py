@@ -250,6 +250,8 @@ def test_k03_and_k04_assemble_verify_and_publish_gate(factory):
     assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
 
 
+# v4仕様（#8180592443）により根拠付き NOT_APPLICABLE（9組）のみを分離し、
+# 否定根拠 fact_indices（1件以上）を必須化したため旧7理由テストを9組へ更新。
 @pytest.mark.parametrize(
     "reason,lecture,topic,relation,facts",
     [
@@ -259,20 +261,6 @@ def test_k03_and_k04_assemble_verify_and_publish_gate(factory):
             "K03",
             "実践",
             ("毎分の要求数を制限した。", "上限は毎分60回。"),
-        ),
-        (
-            "SCORE_UPDATE_ONLY",
-            4,
-            "K04",
-            "更新",
-            ("同じベンチマークの点数が2点上がったと公表した。", "評価集合の内訳変更は記載がない。"),
-        ),
-        (
-            "NO_TOPIC",
-            3,
-            None,
-            "実践",
-            ("架空サービスのロゴ配色を変更した。", "機能や評価条件の変更はない。"),
         ),
         (
             "OTHER_VIEWPOINT_ONLY",
@@ -285,27 +273,69 @@ def test_k03_and_k04_assemble_verify_and_publish_gate(factory):
             ),
         ),
         (
-            "AMBIGUOUS",
+            "SCORE_UPDATE_ONLY",
             4,
             "K04",
             "更新",
-            ("評価手順を改善したと発表した。", "重複除去か採点基準変更かは明記されていない。"),
+            ("同じベンチマークの点数が2点上がったと公表した。", "評価集合の内訳変更は記載がない。"),
         ),
         (
-            "INSUFFICIENT_FACTS",
-            3,
-            "K03",
+            "OTHER_VIEWPOINT_ONLY",
+            4,
+            "K04",
+            "更新",
+            (
+                "評価レポートのPDF体裁を変更した。",
+                "評価データの重複除去に関する記述はない。",
+            ),
+        ),
+        (
+            "OTHER_VIEWPOINT_ONLY",
+            5,
+            "K05",
             "実践",
-            ("新しい設定項目を追加予定と予告した。",),
+            (
+                "管理画面の検索ボタン配色を変更した。",
+                "検索結果からの文書除外に関する記述はない。",
+            ),
+        ),
+        (
+            "RERANK_ONLY",
+            5,
+            "K05",
+            "実践",
+            ("検索結果の並び順だけを変更する。", "結果から文書を除くことはない。"),
+        ),
+        (
+            "QUALITY_CLAIM_ONLY",
+            5,
+            "K05",
+            "実践",
+            ("検索の回答品質が向上したと宣伝した。", "文書の除外条件は記載がない。"),
+        ),
+        (
+            "PRE_SEARCH_FILTER_ONLY",
+            5,
+            "K05",
+            "実践",
+            ("検索前に部署別の索引を選ぶ仕様を追加した。", "検索結果からの除外は行わない。"),
+        ),
+        (
+            "WITH_BACKFILL",
+            5,
+            "K05",
+            "実践",
+            ("部署タグで除外した件数だけ別文書を補充する。", "同じ固定の結果集合にはならない。"),
         ),
     ],
 )
 def test_not_applicable_cases_stop_before_assembly(reason, lecture, topic, relation, facts):
-    strength = "中" if len(facts) < 2 else "強"
     sel = _make_selection(
-        f"na-{reason.lower()}", lecture, topic, facts, relation=relation, strength=strength
+        f"na-{topic.lower()}-{reason.lower()}", lecture, topic, facts, relation=relation
     )
-    pin = concept_trial.pin_for(sel, applicable=False, reason=reason, manual_pin=True)
+    pin = concept_trial.pin_for(
+        sel, applicable=False, reason=reason, fact_indices=(0,), manual_pin=True
+    )
     conn = concept_trial.ConceptConnection(
         relation=relation,
         news_target="対象外イベントの変更",
@@ -324,8 +354,15 @@ def test_not_applicable_cases_stop_before_assembly(reason, lecture, topic, relat
     assert decision.status == "NOT_APPLICABLE"
     assert decision.reason == reason
     assert decision.manual_pin is True
+    assert decision.entry is None
     with pytest.raises(Hold, match=reason):
         concept_trial.assemble_article(base, sel, (), pin, conn)
+    # Empty fact_indices is rejected for grounded NOT_APPLICABLE in v4.
+    empty_pin = concept_trial.pin_for(
+        sel, applicable=False, reason=reason, fact_indices=(), manual_pin=True
+    )
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(sel, empty_pin)
 
 
 @pytest.mark.parametrize(
@@ -511,8 +548,11 @@ def test_pin_cannot_be_reused_across_events_versions_or_facts():
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         concept_trial.validate_pin(swapped_facts_sel, pin)
 
-    # NOT_APPLICABLE pin also cannot be reused on another event.
-    na_pin = concept_trial.pin_for(rate_limit_sel, applicable=False, reason="RATE_LIMIT_ONLY")
+    # v4では RATE_LIMIT_ONLY に否定根拠 fact_indices が必須のため (0,) を明示。
+    na_pin = concept_trial.pin_for(
+        rate_limit_sel, applicable=False, reason="RATE_LIMIT_ONLY", fact_indices=(0,)
+    )
+    assert concept_trial.validate_pin(rate_limit_sel, na_pin).status == "NOT_APPLICABLE"
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         concept_trial.validate_pin(sel, na_pin)
 
@@ -636,34 +676,45 @@ def test_k05_assemble_verify_and_publish_gate():
     assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
 
 
+# v4仕様（#8180592443）により EXCLUSION_CONDITION_UNKNOWN は UNCONFIRMED（空タプル必須）へ移動し、
+# 残り4理由は根拠付き NOT_APPLICABLE（fact_indices 必須）となったため期待区分を分離。
 @pytest.mark.parametrize(
-    "reason,facts",
+    "reason,expected_status,facts",
     [
         (
             "RERANK_ONLY",
+            "NOT_APPLICABLE",
             ("検索結果の並び順だけを変更する。", "結果から文書を除くことはない。"),
         ),
         (
             "QUALITY_CLAIM_ONLY",
+            "NOT_APPLICABLE",
             ("検索の回答品質が向上したと宣伝した。", "文書の除外条件は記載がない。"),
         ),
         (
             "EXCLUSION_CONDITION_UNKNOWN",
+            "UNCONFIRMED",
             ("不要な文書を減らす仕組みを追加した。", "除外に使う条件は公表されていない。"),
         ),
         (
             "PRE_SEARCH_FILTER_ONLY",
+            "NOT_APPLICABLE",
             ("検索前に部署別の索引を選ぶ仕様を追加した。", "検索結果からの除外は行わない。"),
         ),
         (
             "WITH_BACKFILL",
+            "NOT_APPLICABLE",
             ("部署タグで除外した件数だけ別文書を補充する。", "同じ固定の結果集合にはならない。"),
         ),
     ],
 )
-def test_k05_not_applicable_reasons_only_allowed_for_k05(reason, facts):
+def test_k05_not_applicable_reasons_only_allowed_for_k05(reason, expected_status, facts):
     k05_sel = _make_selection(f"k05-na-{reason.lower()}", 5, "K05", facts, relation="実践")
-    pin = concept_trial.pin_for(k05_sel, applicable=False, reason=reason, manual_pin=True)
+    valid_indices = (0,) if expected_status == "NOT_APPLICABLE" else ()
+    invalid_indices = () if expected_status == "NOT_APPLICABLE" else (0,)
+    pin = concept_trial.pin_for(
+        k05_sel, applicable=False, reason=reason, fact_indices=valid_indices, manual_pin=True
+    )
     conn = concept_trial.ConceptConnection(
         relation="実践",
         news_target="対象外イベントの変更",
@@ -679,9 +730,10 @@ def test_k05_not_applicable_reasons_only_allowed_for_k05(reason, facts):
         discussion="なぜ対象外か。",
     )
     decision = concept_trial.validate_pin(k05_sel, pin)
-    assert decision.status == "NOT_APPLICABLE"
+    assert decision.status == expected_status
     assert decision.reason == reason
     assert decision.manual_pin is True
+    assert decision.entry is None
     with pytest.raises(Hold, match=reason):
         concept_trial.assemble_article(base, k05_sel, (), pin, conn)
 
@@ -700,12 +752,16 @@ def test_k05_not_applicable_reasons_only_allowed_for_k05(reason, facts):
             relation=relation,
         )
         other_pin = concept_trial.pin_for(
-            other_sel, applicable=False, reason=reason, manual_pin=True
+            other_sel,
+            applicable=False,
+            reason=reason,
+            fact_indices=valid_indices,
+            manual_pin=True,
         )
         with pytest.raises(Hold, match="INVALID_PIN"):
             concept_trial.validate_pin(other_sel, other_pin)
 
-    # K05 exclusion reason cannot be used with applicable=True or non-empty fact_indices.
+    # K05 exclusion reason cannot be used with applicable=True or wrong fact_indices shape.
     invalid_applicable = concept_trial.pin_for(
         k05_sel,
         applicable=True,
@@ -717,7 +773,7 @@ def test_k05_not_applicable_reasons_only_allowed_for_k05(reason, facts):
     with pytest.raises(Hold, match="INVALID_PIN"):
         concept_trial.validate_pin(k05_sel, invalid_applicable)
     invalid_facts = concept_trial.pin_for(
-        k05_sel, applicable=False, reason=reason, fact_indices=(0,), manual_pin=True
+        k05_sel, applicable=False, reason=reason, fact_indices=invalid_indices, manual_pin=True
     )
     with pytest.raises(Hold, match="INVALID_PIN"):
         concept_trial.validate_pin(k05_sel, invalid_facts)
@@ -933,3 +989,378 @@ def test_k05_principle_counterexample_arithmetic():
     assert Fraction(len(after & relevant), len(after)) == Fraction(2, 3)
     assert Fraction(len(before & relevant), len(relevant)) == Fraction(3, 3)
     assert Fraction(len(after & relevant), len(relevant)) == Fraction(2, 3)
+
+
+@pytest.mark.parametrize(
+    "lecture,topic,relation,reason,facts",
+    [
+        (3, "K03", "実践", "INSUFFICIENT_FACTS", ("新しい設定項目を追加予定と予告した。",)),
+        (
+            3,
+            "K03",
+            "実践",
+            "AMBIGUOUS",
+            ("探索手順を見直したとだけ発表した。", "停止条件の記載なし。"),
+        ),
+        (4, "K04", "更新", "INSUFFICIENT_FACTS", ("評価スコアを更新予定と予告した。",)),
+        (
+            4,
+            "K04",
+            "更新",
+            "AMBIGUOUS",
+            ("評価手順を改善したと発表した。", "重複除去か採点基準変更かは明記されていない。"),
+        ),
+        (5, "K05", "実践", "INSUFFICIENT_FACTS", ("検索機能を改善予定と予告した。",)),
+        (5, "K05", "実践", "AMBIGUOUS", ("絞り込みを見直したと発表した。", "除外の有無は不明。")),
+        (
+            5,
+            "K05",
+            "実践",
+            "EXCLUSION_CONDITION_UNKNOWN",
+            ("不要な文書を減らす仕組みを追加した。", "除外条件は非公開。"),
+        ),
+    ],
+)
+def test_unconfirmed_seven_pairs_require_empty_facts_and_stop(
+    lecture, topic, relation, reason, facts
+):
+    strength = "中" if len(facts) < 2 else "強"
+    sel = _make_selection(
+        f"unc-{topic.lower()}-{reason.lower()}",
+        lecture,
+        topic,
+        facts,
+        relation=relation,
+        strength=strength,
+    )
+    pin = concept_trial.pin_for(sel, applicable=False, reason=reason, fact_indices=())
+    decision = concept_trial.validate_pin(sel, pin)
+    assert decision.status == "UNCONFIRMED"
+    assert decision.reason == reason
+    assert decision.manual_pin is True
+    assert decision.entry is None
+
+    bad_facts = concept_trial.pin_for(sel, applicable=False, reason=reason, fact_indices=(0,))
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(sel, bad_facts)
+
+    for o_lecture, o_topic in ((lecture, None), (6, "K06")):
+        other = _make_selection(
+            f"unc-bad-{o_topic or 'none'}-{reason.lower()}",
+            o_lecture,
+            o_topic,
+            ("架空の事実。", "条件。"),
+            relation="実践",
+        )
+        other_pin = concept_trial.pin_for(other, applicable=False, reason=reason, fact_indices=())
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(other, other_pin)
+
+
+@pytest.mark.parametrize("lecture", [3, 4, 5, 6])
+def test_out_of_scope_no_topic_and_contradictions(lecture):
+    sel = _make_selection(f"no-topic-{lecture}", lecture, None, ("ロゴ配色を変更。", "条件なし。"))
+    pin = concept_trial.pin_for(sel, applicable=False, reason="NO_TOPIC", fact_indices=())
+    decision = concept_trial.validate_pin(sel, pin)
+    assert decision.status == "OUT_OF_SCOPE"
+    assert decision.reason == "NO_TOPIC"
+    assert decision.entry is None
+
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(
+            sel, concept_trial.pin_for(sel, applicable=False, reason="NO_TOPIC", fact_indices=(0,))
+        )
+    with pytest.raises(Hold, match="UNSUPPORTED_CONCEPT"):
+        concept_trial.validate_pin(
+            sel,
+            concept_trial.pin_for(
+                sel,
+                applicable=True,
+                reason="MATCHED",
+                fact_indices=(0,),
+                expected_relation="実践",
+                mechanism_version="dummy",
+            ),
+        )
+    # Topic present cannot claim NO_TOPIC.
+    k03_sel, _, _, _, _ = _k03_fixture()
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(
+            k03_sel,
+            concept_trial.pin_for(k03_sel, applicable=False, reason="NO_TOPIC", fact_indices=()),
+        )
+
+
+@pytest.mark.parametrize(
+    "lecture,topic", [(1, "K01"), (2, "K02"), (6, "K06"), (7, "K10"), (10, "K10")]
+)
+def test_out_of_scope_unsupported_concept_and_contradictions(lecture, topic):
+    sel = _make_selection(f"oos-{topic}", lecture, topic, ("架空の仕様変更。", "追加の条件。"))
+    pin = concept_trial.pin_for(
+        sel, applicable=False, reason="UNSUPPORTED_CONCEPT", fact_indices=()
+    )
+    decision = concept_trial.validate_pin(sel, pin)
+    assert decision.status == "OUT_OF_SCOPE"
+    assert decision.reason == "UNSUPPORTED_CONCEPT"
+    assert decision.entry is None
+
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(
+            sel,
+            concept_trial.pin_for(
+                sel, applicable=False, reason="UNSUPPORTED_CONCEPT", fact_indices=(0,)
+            ),
+        )
+    # topic=None cannot claim UNSUPPORTED_CONCEPT.
+    no_topic_sel = _make_selection("oos-none", 3, None, ("架空。", "条件。"))
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(
+            no_topic_sel,
+            concept_trial.pin_for(
+                no_topic_sel, applicable=False, reason="UNSUPPORTED_CONCEPT", fact_indices=()
+            ),
+        )
+    # Allowed concepts cannot claim UNSUPPORTED_CONCEPT.
+    for factory in (_k03_fixture, _k04_fixture, _k05_fixture):
+        allowed_sel, _, _, _, _ = factory()
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(
+                allowed_sel,
+                concept_trial.pin_for(
+                    allowed_sel, applicable=False, reason="UNSUPPORTED_CONCEPT", fact_indices=()
+                ),
+            )
+
+
+def test_v4_invalid_pins_mismatches_facts_and_strict_flags():
+    k03_sel, k03_entry, k03_pin, _, _ = _k03_fixture()
+    k04_sel, _, _, _, _ = _k04_fixture()
+    k05_sel, _, _, _, _ = _k05_fixture()
+    k06_sel = _make_selection("bad-k06", 6, "K06", ("架空。", "条件。"))
+
+    # Concept/reason mismatches
+    for sel, reason, indices in (
+        (k04_sel, "RATE_LIMIT_ONLY", (0,)),
+        (k03_sel, "SCORE_UPDATE_ONLY", (0,)),
+        (k05_sel, "SCORE_UPDATE_ONLY", (0,)),
+        (k03_sel, "EXCLUSION_CONDITION_UNKNOWN", ()),
+        (k04_sel, "EXCLUSION_CONDITION_UNKNOWN", ()),
+        (k06_sel, "OTHER_VIEWPOINT_ONLY", (0,)),
+        (k03_sel, "UNKNOWN_REASON", (0,)),
+        (k03_sel, "MATCHED", (0,)),
+        (k03_sel, None, ()),
+        (k03_sel, 123, ()),
+    ):
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(
+                sel,
+                concept_trial.pin_for(sel, applicable=False, reason=reason, fact_indices=indices),
+            )
+
+    # Invalid fact_indices on grounded NOT_APPLICABLE
+    for bad_indices in ((), (-1,), (2,), (0, 0), (True,), (False,), ("0",), [0]):
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(
+                k03_sel,
+                concept_trial.pin_for(
+                    k03_sel,
+                    applicable=False,
+                    reason="RATE_LIMIT_ONLY",
+                    fact_indices=bad_indices,
+                ),
+            )
+
+    # Non-applicable pins must have expected_relation=None and mechanism_version=None
+    for sel, reason, indices in (
+        (k03_sel, "RATE_LIMIT_ONLY", (0,)),
+        (k03_sel, "INSUFFICIENT_FACTS", ()),
+        (k06_sel, "UNSUPPORTED_CONCEPT", ()),
+    ):
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(
+                sel,
+                concept_trial.pin_for(
+                    sel,
+                    applicable=False,
+                    reason=reason,
+                    fact_indices=indices,
+                    expected_relation="実践",
+                ),
+            )
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(
+                sel,
+                concept_trial.pin_for(
+                    sel,
+                    applicable=False,
+                    reason=reason,
+                    fact_indices=indices,
+                    mechanism_version=k03_entry["version"],
+                ),
+            )
+
+    # Strict bool/manual_pin/selection.included checks
+    for bad_pin in (
+        replace(k03_pin, manual_pin=False),
+        replace(k03_pin, manual_pin=1),
+        replace(k03_pin, applicable=1),
+        replace(k03_pin, applicable=0),
+    ):
+        with pytest.raises(Hold, match="PURPOSE_DENIED"):
+            concept_trial.validate_pin(k03_sel, bad_pin)
+
+    excluded_sel = select(
+        k03_sel.event,
+        dict(
+            primary=None,
+            topic=None,
+            related=[],
+            strength="該当なし",
+            relation=None,
+            reason="架空の対象外記事。",
+            evidence=None,
+            condition=None,
+            deadline=None,
+            deadline_evidence=None,
+            nearest_topic="K03",
+            proximity="低",
+        ),
+    )
+    assert excluded_sel.included is False
+    excluded_pin = concept_trial.pin_for(excluded_sel, applicable=False, reason="NO_TOPIC")
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        concept_trial.validate_pin(excluded_sel, excluded_pin)
+
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(k03_sel, "not-a-pin")
+
+
+def test_v2_legacy_proof_and_pin_digest_are_rejected():
+    sel, entry, pin, conn, base = _k03_fixture()
+    art = concept_trial.assemble_article(base, sel, (), pin, conn).article
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+    assert concept_trial.PIN_POLICY_VERSION == "concept-pin-v3"
+    assert concept_trial.TRIAL_POLICY_VERSION == "concept-trial-v3"
+
+    legacy_pin_digest = digest(
+        encoded(
+            [
+                "concept-pin-v2",
+                pin.applicable,
+                pin.reason,
+                pin.event_id,
+                pin.source_url,
+                pin.source_version,
+                pin.facts_digest,
+                list(pin.fact_indices),
+                pin.expected_relation,
+                pin.mechanism_version,
+                pin.manual_pin,
+            ]
+        )
+    )
+    legacy_ref = digest(
+        encoded(
+            [
+                "concept-trial-v2",
+                claims.reference(sel, art, GRANTS),
+                entry["version"],
+                legacy_pin_digest,
+                concept_trial._connection_digest(conn),
+                digest(mechanisms.guide("check").encode("utf-8")),
+                digest(encoded(concept_trial.CONCEPT_CHECK_CRITERIA)),
+            ]
+        )
+    )
+    legacy_reply = _valid_check_reply(bundle, reference=legacy_ref)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, legacy_reply)
+
+    legacy_proof = concept_trial.ConceptProof(
+        reference=legacy_ref,
+        article_digest=concept_trial._article_digest(art),
+        mechanism_version=entry["version"],
+        pin_digest=legacy_pin_digest,
+        connection_digest=concept_trial._connection_digest(conn),
+        manual_pin=True,
+    )
+    legacy_approval = concept_trial.approve(art, legacy_proof, owner_approved=True)
+    assert (
+        concept_trial.can_publish(art, sel, GRANTS, pin, conn, legacy_proof, legacy_approval)
+        is False
+    )
+
+
+def test_downstream_never_runs_for_non_applicable_or_unknown_status(monkeypatch):
+    calls: list[str] = []
+
+    def spy(name):
+        def _fail(*args, **kwargs):
+            calls.append(name)
+            raise AssertionError(f"downstream {name} must not be called")
+
+        return _fail
+
+    monkeypatch.setattr(concept_trial, "generated_article", spy("generated_article"))
+    monkeypatch.setattr(concept_trial, "concept_reference", spy("concept_reference"))
+    monkeypatch.setattr(claims, "criteria", spy("claims.criteria"))
+    monkeypatch.setattr(claims, "sentences", spy("claims.sentences"))
+    monkeypatch.setattr(claims, "verify_claims", spy("claims.verify_claims"))
+
+    k03_sel, entry, k03_pin, conn, base = _k03_fixture()
+    k06_sel = _make_selection("spy-k06", 6, "K06", ("架空。", "条件。"))
+    dummy_art = replace(base, explanation=entry["mechanism"] + conn.sentence)
+    valid_proof = concept_trial.ConceptProof(
+        reference="r",
+        article_digest="a",
+        mechanism_version=entry["version"],
+        pin_digest="p",
+        connection_digest="c",
+        manual_pin=True,
+    )
+    valid_approval = concept_trial.ApprovalRecord(
+        reference="r",
+        article_digest="a",
+        mechanism_version=entry["version"],
+        pin_digest="p",
+        connection_digest="c",
+        owner_approved=True,
+    )
+    for sel, reason, indices in (
+        (k03_sel, "RATE_LIMIT_ONLY", (0,)),
+        (k03_sel, "INSUFFICIENT_FACTS", ()),
+        (k06_sel, "UNSUPPORTED_CONCEPT", ()),
+    ):
+        pin = concept_trial.pin_for(sel, applicable=False, reason=reason, fact_indices=indices)
+        with pytest.raises(Hold, match=reason):
+            concept_trial.assemble_article(base, sel, (), pin, conn)
+        with pytest.raises(Hold, match=reason):
+            concept_trial.build_check_bundle(dummy_art, sel, GRANTS, pin, conn)
+        with pytest.raises(Hold, match=reason):
+            concept_trial.verify_check_reply(dummy_art, sel, GRANTS, pin, conn, {})
+        assert (
+            concept_trial.can_publish(
+                dummy_art, sel, GRANTS, pin, conn, valid_proof, valid_approval
+            )
+            is False
+        )
+    # Defensive check: even if validate_pin returns an unknown status or non-MATCHED reason, stop.
+    for fake_decision in (
+        concept_trial.ConceptDecision("UNKNOWN_STATUS", "MATCHED", True, entry=entry),
+        concept_trial.ConceptDecision("APPLICABLE", "OTHER", True, entry=entry),
+        concept_trial.ConceptDecision("APPLICABLE", "MATCHED", True, entry=None),
+    ):
+        monkeypatch.setattr(concept_trial, "validate_pin", lambda _s, _p, d=fake_decision: d)
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.assemble_article(base, k03_sel, (), k03_pin, conn)
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.build_check_bundle(dummy_art, k03_sel, GRANTS, k03_pin, conn)
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.verify_check_reply(dummy_art, k03_sel, GRANTS, k03_pin, conn, {})
+        assert (
+            concept_trial.can_publish(
+                dummy_art, k03_sel, GRANTS, k03_pin, conn, valid_proof, valid_approval
+            )
+            is False
+        )
+    assert calls == []

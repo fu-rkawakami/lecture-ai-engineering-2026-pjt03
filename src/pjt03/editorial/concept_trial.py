@@ -13,19 +13,36 @@ from pjt03.editorial import claims, mechanisms
 from pjt03.editorial.checks import Article, generated_article
 from pjt03.editorial.selection import RELATIONS, Selection
 
+PIN_POLICY_VERSION = "concept-pin-v3"
+TRIAL_POLICY_VERSION = "concept-trial-v3"
+K03_CONCEPT: tuple[str, int] = ("K03", 3)
+K04_CONCEPT: tuple[str, int] = ("K04", 4)
 K05_CONCEPT: tuple[str, int] = ("K05", 5)
-ALLOWED_CONCEPTS: frozenset[tuple[str, int]] = frozenset({("K03", 3), ("K04", 4), K05_CONCEPT})
-NOT_APPLICABLE_REASONS: frozenset[str] = frozenset(
-    {
-        "UNSUPPORTED_CONCEPT",
-        "RATE_LIMIT_ONLY",
-        "SCORE_UPDATE_ONLY",
-        "NO_TOPIC",
-        "OTHER_VIEWPOINT_ONLY",
-        "AMBIGUOUS",
-        "INSUFFICIENT_FACTS",
-    }
+ALLOWED_CONCEPTS: frozenset[tuple[str, int]] = frozenset({K03_CONCEPT, K04_CONCEPT, K05_CONCEPT})
+DECISION_STATUSES: frozenset[str] = frozenset(
+    {"APPLICABLE", "NOT_APPLICABLE", "UNCONFIRMED", "OUT_OF_SCOPE"}
 )
+NOT_APPLICABLE_BY_CONCEPT: dict[tuple[str, int], frozenset[str]] = {
+    K03_CONCEPT: frozenset({"RATE_LIMIT_ONLY", "OTHER_VIEWPOINT_ONLY"}),
+    K04_CONCEPT: frozenset({"SCORE_UPDATE_ONLY", "OTHER_VIEWPOINT_ONLY"}),
+    K05_CONCEPT: frozenset(
+        {
+            "OTHER_VIEWPOINT_ONLY",
+            "RERANK_ONLY",
+            "QUALITY_CLAIM_ONLY",
+            "PRE_SEARCH_FILTER_ONLY",
+            "WITH_BACKFILL",
+        }
+    ),
+}
+UNCONFIRMED_BY_CONCEPT: dict[tuple[str, int], frozenset[str]] = {
+    K03_CONCEPT: frozenset({"INSUFFICIENT_FACTS", "AMBIGUOUS"}),
+    K04_CONCEPT: frozenset({"INSUFFICIENT_FACTS", "AMBIGUOUS"}),
+    K05_CONCEPT: frozenset({"INSUFFICIENT_FACTS", "AMBIGUOUS", "EXCLUSION_CONDITION_UNKNOWN"}),
+}
+OUT_OF_SCOPE_REASONS: frozenset[str] = frozenset({"NO_TOPIC", "UNSUPPORTED_CONCEPT"})
+NOT_APPLICABLE_REASONS: frozenset[str] = frozenset().union(*NOT_APPLICABLE_BY_CONCEPT.values())
+UNCONFIRMED_REASONS: frozenset[str] = frozenset().union(*UNCONFIRMED_BY_CONCEPT.values())
 CONCEPT_CHECK_KEYS: tuple[str, ...] = (
     "principle_match",
     "relation_match",
@@ -57,7 +74,6 @@ K05_NOT_APPLICABLE_REASONS: frozenset[str] = frozenset(
     {
         "RERANK_ONLY",
         "QUALITY_CLAIM_ONLY",
-        "EXCLUSION_CONDITION_UNKNOWN",
         "PRE_SEARCH_FILTER_ONLY",
         "WITH_BACKFILL",
     }
@@ -105,7 +121,7 @@ class ApplicabilityPin:
 
 @dataclass(frozen=True)
 class ConceptDecision:
-    status: str  # "APPLICABLE" | "NOT_APPLICABLE"
+    status: str  # "APPLICABLE" | "NOT_APPLICABLE" | "UNCONFIRMED" | "OUT_OF_SCOPE"
     reason: str
     manual_pin: bool
     entry: dict | None = None
@@ -181,15 +197,34 @@ def pin_for(
 
 
 def _require_fixture_event(selection: Selection) -> None:
-    if not selection.included or not all(fixture_url(s.url) for s in selection.event.stories):
+    if (
+        selection.included is not True
+        or not selection.event.stories
+        or not all(fixture_url(s.url) for s in selection.event.stories)
+    ):
         raise Hold("PURPOSE_DENIED")
+
+
+def _validate_fact_indices(fact_indices: object, fact_count: int, *, required: bool) -> None:
+    if type(fact_indices) is not tuple:
+        raise Hold("INVALID_PIN")
+    if not required:
+        if fact_indices != ():
+            raise Hold("INVALID_PIN")
+        return
+    if (
+        not fact_indices
+        or any(type(i) is not int or not 0 <= i < fact_count for i in fact_indices)
+        or len(set(fact_indices)) != len(fact_indices)
+    ):
+        raise Hold("INVALID_PIN")
 
 
 def _pin_digest(pin: ApplicabilityPin) -> str:
     return digest(
         encoded(
             [
-                "concept-pin-v2",
+                PIN_POLICY_VERSION,
                 pin.applicable,
                 pin.reason,
                 pin.event_id,
@@ -227,7 +262,13 @@ def _article_digest(article: Article) -> str:
 def validate_pin(selection: Selection, pin: ApplicabilityPin) -> ConceptDecision:
     """Validate pre-fixed applicability before any draft assembly or verification."""
     _require_fixture_event(selection)
-    if type(pin.applicable) is not bool or type(pin.manual_pin) is not bool or not pin.manual_pin:
+    if not isinstance(pin, ApplicabilityPin):
+        raise Hold("INVALID_PIN")
+    if (
+        type(pin.applicable) is not bool
+        or type(pin.manual_pin) is not bool
+        or pin.manual_pin is not True
+    ):
         raise Hold("PURPOSE_DENIED")
     lead = selection.event.lead
     if (
@@ -237,18 +278,35 @@ def validate_pin(selection: Selection, pin: ApplicabilityPin) -> ConceptDecision
         or pin.facts_digest != facts_digest(selection)
     ):
         raise Hold("REVISION_MISMATCH")
+    if type(pin.reason) is not str:
+        raise Hold("INVALID_PIN")
+    concept = (selection.topic, selection.primary)
+    fact_count = len(lead.facts)
     if not pin.applicable:
-        allowed_reasons = (
-            NOT_APPLICABLE_REASONS | K05_NOT_APPLICABLE_REASONS
-            if _is_k05(selection)
-            else NOT_APPLICABLE_REASONS
-        )
-        if pin.reason not in allowed_reasons or pin.fact_indices != ():
+        if pin.expected_relation is not None or pin.mechanism_version is not None:
             raise Hold("INVALID_PIN")
-        return ConceptDecision(status="NOT_APPLICABLE", reason=pin.reason, manual_pin=True)
+        if pin.reason == "NO_TOPIC":
+            if selection.topic is not None:
+                raise Hold("INVALID_PIN")
+            _validate_fact_indices(pin.fact_indices, fact_count, required=False)
+            return ConceptDecision(status="OUT_OF_SCOPE", reason="NO_TOPIC", manual_pin=True)
+        if pin.reason == "UNSUPPORTED_CONCEPT":
+            if selection.topic is None or concept in ALLOWED_CONCEPTS:
+                raise Hold("INVALID_PIN")
+            _validate_fact_indices(pin.fact_indices, fact_count, required=False)
+            return ConceptDecision(
+                status="OUT_OF_SCOPE", reason="UNSUPPORTED_CONCEPT", manual_pin=True
+            )
+        if concept in ALLOWED_CONCEPTS and pin.reason in UNCONFIRMED_BY_CONCEPT[concept]:
+            _validate_fact_indices(pin.fact_indices, fact_count, required=False)
+            return ConceptDecision(status="UNCONFIRMED", reason=pin.reason, manual_pin=True)
+        if concept in ALLOWED_CONCEPTS and pin.reason in NOT_APPLICABLE_BY_CONCEPT[concept]:
+            _validate_fact_indices(pin.fact_indices, fact_count, required=True)
+            return ConceptDecision(status="NOT_APPLICABLE", reason=pin.reason, manual_pin=True)
+        raise Hold("INVALID_PIN")
     if pin.reason != "MATCHED":
         raise Hold("INVALID_PIN")
-    if (selection.topic, selection.primary) not in ALLOWED_CONCEPTS:
+    if concept not in ALLOWED_CONCEPTS:
         raise Hold("UNSUPPORTED_CONCEPT")
     entry = mechanisms.lookup(selection)
     if entry is None:
@@ -261,15 +319,17 @@ def validate_pin(selection: Selection, pin: ApplicabilityPin) -> ConceptDecision
         or pin.expected_relation != selection.relation
     ):
         raise Hold("RELATION_MISMATCH")
-    fact_count = len(selection.event.lead.facts)
-    if (
-        not isinstance(pin.fact_indices, tuple)
-        or not pin.fact_indices
-        or any(type(i) is not int or not 0 <= i < fact_count for i in pin.fact_indices)
-        or len(set(pin.fact_indices)) != len(pin.fact_indices)
-    ):
-        raise Hold("INVALID_PIN")
+    _validate_fact_indices(pin.fact_indices, fact_count, required=True)
     return ConceptDecision(status="APPLICABLE", reason="MATCHED", manual_pin=True, entry=entry)
+
+
+def _require_applicable(selection: Selection, pin: ApplicabilityPin) -> dict:
+    decision = validate_pin(selection, pin)
+    if decision.status != "APPLICABLE" or decision.reason != "MATCHED" or decision.entry is None:
+        if decision.status in ("NOT_APPLICABLE", "UNCONFIRMED", "OUT_OF_SCOPE"):
+            raise Hold(decision.reason)
+        raise Hold("INVALID_PIN")
+    return decision.entry
 
 
 def _validate_connection(
@@ -305,10 +365,7 @@ def assemble_article(
     principle_text: str | None = None,
 ) -> AssembledDraft:
     """Assemble explanation = pinned principle + 1-sentence connection, keeping other fields."""
-    decision = validate_pin(selection, pin)
-    if decision.status != "APPLICABLE" or decision.entry is None:
-        raise Hold(decision.reason)
-    entry = decision.entry
+    entry = _require_applicable(selection, pin)
     _validate_connection(selection, pin, connection)
     if principle_text is not None and principle_text != entry["mechanism"]:
         raise Hold("PRINCIPLE_MISMATCH")
@@ -350,7 +407,7 @@ def concept_reference(
     rule = digest(mechanisms.guide("check").encode("utf-8"))
     criteria_digest = digest(encoded(CONCEPT_CHECK_CRITERIA))
     payload = [
-        "concept-trial-v2",
+        TRIAL_POLICY_VERSION,
         base_ref,
         entry["version"],
         _pin_digest(pin),
@@ -371,10 +428,7 @@ def build_check_bundle(
     connection: ConceptConnection,
 ) -> dict:
     """Build independent check inputs separating primary facts, pinned principle, and link."""
-    decision = validate_pin(selection, pin)
-    if decision.status != "APPLICABLE" or decision.entry is None:
-        raise Hold(decision.reason)
-    entry = decision.entry
+    entry = _require_applicable(selection, pin)
     _validate_connection(selection, pin, connection)
     _check_explanation_exact(article, entry, connection)
     lead = selection.event.lead
@@ -419,10 +473,7 @@ def verify_check_reply(
     reply: object,
 ) -> ConceptProof:
     """Verify check response against pinned principle, connection, and existing claims checks."""
-    decision = validate_pin(selection, pin)
-    if decision.status != "APPLICABLE" or decision.entry is None:
-        raise Hold(decision.reason)
-    entry = decision.entry
+    entry = _require_applicable(selection, pin)
     _validate_connection(selection, pin, connection)
     _check_explanation_exact(article, entry, connection)
     expected_keys = (
@@ -500,10 +551,7 @@ def can_publish(
     if proof is None or approval is None or approval.owner_approved is not True:
         return False
     try:
-        decision = validate_pin(selection, pin)
-        if decision.status != "APPLICABLE" or decision.entry is None:
-            return False
-        entry = decision.entry
+        entry = _require_applicable(selection, pin)
         _validate_connection(selection, pin, connection)
         _check_explanation_exact(article, entry, connection)
         expected_ref = concept_reference(selection, article, grants, pin, entry, connection)
