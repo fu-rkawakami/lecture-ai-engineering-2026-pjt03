@@ -11,7 +11,7 @@ from test_operations import env as env
 
 from pjt03.adapters.dynamo import Conflict, pack
 from pjt03.adapters.models import WireReply
-from pjt03.common.clock import JST, millis, utc
+from pjt03.common.clock import JST, millis, slot_id, utc
 from pjt03.common.config import Hold, OperationsLedger, Source, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import Desk, minute
@@ -32,7 +32,7 @@ from pjt03.operations.owner_window import (
     prepare,
 )
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.costs import SOL
+from pjt03.run_control.costs import SOL, Budget, Usage, owner_window_supply
 
 RUN_ID = "b" * 32
 
@@ -956,3 +956,219 @@ def test_n1_extend_session_rechecks_clock_right_before_commit(window_env, monkey
         extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
     monkeypatch.setattr(store, "get", orig_get)
     assert not store.get(*EXTENSION_KEY)
+
+
+def test_b1_probe_pending_settles_after_material_until_expires(window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    short_end = datetime(2026, 12, 30, 12, 10, tzinfo=JST)
+    clock.at = short_end - timedelta(minutes=1)
+    run = manual.current(store, clock, "owner")
+    shared_run.move(run, minute(manual.START, 16))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    due = manual.START + timedelta(days=1)
+    event_id = "e" * 64
+    req_hash = "r" * 64
+    pending_sk = "PENDING#" + digest(encoded([event_id, "article"]))
+    budget = Budget(scoped, permit.limit, 8192, 16384)
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_STOP,
+        material_until=short_end,
+        send_until=OWNER_STOP,
+    )
+    with shared_io.isolated(scoped, sim, inputs):
+        with owner_window_supply(scoped, due, phase="initial"):
+            ticket = budget.reserve(
+                due,
+                sim.now(),
+                event_id,
+                "article",
+                req_hash,
+                route=SOL,
+                simulated=False,
+                repair_phase="initial",
+            )
+    phys_pending = store.client.get_item(
+        TableName=store.table,
+        Key=pack(dict(pk=scoped.partition("PROBE_PENDING"), sk=pending_sk)),
+        ConsistentRead=True,
+    )["Item"]
+    assert int(phys_pending["expires_at"]["N"]) == ext.expires_at
+
+    # material_until has expired while send_until is still valid: settle() must succeed.
+    clock.at = short_end + timedelta(seconds=1)
+    with shared_io.isolated(scoped, sim, inputs):
+        actual = budget.settle(
+            ticket,
+            sim.now(),
+            "DONE",
+            usage=Usage(inputs=100, visible=50, thinking=0, cache_read=0, cache_write=0),
+            output_hash="o" * 64,
+        )
+    assert actual is not None and actual > 0
+    total = scoped.get("PROBE_DAY#" + clock.at.date().isoformat(), "TOTAL")
+    assert total["reserved_micro_usd"] == 0
+    assert total["spent_micro_usd"] == actual
+    assert not scoped.get("PROBE_PENDING", pending_sk).get("active")
+
+
+def test_b1_unknown_send_settled_manually_after_owner_stop_with_resolution(window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    clock.at = datetime(2026, 12, 30, 12, 0, tzinfo=JST)
+    run = manual.current(store, clock, "owner")
+    shared_run.move(run, minute(manual.START, 16))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    due = manual.START + timedelta(days=1)
+    event_id = "f" * 64
+    req_hash = "h" * 64
+    pending_sk = "PENDING#" + digest(encoded([event_id, "article"]))
+    budget = Budget(scoped, permit.limit, 8192, 16384)
+    inputs = shared_io.Inputs(as_of=sim.now(), until=OWNER_STOP)
+    with shared_io.isolated(scoped, sim, inputs):
+        with owner_window_supply(scoped, due, phase="initial"):
+            ticket = budget.reserve(
+                due,
+                sim.now(),
+                event_id,
+                "article",
+                req_hash,
+                route=SOL,
+                simulated=False,
+                repair_phase="initial",
+            )
+        budget.settle(ticket, sim.now(), "UNKNOWN", reason="TIMEOUT")
+
+    # After OWNER_STOP, PROBE_PENDING stays visible (including query used by recovery.py).
+    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
+    scoped_jan, sim_jan, permit_jan = shared_run.session(manual.current(store, clock, "owner"))
+    assert scoped_jan.get("PROBE_PENDING", pending_sk).get("active") == ticket.key
+    assert any(r.get("active") == ticket.key for r in scoped_jan.query("PROBE_PENDING", ""))
+
+    resolution = dict(
+        pk="RESOLUTION",
+        sk="RES#1",
+        at=millis(clock.at),
+        action="no_charge",
+        evidence="provider-log-absent",
+    )
+    budget_jan = Budget(scoped_jan, permit_jan.limit, 8192, 16384)
+    actual = budget_jan.settle(
+        ticket,
+        sim_jan.now(),
+        "CANCELLED",
+        resolution=resolution,
+    )
+    assert actual == 0
+    total = scoped_jan.get("PROBE_DAY#2026-12-30", "TOTAL")
+    assert total["reserved_micro_usd"] == 0
+    assert not scoped_jan.get("PROBE_PENDING", pending_sk).get("active")
+    assert scoped_jan.get("RESOLUTION", "RES#1")["action"] == "no_charge"
+    phys_res = store.client.get_item(
+        TableName=store.table,
+        Key=pack(dict(pk=scoped_jan.partition("RESOLUTION"), sk="RES#1")),
+        ConsistentRead=True,
+    )["Item"]
+    assert int(phys_res["expires_at"]["N"]) == ext.expires_at
+
+
+def test_s1_discovery_control_rows_persist_after_shorter_inputs_until(window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    short_end = datetime(2026, 12, 30, 12, 30, tzinfo=JST)
+    clock.at = datetime(2026, 12, 30, 12, 0, tzinfo=JST)
+    run = manual.current(store, clock, "owner")
+    shared_run.move(run, minute(manual.START, 16))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, _ = shared_run.session(run)
+    control_rows = (
+        dict(pk="DISCOVERY_STOP", sk="official", blocked=True, reason="ROUTE_BLOCKED"),
+        dict(pk="DISCOVERY_CURSOR", sk="official#slot1", next_at=millis(short_end) + 60_000),
+        dict(pk="PRIMARY_CURSOR", sk="d" * 64, next_at=millis(short_end) + 120_000),
+    )
+    with shared_io.isolated(scoped, sim, shared_io.Inputs(as_of=sim.now(), until=short_end)):
+        for row in control_rows:
+            scoped.commit(dict(row))
+
+    for row in control_rows:
+        phys = store.client.get_item(
+            TableName=store.table,
+            Key=pack(dict(pk=scoped.partition(row["pk"]), sk=row["sk"])),
+            ConsistentRead=True,
+        )["Item"]
+        assert int(phys["expires_at"]["N"]) == ext.expires_at
+
+    # After short_end, another session must still observe blocked=True and next_at cursors.
+    clock.at = short_end + timedelta(seconds=1)
+    scoped_after, _, _ = shared_run.session(manual.current(store, clock, "owner"))
+    assert scoped_after.get("DISCOVERY_STOP", "official")["blocked"] is True
+    assert (
+        scoped_after.get("DISCOVERY_CURSOR", "official#slot1")["next_at"]
+        == millis(short_end) + 60_000
+    )
+    assert scoped_after.get("PRIMARY_CURSOR", "d" * 64)["next_at"] == millis(short_end) + 120_000
+
+
+def test_s2_unread_expired_scheduled_replaced_and_live_conflicts(window_env, monkeypatch):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
+    run = manual.current(store, clock, "owner")
+    shared_run.move(run, minute(manual.START, 16))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    sk = slot_id(sim.now())
+    store.client.put_item(
+        TableName=store.table,
+        Item=pack(
+            dict(
+                pk=scoped.partition("SCHEDULED"),
+                sk=sk,
+                started=millis(sim.now()) - 60_000,
+                state="DONE",
+                expires_at=int(OWNER_STOP.timestamp()),
+                revision=1,
+            )
+        ),
+    )
+
+    # Unread write with revision=0 replaces the expired pre-extension row via CAS.
+    fresh = dict(pk="SCHEDULED", sk=sk, started=millis(sim.now()), state="RUNNING")
+    scoped.commit(fresh)
+    assert fresh["revision"] == 2
+    phys = store.client.get_item(
+        TableName=store.table,
+        Key=pack(dict(pk=scoped.partition("SCHEDULED"), sk=sk)),
+        ConsistentRead=True,
+    )["Item"]
+    assert int(phys["expires_at"]["N"]) == ext.expires_at
+    assert phys["state"]["S"] == "RUNNING"
+
+    # A live SCHEDULED row must still raise Conflict on unread revision=0 write and DUPLICATE in worker.
+    with pytest.raises(Conflict):
+        scoped.commit(dict(pk="SCHEDULED", sk=sk, started=millis(sim.now()), state="RUNNING"))
+    monkeypatch.setenv("LIVE_ENABLED", "true")
+    assert (
+        worker.execute(
+            scoped,
+            sim,
+            dict(scheduled_at=sim.now().isoformat()),
+            lane="job",
+        )["state"]
+        == "DUPLICATE"
+    )

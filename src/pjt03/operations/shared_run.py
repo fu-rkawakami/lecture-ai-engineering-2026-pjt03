@@ -26,6 +26,11 @@ _SESSION_PKS = frozenset(
         "SOURCES",
         "WEB_CHECK",
         "PROBE_STOP",
+        "PROBE_PENDING",
+        "RESOLUTION",
+        "DISCOVERY_STOP",
+        "DISCOVERY_CURSOR",
+        "PRIMARY_CURSOR",
         "DECISION",
     }
 )
@@ -308,6 +313,12 @@ class Scoped(Store):
             row_cap, bounded = self._commit_cap(row, now_utc, io_ret_dt)
             saved = dict(row, expires_at=row_cap)
             key = (row["pk"], row["sk"])
+            if (
+                row["pk"] == "SCHEDULED"
+                and row.get("revision", 0) == 0
+                and key not in self._hidden_revisions
+            ):
+                self.get(*key)
             if row.get("revision", 0) == 0 and key in self._hidden_revisions:
                 saved["revision"] = self._hidden_revisions[key]
             if bounded:
