@@ -1,15 +1,16 @@
 """Offline clock control. The rehearsal delegates business decisions to the daily worker."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from pjt03.adapters.dynamo import Store, pack
 from pjt03.common.clock import JST, Clock, millis, utc
-from pjt03.common.config import OperationsLedger, digest, encoded
+from pjt03.common.config import Hold, OperationsLedger, digest, encoded
+from pjt03.common.rehearsal import rehearsal
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.operations import manual, runtime
-from pjt03.operations.owner_window import Window
+from pjt03.operations.owner_window import Window, extension_check
 from pjt03.reader.contract import ApiError
 
 
@@ -115,7 +116,12 @@ class Scoped(Store):
         self.prefix = _prefix(run.marker)
         if isinstance(run.base, Window) and self.prefix != run.base.prefix:
             raise ApiError(403, "FORBIDDEN")
-        self.expires = run.marker["expires_at"]
+        self.base_expires = run.marker["expires_at"]
+        self.extension = run.extension
+        self.session_until = run.session_until
+        self.expires = (
+            self.extension.expires_at if self.extension is not None else run.marker["expires_at"]
+        )
 
     def partition(self, pk):
         return self.prefix + super().partition(pk)
@@ -126,12 +132,12 @@ class Scoped(Store):
 
     def _early_expiry(self):
         if isinstance(self.run.base, Window):
-            return min(self.expires, self.run.permit.until // 1000)
+            return self.expires
         return super()._early_expiry()
 
     def _extra_checks(self):
         self.run.check()
-        return [
+        checks = [
             dict(
                 ConditionCheck=dict(
                     TableName=self.table,
@@ -146,13 +152,40 @@ class Scoped(Store):
                 ("READY", _revision(self.run)),
             )
         ]
+        if isinstance(self.run.base, Window) and self.extension is not None:
+            checks.append(extension_check(self.run.base, self.extension))
+        return checks
 
     def _logical(self, row):
         if row:
-            if self.run.clock.now().timestamp() >= row.pop("expires_at", 0):
+            now_utc = utc(self.run.clock.now())
+            if now_utc >= self.session_until:
                 if row["pk"] == "OP":
                     return {}
                 raise ApiError(409, "UNAVAILABLE")
+            phys_exp = row.pop("expires_at", 0)
+            if type(phys_exp) is not int or phys_exp > self.expires:
+                raise ApiError(409, "UNAVAILABLE")
+            if row["pk"] in ("SETUP", "CONTROL"):
+                if self.extension is not None and phys_exp == self.base_expires:
+                    pass
+                elif now_utc >= datetime.fromtimestamp(phys_exp, UTC):
+                    raise ApiError(409, "UNAVAILABLE")
+            elif row["pk"] == "OP":
+                if now_utc >= datetime.fromtimestamp(phys_exp, UTC):
+                    return {}
+            else:
+                expired_data = now_utc >= datetime.fromtimestamp(phys_exp, UTC) or (
+                    "retention_until" in row
+                    and (
+                        type(row["retention_until"]) is not int
+                        or now_utc >= datetime.fromtimestamp(row["retention_until"], UTC)
+                    )
+                )
+                if expired_data:
+                    if self.extension is not None:
+                        return {}
+                    raise ApiError(409, "UNAVAILABLE")
             if self.expiry_field in row:
                 row["expires_at"] = row.pop(self.expiry_field)
         return row
@@ -162,17 +195,46 @@ class Scoped(Store):
 
     def query(self, pk, prefix):
         for row in super().query(pk, prefix):
-            yield self._logical(row)
+            logical = self._logical(row)
+            if logical:
+                yield logical
 
     def commit(self, *rows, **conditions):
         # AWS TTL runs on wall time. Virtual purge compares the original application expiry.
+        cap_s = self.expires
+        bounded = False
+        io = rehearsal.get()
+        if io is not None and getattr(io, "store", None) is self and getattr(io, "inputs", None):
+            io.check()
+            ret_dt = io.retention_deadline()
+            if utc(self.run.clock.now()) >= ret_dt:
+                raise Hold("PERMISSION_CHANGED")
+            cap_s = min(cap_s, int(ret_dt.timestamp()))
+            bounded = ret_dt < self.session_until
         physical = []
         for row in rows:
-            saved = dict(row, expires_at=self.expires)
+            row_cap = (
+                min(cap_s, self.base_expires)
+                if row["pk"] in ("CACHE", "DISCOVERY_BOARD", "QA_HOLD", "EARLY_RECOVERY")
+                or row["pk"].startswith("INBOX#")
+                else cap_s
+            )
+            saved = dict(row, expires_at=row_cap)
+            if bounded:
+                saved["retention_until"] = min(saved.get("retention_until", row_cap), row_cap)
             if "expires_at" in row:
                 saved[self.expiry_field] = row["expires_at"]
                 if row["pk"] == "OP":
-                    saved["expires_at"] = min(self.expires, row["expires_at"])
+                    saved["expires_at"] = min(row_cap, row["expires_at"])
+            elif (
+                isinstance(self.run.base, Window)
+                and self.extension is not None
+                and (
+                    row["pk"] in ("NEWS", "REVIEW", "INSPECTION")
+                    or row["pk"].startswith("DECISION#")
+                )
+            ):
+                saved[self.expiry_field] = min(self.run.permit.until // 1000, row_cap)
             physical.append(saved)
         super().commit(*physical, **conditions)
         for row, saved in zip(rows, physical, strict=True):
@@ -193,10 +255,16 @@ def session(run):
 
 def _save(run, at):
     run.check()
+    extra = (
+        dict(extra_checks=(extension_check(run.base, run.extension),))
+        if isinstance(run.base, Window) and run.extension is not None
+        else {}
+    )
     run.base.commit(
         dict(run.marker, day=str(at.date()), manual_now=at.isoformat()),
         active_grant=run.permit.grant,
         setup_revision=_revision(run),
+        **extra,
     )
 
 

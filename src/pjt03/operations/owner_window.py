@@ -2,11 +2,117 @@
 
 import os
 import re
+from dataclasses import dataclass
+from datetime import datetime
 
-from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import millis
-from pjt03.common.config import Hold, OperationsLedger
-from pjt03.daily.policy import OWNER_STOP
+from pjt03.adapters.dynamo import Store, pack
+from pjt03.common.clock import millis, utc
+from pjt03.common.config import Hold, OperationsLedger, digest, encoded
+from pjt03.daily.policy import OWNER_EXTENSION_POLICY, OWNER_EXTENSION_STOP, OWNER_STOP
+from pjt03.editorial.selection import exact
+
+EXTENSION_KEY = ("CONTROL", "SESSION_EXTENSION")
+_EXTENSION_SCOPE = "owner_window_session"
+_EXTENSION_SEAL_TAG = "owner-session-extension-v1"
+_EXTENSION_FIELDS = (
+    "pk sk revision policy_id purpose scope owner run_id base_grant base_until_ms "
+    "extended_until until_ms extension_grant activated_at activated_at_ms permit seal expires_at"
+)
+
+
+@dataclass(frozen=True)
+class SessionExtension:
+    owner: str
+    run_id: str
+    base_grant: str
+    extension_grant: str
+    base_until: datetime
+    extended_until: datetime
+    until_ms: int
+    expires_at: int
+    activated_at: datetime
+    activated_at_ms: int
+    seal: str
+    revision: int
+
+
+def _is_hex(value: object, length: int) -> bool:
+    return type(value) is str and bool(re.fullmatch(rf"[a-f0-9]{{{length}}}", value))
+
+
+def _parse_utc_iso(value: object) -> datetime:
+    if type(value) is not str:
+        raise ValueError
+    return utc(datetime.fromisoformat(value))
+
+
+def _ttl_seconds(until_ms: int) -> int:
+    if type(until_ms) is not int or until_ms <= 0:
+        raise ValueError
+    return (until_ms + 999) // 1000
+
+
+def _extension_seal(
+    *,
+    owner: str,
+    run_id: str,
+    base_grant: str,
+    base_until_ms: int,
+    extended_until: str,
+    until_ms: int,
+    extension_grant: str,
+    activated_at: str,
+    activated_at_ms: int,
+) -> str:
+    return digest(
+        encoded(
+            [
+                _EXTENSION_SEAL_TAG,
+                owner,
+                run_id,
+                base_grant,
+                base_until_ms,
+                extended_until,
+                until_ms,
+                extension_grant,
+                activated_at,
+                activated_at_ms,
+            ]
+        )
+    )
+
+
+def parse_extension_permit(data, *, owner_hash: str, run_id: str, base_grant: str):
+    """Validate one owner-signed session extension permit using strict UTC comparisons."""
+    try:
+        if not isinstance(data, dict) or len(encoded(data)) > 16_384:
+            raise ValueError
+        exact(
+            data,
+            "policy_id purpose scope owner run_id base_grant base_expires_at expires_at issued_at",
+        )
+        base_stop = utc(OWNER_STOP)
+        max_stop = utc(OWNER_EXTENSION_STOP)
+        if not (
+            data["policy_id"] == OWNER_EXTENSION_POLICY
+            and data["purpose"] == "early"
+            and data["scope"] == _EXTENSION_SCOPE
+            and _is_hex(owner_hash, 64)
+            and _is_hex(run_id, 32)
+            and _is_hex(base_grant, 64)
+            and data["owner"] == owner_hash
+            and data["run_id"] == run_id
+            and data["base_grant"] == base_grant
+        ):
+            raise ValueError
+        base_dt = _parse_utc_iso(data["base_expires_at"])
+        ext_until = _parse_utc_iso(data["expires_at"])
+        issued = _parse_utc_iso(data["issued_at"])
+        if base_dt != base_stop or not (base_stop < ext_until <= max_stop) or issued >= base_stop:
+            raise ValueError
+        return digest(encoded(data)), ext_until, issued
+    except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError, Hold:
+        raise Hold("INVALID_PERMISSION") from None
 
 
 class Window(Store):
@@ -21,6 +127,7 @@ class Window(Store):
         ):
             raise Hold("PURPOSE_DENIED")
         self.prefix = "SIM#" + self.run_id + "#"
+        self._pending_checks: tuple[dict, ...] = ()
 
     def partition(self, pk):
         if pk in ("SETUP", "CONTROL"):
@@ -29,10 +136,28 @@ class Window(Store):
             return pk
         raise Hold("PURPOSE_DENIED")
 
-    def commit(self, *rows, **conditions):
+    def _extra_checks(self):
+        return list(self._pending_checks)
+
+    def commit(self, *rows, extra_checks=(), **conditions):
         for row in rows:
+            if (row.get("pk"), row.get("sk")) == EXTENSION_KEY:
+                expiry = row.get("expires_at")
+                if type(expiry) is not int or not int(OWNER_STOP.timestamp()) < expiry <= int(
+                    OWNER_EXTENSION_STOP.timestamp()
+                ):
+                    raise Hold("INVALID_PERMISSION")
+                continue
+            if (row.get("pk"), row.get("sk")) == ("SETUP", "OWNER_RUN") and "expires_at" in row:
+                ext = active_extension(self)
+                if ext is not None and row["expires_at"] == ext.expires_at:
+                    continue
             row["expires_at"] = int(OWNER_STOP.timestamp())
-        super().commit(*rows, **conditions)
+        self._pending_checks = tuple(extra_checks)
+        try:
+            super().commit(*rows, **conditions)
+        finally:
+            self._pending_checks = ()
 
 
 def window(store):
@@ -47,6 +172,251 @@ def window(store):
 
 def deadline_for(store, normal):
     return millis(OWNER_STOP) if window(store) else normal
+
+
+def extension_check(win: Window, ext: SessionExtension) -> dict:
+    return dict(
+        ConditionCheck=dict(
+            TableName=win.table,
+            Key=pack(dict(pk=win.partition(EXTENSION_KEY[0]), sk=EXTENSION_KEY[1])),
+            ConditionExpression="#rev = :one AND #seal = :seal",
+            ExpressionAttributeNames={"#rev": "revision", "#seal": "seal"},
+            ExpressionAttributeValues=pack({":one": 1, ":seal": ext.seal}),
+        )
+    )
+
+
+def extend_session(store, clock, owner, *, extension_permit) -> SessionExtension:
+    """Append one immutable extension record for the existing owner Window session."""
+    from . import runtime
+
+    if not isinstance(store, Window) or not owner or owner != os.environ.get("OWNER_SUB"):
+        raise Hold("PERMISSION_DENIED")
+    try:
+        now = utc(clock.now())
+    except AttributeError, TypeError, ValueError:
+        raise Hold("PERMISSION_DENIED") from None
+    base_stop = utc(OWNER_STOP)
+    base_until_ms = millis(OWNER_STOP)
+    base_ttl = int(OWNER_STOP.timestamp())
+    setup = store.get("SETUP", "READY")
+    marker = store.get("SETUP", "OWNER_RUN")
+    control = store.get("CONTROL", "PERMISSION")
+    owner_hash = digest(encoded(owner))
+    if not (
+        setup
+        and marker
+        and control
+        and setup.get("owner_window") is True
+        and setup.get("purpose") == "early"
+        and "paused" not in setup
+        and "revoked" not in setup
+        and setup.get("until") == base_until_ms
+        and type(setup.get("revision")) is int
+        and marker.get("shared_daily") is True
+        and marker.get("run_id") == store.run_id
+        and marker.get("owner") == owner_hash
+        and marker.get("grant") == setup.get("grant")
+        and marker.get("expires_at") == base_ttl
+        and type(marker.get("revision")) is int
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    permit = runtime.permit_for(store, control.get("data"))
+    if permit.grant != setup["grant"] or permit.until != base_until_ms:
+        raise Hold("PERMISSION_CHANGED")
+    if now >= base_stop or millis(now) >= min(
+        permit.until, setup["until"], marker["expires_at"] * 1000
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    if store.get(*EXTENSION_KEY):
+        raise Hold("INVALID_PERMISSION")
+    ext_grant, ext_until, issued = parse_extension_permit(
+        extension_permit,
+        owner_hash=owner_hash,
+        run_id=store.run_id,
+        base_grant=permit.grant,
+    )
+    if issued > now:
+        raise Hold("INVALID_PERMISSION")
+    extended_until_iso = ext_until.isoformat()
+    until_ms = millis(ext_until)
+    expires_at = _ttl_seconds(until_ms)
+    activated_iso = now.isoformat()
+    activated_ms = millis(now)
+    seal = _extension_seal(
+        owner=owner_hash,
+        run_id=store.run_id,
+        base_grant=permit.grant,
+        base_until_ms=base_until_ms,
+        extended_until=extended_until_iso,
+        until_ms=until_ms,
+        extension_grant=ext_grant,
+        activated_at=activated_iso,
+        activated_at_ms=activated_ms,
+    )
+    record = dict(
+        pk=EXTENSION_KEY[0],
+        sk=EXTENSION_KEY[1],
+        policy_id=OWNER_EXTENSION_POLICY,
+        purpose="early",
+        scope=_EXTENSION_SCOPE,
+        owner=owner_hash,
+        run_id=store.run_id,
+        base_grant=permit.grant,
+        base_until_ms=base_until_ms,
+        extended_until=extended_until_iso,
+        until_ms=until_ms,
+        extension_grant=ext_grant,
+        activated_at=activated_iso,
+        activated_at_ms=activated_ms,
+        permit=extension_permit,
+        seal=seal,
+        expires_at=expires_at,
+    )
+    marker_check = dict(
+        ConditionCheck=dict(
+            TableName=store.table,
+            Key=pack(dict(pk=store.partition("SETUP"), sk="OWNER_RUN")),
+            ConditionExpression="#rev = :rev AND #owner = :owner AND #run = :run AND #grant = :grant",
+            ExpressionAttributeNames={
+                "#rev": "revision",
+                "#owner": "owner",
+                "#run": "run_id",
+                "#grant": "grant",
+            },
+            ExpressionAttributeValues=pack(
+                {
+                    ":rev": marker["revision"],
+                    ":owner": owner_hash,
+                    ":run": store.run_id,
+                    ":grant": permit.grant,
+                }
+            ),
+        )
+    )
+    store.commit(
+        record,
+        active_grant=permit.grant,
+        setup_revision=setup["revision"],
+        extra_checks=(marker_check,),
+    )
+    return SessionExtension(
+        owner=owner_hash,
+        run_id=store.run_id,
+        base_grant=permit.grant,
+        extension_grant=ext_grant,
+        base_until=base_stop,
+        extended_until=ext_until,
+        until_ms=until_ms,
+        expires_at=expires_at,
+        activated_at=now,
+        activated_at_ms=activated_ms,
+        seal=seal,
+        revision=record["revision"],
+    )
+
+
+def active_extension(store, *, owner=None, marker=None, setup=None) -> SessionExtension | None:
+    """Return and strictly validate the append-only extension record, or None if absent."""
+    win = window(store)
+    if win is None:
+        return None
+    rec = win.get(*EXTENSION_KEY)
+    if not rec:
+        return None
+    try:
+        exact(rec, _EXTENSION_FIELDS)
+        if setup is None:
+            setup = win.get("SETUP", "READY")
+        if marker is None:
+            marker = win.get("SETUP", "OWNER_RUN")
+        base_stop = utc(OWNER_STOP)
+        max_stop = utc(OWNER_EXTENSION_STOP)
+        base_until_ms = millis(OWNER_STOP)
+        base_ttl = int(OWNER_STOP.timestamp())
+        owner_env = os.environ.get("OWNER_SUB")
+        if not (
+            rec.get("revision") == 1
+            and rec.get("policy_id") == OWNER_EXTENSION_POLICY
+            and rec.get("purpose") == "early"
+            and rec.get("scope") == _EXTENSION_SCOPE
+            and setup
+            and marker
+            and setup.get("owner_window") is True
+            and setup.get("purpose") == "early"
+            and "paused" not in setup
+            and "revoked" not in setup
+            and setup.get("until") == base_until_ms
+            and marker.get("shared_daily") is True
+            and marker.get("run_id") == win.run_id
+            and _is_hex(rec.get("owner"), 64)
+            and rec["owner"] == marker.get("owner")
+            and (owner is None or rec["owner"] == digest(encoded(owner)))
+            and (not owner_env or rec["owner"] == digest(encoded(owner_env)))
+            and rec.get("run_id") == win.run_id
+            and rec.get("base_grant") == setup.get("grant") == marker.get("grant")
+            and rec.get("base_until_ms") == base_until_ms
+        ):
+            raise ValueError
+        ext_grant, ext_until, issued = parse_extension_permit(
+            rec["permit"],
+            owner_hash=rec["owner"],
+            run_id=win.run_id,
+            base_grant=rec["base_grant"],
+        )
+        activated_dt = _parse_utc_iso(rec["activated_at"])
+        extended_dt = _parse_utc_iso(rec["extended_until"])
+        if not (
+            rec["extension_grant"] == ext_grant
+            and issued <= activated_dt < base_stop
+            and type(rec["activated_at_ms"]) is int
+            and rec["activated_at_ms"] == millis(activated_dt)
+            and extended_dt == ext_until
+            and base_stop < extended_dt <= max_stop
+            and type(rec["until_ms"]) is int
+            and rec["until_ms"] == millis(extended_dt)
+            and type(rec["expires_at"]) is int
+            and rec["expires_at"] == _ttl_seconds(rec["until_ms"])
+            and marker.get("expires_at") in (base_ttl, rec["expires_at"])
+        ):
+            raise ValueError
+        expected_seal = _extension_seal(
+            owner=rec["owner"],
+            run_id=rec["run_id"],
+            base_grant=rec["base_grant"],
+            base_until_ms=rec["base_until_ms"],
+            extended_until=rec["extended_until"],
+            until_ms=rec["until_ms"],
+            extension_grant=rec["extension_grant"],
+            activated_at=rec["activated_at"],
+            activated_at_ms=rec["activated_at_ms"],
+        )
+        if rec["seal"] != expected_seal:
+            raise ValueError
+        return SessionExtension(
+            owner=rec["owner"],
+            run_id=rec["run_id"],
+            base_grant=rec["base_grant"],
+            extension_grant=rec["extension_grant"],
+            base_until=base_stop,
+            extended_until=extended_dt,
+            until_ms=rec["until_ms"],
+            expires_at=rec["expires_at"],
+            activated_at=activated_dt,
+            activated_at_ms=rec["activated_at_ms"],
+            seal=rec["seal"],
+            revision=rec["revision"],
+        )
+    except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError, Hold:
+        raise Hold("PERMISSION_CHANGED") from None
+
+
+def session_deadline_utc(store, *, owner=None, marker=None, setup=None) -> datetime | None:
+    """Return the validated UTC deadline for a Window session, or None for non-Window."""
+    if window(store) is None:
+        return None
+    ext = active_extension(store, owner=owner, marker=marker, setup=setup)
+    return ext.extended_until if ext is not None else utc(OWNER_STOP)
 
 
 def prepare(store, clock, owner, *, permit_data, routes, bulletins):
