@@ -64,7 +64,19 @@ Python 3.14系で揃える。Lambdaは [`python3.14`](https://docs.aws.amazon.co
 
 取得失敗の原因は `external`、`internal`、`unknown` を別属性 `cause` で保持する。HTTP状態だけで外部要因と断定しない。複数原因の日次集計は[判定基準](../requirements.md#delivery-rates)に従う。
 
-Lambdaの業務ログは `timestamp`、`run_id`、`purpose`、`target_day`、`stage`、`source_id`、`status`、`reason`、`counts`、`attempt_no`、`resume_count`、`elapsed_ms` から必要な項目だけを構築する。`counts` には件数の整数だけを許す。任意のオブジェクトや未検証のイベント値を出さない。
+Lambdaの業務ログは `timestamp`、`run_id`、`purpose`、`target_day`、`stage`、`source_id`、`status`、`reason`、`detail`、`counts`、`attempt_no`、`resume_count`、`elapsed_ms` から必要な項目だけを構築する。`counts` には件数の整数だけを許す。任意のオブジェクトや未検証のイベント値を出さない。
+
+取得層の失敗詳細 `detail`（Phase 1A・対象は `arxiv`・`durability`・`hf_hub`）は次の列挙値5種に限定し、成功時は省略する。予行の入力欠落は合成する分岐だけで確定し、矛盾時や出所不明時は `UNCLASSIFIED` とする。既存の `reason`・`cause`・状態遷移・再試行・費用・公開API契約は変更しない。
+
+| `detail` | 意味 |
+| --- | --- |
+| `REHEARSAL_NO_INPUT` | 予行（`SIM#` 等）の合成元で入力欠落を確認 |
+| `TRANSPORT` | 接続失敗・タイムアウト等の通信例外を直接捕捉 |
+| `HTTP_STATUS` | 許可外のHTTPステータス応答を直接確認（例: 503） |
+| `INVALID_FORMAT` | 応答ヘッダー・サイズ・JSON/RSS構造等の形式不正を直接確認 |
+| `UNCLASSIFIED` | 出所不明の失敗・由来不明の `None`・診断値の矛盾 |
+
+1回の取得試行の終端で最大1行、ジョブ例外は別に最大1行だけ出力し、層ごとに再出力しない。1行は改行込みUTF-8で1,024バイト以内とし、超過時は任意項目を落として収める。DBには既存の確定書き込み（`TRY#`・`RUN#`・`SCHEDULED`）にだけ相乗り付加し、追加テーブルや追加書き込みは行わない。ログ構築・出力に失敗しても原処理の結果・状態遷移・再試行・監視への失敗通知を変えない。なお、本文の途中切断は `arXiv`（ソケット・タイムアウト経路）では `TRANSPORT`、`safe_get` の非タイムアウト時の長さ不一致では `INVALID_FORMAT` とし、前プロセスの中断試行を回収する終端確定（`_check_active`）では `UNCLASSIFIED`（`elapsed_ms` 省略）とする。
 
 `UNEXPECTED` の診断では `reason` に加え `error_type`、`module`、`function`、`line` を許す。例外の型名は許可したモジュールに限定し、その他は `Exception` とする。発生箇所は最後に通った自作コードの名前と行番号だけを使い、パス・変数・引数は除く。
 

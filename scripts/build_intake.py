@@ -9,7 +9,9 @@ WATCH = ("common/clock", "entrypoints/observation_watch")
 CANDIDATE = (
     "common/clock",
     "common/config",
+    "common/diagnostics",
     "common/rehearsal",
+    "common/result",
     "adapters/aws",
     "adapters/dynamo",
     "adapters/feed_http",

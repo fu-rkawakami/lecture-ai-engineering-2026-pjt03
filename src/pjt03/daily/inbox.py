@@ -14,6 +14,11 @@ from pjt03.adapters.dynamo import Conflict, Row, Store
 from pjt03.collection.feed import normalize
 from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.common.diagnostics import (
+    emit_fetch_log,
+    safe_elapsed_ms,
+    trial_diagnostics,
+)
 from pjt03.daily import early
 from pjt03.daily.harvest import Harvest, HarvestError, _source, fetch
 from pjt03.daily.window import CollectionWindow, collection_window
@@ -137,7 +142,19 @@ def _resume(store, run, grant, now, start, end):
     return Harvest((Event(k, tuple(v)) for k, v in grouped.items()), run["held"])
 
 
-def _finish_error(store, state, run, attempt, exc, guard) -> Never:
+def _finish_error(
+    store,
+    state,
+    run,
+    attempt,
+    exc,
+    guard,
+    *,
+    detail=None,
+    elapsed_ms=None,
+    purpose=None,
+    target_day=None,
+) -> Never:
     _, at = guard
     # Delta-seconds is measured from the response, not the reservation.
     wait = exc.retry_at + (at - attempt["started_at"]) if exc.retry_at else 0
@@ -165,10 +182,25 @@ def _finish_error(store, state, run, attempt, exc, guard) -> Never:
         and retry < run["deadline"]
     )
     attempt.update(status="UNKNOWN" if unknown else "SETTLED", reason=exc.reason)
+    if detail is not None:
+        attempt["detail"] = detail
+    if elapsed_ms is not None:
+        attempt["elapsed_ms"] = elapsed_ms
     run.update(
         status="WAITING" if again else "FAILED", reason=exc.reason, retry_at=retry if again else 0
     )
     store.commit(run, state, attempt, guard=guard)
+    if detail is not None:
+        emit_fetch_log(
+            purpose=purpose or run.get("purpose"),
+            target_day=target_day or run.get("day"),
+            source_id="arxiv",
+            status=attempt["status"],
+            reason=exc.reason,
+            detail=detail,
+            attempt_no=run.get("attempt_no"),
+            elapsed_ms=elapsed_ms,
+        )
     raise HarvestError(exc.reason, retry_at=run["retry_at"], block=stop) from None
 
 
@@ -185,17 +217,37 @@ def _check_active(store: Store, state: Row, at: int, day: str) -> None:
         raise Conflict()
     pending = store.get(pk, old["attempt_key"])
     if old.get("purpose") == "candidate" and pending.get("status") == "RECEIVED":
-        pending.update(status="SETTLED", reason="STORE_UNAVAILABLE")
+        pending.update(status="SETTLED", reason="STORE_UNAVAILABLE", detail="UNCLASSIFIED")
         old.update(status="FAILED", reason="STORE_UNAVAILABLE", retry_at=0)
         state.update(active="")
         store.commit(state, old, pending)
+        emit_fetch_log(
+            purpose=old.get("purpose"),
+            target_day=old.get("day"),
+            source_id="arxiv",
+            status=pending["status"],
+            reason=pending["reason"],
+            detail="UNCLASSIFIED",
+            attempt_no=old.get("attempt_no"),
+            elapsed_ms=None,
+        )
         if old["day"] == day:
             raise HarvestError("STORE_UNAVAILABLE")
         return
-    pending.update(status="UNKNOWN", reason="OUTCOME_UNKNOWN")
+    pending.update(status="UNKNOWN", reason="OUTCOME_UNKNOWN", detail="UNCLASSIFIED")
     old.update(status="FAILED", reason="OUTCOME_UNKNOWN")
     state.update(active="", blocked=True, blocked_reason="OUTCOME_UNKNOWN")
     store.commit(state, old, pending)
+    emit_fetch_log(
+        purpose=old.get("purpose"),
+        target_day=old.get("day"),
+        source_id="arxiv",
+        status=pending["status"],
+        reason=pending["reason"],
+        detail="UNCLASSIFIED",
+        attempt_no=old.get("attempt_no"),
+        elapsed_ms=None,
+    )
     raise HarvestError("OUTCOME_UNKNOWN", block=True)
 
 
@@ -252,64 +304,99 @@ class _Request:
                 raise HarvestError("LEASE_LOST")
             return owner, at
 
-        try:
-            if guard()[1] + MIN_INTERVAL_MS >= run["deadline"]:
-                raise HarvestError("WINDOW_CLOSED")
-            self.check_permission(before_fetch=True)
-            events = fetch(window.local, start=window.start, end=window.end, purpose=self.purpose)
-            self.check_permission()
-            if self.current() >= run["deadline"]:
-                raise HarvestError("WINDOW_CLOSED")
-            if (
-                self.purpose == "early"
-                and isinstance(events, Harvest)
-                and events.feed_counts is not None
-            ):
-                attempt["feed_counts"] = events.feed_counts
-                if events.confirm_empty and (
-                    "empty_attempt" not in run or window.local.time() < early.EDITORIAL
+        with trial_diagnostics() as diag:
+            started = monotonic()
+            try:
+                if guard()[1] + MIN_INTERVAL_MS >= run["deadline"]:
+                    raise HarvestError("WINDOW_CLOSED")
+                self.check_permission(before_fetch=True)
+                events = fetch(
+                    window.local, start=window.start, end=window.end, purpose=self.purpose
+                )
+                self.check_permission()
+                if self.current() >= run["deadline"]:
+                    raise HarvestError("WINDOW_CLOSED")
+                if (
+                    self.purpose == "early"
+                    and isinstance(events, Harvest)
+                    and events.feed_counts is not None
                 ):
-                    # Only a repeated blank at or after editorial time is final.
-                    run.setdefault("empty_attempt", run["attempt_no"])
-                    raise HarvestError("EMPTY_UNCONFIRMED")
-        except HarvestError as exc:
-            _finish_error(self.store, state, run, attempt, exc, guard())
+                    attempt["feed_counts"] = events.feed_counts
+                    if events.confirm_empty and (
+                        "empty_attempt" not in run or window.local.time() < early.EDITORIAL
+                    ):
+                        # Only a repeated blank at or after editorial time is final.
+                        run.setdefault("empty_attempt", run["attempt_no"])
+                        raise HarvestError("EMPTY_UNCONFIRMED")
+            except HarvestError as exc:
+                _finish_error(
+                    self.store,
+                    state,
+                    run,
+                    attempt,
+                    exc,
+                    guard(),
+                    detail=diag.resolve_failure_detail(),
+                    elapsed_ms=safe_elapsed_ms(started),
+                    purpose=self.purpose,
+                    target_day=window.day,
+                )
 
-        if self.purpose != "candidate":
-            self.save(state, run, attempt, events, guard)
-            return events
-        # The committed receipt distinguishes an interrupted DB write from
-        # an uncertain HTTP request. It contains no RSS data.
-        attempt.update(status="RECEIVED", received_at=self.current())
-        self.store.commit(
-            run,
-            attempt,
-            guard=guard(),
-            active_grant=self.grant if self.revalidate is not None else None,
-        )
-        try:
-            self.save(state, run, attempt, events, guard)
-        except BotoCoreError, ClientError:
-            # Transactions can complete on the service even if the reply is lost.
-            persisted = self.store.get(self.pk, run["sk"])
-            if persisted.get("status") == "DONE" and persisted.get("grant") == self.grant:
-                return Harvest([], persisted["held"])
-            current = self.store.get(self.pk, "STATE")
-            if (
-                persisted.get("owner") != owner
-                or persisted.get("status") != "CALLING"
-                or current.get("active") != run["sk"]
-            ):
-                raise Conflict() from None
-            _finish_error(
-                self.store,
-                current,
-                persisted,
-                self.store.get(self.pk, attempt["sk"]),
-                HarvestError("STORE_UNAVAILABLE"),
-                guard(),
+            if self.purpose != "candidate":
+                self.save(
+                    state,
+                    run,
+                    attempt,
+                    events,
+                    guard,
+                    diag=diag,
+                    started_mono=started,
+                )
+                return events
+            # The committed receipt distinguishes an interrupted DB write from
+            # an uncertain HTTP request. It contains no RSS data.
+            attempt.update(status="RECEIVED", received_at=self.current())
+            self.store.commit(
+                run,
+                attempt,
+                guard=guard(),
+                active_grant=self.grant if self.revalidate is not None else None,
             )
-        return Harvest([], run["held"])
+            try:
+                self.save(
+                    state,
+                    run,
+                    attempt,
+                    events,
+                    guard,
+                    diag=diag,
+                    started_mono=started,
+                )
+            except BotoCoreError, ClientError:
+                # Transactions can complete on the service even if the reply is lost.
+                persisted = self.store.get(self.pk, run["sk"])
+                if persisted.get("status") == "DONE" and persisted.get("grant") == self.grant:
+                    return Harvest([], persisted["held"])
+                current = self.store.get(self.pk, "STATE")
+                if (
+                    persisted.get("owner") != owner
+                    or persisted.get("status") != "CALLING"
+                    or current.get("active") != run["sk"]
+                ):
+                    raise Conflict() from None
+                _finish_error(
+                    self.store,
+                    current,
+                    persisted,
+                    self.store.get(self.pk, attempt["sk"]),
+                    HarvestError("STORE_UNAVAILABLE"),
+                    guard(),
+                    detail=diag.resolve_failure_detail(),
+                    elapsed_ms=safe_elapsed_ms(started),
+                    purpose=self.purpose,
+                    target_day=window.day,
+                )
+            return Harvest([], run["held"])
 
     def reserve(self, state: Row, run: Row) -> Row:
         at = millis(self.window.local)
@@ -356,6 +443,9 @@ class _Request:
         attempt: Row,
         events: list[Event],
         guard: Callable[[], tuple[str, int]],
+        *,
+        diag=None,
+        started_mono=None,
     ) -> None:
         received = self.current()
         state["next_allowed_at"] = max(state["next_allowed_at"], received + MIN_INTERVAL_MS)
@@ -374,8 +464,20 @@ class _Request:
             try:
                 self.check_permission()
             except HarvestError as exc:
-                _finish_error(self.store, state, run, attempt, exc, guard())
+                _finish_error(
+                    self.store,
+                    state,
+                    run,
+                    attempt,
+                    exc,
+                    guard(),
+                    detail=diag.resolve_failure_detail() if diag is not None else None,
+                    elapsed_ms=safe_elapsed_ms(started_mono),
+                    purpose=self.purpose,
+                    target_day=self.window.day,
+                )
             self.store.commit(run, page, guard=guard(), active_grant=active_grant)
+        elapsed_ms = safe_elapsed_ms(started_mono)
         run.update(
             status="DONE",
             held=getattr(events, "held", 0),
@@ -388,6 +490,8 @@ class _Request:
             # Retain only the version-free exclusion keys until this purpose is revoked.
             run["paper_ids"] = sorted({r["version"].rsplit("v", 1)[0] for r in rows})
         attempt.update(status="SETTLED", reason="DONE")
+        if elapsed_ms is not None:
+            attempt["elapsed_ms"] = elapsed_ms
         state["active"] = ""
         self.store.commit(
             run,
@@ -396,6 +500,17 @@ class _Request:
             guard=guard(),
             active_grant=active_grant,
         )
+        if diag is not None:
+            emit_fetch_log(
+                purpose=self.purpose,
+                target_day=self.window.day,
+                source_id="arxiv",
+                status="DONE" if rows else "EMPTY",
+                reason="",
+                detail=None,
+                attempt_no=run.get("attempt_no"),
+                elapsed_ms=elapsed_ms,
+            )
 
 
 def collect(

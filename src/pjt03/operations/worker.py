@@ -6,6 +6,12 @@ from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, Clock, millis, slot_id
+from pjt03.common.diagnostics import (
+    emit_job_exception_log,
+    job_log_scope,
+    safe_elapsed_ms,
+    safe_job_reason,
+)
 from pjt03.daily import early
 from pjt03.daily.jobs import tick
 from pjt03.daily.retention import expire, expire_news
@@ -204,8 +210,16 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
             with scheduled_editorial(store, now):
                 result = tick(store, clock, permit, scheduled_start=now if lane else None)
         row["state"] = result["state"]
-    except Exception:
+    except Exception as exc:
         row["state"] = "FAILED"
+        row["reason"] = safe_job_reason(exc)
+        emit_job_exception_log(
+            exc,
+            stage=lane or "job",
+            purpose=store.settings.purpose,
+            target_day=early.issue_date(at, store.settings.purpose).isoformat(),
+            elapsed_ms=safe_elapsed_ms(began, clock.monotonic()),
+        )
         raise
     finally:
         row["finished"] = millis(clock.now())
@@ -218,13 +232,20 @@ def _invoke(event, lane, context=None):
     began = clock.monotonic()
     if os.environ.get("CHECK_ONLY") == "true":
         return dict(state="DISABLED")
-    try:
-        with closing(client("dynamodb")) as db:
-            return execute(
-                Store(db, ledger()), clock, event, lane=lane, began=began, context=context
+    with job_log_scope():
+        try:
+            with closing(client("dynamodb")) as db:
+                return execute(
+                    Store(db, ledger()), clock, event, lane=lane, began=began, context=context
+                )
+        except Exception as exc:
+            emit_job_exception_log(
+                exc,
+                stage=lane,
+                purpose=os.environ.get("PURPOSE"),
+                elapsed_ms=safe_elapsed_ms(began, clock.monotonic()),
             )
-    except Exception:
-        raise RuntimeError("OPERATIONS_JOB_FAILED") from None
+            raise RuntimeError("OPERATIONS_JOB_FAILED") from None
 
 
 def job(event, context):

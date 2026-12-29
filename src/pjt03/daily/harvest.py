@@ -27,6 +27,7 @@ from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL, extract_arxiv_abst
 from pjt03.collection.snapshot import eastern_day, missing_issue
 from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, EPOCH, JST, millis, utc
 from pjt03.common.config import ConfigError, Hold, Source, digest, encoded
+from pjt03.common.diagnostics import is_rehearsal_missing, record_detail
 from pjt03.daily import early
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.run_control.policy import Failure, http_failure, retry_after_ms
@@ -105,6 +106,7 @@ def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Sour
 
 def _issue(payload: bytes, now_ms: int):
     if not payload or len(payload) > MAX_RSS_BYTES:
+        record_detail("INVALID_FORMAT")
         raise HarvestError("INVALID_FEED")
     try:
         root = ElementTree.fromstring(
@@ -121,6 +123,7 @@ def _issue(payload: bytes, now_ms: int):
                 raise ValueError
         return instant(_singleton_text(channel, "pubDate")), channel.findall("item")
     except DefusedXmlException, ParseError, ValueError, LookupError:
+        record_detail("INVALID_FORMAT")
         raise HarvestError("INVALID_FEED") from None
 
 
@@ -208,12 +211,15 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     at = millis(now)
     failure = http_failure(reply.status)
     if failure:
+        if not is_rehearsal_missing():
+            record_detail("HTTP_STATUS")
         try:
             retry = retry_after_ms(reply.header("Retry-After"), at)
         except ValueError:
             raise HarvestError("FETCH_CONFIG_ERROR", block=True) from None
         raise HarvestError(failure.reason, retry_at=retry, block=failure.block)
     if reply.status != 200:  # No validators were sent, so 304 is not a usable response.
+        record_detail("HTTP_STATUS")
         raise HarvestError("INVALID_FEED")
 
     events: dict[str, Event] = {}
@@ -256,6 +262,7 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
             if purpose == "early":
                 if base is None:
                     # A conflicting GUID/link cannot be safely assigned to a paper.
+                    record_detail("INVALID_FORMAT")
                     raise HarvestError("INVALID_FEED") from None
                 excluded.add(digest(encoded(("source", base))))
             held += 1
@@ -273,6 +280,7 @@ def fetch(now: datetime, *, start: datetime, end: datetime, purpose: str) -> lis
     if excluded:
         events = {key: event for key, event in events.items() if event.event_id not in excluded}
     if held and not events:
+        record_detail("INVALID_FORMAT")
         raise HarvestError("INVALID_FEED")
     if counts is not None:
         # Each final version consumes one input. The remainder consists of

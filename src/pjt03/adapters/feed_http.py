@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pjt03.collection.feed import MAX_RSS_BYTES
 from pjt03.common.config import ConfigError, Source
+from pjt03.common.diagnostics import record_detail
 from pjt03.run_control.policy import Failure
 
 
@@ -129,6 +130,7 @@ class HttpsFeed:
                     raise TimeoutError()
                 return Reply(response.status, payload, fields)
         except (OSError, HTTPException) as exc:
+            record_detail("TRANSPORT")
             return network_failure(exc, sent)
         finally:
             if watch:
