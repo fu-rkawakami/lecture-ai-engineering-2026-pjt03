@@ -31,6 +31,7 @@ class Hold(ValueError):
 
 class ConfigError(ValueError):
     def __init__(self, reason: str = "CONFIG_INVALID"):
+        self.reason = reason
         super().__init__(reason)
 
 

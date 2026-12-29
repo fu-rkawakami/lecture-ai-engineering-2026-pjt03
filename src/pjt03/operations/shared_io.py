@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from pjt03.adapters.feed_http import Reply
 from pjt03.adapters.models import WireReply
 from pjt03.common.clock import EPOCH, JST, utc
+from pjt03.common.diagnostics import record_detail
 from pjt03.common.rehearsal import rehearsal
 from pjt03.editorial.selection import Hold
 
@@ -101,12 +102,16 @@ class Transport:
     def feed(self, source):
         self.check_material()
         if not self.inputs or source.feed_url not in self.inputs.feeds:
+            record_detail("REHEARSAL_NO_INPUT")
             return Reply(503)
         return self.inputs.feeds[source.feed_url]
 
     def document(self, url):
         self.check_material()
-        return self.inputs.documents.get(url) if self.inputs else None
+        if not self.inputs or url not in self.inputs.documents:
+            record_detail("REHEARSAL_NO_INPUT")
+            return None
+        return self.inputs.documents[url]
 
     def send(self, route, payload):
         self.check_send()

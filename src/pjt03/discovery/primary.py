@@ -24,6 +24,7 @@ from pjt03.collection.feed import MAX_RSS_BYTES, normalize
 from pjt03.common.attribution import PRODUCT_KINDS
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import Source, digest, encoded
+from pjt03.common.diagnostics import record_detail
 from pjt03.daily import early
 from pjt03.editorial.events import Announcement, Story
 from pjt03.run_control.policy import http_failure, retry_after_ms
@@ -88,17 +89,28 @@ class Refused(Invalid):
 def safe_get(url: str, allowed: tuple[str, ...], *, kind: str = "json") -> bytes:
     """One GET only. No credentials, redirects, decompression or environment proxies."""
     if not isinstance(allowed, tuple) or url not in allowed or kind not in _MEDIA:
+        record_detail("INVALID_FORMAT")
         raise Invalid()
-    if clean_url(url) != url or not url.isascii() or "#" in url:
+    try:
+        cleaned = clean_url(url)
+    except Invalid:
+        record_detail("INVALID_FORMAT")
+        raise
+    if cleaned != url or not url.isascii() or "#" in url:
+        record_detail("INVALID_FORMAT")
         raise Invalid()
     target = urlsplit(url)
     if target.scheme != "https" or target.port not in (None, 443) or not target.hostname:
+        record_detail("INVALID_FORMAT")
         raise Invalid()
     from pjt03.common.rehearsal import rehearsal
 
     if io := rehearsal.get():
         snapshot = io.document(url)
+        if snapshot is None:
+            raise Invalid()
         if not snapshot:
+            record_detail("INVALID_FORMAT")
             raise Invalid()
         return snapshot
 
@@ -116,6 +128,7 @@ def safe_get(url: str, allowed: tuple[str, ...], *, kind: str = "json") -> bytes
         conn.request("GET", path, headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
+                record_detail("HTTP_STATUS")
                 raise Refused(response.status, response.headers.get("Retry-After"))
             if (
                 len(response.headers.get_all("Content-Type", [])) != 1
@@ -123,14 +136,25 @@ def safe_get(url: str, allowed: tuple[str, ...], *, kind: str = "json") -> bytes
                 or response.headers.get("Content-Encoding", "identity").lower() != "identity"
                 or (response.length or 0) > MAX_RSS_BYTES
             ):
+                record_detail("INVALID_FORMAT")
                 raise Invalid()
             data = response.read(MAX_RSS_BYTES + 1)
-            if not data or len(data) > MAX_RSS_BYTES or response.length or monotonic() >= deadline:
+            if monotonic() >= deadline:
+                record_detail("TRANSPORT")
+                raise Invalid()
+            if not data or len(data) > MAX_RSS_BYTES or response.length:
+                record_detail("INVALID_FORMAT")
                 raise Invalid()
             return data
     except Refused:
         raise
-    except OSError, HTTPException, ValueError:
+    except Invalid:
+        raise
+    except OSError, HTTPException:
+        record_detail("TRANSPORT")
+        raise Invalid() from None
+    except ValueError:
+        record_detail("INVALID_FORMAT")
         raise Invalid() from None
     finally:
         if watch:

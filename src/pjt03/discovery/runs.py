@@ -4,10 +4,18 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
+from time import monotonic
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.clock import JST, Clock, millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.diagnostics import (
+    emit_fetch_log,
+    is_rehearsal_missing,
+    record_detail,
+    safe_elapsed_ms,
+    trial_diagnostics,
+)
 
 from .parsers import citations, durability, hub
 from .primary import Refused, safe_get
@@ -116,13 +124,22 @@ class Runs:
                 return "", result.items
             return "", citations(result)
         endpoint = REQUESTS[p.route][slot]
-        data = json.loads(self.get(endpoint, (endpoint,)))
-        if p.route == "durability":
-            result = durability(data)
-            if self.capture_records:
-                self.records = data
-            return result
-        return "", hub(data, slot)
+        raw = self.get(endpoint, (endpoint,))
+        try:
+            data = json.loads(raw)
+        except ValueError, TypeError, RecursionError:
+            record_detail("INVALID_FORMAT")
+            raise
+        try:
+            if p.route == "durability":
+                result = durability(data)
+                if self.capture_records:
+                    self.records = data
+                return result
+            return "", hub(data, slot)
+        except Invalid:
+            record_detail("INVALID_FORMAT")
+            raise
 
     def discover(self, p: Policy, slot: str) -> Result:
         self.check_policy(p)
@@ -159,33 +176,87 @@ class Runs:
         except Conflict:
             return Result(p.route, slot, "HELD", at, reason="RESERVATION_CONFLICT")
         self.check_policy(p)
-        try:
-            through, items = self._request(p, slot, row)
-            if through < cursor.get("data_through", "") or len(items) > 2000:
-                raise Invalid()
-            if through and len({i.external_id for i in items}) != len(items):
-                raise Invalid()
-        except Refused as exc:
-            exc.apply(stop, millis(self.clock.now()))
-            self.store.commit(stop, active_grant=self.grant)
-            row.update(
-                status="HELD", reason=exc.failure.reason if exc.failure else "INVALID_RESPONSE"
-            )
-        except Hold as exc:
-            row.update(status="HELD", reason=exc.reason)
-        except ValueError, RecursionError, OSError, TimeoutError:
-            row.update(status="INVALID_RESPONSE", reason="INVALID_RESPONSE")
-        else:
+        track = p.route in ("durability", "hf_hub")
+        if not track:
+            try:
+                through, items = self._request(p, slot, row)
+                if through < cursor.get("data_through", "") or len(items) > 2000:
+                    raise Invalid()
+                if through and len({i.external_id for i in items}) != len(items):
+                    raise Invalid()
+            except Refused as exc:
+                exc.apply(stop, millis(self.clock.now()))
+                self.store.commit(stop, active_grant=self.grant)
+                row.update(
+                    status="HELD", reason=exc.failure.reason if exc.failure else "INVALID_RESPONSE"
+                )
+            except Hold as exc:
+                row.update(status="HELD", reason=exc.reason)
+            except ValueError, RecursionError, OSError, TimeoutError:
+                row.update(status="INVALID_RESPONSE", reason="INVALID_RESPONSE")
+            else:
+                self.check_policy(p)
+                for i, hit in enumerate(items):
+                    if i % 20 == 0:
+                        self.check_policy(p)
+                    self._save(row, slot, hit)
+                row.update(status="DONE" if items else "EMPTY", data_through=through)
+                cursor.update(data_through=through, success_at=at)
             self.check_policy(p)
-            for i, hit in enumerate(items):
-                if i % 20 == 0:
-                    self.check_policy(p)
-                self._save(row, slot, hit)
-            row.update(status="DONE" if items else "EMPTY", data_through=through)
-            cursor.update(data_through=through, success_at=at)
-        self.check_policy(p)
-        self.store.commit(row, cursor, active_grant=self.grant)
-        return self.read(p, slot)
+            self.store.commit(row, cursor, active_grant=self.grant)
+            return self.read(p, slot)
+
+        with trial_diagnostics() as diag:
+            started = monotonic()
+            try:
+                through, items = self._request(p, slot, row)
+                if through < cursor.get("data_through", "") or len(items) > 2000:
+                    record_detail("INVALID_FORMAT")
+                    raise Invalid()
+                if through and len({i.external_id for i in items}) != len(items):
+                    record_detail("INVALID_FORMAT")
+                    raise Invalid()
+            except Refused as exc:
+                if not is_rehearsal_missing():
+                    record_detail("HTTP_STATUS")
+                exc.apply(stop, millis(self.clock.now()))
+                self.store.commit(stop, active_grant=self.grant)
+                row.update(
+                    status="HELD", reason=exc.failure.reason if exc.failure else "INVALID_RESPONSE"
+                )
+            except Hold as exc:
+                row.update(status="HELD", reason=exc.reason)
+            except OSError, TimeoutError:
+                record_detail("TRANSPORT")
+                row.update(status="INVALID_RESPONSE", reason="INVALID_RESPONSE")
+            except ValueError, RecursionError:
+                row.update(status="INVALID_RESPONSE", reason="INVALID_RESPONSE")
+            else:
+                self.check_policy(p)
+                for i, hit in enumerate(items):
+                    if i % 20 == 0:
+                        self.check_policy(p)
+                    self._save(row, slot, hit)
+                row.update(status="DONE" if items else "EMPTY", data_through=through)
+                cursor.update(data_through=through, success_at=at)
+            elapsed_ms = safe_elapsed_ms(started)
+            if elapsed_ms is not None:
+                row["elapsed_ms"] = elapsed_ms
+            if row["status"] not in ("DONE", "EMPTY"):
+                row["detail"] = diag.resolve_failure_detail()
+            self.check_policy(p)
+            self.store.commit(row, cursor, active_grant=self.grant)
+            emit_fetch_log(
+                purpose=getattr(self.store.settings, "purpose", None),
+                target_day=self.day.isoformat(),
+                source_id=p.route,
+                status=row["status"],
+                reason=row.get("reason", ""),
+                detail=row.get("detail"),
+                attempt_no=1,
+                elapsed_ms=elapsed_ms,
+            )
+            return self.read(p, slot)
 
     def _save(self, run, slot, hit):
         # Store only normalized metadata. Do not count ranks/languages as new releases.
