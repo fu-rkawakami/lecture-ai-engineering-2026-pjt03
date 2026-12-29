@@ -1,4 +1,4 @@
-"""Offline development helper for Issue #40 (K03/K04 concept explanation trials).
+"""Offline development helper for Issue #40 (K03/K04/K05 concept explanation trials).
 
 Reuses pinned entries from config/mechanisms.json, keeps the existing fixture_url
 restriction, and never performs network calls, AWS access, or production writes.
@@ -13,7 +13,8 @@ from pjt03.editorial import claims, mechanisms
 from pjt03.editorial.checks import Article, generated_article
 from pjt03.editorial.selection import RELATIONS, Selection
 
-ALLOWED_CONCEPTS: frozenset[tuple[str, int]] = frozenset({("K03", 3), ("K04", 4)})
+K05_CONCEPT: tuple[str, int] = ("K05", 5)
+ALLOWED_CONCEPTS: frozenset[tuple[str, int]] = frozenset({("K03", 3), ("K04", 4), K05_CONCEPT})
 NOT_APPLICABLE_REASONS: frozenset[str] = frozenset(
     {
         "UNSUPPORTED_CONCEPT",
@@ -52,6 +53,40 @@ _CHECK_HOLD_REASONS = {
     "no_must_not_claim": "INVALID_INFERENCE",
     "no_fact_in_principle": "FACT_MIXED_IN_PRINCIPLE",
 }
+K05_NOT_APPLICABLE_REASONS: frozenset[str] = frozenset(
+    {
+        "RERANK_ONLY",
+        "QUALITY_CLAIM_ONLY",
+        "EXCLUSION_CONDITION_UNKNOWN",
+        "PRE_SEARCH_FILTER_ONLY",
+        "WITH_BACKFILL",
+    }
+)
+K05_CHECK_KEYS: tuple[str, ...] = (
+    "exclusion_fact_grounded",
+    "assumption_explicit_if_internal_unknown",
+    "comparison_premises_readable",
+    "no_unverified_gain_or_loss_claim",
+    "no_synthetic_numeric_exercise",
+)
+K05_CHECK_CRITERIA: dict[str, str] = {
+    "exclusion_fact_grounded": "一次資料に明示した条件で検索結果から文書を除外できる事実があること（並べ替えだけ・品質宣伝だけ・除外条件不明・検索前の絞り込みだけではないこと。補充ありと明示された場合は不可、補充の有無が不明なら仮定の規則で扱う）。",
+    "assumption_explicit_if_internal_unknown": "処理順や補充の有無が不明な場合、製品の内部動作を推定せず固定の結果集合に条件を当てた仮定と明示し、仮定を実績と誤読させないこと。",
+    "comparison_premises_readable": "同じ質問と同じ必要文書集合、必要文書1件以上、除外・残存とも非空、補充なしという比較の前提を読者が本文で読めること。",
+    "no_unverified_gain_or_loss_claim": "実測していない性能改善・取りこぼし、必ず精度が上がる、または必要な文書を落とすと必ず適合率も低下するといった誤断定をしていないこと。",
+    "no_synthetic_numeric_exercise": "記事や設問に架空の数値演習を混ぜていないこと。",
+}
+_K05_CHECK_HOLD_REASONS = {
+    "exclusion_fact_grounded": "EXCLUSION_FACT_MISSING",
+    "assumption_explicit_if_internal_unknown": "ASSUMPTION_MISSING",
+    "comparison_premises_readable": "CONDITION_MISSING",
+    "no_unverified_gain_or_loss_claim": "INVALID_INFERENCE",
+    "no_synthetic_numeric_exercise": "INVALID_INFERENCE",
+}
+
+
+def _is_k05(selection: Selection) -> bool:
+    return (selection.topic, selection.primary) == K05_CONCEPT
 
 
 @dataclass(frozen=True)
@@ -203,7 +238,12 @@ def validate_pin(selection: Selection, pin: ApplicabilityPin) -> ConceptDecision
     ):
         raise Hold("REVISION_MISMATCH")
     if not pin.applicable:
-        if pin.reason not in NOT_APPLICABLE_REASONS or pin.fact_indices != ():
+        allowed_reasons = (
+            NOT_APPLICABLE_REASONS | K05_NOT_APPLICABLE_REASONS
+            if _is_k05(selection)
+            else NOT_APPLICABLE_REASONS
+        )
+        if pin.reason not in allowed_reasons or pin.fact_indices != ():
             raise Hold("INVALID_PIN")
         return ConceptDecision(status="NOT_APPLICABLE", reason=pin.reason, manual_pin=True)
     if pin.reason != "MATCHED":
@@ -309,19 +349,18 @@ def concept_reference(
     base_ref = claims.reference(selection, article, grants)
     rule = digest(mechanisms.guide("check").encode("utf-8"))
     criteria_digest = digest(encoded(CONCEPT_CHECK_CRITERIA))
-    return digest(
-        encoded(
-            [
-                "concept-trial-v2",
-                base_ref,
-                entry["version"],
-                _pin_digest(pin),
-                _connection_digest(connection),
-                rule,
-                criteria_digest,
-            ]
-        )
-    )
+    payload = [
+        "concept-trial-v2",
+        base_ref,
+        entry["version"],
+        _pin_digest(pin),
+        _connection_digest(connection),
+        rule,
+        criteria_digest,
+    ]
+    if _is_k05(selection):
+        payload.append(digest(encoded(["k05-rules-v1", list(K05_CHECK_KEYS), K05_CHECK_CRITERIA])))
+    return digest(encoded(payload))
 
 
 def build_check_bundle(
@@ -339,7 +378,7 @@ def build_check_bundle(
     _validate_connection(selection, pin, connection)
     _check_explanation_exact(article, entry, connection)
     lead = selection.event.lead
-    return dict(
+    bundle = dict(
         reference=concept_reference(selection, article, grants, pin, entry, connection),
         source_data=dict(
             facts=list(lead.facts),
@@ -366,6 +405,9 @@ def build_check_bundle(
         criteria=claims.criteria(selection, article),
         sentences=claims.sentences(article),
     )
+    if _is_k05(selection):
+        bundle["k05_check_criteria"] = dict(K05_CHECK_CRITERIA)
+    return bundle
 
 
 def verify_check_reply(
@@ -383,7 +425,12 @@ def verify_check_reply(
     entry = decision.entry
     _validate_connection(selection, pin, connection)
     _check_explanation_exact(article, entry, connection)
-    if not isinstance(reply, dict) or reply.keys() != {"reference", "claims", "concept_check"}:
+    expected_keys = (
+        {"reference", "claims", "concept_check", "k05_check"}
+        if _is_k05(selection)
+        else {"reference", "claims", "concept_check"}
+    )
+    if not isinstance(reply, dict) or reply.keys() != expected_keys:
         raise Hold("UNVERIFIED")
     expected_ref = concept_reference(selection, article, grants, pin, entry, connection)
     if reply["reference"] != expected_ref:
@@ -397,6 +444,16 @@ def verify_check_reply(
             raise Hold("UNVERIFIED")
         if not val:
             raise Hold(_CHECK_HOLD_REASONS[key])
+    if _is_k05(selection):
+        k05_check = reply["k05_check"]
+        if not isinstance(k05_check, dict) or set(k05_check) != set(K05_CHECK_KEYS):
+            raise Hold("UNVERIFIED")
+        for key in K05_CHECK_KEYS:
+            val = k05_check[key]
+            if type(val) is not bool:
+                raise Hold("UNVERIFIED")
+            if not val:
+                raise Hold(_K05_CHECK_HOLD_REASONS[key])
     # Delegate full sentence/claim/premise/numeric/evidence verification to existing claims.py.
     claims.verify_claims(
         article,
