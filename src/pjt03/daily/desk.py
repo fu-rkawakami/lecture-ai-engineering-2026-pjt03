@@ -1,10 +1,10 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
-from pjt03.common.clock import JST, millis, morning_times
+from pjt03.common.clock import JST, millis, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality
@@ -202,21 +202,36 @@ class Desk:
                 or "revoked" in binding
             ):
                 raise Hold("PERMISSION_CHANGED")
+        from pjt03.operations.owner_window import window
+
+        if window(self.store) is not None:
+            self.store.check()
 
     def _usable(self, row, binding=None, *, at=None):
+        from pjt03.operations.owner_window import window
+
+        real_now = None
+        if window(self.store) is not None:
+            real_now = utc(self.store.run.clock.now())
+            if "retention_until" in row:
+                ret = row["retention_until"]
+                if type(ret) is not int or real_now >= datetime.fromtimestamp(ret, UTC):
+                    return False
         if "release" not in row:
             return True
         from pjt03.operations.releases import allowed
 
         release = row["release"]
         rights = release["rights"]
+        if binding is None:
+            binding = self.store.get("SETUP", "READY")
         if "record_grant" in rights:
             from pjt03.operations.record_updates import valid_row
 
-            if binding is None:
-                binding = self.store.get("SETUP", "READY")
             if not valid_row(self.store, row, binding, at or self.now()):
                 return False
+        if real_now is not None and not allowed(binding, rights, real_now):
+            return False
         return (
             self.permit.purpose in ("daily", "early")
             and rights["event"] == row["sk"]
@@ -228,11 +243,7 @@ class Desk:
                 or rights["version"] == release["version"]
             )
             and rights["grant"] == self.permit.grant
-            and allowed(
-                binding if binding is not None else self.store.get("SETUP", "READY"),
-                rights,
-                at or self.now(),
-            )
+            and allowed(binding, rights, at or self.now())
         )
 
     def _commit(self, *rows) -> bool:
@@ -284,6 +295,17 @@ class Desk:
                 raise Hold("PERMISSION_CHANGED")
             if millis(now) >= issue.pop("_recheck_at"):
                 return False
+            from pjt03.operations.owner_window import session_deadline_utc, window
+
+            if window(self.store) is not None:
+                real_now = utc(self.store.run.clock.now())
+                if real_now >= session_deadline_utc(self.store):
+                    raise Hold("PERMISSION_CHANGED")
+                for row in rows[1:]:
+                    if row.get("pk") == NEWS and "retention_until" in row:
+                        ret = row["retention_until"]
+                        if type(ret) is not int or real_now >= datetime.fromtimestamp(ret, UTC):
+                            raise Hold("PERMISSION_CHANGED")
             issue["at"] = millis(now)
         self.store.commit(*rows, **conditions)
         return True

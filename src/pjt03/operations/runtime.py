@@ -10,11 +10,11 @@ import boto3
 from botocore.config import Config
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import millis
+from pjt03.common.clock import millis, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.inbox import pk_for
-from pjt03.daily.policy import Permit, parse_permit
+from pjt03.daily.policy import OWNER_STOP, Permit, parse_permit
 from pjt03.daily.scope import initial_binding
 from pjt03.editorial.selection import Hold, exact
 from pjt03.operations.owner_window import deadline_for, window
@@ -59,6 +59,7 @@ def credential(provider):
 
     if io := rehearsal.get():
         io.check()
+        io.check_send()
         if not io.inputs or not io.inputs.send:
             raise Hold("PERMISSION_DENIED")
         return "isolated-transport"
@@ -102,6 +103,27 @@ class CloudPermit(Permit):
             or "paused" in row
             or "revoked" in row
         ):
+            raise Hold("PERMISSION_CHANGED")
+
+    def check_session(self, now, session_until: datetime, expected=None):
+        """Verify an owner Window session against its validated UTC session deadline."""
+        row = self.store.get("SETUP", "READY")
+        control = self.store.get("CONTROL", "PERMISSION")
+        if (
+            window(self.store) is None
+            or utc(now) >= utc(session_until)
+            or expected not in (None, self.grant)
+            or row.get("grant") != self.grant
+            or row.get("purpose") != self.purpose
+            or row.get("owner_window") is not True
+            or row.get("until") != millis(OWNER_STOP)
+            or self.store.settings != ledger()
+            or "paused" in row
+            or "revoked" in row
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        current = permit_for(self.store, control.get("data"))
+        if current.grant != self.grant or current.until != self.until:
             raise Hold("PERMISSION_CHANGED")
 
 

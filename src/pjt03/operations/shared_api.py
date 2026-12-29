@@ -84,7 +84,7 @@ def _route(run, store, clock, permit, subject, operator, method, path, query, ev
             query,
             event,
             count_metric=_count,
-            receipt_limit=run.marker["expires_at"],
+            receipt_limit=int(run.session_until.timestamp()),
         )
     else:
         api.deny()

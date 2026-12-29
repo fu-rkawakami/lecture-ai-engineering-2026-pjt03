@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
-from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.clock import JST, Clock, millis, utc
 from pjt03.common.config import PreviewArchive, digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
@@ -15,7 +15,7 @@ from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, trial
-from pjt03.operations.owner_window import Window, deadline_for
+from pjt03.operations.owner_window import Window, deadline_for, session_deadline_utc, window
 from pjt03.operations.runtime import active, client, deadline, ledger
 from pjt03.reader.contract import ApiError, validate
 from pjt03.reader.daily import DailyShelf
@@ -125,10 +125,14 @@ def reader_route(
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
-            expires_at = (
-                min(millis(issue.expires), desk.permit.until, deadline_for(store, deadline()))
-                // 1000
-            )
+            if window(store) is not None:
+                session_end = session_deadline_utc(store)
+                expires_at = min(millis(issue.expires), millis(session_end)) // 1000
+            else:
+                expires_at = (
+                    min(millis(issue.expires), desk.permit.until, deadline_for(store, deadline()))
+                    // 1000
+                )
             if receipt_limit is not None:
                 expires_at = min(expires_at, receipt_limit)
             if expires_at <= int(clock.now().timestamp()):
@@ -189,9 +193,16 @@ def dispatch(store, clock, event, operator=False):
     owner_only = bool(os.environ.get("OWNER_WINDOW_ID")) and not path.startswith("/api/probe/")
     if owner_only:
         store = Window(store)
+        try:
+            session_end = session_deadline_utc(store)
+        except Hold:
+            deny()
+        expired = utc(clock.now()) >= session_end
+    else:
+        expired = millis(clock.now()) >= deadline()
     if (
         ctx["apiId"] != os.environ["API_ID"]
-        or millis(clock.now()) >= deadline_for(store, deadline())
+        or expired
         or store.settings != ledger()
         or store.table != store.settings.table
     ):
