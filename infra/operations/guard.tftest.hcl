@@ -566,3 +566,43 @@ run "owner_window_is_not_a_schedule_extension" {
     error_message = "Only the two HTTP roles can access the one manual ledger past the early window."
   }
 }
+
+run "explicit_extension_is_only_for_the_confirmed_owner_window" {
+  command = plan
+  variables {
+    owner_sub                = "00000000-0000-0000-0000-000000000000"
+    early                    = true
+    until                    = "2026-12-27T15:00:00Z"
+    extended_owner_window_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    owner_window_id          = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+  assert {
+    condition = (
+      !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "OWNER_WINDOW_ID") &&
+      alltrue([for name in ["web", "admin"] :
+        aws_lambda_function.runtime[name].environment[0].variables["OWNER_WINDOW_ID"] == var.owner_window_id &&
+        length(local.owner_access[name]) == 2 &&
+        alltrue([for entry in local.owner_access[name] :
+          entry.Condition.DateLessThan["aws:CurrentTime"] == "2027-01-10T15:00:00Z" &&
+          alltrue([for k in entry.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] : startswith(k, "SIM#${var.owner_window_id}#")])
+        ])
+      ]) &&
+      alltrue([for suffix in ["QA_HOLD", "QA_SCORE"] : contains(local.owner_scope.admin[1].keys, suffix)]) &&
+      local.stop == "2026-12-27T15:00:00Z" &&
+      local.secret_window.DateLessThan["aws:CurrentTime"] == local.stop
+    )
+    error_message = "Only the two HTTP roles can access the one manual ledger past the early window."
+  }
+}
+
+run "cannot_extend_another_window" {
+  command = plan
+  variables {
+    owner_sub                = "00000000-0000-0000-0000-000000000000"
+    early                    = true
+    until                    = "2026-12-27T15:00:00Z"
+    owner_window_id          = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    extended_owner_window_id = "cccccccccccccccccccccccccccccccc"
+  }
+  expect_failures = [var.extended_owner_window_id]
+}
