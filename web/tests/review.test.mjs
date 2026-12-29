@@ -603,3 +603,39 @@ test("BE-2 DAY_ACTIVITY_CHECKS ignores NOT_RUN/UNRECORDED only and keeps EMPTY a
   assert.equal(hasDayActivity(mixed), true);
   assert.equal(isInitialEmptySharedDay([mixed], mixed, true, false), false);
 });
+
+test("same article ID version transitions update reviewRows key separately from displayed edition (Refs #40)", () => {
+  const id = "a".repeat(64);
+  const approvedV1 = reviewRows([daily(id, { state: "APPROVED", version: 2, edition: 1 }).item]);
+  const readyV2 = reviewRows([daily(id, { state: "READY", version: 3, edition: 2 }).item]);
+  const readyV2Bumped = reviewRows([daily(id, { state: "READY", version: 4, edition: 2 }).item]);
+  const reapprovedV2 = reviewRows([daily(id, { state: "APPROVED", version: 5, edition: 2 }).item]);
+
+  assert.equal(approvedV1[0].key, `daily:${id}:2`);
+  assert.equal(approvedV1[0].item.edition, 1);
+  assert.equal(groupOf(approvedV1[0]), "published");
+  assert.deepEqual(filtered(approvedV1, filters({ bucket: "published" })).map(r => r.key), [`daily:${id}:2`]);
+  assert.deepEqual(filtered(approvedV1, filters({ bucket: "ready" })), []);
+
+  assert.equal(readyV2[0].key, `daily:${id}:3`);
+  assert.equal(readyV2[0].item.edition, 2);
+  assert.notEqual(readyV2[0].key, approvedV1[0].key);
+  assert.equal(groupOf(readyV2[0]), "ready");
+  assert.deepEqual(filtered(readyV2, filters({ bucket: "ready" })).map(r => r.key), [`daily:${id}:3`]);
+  assert.deepEqual(filtered(readyV2, filters({ bucket: "published" })), []);
+
+  // Same displayed edition (2), incremented Store revision (version 3 -> 4) still changes key.
+  assert.equal(readyV2Bumped[0].key, `daily:${id}:4`);
+  assert.equal(readyV2Bumped[0].item.edition, 2);
+  assert.notEqual(readyV2Bumped[0].key, readyV2[0].key);
+  assert.equal(groupOf(readyV2Bumped[0]), "ready");
+  assert.deepEqual(filtered(readyV2Bumped, filters({ bucket: "ready" })).map(r => r.key), [`daily:${id}:4`]);
+
+  // Successful re-approval increments revision (version 4 -> 5) while edition remains 2.
+  assert.equal(reapprovedV2[0].key, `daily:${id}:5`);
+  assert.equal(reapprovedV2[0].item.edition, 2);
+  assert.notEqual(reapprovedV2[0].key, readyV2Bumped[0].key);
+  assert.equal(groupOf(reapprovedV2[0]), "published");
+  assert.deepEqual(filtered(reapprovedV2, filters({ bucket: "published" })).map(r => r.key), [`daily:${id}:5`]);
+  assert.deepEqual(filtered(reapprovedV2, filters({ bucket: "ready" })), []);
+});

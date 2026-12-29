@@ -417,10 +417,12 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         stops_details = page.locator("#insights-discovery-stops")
         expect(stops_details).to_be_visible()
         expect(stops_details).not_to_have_attribute("open", "")
-        expect(stops_details.locator(":scope > summary")).to_have_text("製品候補の処理状況と停止理由")
+        expect(stops_details.locator(":scope > summary")).to_have_text("ニュース候補の処理状況と停止理由")
         stops_details.locator(":scope > summary").click()
         expect(stops_details).to_have_attribute("open", "")
-        expect(stops_details).to_contain_text("②の見送り件数とは合算できません。")
+        expect(stops_details).to_contain_text(
+            "ここではニュース候補だけを集計しています。『② 選定・生成・照合（AI）』とは集計対象が異なるため、見送り件数には加えられません。"
+        )
         expect(stops_details.locator("dt")).to_have_text(
             [
                 "選定の入力上限",
@@ -855,7 +857,14 @@ def check_shared_daily_twenty_boundary(page, posts, early_desk, *, draft_templat
         _assert_dl_pair(stage3, "確認待ち", "20 件")
         _assert_dl_pair(stage3, "この配信分の原稿", "21 件")
         expect(stage3).not_to_contain_text("7 件")
-        expect(page.get_by_text("ここからは、この配信分の全原稿の現在の状態")).to_be_visible()
+        expect(page.locator("#insights-pipeline")).to_contain_text("重複等を除いた初回の選定対象")
+        expect(page.locator("#insights-stage-review")).to_contain_text(
+            "この配信分の現在値（再開・補完を含む）"
+        )
+        expect(page.get_by_text("①の取得件数は情報源ごとに単位が異なるため合算できません")).to_have_count(0)
+        expect(page.get_by_text("ここからは、この配信分の全原稿の現在の状態")).to_have_count(0)
+        expect(page.get_by_text("ここからは、各時刻の確定記録と現在の公開状況")).to_have_count(0)
+        expect(page.get_by_role("button", name="原稿タブで開く")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert len(posts) == posts_before
     finally:
@@ -889,6 +898,8 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
             monitor="OK",
             published=0,
             visible=0,
+            received=5,
+            eligible=5,
             source_outcomes=None,
             route_outcomes=None,
         )
@@ -1092,9 +1103,11 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
 
         stops_details = page.locator("#insights-discovery-stops")
         expect(stops_details).not_to_have_attribute("open", "")
-        expect(stops_details.locator(":scope > summary")).to_have_text("製品候補の処理状況と停止理由")
+        expect(stops_details.locator(":scope > summary")).to_have_text("ニュース候補の処理状況と停止理由")
         stops_details.locator(":scope > summary").click()
-        expect(stops_details).to_contain_text("②の見送り件数とは合算できません。")
+        expect(stops_details).to_contain_text(
+            "ここではニュース候補だけを集計しています。『② 選定・生成・照合（AI）』とは集計対象が異なるため、見送り件数には加えられません。"
+        )
         expect(stops_details.locator("dt")).to_have_text(["照合不通過", "原稿生成の出力上限"])
         expect(stops_details.locator("dd")).to_have_text(["4 件", "2 件"])
         expect(stops_details).not_to_contain_text("作成枠の上限")
@@ -1106,7 +1119,7 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
         expect(reached).to_contain_text("Web検索（英語）")
         expect(reached).to_contain_text("一部未測定")
         expect(reached).to_contain_text(
-            "発見経路別の初回実績です（現在値・②の通過数・根拠出典の内訳ではなく、経路間で合算しません）。"
+            "発見経路別の初回実績です（現在値・「② 選定・生成・照合（AI）」の照合通過数・根拠出典の内訳ではなく、経路間で合算しません）。"
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         layout = page.evaluate("""() => {
@@ -1181,6 +1194,10 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
         picker.select_option("2026-12-20")
         expect(sources.locator(":scope > summary")).to_have_text("情報源の取得状況（未記録）")
         expect(sources).to_contain_text("旧記録のため、当日有効な情報源の一覧を確認できません。")
+        expect(page.locator("#insights-stage-collect")).to_contain_text(
+            "選定前の素材（論文・利用可能なニュース）"
+        )
+        expect(page.locator("#insights-stage-collect")).to_contain_text("5 件")
         expect(page.locator("#insights-initial-reached")).to_have_count(0)
 
         # 2026-12-19: none (no source_outcomes key, discovery_stops reset to closed)
@@ -1193,6 +1210,187 @@ def check_shared_daily_collect_cleanup_83(page, early_desk, posts):
         expect(stops_details.locator("dt")).to_have_text(["照合不通過"])
         expect(stops_details.locator("dd")).to_have_text(["1 件"])
         expect(page.locator("#insights-initial-reached")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(posts) == posts_before
+    finally:
+        early_desk["insights"] = orig_insights
+        early_desk["manual_day"] = orig_day
+        early_desk["manual_now"] = orig_now
+        refresh.click()
+
+
+def check_shared_daily_insights_cleanup_99(page, early_desk, posts):
+    posts_before = len(posts)
+    orig_insights = early_desk["insights"]
+    orig_day = early_desk["manual_day"]
+    orig_now = early_desk["manual_now"]
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    picker = page.get_by_label("配信日", exact=True)
+    menu = page.get_by_role("group", name="運営メニュー")
+
+    try:
+        resumed_day = empty_shared_day(
+            "2026-12-23",
+            state="WAITING",
+            monitor=None,
+            published=None,
+            visible=None,
+            received=10,
+            eligible=4,
+            related=2,
+            drafts=3,
+            pending=3,
+            approved=0,
+            approved_at_cutoff=None,
+            pipeline=dict(
+                excluded=2,
+                selection_hold=0,
+                deferred=0,
+                generation_hold=1,
+                judge_hold=0,
+                validation_hold=0,
+                check_error=0,
+                passed=1,
+                repaired=0,
+                repaired_passed=0,
+                previous=2,
+            ),
+            source_outcomes=[
+                dict(
+                    source_id="arxiv",
+                    display_name="arXiv",
+                    status="DONE",
+                    count=5,
+                    unit="PAPER",
+                    reached=1,
+                    dated_count=5,
+                    reason_code=None,
+                ),
+            ],
+            discovery_stops={"照合不通過": 1},
+        )
+        replay_day = empty_shared_day(
+            "2026-12-22",
+            state="DONE",
+            monitor="OK",
+            published=2,
+            visible=2,
+            drafts=2,
+            pending=0,
+            approved=2,
+            approved_at_cutoff=2,
+            fact_replay=dict(drafts=1, approved=1, published=1),
+        )
+        zero_day = empty_shared_day(
+            "2026-12-21",
+            state="DONE",
+            monitor="OK",
+            published=0,
+            visible=0,
+            drafts=0,
+            pending=0,
+            approved=0,
+        )
+        unmeasured_day = empty_shared_day(
+            "2026-12-20",
+            state="WAITING",
+            monitor=None,
+            published=None,
+            visible=None,
+            drafts=None,
+            pending=None,
+            approved=None,
+        )
+        early_desk["manual_day"] = "2026-12-23"
+        early_desk["manual_now"] = "2026-12-23T06:10:00+09:00"
+        early_desk["insights"] = dict(
+            visible_total=2,
+            days=[resumed_day, replay_day, zero_day, unmeasured_day],
+            quality=orig_insights["quality"],
+        )
+        refresh.click()
+        expect(picker.locator('option[value="2026-12-23"]')).to_have_count(1)
+        picker.select_option("2026-12-23")
+        expect(picker).to_have_value("2026-12-23")
+
+        # 1. Old boundary paragraphs & ③ button are gone.
+        for old_text in (
+            "①の取得件数は情報源ごとに単位が異なるため合算できません",
+            "ここからは、この配信分の全原稿の現在の状態",
+            "ここからは、各時刻の確定記録と現在の公開状況",
+        ):
+            expect(page.get_by_text(old_text)).to_have_count(0)
+        expect(page.get_by_role("button", name="原稿タブで開く")).to_have_count(0)
+
+        # 2. ① note stays inside <details id="insights-sources">; #89 stop note preserved.
+        sources = page.locator("#insights-sources")
+        unit_note = sources.get_by_text("取得件数は単位が異なるため合算できません。")
+        if sources.get_attribute("open") is not None:
+            sources.locator(":scope > summary").click()
+        expect(sources).not_to_have_attribute("open", "")
+        expect(unit_note).not_to_be_visible()
+
+        # 3. With details collapsed, ② and ③ scope hints remain distinguishable (resumed ③ > ②).
+        stage1 = page.locator("#insights-stage-collect")
+        stage2 = page.locator("#insights-pipeline")
+        stage3 = page.locator("#insights-stage-review")
+        stage4 = page.locator("#insights-stage-publish")
+        expect(stage2).to_contain_text("重複等を除いた初回の選定対象")
+        _assert_dl_pair(stage2, "照合通過", "1 件")
+        expect(stage3).to_contain_text("この配信分の現在値（再開・補完を含む）")
+        _assert_dl_pair(stage3, "確認待ち", "3 件")
+        _assert_dl_pair(stage3, "この配信分の原稿", "3 件")
+        expect(stage4).to_contain_text("06:45 締切時の承認")
+        expect(stage4).to_contain_text("07:00 朝の掲載")
+        expect(stage4).to_contain_text("07:15 日次監視")
+        expect(stage4).to_contain_text("現在公開中")
+
+        # 4. Expand ① and confirm unit note + #89 stop note.
+        sources.locator(":scope > summary").click()
+        expect(unit_note).to_be_visible()
+        stops_details = page.locator("#insights-discovery-stops")
+        stops_details.locator(":scope > summary").click()
+        expect(stops_details).to_contain_text(
+            "ここではニュース候補だけを集計しています。『② 選定・生成・照合（AI）』とは集計対象が異なるため、見送り件数には加えられません。"
+        )
+
+        # 5. Stage spacing, non-overlap, and zero horizontal overflow.
+        boxes = [el.bounding_box() for el in (stage1, stage2, stage3, stage4)]
+        assert all(box is not None for box in boxes), f"Missing stage boxes: {boxes}"
+        for prev_box, next_box in zip(boxes, boxes[1:], strict=False):
+            assert next_box["y"] >= prev_box["y"] + prev_box["height"] - 1, (
+                f"Stage overlap: {prev_box} vs {next_box}"
+            )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 6. Keyboard navigation via existing top menu and attention review jump.
+        review_jump = page.get_by_role("region", name="確認・対応する項目").get_by_role(
+            "button", name="原稿へ"
+        )
+        review_jump.focus()
+        expect(review_jump).to_be_focused()
+        review_jump.press("Enter")
+        expect(page.get_by_role("region", name="原稿の確認")).to_be_visible()
+        insights_tab = menu.get_by_role("button", name="運転実績", exact=True)
+        insights_tab.focus()
+        expect(insights_tab).to_be_focused()
+        insights_tab.press("Enter")
+        expect(picker.locator('option[value="2026-12-23"]')).to_have_count(1)
+        picker.select_option("2026-12-23")
+        expect(picker).to_have_value("2026-12-23")
+
+        # 7. Fact replay, zero, and unmeasured days keep clean hints with no old elements.
+        picker.select_option("2026-12-22")
+        expect(stage3).to_contain_text("補完分")
+        expect(stage3).to_contain_text("この配信分の現在値（再開・補完を含む）")
+        expect(stage3.get_by_role("button", name="原稿タブで開く")).to_have_count(0)
+        picker.select_option("2026-12-21")
+        _assert_dl_pair(stage3, "確認待ち", "0 件")
+        _assert_dl_pair(stage3, "承認済み（掲載済みを含む）", "0 件")
+        picker.select_option("2026-12-20")
+        _assert_dl_pair(stage3, "確認待ち", "未測定")
+        _assert_dl_pair(stage3, "承認済み（掲載済みを含む）", "未測定")
+        expect(page.get_by_role("button", name="原稿タブで開く")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert len(posts) == posts_before
     finally:

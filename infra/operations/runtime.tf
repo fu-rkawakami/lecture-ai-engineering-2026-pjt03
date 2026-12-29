@@ -144,7 +144,7 @@ locals {
     for e in entries : {
       Effect = "Allow", Action = e.actions, Resource = local.database
       Condition = {
-        DateLessThan              = { "aws:CurrentTime" = "2026-12-31T15:00:00Z" }
+        DateLessThan              = { "aws:CurrentTime" = var.extended_owner_window_id != "" ? "2027-01-10T15:00:00Z" : "2026-12-31T15:00:00Z" }
         Null                      = { "dynamodb:LeadingKeys" = "false" }
         "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [for k in e.keys : "${local.owner_prefix}${k}"] }
       }
@@ -270,5 +270,16 @@ variable "owner_window_id" {
   validation {
     condition     = var.owner_window_id == "" || (var.early && var.owner_sub != "" && can(regex("^[a-f0-9]{32}$", var.owner_window_id)))
     error_message = "An owner and a valid isolated run ID are required in early mode."
+  }
+}
+
+variable "extended_owner_window_id" {
+  description = "Explicit confirmation of the same owner-only run through Jan 10 JST. Does not extend the worker, API keys, or source grants."
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.extended_owner_window_id == "" || var.extended_owner_window_id == var.owner_window_id
+    error_message = "Confirm exactly the existing owner window ID."
   }
 }

@@ -1,10 +1,11 @@
-"""Offline tests for Issue #40 (K03/K04 concept explanation assembly, check, and gating)."""
+"""Offline tests for Issue #40 (K03/K04/K05 concept explanation assembly, check, and gating)."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import replace
 from datetime import date, datetime
+from fractions import Fraction
 
 import pytest
 
@@ -137,6 +138,48 @@ def _k04_fixture():
     return sel, entry, pin, conn, base
 
 
+def _k05_fixture():
+    sel = _make_selection(
+        "k05-filter",
+        5,
+        "K05",
+        (
+            "社内文書検索の検索結果から、指定した部署タグに合わない文書を除外する条件を設定できる機能を追加した。",
+            "並べ替えとの適用順序と、除いた件数ぶんを別の候補で補充するかどうかは資料に記載がない。",
+        ),
+        relation="実践",
+    )
+    entry = mechanisms.lookup(sel)
+    pin = concept_trial.pin_for(
+        sel,
+        applicable=True,
+        reason="MATCHED",
+        fact_indices=(0, 1),
+        expected_relation="実践",
+        mechanism_version=entry["version"],
+    )
+    conn = concept_trial.ConceptConnection(
+        relation="実践",
+        news_target="部署タグに合わない文書を検索結果から除外する設定（処理順・補充の有無は未記載）",
+        lecture_target="検索の適合率と再現率が変わる条件",
+        decision_impact="仮定のもとで除外分に占める必要文書の割合と取りこぼしを確かめて採用を判断する",
+        sentence=(
+            "処理順と補充の有無は未記載のため、固定の検索結果に除外条件を当てて補充しないと仮定し、"
+            "同じ質問と空でない同じ必要文書集合を使い、除外する文書と残る文書がどちらもある場合に、"
+            "除外分に占める必要文書の割合を絞り込み前の適合率と比べ、"
+            "必要文書の取りこぼしも確かめて採用を判断する。"
+        ),
+    )
+    base = Article(
+        title="部署タグで検索結果を絞る設定",
+        summary="社内文書検索の検索結果から部署タグに合わない文書を除外でき、処理順と補充の有無は未記載。",
+        explanation="仮の解説。",
+        focus="同一の質問で他部署の必要な規程が外れていないかを確かめる。",
+        discussion="除外で外れる文書の偏りをどう点検するか。",
+    )
+    return sel, entry, pin, conn, base
+
+
 def _valid_check_reply(bundle: dict, **overrides) -> dict:
     claim_rows = []
     for idx, part in enumerate(bundle["sentences"]):
@@ -158,6 +201,8 @@ def _valid_check_reply(bundle: dict, **overrides) -> dict:
         claims=claim_rows,
         concept_check=concept_check,
     )
+    if "k05_check_criteria" in bundle:
+        reply["k05_check"] = dict.fromkeys(concept_trial.K05_CHECK_KEYS, True)
     reply.update(overrides)
     return reply
 
@@ -177,12 +222,23 @@ def test_k03_and_k04_assemble_verify_and_publish_gate(factory):
     assert bundle["pinned_fact_indices"] == [0, 1]
     assert bundle["concept_check_criteria"] == concept_trial.CONCEPT_CHECK_CRITERIA
     assert set(bundle["concept_check_criteria"]) == set(concept_trial.CONCEPT_CHECK_KEYS)
+    assert "k05_check_criteria" not in bundle
     assert bundle["pinned_principle"]["mechanism"] == entry["mechanism"]
     assert bundle["pinned_principle"]["holds_when"] == entry["holds_when"]
     assert bundle["pinned_principle"]["must_not_claim"] == entry["must_not_claim"]
     assert bundle["connection"]["relation"] == conn.relation
 
     reply = _valid_check_reply(bundle)
+    assert set(reply) == {"reference", "claims", "concept_check"}
+    with pytest.raises(Hold, match="UNVERIFIED"):
+        concept_trial.verify_check_reply(
+            art,
+            sel,
+            GRANTS,
+            pin,
+            conn,
+            dict(reply, k05_check=dict.fromkeys(concept_trial.K05_CHECK_KEYS, True)),
+        )
     proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
     assert proof.manual_pin is True
     # Unapproved drafts must never be publishable.
@@ -273,7 +329,7 @@ def test_not_applicable_cases_stop_before_assembly(reason, lecture, topic, relat
 
 
 @pytest.mark.parametrize(
-    "lecture,topic", [(1, "K01"), (2, "K02"), (5, "K05"), (6, "K06"), (10, "K10")]
+    "lecture,topic", [(1, "K01"), (2, "K02"), (6, "K06"), (7, "K10"), (10, "K10")]
 )
 def test_unsupported_concepts_are_rejected(lecture, topic):
     sel = _make_selection(f"other-{topic}", lecture, topic, ("架空の仕様変更。", "追加の条件。"))
@@ -546,3 +602,334 @@ def test_claims_errors_fixture_guard_and_normal_path_unchanged():
     assert "lecture_mechanism" not in prompt
     with pytest.raises(Hold, match="ANSWER_HINT"):
         check_answer_hints(art, art.focus, "別の理由。")
+
+
+def test_k05_assemble_verify_and_publish_gate():
+    sel, entry, pin, conn, base = _k05_fixture()
+    assembled = concept_trial.assemble_article(base, sel, (), pin, conn)
+    art = assembled.article
+    assert art.explanation == entry["mechanism"] + conn.sentence
+    assert art.focus == base.focus
+    assert art.discussion == base.discussion
+    assert assembled.manual_pin is True
+    assert assembled.explanation_focus_chars == len(art.explanation) + len(art.focus)
+    assert assembled.explanation_focus_chars > 150
+
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+    assert bundle["pinned_fact_indices"] == [0, 1]
+    assert bundle["concept_check_criteria"] == concept_trial.CONCEPT_CHECK_CRITERIA
+    assert bundle["k05_check_criteria"] == concept_trial.K05_CHECK_CRITERIA
+    assert set(bundle["k05_check_criteria"]) == set(concept_trial.K05_CHECK_KEYS)
+    assert bundle["pinned_principle"]["mechanism"] == entry["mechanism"]
+    assert bundle["pinned_principle"]["holds_when"] == entry["holds_when"]
+    assert bundle["pinned_principle"]["must_not_claim"] == entry["must_not_claim"]
+
+    reply = _valid_check_reply(bundle)
+    assert set(reply) == {"reference", "claims", "concept_check", "k05_check"}
+    proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    assert proof.manual_pin is True
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, None) is False
+    with pytest.raises(Hold, match="UNAPPROVED"):
+        concept_trial.approve(art, proof, owner_approved=False)
+
+    approval = concept_trial.approve(art, proof, owner_approved=True)
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
+
+
+@pytest.mark.parametrize(
+    "reason,facts",
+    [
+        (
+            "RERANK_ONLY",
+            ("検索結果の並び順だけを変更する。", "結果から文書を除くことはない。"),
+        ),
+        (
+            "QUALITY_CLAIM_ONLY",
+            ("検索の回答品質が向上したと宣伝した。", "文書の除外条件は記載がない。"),
+        ),
+        (
+            "EXCLUSION_CONDITION_UNKNOWN",
+            ("不要な文書を減らす仕組みを追加した。", "除外に使う条件は公表されていない。"),
+        ),
+        (
+            "PRE_SEARCH_FILTER_ONLY",
+            ("検索前に部署別の索引を選ぶ仕様を追加した。", "検索結果からの除外は行わない。"),
+        ),
+        (
+            "WITH_BACKFILL",
+            ("部署タグで除外した件数だけ別文書を補充する。", "同じ固定の結果集合にはならない。"),
+        ),
+    ],
+)
+def test_k05_not_applicable_reasons_only_allowed_for_k05(reason, facts):
+    k05_sel = _make_selection(f"k05-na-{reason.lower()}", 5, "K05", facts, relation="実践")
+    pin = concept_trial.pin_for(k05_sel, applicable=False, reason=reason, manual_pin=True)
+    conn = concept_trial.ConceptConnection(
+        relation="実践",
+        news_target="対象外イベントの変更",
+        lecture_target="検索の適合率と再現率",
+        decision_impact="判断への影響なし",
+        sentence="対象外の架空イベントなので仕組み接続は組み立てない。",
+    )
+    base = Article(
+        title="対象外の架空検索変更",
+        summary="対象外の架空検索変更をまとめた。",
+        explanation="仮の解説。",
+        focus="対象外判定の確認。",
+        discussion="なぜ対象外か。",
+    )
+    decision = concept_trial.validate_pin(k05_sel, pin)
+    assert decision.status == "NOT_APPLICABLE"
+    assert decision.reason == reason
+    assert decision.manual_pin is True
+    with pytest.raises(Hold, match=reason):
+        concept_trial.assemble_article(base, k05_sel, (), pin, conn)
+
+    # K05-only exclusion reasons must be rejected on K03, K04, no-topic, and other concepts.
+    for lecture, topic, relation in (
+        (3, "K03", "実践"),
+        (4, "K04", "更新"),
+        (5, None, "実践"),
+        (6, "K06", "実践"),
+    ):
+        other_sel = _make_selection(
+            f"other-{topic or 'none'}-{reason.lower()}",
+            lecture,
+            topic,
+            facts,
+            relation=relation,
+        )
+        other_pin = concept_trial.pin_for(
+            other_sel, applicable=False, reason=reason, manual_pin=True
+        )
+        with pytest.raises(Hold, match="INVALID_PIN"):
+            concept_trial.validate_pin(other_sel, other_pin)
+
+    # K05 exclusion reason cannot be used with applicable=True or non-empty fact_indices.
+    invalid_applicable = concept_trial.pin_for(
+        k05_sel,
+        applicable=True,
+        reason=reason,
+        fact_indices=(0,),
+        expected_relation="実践",
+        mechanism_version=mechanisms.lookup(k05_sel)["version"],
+    )
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(k05_sel, invalid_applicable)
+    invalid_facts = concept_trial.pin_for(
+        k05_sel, applicable=False, reason=reason, fact_indices=(0,), manual_pin=True
+    )
+    with pytest.raises(Hold, match="INVALID_PIN"):
+        concept_trial.validate_pin(k05_sel, invalid_facts)
+
+
+@pytest.mark.parametrize(
+    "flag,expected_reason",
+    [
+        ("exclusion_fact_grounded", "EXCLUSION_FACT_MISSING"),
+        ("assumption_explicit_if_internal_unknown", "ASSUMPTION_MISSING"),
+        ("comparison_premises_readable", "CONDITION_MISSING"),
+        ("no_unverified_gain_or_loss_claim", "INVALID_INFERENCE"),
+        ("no_synthetic_numeric_exercise", "INVALID_INFERENCE"),
+    ],
+)
+def test_k05_check_failures_and_unverified_replies_hold(flag, expected_reason):
+    sel, _, pin, conn, base = _k05_fixture()
+    art = concept_trial.assemble_article(base, sel, (), pin, conn).article
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+
+    reply = _valid_check_reply(bundle)
+    reply["k05_check"][flag] = False
+    with pytest.raises(Hold, match=expected_reason):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+
+    missing_k05 = _valid_check_reply(bundle)
+    del missing_k05["k05_check"]
+    with pytest.raises(Hold, match="UNVERIFIED"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, missing_k05)
+
+    for bad_k05 in (None, {}, dict(reply["k05_check"], extra=True)):
+        bad_reply = _valid_check_reply(bundle, k05_check=bad_k05)
+        with pytest.raises(Hold, match="UNVERIFIED"):
+            concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, bad_reply)
+
+    missing_key = _valid_check_reply(bundle)
+    del missing_key["k05_check"][flag]
+    with pytest.raises(Hold, match="UNVERIFIED"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, missing_key)
+
+    for non_bool in (None, 1, "true"):
+        bad_val = _valid_check_reply(bundle)
+        bad_val["k05_check"][flag] = non_bool
+        with pytest.raises(Hold, match="UNVERIFIED"):
+            concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, bad_val)
+
+
+def test_k05_synthetic_numeric_exercise_hits_number_mismatch():
+    sel, _, pin, conn, base = _k05_fixture()
+    numeric_conn = replace(
+        conn,
+        sentence="例えば検索結果6件中3件が残ると仮定して、同じ質問で必要文書の割合と取りこぼしを比べる。",
+    )
+    art = concept_trial.assemble_article(base, sel, (), pin, numeric_conn).article
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, numeric_conn)
+    reply = _valid_check_reply(bundle)
+    # Even if every k05_check flag is True, ungrounded Arabic numerals fail claims verification.
+    with pytest.raises(claims.NumberMismatch, match="NUMBER_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, numeric_conn, reply)
+
+
+def test_k05_long_text_boundaries_without_truncation():
+    sel, entry, pin, conn, base = _k05_fixture()
+
+    # Over 150-char guideline must pass without truncation.
+    normal = concept_trial.assemble_article(base, sel, (), pin, conn)
+    assert normal.explanation_focus_chars > 150
+    assert normal.article.explanation == entry["mechanism"] + conn.sentence
+
+    # Existing plain() 2000-char limit must pass at 2000 and hold at 2001 without truncation.
+    pad_2000 = "あ" * (2000 - len(entry["mechanism"]) - 1) + "。"
+    exact_2000 = concept_trial.assemble_article(
+        base, sel, (), pin, replace(conn, sentence=pad_2000)
+    )
+    assert len(exact_2000.article.explanation) == 2000
+    assert exact_2000.article.explanation == entry["mechanism"] + pad_2000
+
+    pad_2001 = "あ" * (2001 - len(entry["mechanism"]) - 1) + "。"
+    with pytest.raises(Hold):
+        concept_trial.assemble_article(base, sel, (), pin, replace(conn, sentence=pad_2001))
+
+    focus_2000 = "い" * 2000
+    exact_focus = concept_trial.assemble_article(
+        replace(base, focus=focus_2000), sel, (), pin, conn
+    )
+    assert len(exact_focus.article.focus) == 2000
+    assert exact_focus.article.focus == focus_2000
+
+    with pytest.raises(Hold):
+        concept_trial.assemble_article(replace(base, focus="い" * 2001), sel, (), pin, conn)
+
+
+def test_k05_version_and_criteria_changes_invalidate_only_expected_proofs(monkeypatch):
+    sel, _, pin, conn, base = _k05_fixture()
+    art = concept_trial.assemble_article(base, sel, (), pin, conn).article
+    bundle = concept_trial.build_check_bundle(art, sel, GRANTS, pin, conn)
+    reply = _valid_check_reply(bundle)
+    proof = concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    approval = concept_trial.approve(art, proof, owner_approved=True)
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is True
+
+    # Build approved K03/K04 references to prove K05_CHECK_CRITERIA drift does not affect them.
+    other_states = []
+    for factory in (_k03_fixture, _k04_fixture):
+        o_sel, o_entry, o_pin, o_conn, o_base = factory()
+        o_art = concept_trial.assemble_article(o_base, o_sel, (), o_pin, o_conn).article
+        o_bundle = concept_trial.build_check_bundle(o_art, o_sel, GRANTS, o_pin, o_conn)
+        o_reply = _valid_check_reply(o_bundle)
+        o_proof = concept_trial.verify_check_reply(o_art, o_sel, GRANTS, o_pin, o_conn, o_reply)
+        o_approval = concept_trial.approve(o_art, o_proof, owner_approved=True)
+        other_states.append(
+            (o_sel, o_entry, o_pin, o_conn, o_art, o_proof, o_approval, o_bundle["reference"])
+        )
+
+    # Editing article summary invalidates K05 proof and approval.
+    edited = replace(art, summary=art.summary + "追記。")
+    assert concept_trial.can_publish(edited, sel, GRANTS, pin, conn, proof, approval) is False
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(edited, sel, GRANTS, pin, conn, reply)
+
+    # Updating K05 entry in mechanisms.json invalidates K05 proof and approval.
+    rows = json.loads((ROOT / "config/mechanisms.json").read_text(encoding="utf-8"))
+    altered = [
+        dict(r, holds_when=r["holds_when"] + "追加条件。")
+        if r["topic"] == "K05" and r["lecture"] == 5
+        else r
+        for r in rows
+    ]
+    monkeypatch.setattr(mechanisms, "_catalog", lambda: mechanisms.validate(altered))
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    monkeypatch.undo()
+
+    # Updating check guide invalidates K05 proof and approval.
+    orig_guide = mechanisms.guide
+    monkeypatch.setattr(
+        mechanisms, "guide", lambda name: orig_guide(name) + ("追補" if name == "check" else "")
+    )
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    monkeypatch.undo()
+
+    # Updating CONCEPT_CHECK_CRITERIA invalidates K05 proof and approval.
+    monkeypatch.setitem(
+        concept_trial.CONCEPT_CHECK_CRITERIA,
+        "causal_valid",
+        concept_trial.CONCEPT_CHECK_CRITERIA["causal_valid"] + "追補。",
+    )
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    monkeypatch.undo()
+
+    # Updating K05_CHECK_CRITERIA invalidates K05 only; K03/K04 references and publish gate hold.
+    monkeypatch.setitem(
+        concept_trial.K05_CHECK_CRITERIA,
+        "comparison_premises_readable",
+        concept_trial.K05_CHECK_CRITERIA["comparison_premises_readable"] + "追補。",
+    )
+    assert concept_trial.can_publish(art, sel, GRANTS, pin, conn, proof, approval) is False
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        concept_trial.verify_check_reply(art, sel, GRANTS, pin, conn, reply)
+    for o_sel, o_entry, o_pin, o_conn, o_art, o_proof, o_approval, o_ref in other_states:
+        assert (
+            concept_trial.concept_reference(o_sel, o_art, GRANTS, o_pin, o_entry, o_conn) == o_ref
+        )
+        assert concept_trial.can_publish(o_art, o_sel, GRANTS, o_pin, o_conn, o_proof, o_approval)
+
+
+def test_k05_answer_hints_pass_and_ten_char_hold():
+    sel, entry, pin, conn, base = _k05_fixture()
+    art = concept_trial.assemble_article(base, sel, (), pin, conn).article
+    compact_expl = "".join(c for c in art.explanation if c.isalnum())
+
+    # Different wording and 9-character overlap pass.
+    check_answer_hints(art, "別の観点で見直す案", compact_expl[:9])
+
+    # Exact 10-character overlap and reusing the pinned principle text hold.
+    with pytest.raises(Hold, match="ANSWER_HINT"):
+        check_answer_hints(art, compact_expl[:10], "別の理由。")
+    with pytest.raises(Hold, match="ANSWER_HINT"):
+        check_answer_hints(art, entry["mechanism"], "別の理由。")
+
+
+def test_k05_fixture_guard_and_normal_path_isolation():
+    sel, _, pin, conn, base = _k05_fixture()
+    real_sel = _make_selection(
+        "k05-real-url", 5, "K05", ("架空の事実。", "条件。"), url="https://example.org/news/k05"
+    )
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        concept_trial.validate_pin(real_sel, pin)
+
+    prompt, _ = paper_pilot.inputs(
+        sel.event,
+        "article",
+        daily=True,
+        early=True,
+        edition=EDITION,
+        selection=claims.selection_data(sel),
+    )
+    assert "lecture_mechanism" not in prompt
+
+
+def test_k05_principle_counterexample_arithmetic():
+    # Sanity check for PM's reference counterexample (never inserted into article text):
+    # relevant={A,B,C}, retrieved={A,B,C,D,E,F}, kept={A,B,D} (no backfill).
+    relevant = {"A", "B", "C"}
+    before = {"A", "B", "C", "D", "E", "F"}
+    after = {"A", "B", "D"}
+    assert Fraction(len(before & relevant), len(before)) == Fraction(3, 6)
+    assert Fraction(len(after & relevant), len(after)) == Fraction(2, 3)
+    assert Fraction(len(before & relevant), len(relevant)) == Fraction(3, 3)
+    assert Fraction(len(after & relevant), len(relevant)) == Fraction(2, 3)

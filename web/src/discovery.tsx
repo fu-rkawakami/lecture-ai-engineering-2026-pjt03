@@ -335,7 +335,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
       {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}
       {report.draft_until && (
         <p className={styles.muted}>
-          {report.can_draft ? "論文と一緒に選定する製品発表は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
+          {report.can_draft ? "論文と一緒に選定するニュース候補は、" + stamp.format(new Date(report.draft_until)) + "（日本時間）までに原稿作成を許可してください。" : "今回の選定は締め切りました。以降は資料の照合のみ受け付けます。"}
         </p>
       )}
       {!visible.length ? (

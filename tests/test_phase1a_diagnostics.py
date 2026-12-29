@@ -644,7 +644,7 @@ def test_real_shared_io_transport_rehearsal_and_explicit_503(
     from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 
     # Minimal stub store/clock matching shared_io.Transport.check() contract.
-    stub_store = Mock(check=lambda: None, expires=AT.timestamp() + 3600)
+    stub_store = Mock(check=lambda: None, expires=AT.timestamp() + 3600, session_until=None)
     stub_clock = Mock(now=lambda: AT)
 
     # 1. arXiv with inputs=None via real Transport -> REHEARSAL_NO_INPUT.
@@ -672,7 +672,10 @@ def test_real_shared_io_transport_rehearsal_and_explicit_503(
         documents={},
     )
     disc_stub = Mock(
-        check=lambda: None, expires=NOW.timestamp() + 3600, run=Mock(clock=FixtureClock(NOW))
+        check=lambda: None,
+        expires=NOW.timestamp() + 3600,
+        session_until=None,
+        run=Mock(clock=FixtureClock(NOW)),
     )
     for route, slot in (("durability", "releases"), ("hf_hub", "createdAt")):
         policy = next(p for p in POLICIES if p.route == route)

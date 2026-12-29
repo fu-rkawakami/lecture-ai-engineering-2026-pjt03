@@ -46,6 +46,8 @@ def read_permit(path, purpose):
 
 OWNER_STOP = datetime(2027, 1, 1, tzinfo=JST)
 OWNER_POLICY = "owner-manual-2026-v1"
+OWNER_EXTENSION_STOP = datetime(2027, 1, 11, tzinfo=JST)
+OWNER_EXTENSION_POLICY = "owner-manual-session-extension-2027-v1"
 
 
 def parse_permit(row, purpose, path=None, *, owner_window=False):

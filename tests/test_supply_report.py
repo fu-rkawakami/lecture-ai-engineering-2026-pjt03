@@ -752,6 +752,14 @@ def test_selection_candidates_and_cli_sanitized_errors(tmp_path, capsys):
     assert cli.main(["--input", str(src), "--format", "markdown"]) == 0
     out = capsys.readouterr().out
     assert "# 供給・発表元集計レポート" in out
+    assert "・ニュース " in out
+    assert "通常7日目標（合計21・ニュース14）" in out
+    assert "本人用改善目標（5件以上・ニュース3件以上が6日以上）" in out
+    assert "| 論文 | ニュース |" in out
+    assert "・製品 " not in out
+    assert "製品14" not in out
+    assert "製品3件以上" not in out
+    assert "| 製品 |" not in out
     assert "secret-rg" not in out
 
     # Same file (direct and via symlink) must be rejected without modifying input.

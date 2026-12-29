@@ -99,7 +99,7 @@ function NextStory({ current, today, open }: {
         e.preventDefault();
         open(next.entry_id);
       }}>
-        <span>{next.primary === current.primary ? "同じ講義から、もう1本" : "今日のほかのニュース"}</span>
+        <span>{next.primary === current.primary ? "同じ講義から、もう1本" : "今日のほかの記事"}</span>
         <strong>{next.title}</strong>
         <ArrowRight size={20} aria-hidden />
       </a>}
@@ -729,7 +729,7 @@ export function Reader({
                 <article key={c.entry_id} className="story-card">
                   <div className="meta">
                     {daily && <span className="news-kind">
-                      {c.news_kind === "product" ? "製品ニュース" : "論文"}
+                      {c.news_kind === "product" ? "ニュース" : "論文"}
                     </span>}
                     <Lecture card={c} />
                     {daily && <time dateTime={c.date}>{dateLabel(c.date)} 掲載</time>}

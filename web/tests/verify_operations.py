@@ -9,8 +9,10 @@ from playwright.sync_api import expect, sync_playwright
 from shared_daily_insights_checks import (
     check_shared_daily_collect_cleanup_83,
     check_shared_daily_insights,
+    check_shared_daily_insights_cleanup_99,
     check_shared_daily_twenty_boundary,
 )
+from shared_daily_reapproval_checks import check_shared_daily_reapproval_40
 
 HOME = "https://journal.example.test/"
 AUTH = "https://login.example.test"
@@ -1218,7 +1220,7 @@ def check_product_held(page, inbox):
     row = inbox.locator('details[name="active-draft"]:visible').first
     expect(row).to_contain_text(item["title"])
     row.locator("summary").first.click()
-    expect(row.get_by_role("region", name="製品原稿の再照合")).to_have_attribute(
+    expect(row.get_by_role("region", name="ニュース原稿の再照合")).to_have_attribute(
         "data-tone", "stop"
     )
     expect(row.get_by_text("見出しの第1文", exact=False)).to_be_visible()
@@ -1267,7 +1269,8 @@ def check_review_failures(page, feature, lesson, marks):
 
     page.route(path, lambda r: r.fulfill(status=503))
     refresh.click()
-    expect(inbox.get_by_role("alert")).to_contain_text("製品特集")
+    expect(inbox.get_by_role("alert")).to_contain_text("ニュース特集")
+    expect(inbox.get_by_role("alert")).to_contain_text("「更新」で再確認してください。")
     expect(special).to_have_count(0)
     expect(daily).to_be_visible()
     expect(inbox).to_contain_text("一部のみ")
@@ -1419,6 +1422,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     check_shared_daily_insights(page, early_desk, posts)
     check_shared_daily_twenty_boundary(page, posts, early_desk, draft_template=DRAFT)
     check_shared_daily_collect_cleanup_83(page, early_desk, posts)
+    check_shared_daily_insights_cleanup_99(page, early_desk, posts)
     assert len(posts) == posts_before_settings
     menu.get_by_text("AI評価").click()
     expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
@@ -2132,6 +2136,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 inbox = page.get_by_role("region", name="原稿の確認")
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
+                expect(inbox.locator('option[value="product"]')).to_have_text("ニュース")
+                expect(inbox).to_contain_text("ニュース特集と過去の発表")
                 expect(state_button(inbox, "ready")).to_contain_text("2")
                 expect(page.get_by_text("選定結果はまだ")).to_have_count(0)
                 expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_have_count(0)
@@ -2193,6 +2199,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 member.locator("summary").first.click()
                 expect(daily_row.get_by_label("判断の理由")).to_be_hidden()
                 expect(member.locator("summary").first).to_contain_text("承認後すぐ")
+                expect(member).to_contain_text("ニュース · 特集")
                 expect(member.get_by_role("heading", name="関連する講義回")).to_be_visible()
                 expect(member.get_by_text("第6回　外部連携", exact=True)).to_be_visible()
                 expect(member.get_by_text("選定理由", exact=True)).to_have_count(0)
@@ -2242,13 +2249,13 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(page.locator(".result-count")).to_contain_text("本日配信済み")
                 expect(page.locator(".result-count time")).to_contain_text("07:05 更新")
                 kinds = page.locator(".story-card .news-kind")
-                mixed = ["製品ニュース", "論文"]
+                mixed = ["ニュース", "論文"]
                 expect(kinds).to_have_text(mixed)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 page.locator(".story-card .save").first.click()
                 nav = page.get_by_role("navigation", name="記事の表示")
                 nav.get_by_role("button", name="あとで読む").click()
-                expect(kinds).to_have_text(["製品ニュース"])
+                expect(kinds).to_have_text(["ニュース"])
                 nav.get_by_role("button", name="記事一覧", exact=True).click()
                 expect(kinds).to_have_text(mixed)
                 expect(page.locator(".story-body")).to_have_count(0)
@@ -2268,7 +2275,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(kinds).to_have_text(mixed)
                 search = page.get_by_role("searchbox", name="記事を検索")
                 search.fill("特集例")
-                expect(kinds).to_have_text(["製品ニュース"])
+                expect(kinds).to_have_text(["ニュース"])
                 page.get_by_role("link", name="製品の特集例").click()
                 expect(page.locator(".save")).to_have_attribute("aria-pressed", "true")
                 pre_answer_hidden = (
@@ -2322,7 +2329,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(page.locator(".outcome, .notes")).to_have_count(0)
                 page.get_by_role("button", name="一覧に戻る").last.click()
                 expect(search).to_have_value("特集例")
-                expect(kinds).to_have_text(["製品ニュース"])
+                expect(kinds).to_have_text(["ニュース"])
                 page_papers.extend(
                     dict(
                         paper,
@@ -2375,11 +2382,24 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(sources).not_to_contain_text("取得件数は各情報源の単位")
             expect(sources).not_to_contain_text("この情報源が関わった原稿")
             expect(
-                page.get_by_text(
-                    "①の取得件数は情報源ごとに単位が異なるため合算できません",
-                    exact=False,
-                )
+                sources.get_by_text("取得件数は単位が異なるため合算できません。")
             ).to_be_visible()
+            expect(
+                page.get_by_text("①の取得件数は情報源ごとに単位が異なるため合算できません")
+            ).to_have_count(0)
+            expect(
+                page.get_by_text("ここからは、この配信分の全原稿の現在の状態")
+            ).to_have_count(0)
+            expect(
+                page.get_by_text("ここからは、各時刻の確定記録と現在の公開状況")
+            ).to_have_count(0)
+            expect(page.get_by_role("button", name="原稿タブで開く")).to_have_count(0)
+            expect(page.locator("#insights-pipeline")).to_contain_text(
+                "重複等を除いた初回の選定対象"
+            )
+            expect(page.locator("#insights-stage-review")).to_contain_text(
+                "この配信分の現在値（再開・補完を含む）"
+            )
             expect(sources).to_contain_text("論文 5 件")
             expect(sources.locator("ul")).not_to_contain_text("日付確認済み 5 件")
             expect(
@@ -2598,7 +2618,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
             if early:
                 product_log = page.locator("details").filter(
-                    has_text="製品ニュースの照合保留（今回1件）"
+                    has_text="ニュースの照合保留（今回1件）"
                 )
                 product_log.locator("summary").click()
                 expect(product_log.get_by_text("製品例")).to_contain_text("照合AIの判定")
@@ -2727,7 +2747,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 if discovery_enabled:
                     tab.click()
                     expect(page.get_by_text("ニュース候補", exact=False).first).to_be_visible()
-                    expect(page.get_by_text("論文と一緒に選定する", exact=False)).to_be_visible()
+                    expect(page.get_by_text("論文と一緒に選定するニュース候補は、", exact=False)).to_be_visible()
                     expect(page.get_by_text("情報源を追加")).to_have_count(0)
                     page.get_by_role("button", name="原稿", exact=True).click()
                 else:
@@ -2893,14 +2913,14 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             )
             page.get_by_role("button", name="記事一覧", exact=True).click()
             expect(page.locator(".story-card .news-kind")).to_have_text(
-                ["製品ニュース", "論文", "論文"]
+                ["ニュース", "論文", "論文"]
             )
             expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 2件")
             expect(page.locator(".story-card .sample-badge")).to_have_count(0)
             page.locator(".story-card .save").first.click()
             expect(page.locator(".save-notice")).to_contain_text("再読み込みで消えます")
             page.get_by_role("link", name=product["title"]).click()
-            expect(page.locator(".article-meta .news-kind")).to_have_text("製品ニュース")
+            expect(page.locator(".article-meta .news-kind")).to_have_text("ニュース")
             expect(page.locator(".story-body")).to_have_count(0)
             expect(page.locator(".connection p").first).to_have_text("関連　解説")
             expect(page.locator(".practice")).to_have_count(1)
@@ -2955,7 +2975,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             page.locator(".back").last.click()
             page.get_by_role("link", name=product["title"]).click()
             page.locator(".back").last.scroll_into_view_if_needed()
-            expect(page.locator(".next-story")).to_contain_text("今日のほかのニュース")
+            expect(page.locator(".next-story")).to_contain_text("今日のほかの記事")
             expect(page.locator(".next-story")).to_contain_text(paper["title"])
             page.locator(".next-story").click()
             expect(page.locator("#article-title")).to_have_text(paper["title"])
@@ -3452,6 +3472,9 @@ def check_issue11_corrections(chrome, out, width):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=True)
+        for width in (320, 390, 1180):
+            check_shared_daily_reapproval_40(chrome, Path(sys.argv[1]).resolve(), width)
+            print("reapproval40", width, "OK")
         for width in (320, 390, 1180):
             check_issue11_corrections(chrome, Path(sys.argv[1]).resolve(), width)
             print("issue11", width, "OK")

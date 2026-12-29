@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
-from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.clock import JST, Clock, millis, utc
 from pjt03.common.config import PreviewArchive, digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
@@ -15,7 +15,7 @@ from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, trial
-from pjt03.operations.owner_window import Window, deadline_for
+from pjt03.operations.owner_window import Window, deadline_for, session_deadline_utc, window
 from pjt03.operations.runtime import active, client, deadline, ledger
 from pjt03.reader.contract import ApiError, validate
 from pjt03.reader.daily import DailyShelf
@@ -119,16 +119,30 @@ def reader_route(
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
         key = detail[1]
-        data = reader.detail(key, **params)
+        if desk.is_published_view_only(key):
+            detail_reader = Reader(
+                DailyShelf(desk, published_view=True), clock, lambda: Role.MONITOR
+            )
+        else:
+            detail_reader = Reader(
+                DailyShelf(desk, published_view=False),
+                clock,
+                lambda: Role.MONITOR if role == "monitor" else Role.READER,
+            )
+        data = detail_reader.detail(key, **params)
         if role == "monitor":
             return data
         if op := data.get("operation"):
             secret = op["operation_id"]
-            issue = reader.issued_operation(secret)
-            expires_at = (
-                min(millis(issue.expires), desk.permit.until, deadline_for(store, deadline()))
-                // 1000
-            )
+            issue = detail_reader.issued_operation(secret)
+            if window(store) is not None:
+                session_end = session_deadline_utc(store)
+                expires_at = min(millis(issue.expires), millis(session_end)) // 1000
+            else:
+                expires_at = (
+                    min(millis(issue.expires), desk.permit.until, deadline_for(store, deadline()))
+                    // 1000
+                )
             if receipt_limit is not None:
                 expires_at = min(expires_at, receipt_limit)
             if expires_at <= int(clock.now().timestamp()):
@@ -156,17 +170,22 @@ def reader_route(
             row = store.get("OP", receipt)
             if not row or int(clock.now().timestamp()) >= row["expires_at"]:
                 raise ApiError(409, "OPERATION_EXPIRED")
+            if desk.is_published_view_only(row["entry"]):
+                raise ApiError(404, "UNAVAILABLE")
             expires = datetime.fromtimestamp(row["expires_at"], JST)
-            reader.restore_operation(
+            answer_reader = Reader(
+                DailyShelf(desk, published_view=False), clock, lambda: Role.READER
+            )
+            answer_reader.restore_operation(
                 key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
             )
-            result = reader.answer(question[1], body)
+            result = answer_reader.answer(question[1], body)
             if row.get("used"):
                 return dict(result, already_counted=True)
             row["used"] = True
             updates = [row]
             if role == "reader":
-                topic = desk.detail(row["entry"])["topic"]
+                topic = desk.detail(row["entry"], allow_published_view=False)["topic"]
                 bucket = date + "#ANSWERS#" + topic
                 total = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket, answers=0)
                 total["answers"] += 1
@@ -189,9 +208,16 @@ def dispatch(store, clock, event, operator=False):
     owner_only = bool(os.environ.get("OWNER_WINDOW_ID")) and not path.startswith("/api/probe/")
     if owner_only:
         store = Window(store)
+        try:
+            session_end = session_deadline_utc(store)
+        except Hold:
+            deny()
+        expired = utc(clock.now()) >= session_end
+    else:
+        expired = millis(clock.now()) >= deadline()
     if (
         ctx["apiId"] != os.environ["API_ID"]
-        or millis(clock.now()) >= deadline_for(store, deadline())
+        or expired
         or store.settings != ledger()
         or store.table != store.settings.table
     ):
