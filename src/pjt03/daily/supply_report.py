@@ -1062,9 +1062,9 @@ def render_markdown(report: dict) -> str:
         f"- 運転種別: {_fmt_opt(report['mode'])}（混在: {report['mixed_runs']}）",
         f"- 供給観測範囲: {report['supply_scope']} / 測定日数: {report['measured_days']} / 欠測: {report['missing_days']} / 未実行: {report['unrun_days']} / 未測定・不正: {report['unmeasured_days']} / 測定済み0件: {report['zero_days']}",
         f"- 保存値日数: {report['saved_days']} / 復元値日数: {report['reconstructed_days']}",
-        f"- 初回自動合計: {_fmt_opt(report['automatic_total'])}（論文 {_fmt_opt(report['automatic_papers'])}・製品 {_fmt_opt(report['automatic_products'])}、突合用assisted {_fmt_opt(report['assisted_total'])}）",
-        f"- 通常7日目標（合計21・製品14）: {_fmt_opt(report['daily_target_met'])}",
-        f"- 本人用改善目標（5件以上・製品3件以上が6日以上）: {_fmt_opt(report['early_week_met'])}（達成日数 {_fmt_opt(report['five_with_three_days'])}）",
+        f"- 初回自動合計: {_fmt_opt(report['automatic_total'])}（論文 {_fmt_opt(report['automatic_papers'])}・ニュース {_fmt_opt(report['automatic_products'])}、突合用assisted {_fmt_opt(report['assisted_total'])}）",
+        f"- 通常7日目標（合計21・ニュース14）: {_fmt_opt(report['daily_target_met'])}",
+        f"- 本人用改善目標（5件以上・ニュース3件以上が6日以上）: {_fmt_opt(report['early_week_met'])}（達成日数 {_fmt_opt(report['five_with_three_days'])}）",
         "",
         "## 発表元の偏り（#26 重複除外後・目標用原稿数とは別集計）",
         "",
@@ -1082,7 +1082,7 @@ def render_markdown(report: dict) -> str:
         "",
         "## 日別内訳",
         "",
-        "| 日付 | 状態 | 根拠 | 自動 | 論文 | 製品 | assisted | 手動/後続 | 繰越残 | 承認 | 掲載 | 重複保留 | record_counts |",
+        "| 日付 | 状態 | 根拠 | 自動 | 論文 | ニュース | assisted | 手動/後続 | 繰越残 | 承認 | 掲載 | 重複保留 | record_counts |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for row in report["days"]:
