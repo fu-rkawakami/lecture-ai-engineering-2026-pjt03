@@ -1,6 +1,6 @@
 # PJT03 詳細設計書
 
-**v3.4.0**　2026年12月28日 更新　｜　[版管理](../../README.md#versioning)
+**v3.4.1**　2026年12月29日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
@@ -20,7 +20,7 @@
 
 [Google Cloudの公式発表と前日分の復旧](04-collection.md#cloud-notes)は本人限定運転でのみ利用する。
 
-**本人限定運転と通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの出典を照合し、編集用の入力を組み立てる。日次の取得処理に追加3経路を接続した。[個別登録と出典の継続許可](09-web-admin.md#feed-rules)に対応し、[自動照合](04-collection.md#feed-match)は模擬試験で検証した。[製品ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。[初期の本人限定試験](11-testing.md#early)ではarXivを使った。製品ニュースは模擬応答での掲載・撤回を経て、[本人限定の実原稿](../evaluation/release-replay.md)でも掲載と却下を確認した。
+**本人限定運転と通常配信の4経路**　[情報源](../requirements.md#discovery) → [取得・正規化](04-collection.md#discovery) → [根拠と順位](05-editorial.md#attention) → [受入試験](11-testing.md#discovery)。Web Searchの[費用予約](03-run-control.md#search-cost)を含む。[実装](../../src/pjt03/discovery/)は有効な取得許可と確認済みの出典を照合し、編集用の入力を組み立てる。日次の取得処理に追加3経路を接続した。[個別登録と出典の継続許可](09-web-admin.md#feed-rules)に対応し、[自動照合](04-collection.md#feed-match)は模擬試験で検証した。[ニュースの編集処理](../../src/pjt03/operations/releases.py)は追加の利用許可を必要とする。追加経路は既定で無効。[停止検証用の構成](../../infra/discovery-check/)は別に管理する。[Web検索の単発試験](11-testing.md#search-probe)では製品発表の候補を取得した。[初期の本人限定試験](11-testing.md#early)ではarXivを使った。ニュースは模擬応答での掲載・撤回を経て、[本人限定の実原稿](../evaluation/release-replay.md)でも掲載と却下を確認した。
 
 **公式フィードの原稿生成と自動評価**　[4施策の切替条件](05-editorial.md#bulletin-stages)・[比較の手順](11-testing.md#bulletin-stages)・[固定セットでの結果](../evaluation/bulletin-stages.md)・[出典との文単位の照合](../evaluation/bulletin-fidelity.md)。
 
@@ -32,9 +32,9 @@
 
 **公式RSSによる製品の発見（本人限定・初期状態は無効）**　[個別の許可と取得条件](04-collection.md#product-intake-next)・[承認と撤回の結合試験](11-testing.md#product-intake-test)。新たに許可した1本だけを対象にする。
 
-**製品候補の確認**　[優先表示・検索の引用・段階別の件数](09-web-admin.md#search-citations)を[模擬試験](11-testing.md#brief-tests)で確認した。[モデル公開の短報](04-collection.md#release-record)は許可・版・鮮度の検査に加え、[固定応答で原稿作成と照合](../../tests/test_brief_review.py)を試験。[過去分の検証](11-testing.md#record-replay)では許可した記録の一致を確かめ、選定、[5項目の短報作成](05-editorial.md#record-article)、主張ごとの照合を試す。[日次の短報](11-testing.md#brief-tests)は既定で無効。同時発表の複数モデルも含め、架空資料で承認・掲載・撤回まで検証した。本人限定ではモデル公開記録に対する個別の許可がある期間に限って有効。
+**ニュース候補の確認**　[優先表示・検索の引用・段階別の件数](09-web-admin.md#search-citations)を[模擬試験](11-testing.md#brief-tests)で確認した。[モデル公開の短報](04-collection.md#release-record)は許可・版・鮮度の検査に加え、[固定応答で原稿作成と照合](../../tests/test_brief_review.py)を試験。[過去分の検証](11-testing.md#record-replay)では許可した記録の一致を確かめ、選定、[5項目の短報作成](05-editorial.md#record-article)、主張ごとの照合を試す。[日次の短報](11-testing.md#brief-tests)は既定で無効。同時発表の複数モデルも含め、架空資料で承認・掲載・撤回まで検証した。本人限定ではモデル公開記録に対する個別の許可がある期間に限って有効。
 
-**本人限定の特集**　[公開一覧の実測と原稿の確認](11-testing.md#product-check) → [承認・閲覧と採点](09-web-admin.md#products)。論文と製品特集を同じ原稿一覧で審査し、承認後は本人の記事一覧で一緒に表示する。特集の掲載処理と集計は日次から分離する。
+**本人限定の特集**　[公開一覧の実測と原稿の確認](11-testing.md#product-check) → [承認・閲覧と採点](09-web-admin.md#products)。論文とニュース特集を同じ原稿一覧で審査し、承認後は本人の記事一覧で一緒に表示する。特集の掲載処理と集計は日次から分離する。
 
 ## 設計と実装の状況
 
@@ -60,7 +60,7 @@
 
 ## 設計と実装の照合
 
-[12月19日の要件別確認](../evaluation/requirements-audit.md)に製品ニュースの再現試験と照合の結果を記載した。以下は12月17日時点の記録。
+[12月19日の要件別確認](../evaluation/requirements-audit.md)にニュースの再現試験と照合の結果を記載した。以下は12月17日時点の記録。
 
 [受入試験](../requirements.md#sec09)と実装を照合した。講座AWSと開発用実論文の記載を除き、架空入力・ローカル環境での結果。配信や試読の効果は今後測定する。
 
