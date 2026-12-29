@@ -230,8 +230,6 @@ class Desk:
 
             if not valid_row(self.store, row, binding, at or self.now()):
                 return False
-            if real_now is not None and not valid_row(self.store, row, binding, real_now):
-                return False
         if real_now is not None and not allowed(binding, rights, real_now):
             return False
         return (

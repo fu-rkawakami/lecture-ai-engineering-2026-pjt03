@@ -9,9 +9,39 @@ from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import rehearsal
 from pjt03.daily import early
 from pjt03.daily.desk import minute
+from pjt03.daily.policy import OWNER_STOP
 from pjt03.operations import manual, runtime
 from pjt03.operations.owner_window import Window, extension_check
 from pjt03.reader.contract import ApiError
+
+_MANAGEMENT_PKS = frozenset({"SETUP", "CONTROL"})
+_SESSION_PKS = frozenset(
+    {
+        "OP",
+        "STATS",
+        "NIGHT",
+        "ISSUE",
+        "MONITOR",
+        "SCHEDULED",
+        "SOURCES",
+        "WEB_CHECK",
+        "PROBE_STOP",
+        "DECISION",
+    }
+)
+_TEMP_MATERIAL_PKS = frozenset({"CACHE", "DISCOVERY_BOARD", "QA_HOLD", "EARLY_RECOVERY"})
+
+
+def _row_category(pk: str) -> str:
+    if pk in _MANAGEMENT_PKS:
+        return "management"
+    if pk in _SESSION_PKS or pk.startswith(("PROBE#", "PROBE_DAY#", "DECISION#")):
+        return "session"
+    return "material"
+
+
+def _is_temp_material(pk: str) -> bool:
+    return pk in _TEMP_MATERIAL_PKS or pk.startswith("INBOX#")
 
 
 class BusinessClock(Clock):
@@ -116,12 +146,18 @@ class Scoped(Store):
         self.prefix = _prefix(run.marker)
         if isinstance(run.base, Window) and self.prefix != run.base.prefix:
             raise ApiError(403, "FORBIDDEN")
-        self.base_expires = run.marker["expires_at"]
+        self.base_expires = (
+            int(OWNER_STOP.timestamp())
+            if isinstance(run.base, Window)
+            else run.marker["expires_at"]
+        )
         self.extension = run.extension
         self.session_until = run.session_until
         self.expires = (
             self.extension.expires_at if self.extension is not None else run.marker["expires_at"]
         )
+        self._observed_expiry: dict[tuple[str, str], int] = {}
+        self._hidden_revisions: dict[tuple[str, str], int] = {}
 
     def partition(self, pk):
         return self.prefix + super().partition(pk)
@@ -157,41 +193,57 @@ class Scoped(Store):
         return checks
 
     def _logical(self, row):
-        if row:
-            now_utc = utc(self.run.clock.now())
-            if now_utc >= self.session_until:
-                if row["pk"] == "OP":
+        if not row:
+            return {}
+        pk, sk = row["pk"], row["sk"]
+        cat = _row_category(pk)
+        now_utc = utc(self.run.clock.now())
+        if now_utc >= self.session_until:
+            if pk == "OP":
+                return {}
+            raise ApiError(409, "UNAVAILABLE")
+        phys_exp = row.pop("expires_at", 0)
+        if type(phys_exp) is not int or phys_exp > self.expires:
+            raise ApiError(409, "UNAVAILABLE")
+        rev = row.get("revision")
+        if cat == "management":
+            if self.extension is not None and phys_exp == self.base_expires:
+                pass
+            elif now_utc >= datetime.fromtimestamp(phys_exp, UTC):
+                raise ApiError(409, "UNAVAILABLE")
+        elif pk == "OP":
+            if now_utc >= datetime.fromtimestamp(phys_exp, UTC):
+                if type(rev) is int and rev > 0:
+                    self._hidden_revisions[(pk, sk)] = rev
+                return {}
+        elif cat == "session":
+            if now_utc >= datetime.fromtimestamp(phys_exp, UTC):
+                if self.extension is not None:
+                    if type(rev) is int and rev > 0:
+                        self._hidden_revisions[(pk, sk)] = rev
                     return {}
                 raise ApiError(409, "UNAVAILABLE")
-            phys_exp = row.pop("expires_at", 0)
-            if type(phys_exp) is not int or phys_exp > self.expires:
-                raise ApiError(409, "UNAVAILABLE")
-            if row["pk"] in ("SETUP", "CONTROL"):
-                if self.extension is not None and phys_exp == self.base_expires:
-                    pass
-                elif now_utc >= datetime.fromtimestamp(phys_exp, UTC):
-                    raise ApiError(409, "UNAVAILABLE")
-            elif row["pk"] == "OP":
-                if now_utc >= datetime.fromtimestamp(phys_exp, UTC):
-                    return {}
-            else:
-                expired_data = now_utc >= datetime.fromtimestamp(phys_exp, UTC) or (
-                    "retention_until" in row
-                    and (
-                        type(row["retention_until"]) is not int
-                        or now_utc >= datetime.fromtimestamp(row["retention_until"], UTC)
-                    )
-                )
-                if expired_data:
-                    if self.extension is not None:
-                        return {}
-                    raise ApiError(409, "UNAVAILABLE")
-            if self.expiry_field in row:
-                row["expires_at"] = row.pop(self.expiry_field)
+        else:
+            ret = row.get("retention_until")
+            expired_ret = "retention_until" in row and (
+                type(ret) is not int or now_utc >= datetime.fromtimestamp(ret, UTC)
+            )
+            if now_utc >= datetime.fromtimestamp(phys_exp, UTC) or expired_ret:
+                if type(rev) is int and rev > 0:
+                    self._hidden_revisions[(pk, sk)] = rev
+                return {}
+            self._observed_expiry[(pk, sk)] = min(phys_exp, ret) if type(ret) is int else phys_exp
+        self._hidden_revisions.pop((pk, sk), None)
+        if self.expiry_field in row:
+            row["expires_at"] = row.pop(self.expiry_field)
         return row
 
     def get(self, pk, sk):
-        return self._logical(super().get(pk, sk))
+        raw = super().get(pk, sk)
+        if not raw:
+            self._hidden_revisions.pop((pk, sk), None)
+            return {}
+        return self._logical(raw)
 
     def query(self, pk, prefix):
         for row in super().query(pk, prefix):
@@ -199,27 +251,65 @@ class Scoped(Store):
             if logical:
                 yield logical
 
+    def _commit_cap(self, row, now_utc: datetime, io_ret_dt: datetime | None) -> tuple[int, bool]:
+        pk, sk = row["pk"], row["sk"]
+        cat = _row_category(pk)
+        if cat == "management":
+            return self.expires, False
+        if cat == "session":
+            if pk == "OP" and "expires_at" in row:
+                return min(self.expires, row["expires_at"]), False
+            return self.expires, False
+        limit = min(self.expires, self.base_expires) if _is_temp_material(pk) else self.expires
+        bounded = _is_temp_material(pk) and limit < self.expires
+        if row.get("revision", 0) > 0:
+            prior = self._observed_expiry.get((pk, sk))
+            if prior is None:
+                raw = super().get(pk, sk)
+                if raw:
+                    p_exp = raw.get("expires_at")
+                    p_ret = raw.get("retention_until")
+                    if type(p_exp) is int:
+                        prior = min(p_exp, p_ret) if type(p_ret) is int else p_exp
+            if prior is not None:
+                if now_utc >= datetime.fromtimestamp(prior, UTC):
+                    raise Hold("PERMISSION_CHANGED")
+                limit = min(limit, prior)
+                if prior < self.expires:
+                    bounded = True
+        if "retention_until" in row:
+            ret = row["retention_until"]
+            if type(ret) is not int or now_utc >= datetime.fromtimestamp(ret, UTC):
+                raise Hold("PERMISSION_CHANGED")
+            limit = min(limit, ret)
+            if ret < self.expires:
+                bounded = True
+        if io_ret_dt is not None:
+            if now_utc >= io_ret_dt:
+                raise Hold("PERMISSION_CHANGED")
+            limit = min(limit, int(io_ret_dt.timestamp()))
+            if io_ret_dt < self.session_until:
+                bounded = True
+        if now_utc >= datetime.fromtimestamp(limit, UTC):
+            raise Hold("PERMISSION_CHANGED")
+        return limit, bounded
+
     def commit(self, *rows, **conditions):
         # AWS TTL runs on wall time. Virtual purge compares the original application expiry.
-        cap_s = self.expires
-        bounded = False
+        now_utc = utc(self.run.clock.now())
         io = rehearsal.get()
         if io is not None and getattr(io, "store", None) is self and getattr(io, "inputs", None):
             io.check()
-            ret_dt = io.retention_deadline()
-            if utc(self.run.clock.now()) >= ret_dt:
-                raise Hold("PERMISSION_CHANGED")
-            cap_s = min(cap_s, int(ret_dt.timestamp()))
-            bounded = ret_dt < self.session_until
+            io_ret_dt = io.retention_deadline()
+        else:
+            io_ret_dt = None
         physical = []
         for row in rows:
-            row_cap = (
-                min(cap_s, self.base_expires)
-                if row["pk"] in ("CACHE", "DISCOVERY_BOARD", "QA_HOLD", "EARLY_RECOVERY")
-                or row["pk"].startswith("INBOX#")
-                else cap_s
-            )
+            row_cap, bounded = self._commit_cap(row, now_utc, io_ret_dt)
             saved = dict(row, expires_at=row_cap)
+            key = (row["pk"], row["sk"])
+            if row.get("revision", 0) == 0 and key in self._hidden_revisions:
+                saved["revision"] = self._hidden_revisions[key]
             if bounded:
                 saved["retention_until"] = min(saved.get("retention_until", row_cap), row_cap)
             if "expires_at" in row:
@@ -239,6 +329,10 @@ class Scoped(Store):
         super().commit(*physical, **conditions)
         for row, saved in zip(rows, physical, strict=True):
             row["revision"] = saved["revision"]
+            key = (row["pk"], row["sk"])
+            self._hidden_revisions.pop(key, None)
+            if _row_category(row["pk"]) == "material":
+                self._observed_expiry[key] = saved["expires_at"]
 
 
 def session(run):

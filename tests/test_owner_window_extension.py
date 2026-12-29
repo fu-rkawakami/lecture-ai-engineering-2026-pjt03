@@ -60,7 +60,7 @@ def _make_extension_permit(
         base_grant=setup["grant"] if base_grant is None else base_grant,
         base_expires_at=OWNER_STOP.isoformat() if base_expires_at is None else base_expires_at,
         expires_at=OWNER_EXTENSION_STOP.isoformat() if expires_at is None else expires_at,
-        issued_at=(OWNER_STOP - timedelta(days=2)).isoformat() if issued_at is None else issued_at,
+        issued_at=(OWNER_STOP - timedelta(days=3)).isoformat() if issued_at is None else issued_at,
     )
 
 
@@ -98,7 +98,7 @@ def _write_raw_extension(store: Window, item: dict) -> None:
     )
 
 
-def _draft_and_approve(isolated, window_env, monkeypatch):
+def _draft_and_approve(isolated, window_env, monkeypatch, *, approve: bool = True):
     store, clock = window_env
     day = manual.START
     shared_run.move(manual.current(store, clock, "owner"), minute(day, 18, 3))
@@ -115,18 +115,40 @@ def _draft_and_approve(isolated, window_env, monkeypatch):
     mock_services((scoped, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
     assert shared_run.execute(run)["state"] in ("DONE", "PARTIAL")
     (draft,) = call(isolated, "admin/desk")["articles"]
-    call(
-        isolated,
-        "admin/decision",
-        dict(
-            id=draft["id"],
-            version=draft["version"],
-            action="approve_both",
-            confirmed=True,
-            reason="ok",
-        ),
-    )
+    if approve:
+        call(
+            isolated,
+            "admin/decision",
+            dict(
+                id=draft["id"],
+                version=draft["version"],
+                action="approve_both",
+                confirmed=True,
+                reason="ok",
+            ),
+        )
     return draft["id"]
+
+
+def _migrate_five_rows(store: Window, ext) -> None:
+    prefix = f"SIM#{store.run_id}#"
+    migrated_base_setup = store.get("SETUP", "READY")
+    migrated_base_setup["expires_at"] = ext.expires_at
+    new_rules = digest(encoded(shared_run._rules(migrated_base_setup)))
+    for pk, sk, extra in (
+        (store.partition("SETUP"), "READY", {}),
+        (store.partition("CONTROL"), "PERMISSION", {}),
+        (prefix + "SETUP", "READY", {}),
+        (prefix + "CONTROL", "PERMISSION", {}),
+        (store.partition("SETUP"), "OWNER_RUN", {"rules": new_rules}),
+    ):
+        item = store.client.get_item(
+            TableName=store.table, Key=pack(dict(pk=pk, sk=sk)), ConsistentRead=True
+        )["Item"]
+        item["expires_at"] = {"N": str(ext.expires_at)}
+        for k, v in extra.items():
+            item[k] = {"S": v}
+        store.client.put_item(TableName=store.table, Item=item)
 
 
 @pytest.mark.parametrize("delta", [timedelta(seconds=1), timedelta(milliseconds=1)])
@@ -471,14 +493,9 @@ def test_independent_shorter_deadlines_win_and_rechecked(isolated, window_env, m
         # sim_expires stays capped at original permit expiry.
         assert int(phys["sim_expires"]["N"]) == int(OWNER_STOP.timestamp())
 
-        # CACHE/DISCOVERY_BOARD/INBOX# never receive extended physical TTL past OWNER_STOP.
-        scoped.commit(dict(pk="CACHE", sk="no-ext"))
-        phys_cache = store.client.get_item(
-            TableName=store.table,
-            Key=pack(dict(pk=scoped.partition("CACHE"), sk="no-ext")),
-            ConsistentRead=True,
-        )["Item"]
-        assert int(phys_cache["expires_at"]["N"]) == int(OWNER_STOP.timestamp())
+        # CACHE/DISCOVERY_BOARD/INBOX# cannot be written after OWNER_STOP.
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            scoped.commit(dict(pk="CACHE", sk="no-ext"))
 
         # Retention expires first while material & session remain valid -> swept from reads, writes rejected.
         clock.at = ret_end
@@ -723,3 +740,219 @@ def test_default_and_scheduled_ledgers_unchanged(isolated, window_env, monkeypat
     clock.at = early.STOP + timedelta(seconds=1)
     monkeypatch.setenv("LIVE_ENABLED", "false")
     assert worker.execute(base, clock, {}, lane="job")["state"] == "EXPIRED"
+
+
+def test_b1_pre_extension_draft_approved_after_extension_never_extends_ttl(
+    isolated, window_env, monkeypatch
+):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    draft_id = _draft_and_approve(isolated, window_env, monkeypatch, approve=False)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    # Approve and publish the pre-extension draft on Dec 30 (after extension + migration).
+    clock.at = datetime(2026, 12, 30, 12, 0, tzinfo=JST)
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["id"] == draft_id
+    call(
+        isolated,
+        "admin/decision",
+        dict(
+            id=draft["id"],
+            version=draft["version"],
+            action="approve_both",
+            confirmed=True,
+            reason="ok",
+        ),
+    )
+    scoped_dec, _, _ = shared_run.session(manual.current(store, clock, "owner"))
+    phys_after_approve = store.client.get_item(
+        TableName=store.table,
+        Key=pack(dict(pk=scoped_dec.partition("NEWS"), sk=draft_id)),
+        ConsistentRead=True,
+    )["Item"]
+    assert int(phys_after_approve["expires_at"]["N"]) == int(OWNER_STOP.timestamp())
+    assert int(phys_after_approve["retention_until"]["N"]) == int(OWNER_STOP.timestamp())
+
+    target = manual.START + timedelta(days=1)
+    assert manual.advance(store, clock, "owner", target)["state"] == "PUBLISHED"
+    phys_after_pub = store.client.get_item(
+        TableName=store.table,
+        Key=pack(dict(pk=scoped_dec.partition("NEWS"), sk=draft_id)),
+        ConsistentRead=True,
+    )["Item"]
+    assert int(phys_after_pub["expires_at"]["N"]) == int(OWNER_STOP.timestamp())
+    assert len(call(isolated, "v1/news")["items"]) == 1
+
+    # After OWNER_STOP, the pre-extension draft does NOT leak into reader or admin views.
+    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
+    assert call(isolated, "v1/news")["items"] == []
+    assert call(isolated, "admin/desk")["articles"] == []
+    with pytest.raises(ApiError):
+        call(isolated, f"v1/news/{draft_id}")
+
+    # Admin re-save (inputs=None) on a retention_until-bounded NEWS row cannot resurrect past expiry.
+    ret_end = datetime(2027, 1, 3, 12, 10, tzinfo=JST)
+    run_jan = manual.current(store, clock, "owner")
+    scoped_jan, _, permit_jan = shared_run.session(run_jan)
+    scoped_jan.commit(
+        dict(
+            pk="NEWS",
+            sk="ret-resave",
+            state="READY",
+            grant=permit_jan.grant,
+            retention_until=int(ret_end.timestamp()),
+        )
+    )
+    loaded = scoped_jan.get("NEWS", "ret-resave")
+    assert loaded["sk"] == "ret-resave"
+    clock.at = ret_end
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        scoped_jan.commit(loaded)
+
+
+def test_b2_post_migration_temp_material_ttl_capped_at_owner_stop(window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    # After 5-row migration (OWNER_RUN.expires_at == ext.expires_at), temp materials stay capped at OWNER_STOP.
+    clock.at = datetime(2026, 12, 30, 12, 0, tzinfo=JST)
+    scoped, _, _ = shared_run.session(manual.current(store, clock, "owner"))
+    scoped.commit(dict(pk="CACHE", sk="post-mig"))
+    scoped.commit(dict(pk="INBOX#cs.IR", sk="STATE"))
+    for pk, sk in (("CACHE", "post-mig"), ("INBOX#cs.IR", "STATE")):
+        phys = store.client.get_item(
+            TableName=store.table,
+            Key=pack(dict(pk=scoped.partition(pk), sk=sk)),
+            ConsistentRead=True,
+        )["Item"]
+        assert int(phys["expires_at"]["N"]) == int(OWNER_STOP.timestamp())
+
+    # After OWNER_STOP, writing temp material rows is rejected.
+    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        scoped.commit(dict(pk="CACHE", sk="after-stop"))
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        scoped.commit(dict(pk="INBOX#cs.IR", sk="after-stop"))
+
+
+def test_b3_inputs_until_does_not_cap_management_or_session_rows(isolated, window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+
+    clock.at = datetime(2026, 12, 30, 12, 0, tzinfo=JST)
+    run = manual.current(store, clock, "owner")
+    shared_run.move(run, minute(manual.START, 16))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    at = sim.now()
+    with shared_io.isolated(scoped, sim, shared_io.Inputs(as_of=at, until=OWNER_STOP)):
+        sim_setup = scoped.get("SETUP", "READY")
+        scoped.commit(sim_setup)
+        scoped.commit(dict(pk="PROBE_DAY#2026-12-30", sk="TOTAL", spent_micro_usd=99))
+        scoped.commit(dict(pk="STATS", sk="2026-12-18#LIST", lists=1))
+        scoped.commit(dict(pk="NIGHT", sk="2026-12-19", grant=permit.grant, state="DONE"))
+        scoped.commit(dict(pk="NEWS", sk="capped-news", grant=permit.grant, state="READY"))
+
+    for pk, sk in (
+        ("SETUP", "READY"),
+        ("PROBE_DAY#2026-12-30", "TOTAL"),
+        ("STATS", "2026-12-18#LIST"),
+        ("NIGHT", "2026-12-19"),
+    ):
+        phys = store.client.get_item(
+            TableName=store.table,
+            Key=pack(dict(pk=scoped.partition(pk), sk=sk)),
+            ConsistentRead=True,
+        )["Item"]
+        assert int(phys["expires_at"]["N"]) == ext.expires_at
+
+    phys_news = store.client.get_item(
+        TableName=store.table,
+        Key=pack(dict(pk=scoped.partition("NEWS"), sk="capped-news")),
+        ConsistentRead=True,
+    )["Item"]
+    assert int(phys_news["expires_at"]["N"]) == int(OWNER_STOP.timestamp())
+
+    # After OWNER_STOP, management/session/cost rows remain alive; capped NEWS is hidden (no 409).
+    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
+    assert call(isolated, "v1/session")["manual_day"] == str(manual.START)
+    assert call(isolated, "admin/desk")["articles"] == []
+    assert call(isolated, "admin/costs")["day"] == "2027-01-03"
+    scoped_jan, _, _ = shared_run.session(manual.current(store, clock, "owner"))
+    assert scoped_jan.get("PROBE_DAY#2026-12-30", "TOTAL")["spent_micro_usd"] == 99
+    assert scoped_jan.get("NEWS", "capped-news") == {}
+
+
+def test_b3_non_extended_shorter_inputs_until_hides_material_without_409(isolated, window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 12, 0, tzinfo=JST)
+    run = manual.current(store, clock, "owner")
+    shared_run.move(run, minute(manual.START, 16))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    short_end = datetime(2026, 12, 29, 12, 30, tzinfo=JST)
+    with shared_io.isolated(scoped, sim, shared_io.Inputs(as_of=sim.now(), until=short_end)):
+        scoped.commit(dict(pk="PROBE_DAY#2026-12-29", sk="TOTAL", spent_micro_usd=42))
+        scoped.commit(dict(pk="NEWS", sk="short-news", grant=permit.grant, state="READY"))
+    clock.at = short_end
+    assert call(isolated, "v1/session")["manual_day"] == str(manual.START)
+    assert call(isolated, "admin/desk")["articles"] == []
+    assert scoped.get("NEWS", "short-news") == {}
+    assert scoped.get("PROBE_DAY#2026-12-29", "TOTAL")["spent_micro_usd"] == 42
+
+
+def test_s1_hidden_expired_session_rows_replaced_without_conflict(window_env):
+    store, clock = window_env
+    clock.at = datetime(2026, 12, 29, 22, 0, tzinfo=JST)
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
+    scoped, _, permit = shared_run.session(manual.current(store, clock, "owner"))
+    for pk, sk in (("STATS", "2026-12-18#LIST"), ("NIGHT", "2026-12-19")):
+        store.client.put_item(
+            TableName=store.table,
+            Item=pack(
+                dict(
+                    pk=scoped.partition(pk),
+                    sk=sk,
+                    grant=permit.grant,
+                    expires_at=int(OWNER_STOP.timestamp()),
+                    revision=1,
+                )
+            ),
+        )
+    assert scoped.get("STATS", "2026-12-18#LIST") == {}
+    new_stats = dict(pk="STATS", sk="2026-12-18#LIST", lists=1)
+    scoped.commit(new_stats)
+    assert new_stats["revision"] == 2
+    assert scoped.get("STATS", "2026-12-18#LIST")["lists"] == 1
+
+    assert scoped.get("NIGHT", "2026-12-19") == {}
+    new_night = dict(pk="NIGHT", sk="2026-12-19", grant=permit.grant, state="RUNNING")
+    scoped.commit(new_night)
+    assert new_night["revision"] == 2
+    assert scoped.get("NIGHT", "2026-12-19")["state"] == "RUNNING"
+
+
+def test_n1_extend_session_rechecks_clock_right_before_commit(window_env, monkeypatch):
+    store, clock = window_env
+    clock.at = OWNER_STOP - timedelta(milliseconds=5)
+    orig_get = store.get
+
+    def expire_during_read(pk, sk):
+        res = orig_get(pk, sk)
+        if (pk, sk) == EXTENSION_KEY:
+            clock.at = OWNER_STOP
+        return res
+
+    monkeypatch.setattr(store, "get", expire_during_read)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    monkeypatch.setattr(store, "get", orig_get)
+    assert not store.get(*EXTENSION_KEY)

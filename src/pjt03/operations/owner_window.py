@@ -294,6 +294,8 @@ def extend_session(store, clock, owner, *, extension_permit) -> SessionExtension
             ),
         )
     )
+    if utc(clock.now()) >= base_stop:
+        raise Hold("PERMISSION_CHANGED")
     store.commit(
         record,
         active_grant=permit.grant,
