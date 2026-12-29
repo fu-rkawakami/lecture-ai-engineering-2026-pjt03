@@ -177,9 +177,12 @@ function StageReport({
       className={ui.stageSection}
       aria-labelledby="insights-pipeline-heading"
     >
-      <h3 id="insights-pipeline-heading" className={ui.stageHeading} tabIndex={-1}>
-        ② 選定・生成・照合（AI）
-      </h3>
+      <div className={ui.stageHeader}>
+        <h3 id="insights-pipeline-heading" className={ui.stageHeading} tabIndex={-1}>
+          ② 選定・生成・照合（AI）
+        </h3>
+        <span className={ui.stageHint}>重複等を除いた初回の選定対象</span>
+      </div>
       {!summary ? (
         <>
           <p className={ui.note}>
@@ -484,6 +487,7 @@ function SourceOutcomes({
               );
             })}
           </ul>
+          <p className={ui.note}>取得件数は単位が異なるため合算できません。</p>
           {sources.mode === "legacy" && (
             <p className={ui.note}>
               旧記録のため、一部経路の内訳・単位・初回に確認待ちになった原稿数は記録されていません。
@@ -908,19 +912,11 @@ export function Performance({
                 )}
               </section>
 
-              <p className={ui.flowBoundary}>
-                ①の取得件数は情報源ごとに単位が異なるため合算できません。ここからは、重複・鮮度切れ・処理済み等を除いた新規の選定対象です。
-              </p>
-
               <StageReport
                 d={d}
                 stopsOpen={stopsOpen}
                 onStopsOpenChange={setStopsOpen}
               />
-
-              <p className={ui.flowBoundary}>
-                ここからは、この配信分の全原稿の現在の状態（以前の処理分・再開分・補完分を含む）
-              </p>
 
               <section
                 id="insights-stage-review"
@@ -929,13 +925,7 @@ export function Performance({
               >
                 <div className={ui.stageHeader}>
                   <h3 className={ui.stageHeading}>③ 確認・承認（運営）</h3>
-                  <button
-                    type="button"
-                    className={ui.attentionJump}
-                    onClick={() => openTab("原稿")}
-                  >
-                    原稿タブで開く
-                  </button>
+                  <span className={ui.stageHint}>この配信分の現在値（再開・補完を含む）</span>
                 </div>
                 <dl className={ui.reviewGrid}>
                   <div>
@@ -992,10 +982,6 @@ export function Performance({
                   </p>
                 )}
               </section>
-
-              <p className={ui.flowBoundary}>
-                ここからは、各時刻の確定記録と現在の公開状況
-              </p>
 
               <section
                 id="insights-stage-publish"

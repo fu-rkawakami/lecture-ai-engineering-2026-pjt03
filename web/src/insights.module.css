@@ -132,18 +132,18 @@
   border-bottom: 2px solid #425c76; color: #1f3347;
 }
 .stageSection {scroll-margin-top: 18px; padding: 8px 0}
+.stageSection + .stageSection {
+  margin-top: 8px; padding-top: 12px; border-top: 1px solid #e6edf4;
+}
 .stageHeader {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px;
 }
 .stageHeading {
   margin: 0; font: 700 15px/1.45 sans-serif; color: #1f3347;
 }
 .stageHeading:focus-visible {outline: 2px solid #145da8; outline-offset: 3px}
-.flowBoundary {
-  margin: 10px 0; padding: 5px 10px;
-  border-top: 1px dashed #b9c7d6; border-bottom: 1px dashed #b9c7d6;
-  background: #f6f8fb; color: #485b70;
-  font-size: 12px; font-weight: 600; line-height: 1.45;
+.stageHint {
+  font-size: 12px; font-weight: 500; line-height: 1.5; color: #53667a;
 }
 .heldFallback {
   margin: 8px 0 0; padding: 8px 12px;
