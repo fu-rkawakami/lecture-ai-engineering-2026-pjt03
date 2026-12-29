@@ -1,12 +1,12 @@
 # PJT03 詳細設計書
 
-**v3.4.2**　2026年12月29日 更新　｜　[版管理](../../README.md#versioning)
+**v3.5.0**　2026年12月30日 更新　｜　[版管理](../../README.md#versioning)
 
 [要件定義書](../requirements.md)と[基本設計書](../basic-design.md)をもとに、機能ごとの入出力、保存形式、判定条件、試験手順を定める。実装済みの範囲と残る作業は[設計と実装の照合](#alignment)を参照。
 
 [報道RSSの直接収集](04-collection.md#media-intake)・[掲載時の鮮度](06-delivery.md#age-policy)・[GitHubの発表日と提供状況の突合（検証限定）](04-collection.md#copilot-pair)・[モデルカードの照合](04-collection.md#hub-card)・[定期運転と検証の予算](03-run-control.md#allocation)・[配信ごとの進捗](09-web-admin.md#funnel)
 
-[改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
+[記事生成の開発用入力](08-trial-evaluation.md#development-input)は発表単位で4組に分ける。従来の[改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
 
 [過去分の再検証](08-trial-evaluation.md#retrospective)は、日別の素材数を比較し、利用可能な候補から日ごとの合格稿数と合格がない日数を測る。[手動運転](09-web-admin.md#manual-day)ではこの過去集計や既存原稿を読み込まない。
 
