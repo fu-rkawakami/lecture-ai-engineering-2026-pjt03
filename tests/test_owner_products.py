@@ -209,9 +209,12 @@ def test_mixed_cursor_keeps_later_stories_after_withdrawal(isolated, monkeypatch
     ]
     ids = [r["id"] for r in regular]
     monkeypatch.setattr(products.Desk, "listing", lambda self, *a, **kw: (regular, ""))
-    monkeypatch.setattr(
-        products.Desk, "detail", lambda self, key: next(r for r in regular if r["id"] == key)
-    )
+
+    def fake_detail(self, key, *, allow_published_view=True):
+        assert allow_published_view is True
+        return next(r for r in regular if r["id"] == key)
+
+    monkeypatch.setattr(products.Desk, "detail", fake_detail)
     monkeypatch.setattr(
         products.Desk, "issue_order", lambda self: {today: ids[:-1], "2026-12-15": ids[-1:]}
     )
@@ -255,5 +258,10 @@ def test_private_version_is_per_article_and_invalid_grant_preserves_papers(isola
         related=[],
     )
     monkeypatch.setattr(products.Desk, "listing", lambda self, *a, **kw: ([paper], ""))
-    monkeypatch.setattr(products.Desk, "detail", lambda self, key: paper)
+
+    def fake_detail(self, key, *, allow_published_view=True):
+        assert allow_published_view is True
+        return paper
+
+    monkeypatch.setattr(products.Desk, "detail", fake_detail)
     assert [r["entry_id"] for r in call(isolated, "v1/news")["items"]] == [paper["id"]]

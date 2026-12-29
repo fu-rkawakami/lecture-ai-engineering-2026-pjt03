@@ -663,7 +663,7 @@ def test_extended_publish_rechecks_deadline_and_retention_before_issue(
     store, clock = window_env
     clock.at = OWNER_STOP - timedelta(hours=2)
     article_id = _draft_and_approve(isolated, window_env, monkeypatch)
-    ext_end = datetime(2027, 1, 5, 0, 0, tzinfo=JST)
+    ext_end = OWNER_STOP + timedelta(minutes=5)
     ext = extend_session(
         store,
         clock,
@@ -680,25 +680,25 @@ def test_extended_publish_rechecks_deadline_and_retention_before_issue(
     )["Item"]
     art_item["expires_at"] = {"N": str(ext.expires_at)}
     store.client.put_item(TableName=store.table, Item=art_item)
-    clock.at = datetime(2027, 1, 3, 12, 0, tzinfo=JST)
-    # Advance virtual day to morning release (12/19 07:00), then hit wall-clock expiry right before publish.
+
+    # Advance virtual day to morning release (12/19 07:00), then hit wall-clock expiry right before commit.
+    clock.at = OWNER_STOP - timedelta(minutes=2)
     run = manual.current(store, clock, "owner")
     target = manual.START + timedelta(days=1)
     scoped, sim, permit = shared_run.session(run)
     sim.at = minute(target, 7)
     desk = Desk(scoped, sim, permit)
 
-    # Advance wall clock to ext_end right as _commit runs -> must fail with zero partial writes.
     orig_commit = scoped.commit
 
     def expire_then_commit(*rows, **kwargs):
         pytest.fail("commit must not be reached after session expiry")
 
     monkeypatch.setattr(scoped, "commit", expire_then_commit)
-    orig_deadline = desk._usable
+    orig_usable = desk._usable
 
-    def expire_mid_publish(row, binding=None, *, at=None):
-        ok = orig_deadline(row, binding, at=at)
+    def expire_mid_publish(row, binding=None, *, at=None, published_view=False):
+        ok = orig_usable(row, binding, at=at, published_view=published_view)
         if row.get("sk") == article_id:
             clock.at = ext_end
         return ok
@@ -707,18 +707,24 @@ def test_extended_publish_rechecks_deadline_and_retention_before_issue(
     with pytest.raises((ApiError, Hold)):
         desk.publish()
     monkeypatch.setattr(scoped, "commit", orig_commit)
-    monkeypatch.setattr(desk, "_usable", orig_deadline)
-    clock.at = datetime(2027, 1, 3, 12, 5, tzinfo=JST)
+    monkeypatch.setattr(desk, "_usable", orig_usable)
+    clock.at = OWNER_STOP - timedelta(minutes=2)
     assert not scoped.get("ISSUE", str(target))
     assert scoped.get("NEWS", article_id)["state"] == "APPROVED"
 
-    # Now publish succeeds while extended session is active, and OP receipt is capped at ext_end.
+    # Publish succeeds before OWNER_STOP, and OP receipt is capped at ext_end.
     assert manual.advance(store, clock, "owner", target)["state"] == "PUBLISHED"
     assert len(call(isolated, "v1/news")["items"]) == 1
-    clock.at = ext_end - timedelta(minutes=2)
     detail = call(isolated, f"v1/news/{article_id}")
     if op := detail.get("operation"):
         assert utc(datetime.fromisoformat(op["operation_expires_at"])) <= utc(ext_end)
+
+    # After OWNER_STOP, old-permit paper rows are hidden even while physically live (#97).
+    clock.at = OWNER_STOP
+    assert call(isolated, "v1/news")["items"] == []
+    with pytest.raises(ApiError):
+        call(isolated, f"v1/news/{article_id}")
+    assert call(isolated, "admin/desk")["articles"] == []
 
 
 def test_default_and_scheduled_ledgers_unchanged(isolated, window_env, monkeypatch):

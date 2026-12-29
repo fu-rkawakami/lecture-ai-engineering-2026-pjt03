@@ -141,6 +141,8 @@ class Window(Store):
 
     def commit(self, *rows, extra_checks=(), **conditions):
         for row in rows:
+            if (row.get("pk"), row.get("sk")) == ("CONTROL", "PUBLISHED_VIEW_V1"):
+                raise Hold("PERMISSION_DENIED")
             if (row.get("pk"), row.get("sk")) == EXTENSION_KEY:
                 expiry = row.get("expires_at")
                 if type(expiry) is not int or not int(OWNER_STOP.timestamp()) < expiry <= int(
