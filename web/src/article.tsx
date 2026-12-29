@@ -163,7 +163,7 @@ function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, a
               <Lecture card={c} /><ChevronDown size={14} aria-hidden />
             </button>
           ) : <Lecture card={c} />}
-          {daily && <span className="news-kind">{c.news_kind === "product" || c.entry_id.startsWith("product-") ? "製品ニュース" : "論文"}</span>}
+          {daily && <span className="news-kind">{c.news_kind === "product" || c.entry_id.startsWith("product-") ? "ニュース" : "論文"}</span>}
           <time dateTime={announcement ?? c.date}>
             {announcement ? "発表日 " + announcement : (
               dateLabel(c.date) + (daily ? " 掲載" : " 作成")

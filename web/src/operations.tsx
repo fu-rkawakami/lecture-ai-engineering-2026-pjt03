@@ -346,7 +346,7 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDai
     <section aria-label="原稿の確認" className={styles.queue}>
       <h2>原稿管理{partial && <small className={styles.count}>一部のみ</small>}</h2>
       {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
-      {batch === null && <p role="alert">製品特集を取得できませんでした。「更新」で再確認してください。</p>}
+      {batch === null && <p role="alert">ニュース特集を取得できませんでした。「更新」で再確認してください。</p>}
       <ReviewList rows={rows} send={send} partial={partial}>
         {(row, submit) => row.kind === "feature"
           ? <FeatureReview row={row} send={submit} />
@@ -902,7 +902,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                         />
                       )}
                       {!!desk.product_holds?.length && (
-                        <ReviewLog label={`製品ニュースの照合保留（今回${desk.product_holds.length}件）`} rows={desk.product_holds} />
+                        <ReviewLog label={`ニュースの照合保留（今回${desk.product_holds.length}件）`} rows={desk.product_holds} />
                       )}
                     </section>
                   )}

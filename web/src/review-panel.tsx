@@ -156,7 +156,7 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
   return (
     <details className={styles.story} name="active-draft">
       <ReviewSummary status={item.state} title={item.article.title} primary={item.primary}
-        origin={item.manual ? "製品ニュース · 手動運転 · 設問なし" : item.retrospective ? "製品ニュース · 過去の発表 · 設問なし" : "製品ニュース · 特集"}
+        origin={item.manual ? "ニュース · 手動運転 · 設問なし" : item.retrospective ? "ニュース · 過去の発表 · 設問なし" : "ニュース · 特集"}
         date={item.retrospective && item.manual ? item.issue : item.date} version={item.manual ? 1 : batchVersion} feature={!item.manual} />
       <div className={styles.columns}>
         <section>
