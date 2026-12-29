@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 from shared_daily_insights_checks import (
     check_shared_daily_collect_cleanup_83,
     check_shared_daily_insights,
+    check_shared_daily_insights_cleanup_99,
     check_shared_daily_twenty_boundary,
 )
 from shared_daily_reapproval_checks import check_shared_daily_reapproval_40
@@ -1421,6 +1422,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     check_shared_daily_insights(page, early_desk, posts)
     check_shared_daily_twenty_boundary(page, posts, early_desk, draft_template=DRAFT)
     check_shared_daily_collect_cleanup_83(page, early_desk, posts)
+    check_shared_daily_insights_cleanup_99(page, early_desk, posts)
     assert len(posts) == posts_before_settings
     menu.get_by_text("AI評価").click()
     expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
@@ -2380,11 +2382,24 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             expect(sources).not_to_contain_text("取得件数は各情報源の単位")
             expect(sources).not_to_contain_text("この情報源が関わった原稿")
             expect(
-                page.get_by_text(
-                    "①の取得件数は情報源ごとに単位が異なるため合算できません",
-                    exact=False,
-                )
+                sources.get_by_text("取得件数は単位が異なるため合算できません。")
             ).to_be_visible()
+            expect(
+                page.get_by_text("①の取得件数は情報源ごとに単位が異なるため合算できません")
+            ).to_have_count(0)
+            expect(
+                page.get_by_text("ここからは、この配信分の全原稿の現在の状態")
+            ).to_have_count(0)
+            expect(
+                page.get_by_text("ここからは、各時刻の確定記録と現在の公開状況")
+            ).to_have_count(0)
+            expect(page.get_by_role("button", name="原稿タブで開く")).to_have_count(0)
+            expect(page.locator("#insights-pipeline")).to_contain_text(
+                "重複等を除いた初回の選定対象"
+            )
+            expect(page.locator("#insights-stage-review")).to_contain_text(
+                "この配信分の現在値（再開・補完を含む）"
+            )
             expect(sources).to_contain_text("論文 5 件")
             expect(sources.locator("ul")).not_to_contain_text("日付確認済み 5 件")
             expect(
