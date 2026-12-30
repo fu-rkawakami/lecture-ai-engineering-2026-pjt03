@@ -504,6 +504,17 @@ def check_registration(panel, posts):
     expect(form).to_contain_text("2026-02-09 の午前6時45分")
     assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     form.get_by_role("button", name="出典を登録する").click()
+    dialog = panel.get_by_role("dialog", name="出典の登録内容を確認")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text(expected["product"])
+    expect(dialog).to_contain_text(expected["release"])
+    expect(dialog).to_contain_text("出典未確認のモデル")
+    expect(dialog).to_contain_text("架空の候補3")
+    expect(dialog).to_contain_text(
+        "原稿作成も許可します。" if expected.get("draft") else "原稿作成は許可しません。"
+    )
+    expect(dialog).to_contain_text("登録時に外部への通信は行いません。")
+    dialog.get_by_role("button", name="登録を確定する").click()
     expect(panel).to_contain_text("照合待ち")
     assert posts[-1] == (
         DISCOVERY + "/primary",

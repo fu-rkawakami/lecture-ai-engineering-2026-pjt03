@@ -1,8 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { PrimaryRegistration, type Register } from "./discovery-primary";
+import {
+  MAX_SELECTED_CANDIDATES,
+  candidateNumberMap,
+  computeNextSelectedIds,
+  formatCandidateTitle,
+  formatRouteLabel,
+  isReviewableCandidate,
+  resolveSelectedEntries,
+  truncateCodePoints,
+  validateSubmissionIds,
+} from "./discovery-selection";
 import { freshnessDays, freshnessLabel } from "./freshness";
 import { DiscoveryRules, type FeedRule } from "./discovery-rules";
 import { sourceUrl } from "./source-url";
@@ -276,13 +287,18 @@ function normalizeQuery(value: string) {
 }
 
 function Candidates({ report, register }: { report: DiscoveryReport; register: Register }) {
-  const [selected, setSelected] = useState<Candidate[]>([]);
-  const reviewable = (item: Candidate) =>
-    report.can_register === true && item.reviewable === true && !item.verified &&
-    item.reason !== "AWAITING_VERIFICATION" && !item.routes.includes("arxiv");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [invalidationNotice, setInvalidationNotice] = useState("");
+  const canRegister = report.can_register === true;
+  const reviewable = (item: Candidate) => isReviewableCandidate(canRegister, item);
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(10);
   const [query, setQuery] = useState("");
+  const isFormDirtyRef = useRef<() => boolean>(() => false);
+  const pendingFocusRef = useRef<{ kind: "remove"; id: string } | { kind: "heading" } | null>(null);
+  const removeButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const candidatesHeadingRef = useRef<HTMLHeadingElement>(null);
+
   const keyword = normalizeQuery(query);
   const visible = report.items.filter((item) => item.verified || !item.routes.includes("web_search") ||
     (item.cited === true && item.url && sourceUrl(item.url)));
@@ -291,6 +307,98 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
     (!filter || item.routes.includes(filter)) &&
     (!keyword || normalizeQuery(item.title).includes(keyword) || normalizeQuery(item.url ?? "").includes(keyword))
   );
+  const rendered = shown.slice(0, limit);
+  const renderedIds = new Set(rendered.map((item) => item.id));
+  const numberById = candidateNumberMap(visible);
+  const {
+    entries: selectedEntries,
+    activeIds,
+    droppedIds,
+    offListCount,
+  } = resolveSelectedEntries({
+    selectedIds,
+    visible,
+    renderedIds,
+    canRegister,
+    routeNames: names,
+  });
+  const selectedIdSet = new Set(activeIds);
+  const activeIdsKey = activeIds.join(":");
+  const droppedIdsKey = droppedIds.join(":");
+  const latestReportRef = useRef({ visible, canRegister, activeIds });
+  latestReportRef.current = { visible, canRegister, activeIds };
+
+  const registerDirtyChecker = useCallback((checker: () => boolean) => {
+    isFormDirtyRef.current = checker;
+  }, []);
+  const registerRemoveButton = useCallback((id: string, element: HTMLButtonElement | null) => {
+    if (element) removeButtonsRef.current.set(id, element);
+    else removeButtonsRef.current.delete(id);
+  }, []);
+  const validateSubmission = useCallback(
+    (ids: string[]) =>
+      validateSubmissionIds({
+        ids,
+        activeIds: latestReportRef.current.activeIds,
+        visible: latestReportRef.current.visible,
+        canRegister: latestReportRef.current.canRegister,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (droppedIds.length === 0) return;
+    setSelectedIds(activeIds);
+    isFormDirtyRef.current = () => false;
+    setInvalidationNotice(
+      activeIds.length > 0
+        ? "選択中の一部候補が登録対象外または非表示になったため選択から除外し、入力内容を初期化しました。残りの候補を確認のうえ入力し直してください。"
+        : "選択中の候補が登録対象外または非表示になったため選択を解除しました。",
+    );
+  }, [droppedIdsKey, activeIdsKey, droppedIds.length, activeIds]);
+
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    if (target.kind === "remove") {
+      const btn = removeButtonsRef.current.get(target.id);
+      if (btn) {
+        btn.focus();
+        return;
+      }
+    }
+    candidatesHeadingRef.current?.focus();
+  }, [activeIdsKey]);
+
+  const changeSelection = (
+    targetId: string,
+    checked: boolean,
+    focusAfter: { kind: "remove"; id: string } | { kind: "heading" } | null,
+  ) => {
+    const { nextIds, changed } = computeNextSelectedIds(activeIds, targetId, checked);
+    if (!changed) return;
+    if (isFormDirtyRef.current()) {
+      const message =
+        nextIds.length === 0
+          ? "最後の候補を解除すると、入力中の内容・許可チェック・事前確認をすべて破棄してフォームを閉じます。解除しますか？"
+          : "選択候補を変更すると、別発表への誤登録を防ぐため入力中の内容・許可チェック・事前確認をすべて初期化します。変更しますか？";
+      if (!window.confirm(message)) return;
+    }
+    pendingFocusRef.current = focusAfter;
+    setInvalidationNotice("");
+    setSelectedIds(nextIds);
+  };
+
+  const handleRemove = (targetId: string, index: number) => {
+    const nextEntry = selectedEntries[index + 1] ?? selectedEntries[index - 1];
+    changeSelection(
+      targetId,
+      false,
+      nextEntry ? { kind: "remove", id: nextEntry.item.id } : { kind: "heading" },
+    );
+  };
+
   const curve = report.routes.find((route) => route.id === "durability");
 
   return (
@@ -343,7 +451,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
       ) : (
         <>
           <div className={styles.heading}>
-            <h3>ニュース候補 <span>全{report.total}件</span></h3>
+            <h3 ref={candidatesHeadingRef} tabIndex={-1}>ニュース候補 <span>全{report.total}件</span></h3>
             <select
               aria-label="発見経路で絞り込む"
               value={filter}
@@ -379,42 +487,57 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
           {visible.some((i) => i.priority) && (
             <p className={styles.muted}>同じ番号は同一発表の可能性があります。内容を確認して個別に登録するか、上の「出典の継続許可」で対象範囲を指定してください。</p>
           )}
+          {invalidationNotice && <p role="alert" className={styles.alertNotice}>{invalidationNotice}</p>}
           {visible.some(reviewable) && (
             <p className={styles.hint} aria-live="polite">
-              同じ発表を指す候補を最大5件選ぶと、一覧の下で出典を登録できます。選択中 {selected.length}件
+              同じ発表を指す候補を最大{MAX_SELECTED_CANDIDATES}件選ぶと、一覧の下で出典を登録できます。選択中 {selectedEntries.length}件
+              {selectedEntries.length > 0 && offListCount > 0 && `（うち一覧外 ${offListCount}件）`}
             </p>
           )}
           {!shown.length && <p>{keyword ? "検索条件に合う候補はありません。" : "表示範囲にこの経路の候補はありません。"}</p>}
           <ul className={styles.items}>
-            {shown.slice(0, limit).map((item) => (
-              <li key={item.id}>
-                <div>
-                  {item.priority && <strong className={styles.priority}>確認候補 {item.priority}　発表日未確認</strong>}
-                  <small>{item.routes.map((r) => names.get(r) ?? r).join("　·　")}</small>
-                  <h4><bdi>{item.title}</bdi></h4>
-                  <SourceLink item={item} />
-                  <PublisherReference item={item} />
-                  {item.cited && !item.verified && <small>記事化の根拠は未確認</small>}
-                  {item.attribution && <small>{item.attribution}</small>}
-                </div>
-                <div className={styles.status}>
-                  <strong>{item.automatic && "自動照合 · "}{item.verified ? "出典確認済み" : item.reason === "AWAITING_VERIFICATION" ? "照合待ち" : "保留"}</strong>
-                  {(!item.verified || item.reason) && <span>{reason(item.reason)}</span>}
-                  {reviewable(item) && (
-                    <label className={styles.pick}>
-                      <input
-                        type="checkbox"
-                        aria-label={item.title + "を選択"}
-                        checked={selected.includes(item)}
-                        disabled={!selected.includes(item) && selected.length >= 5}
-                        onChange={(e) => setSelected(e.target.checked ? [...selected, item] : selected.filter((i) => i !== item))}
-                      />
-                      発表に紐付ける
-                    </label>
-                  )}
-                </div>
-              </li>
-            ))}
+            {rendered.map((item) => {
+              const number = numberById.get(item.id) ?? 0;
+              const routeLabel = formatRouteLabel(item.routes, names);
+              const fullTitle = formatCandidateTitle(item.title);
+              const { text: shortTitle, truncated } = truncateCodePoints(fullTitle);
+              const isSelected = selectedIdSet.has(item.id);
+              return (
+                <li key={item.id}>
+                  <div>
+                    {item.priority && <strong className={styles.priority}>確認候補 {item.priority}　発表日未確認</strong>}
+                    <small>候補 #{number}　·　{routeLabel}</small>
+                    <h4><bdi>{shortTitle}</bdi></h4>
+                    {truncated && (
+                      <details className={styles.fullTitle}>
+                        <summary>全名を表示</summary>
+                        <p><bdi>{fullTitle}</bdi></p>
+                      </details>
+                    )}
+                    <SourceLink item={item} />
+                    <PublisherReference item={item} />
+                    {item.cited && !item.verified && <small>記事化の根拠は未確認</small>}
+                    {item.attribution && <small>{item.attribution}</small>}
+                  </div>
+                  <div className={styles.status}>
+                    <strong>{item.automatic && "自動照合 · "}{item.verified ? "出典確認済み" : item.reason === "AWAITING_VERIFICATION" ? "照合待ち" : "保留"}</strong>
+                    {(!item.verified || item.reason) && <span>{reason(item.reason)}</span>}
+                    {reviewable(item) && (
+                      <label className={styles.pick}>
+                        <input
+                          type="checkbox"
+                          aria-label={`候補 #${number}（${routeLabel}） ${shortTitle}を選択`}
+                          checked={isSelected}
+                          disabled={!isSelected && activeIds.length >= MAX_SELECTED_CANDIDATES}
+                          onChange={(e) => changeSelection(item.id, e.target.checked, null)}
+                        />
+                        発表に紐付ける
+                      </label>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
           {shown.length > limit &&
             <Button variant="outline" type="button" onClick={() => setLimit(limit + 10)}>
@@ -422,13 +545,20 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             </Button>}
         </>
       )}
-      {selected.length > 0 && report.can_register === true && (
+      {selectedEntries.length > 0 && canRegister && (
         <PrimaryRegistration
-          key={selected.map((item) => item.id).join(":")}
+          key={activeIdsKey}
           day={report.day}
           canDraft={report.can_draft === true}
-          selected={selected}
+          entries={selectedEntries}
           register={register}
+          onRemove={handleRemove}
+          registerDirtyChecker={registerDirtyChecker}
+          registerRemoveButton={registerRemoveButton}
+          validateSubmission={validateSubmission}
+          onSubmissionInvalidated={() =>
+            setInvalidationNotice("送信対象の候補または登録権限が変わったため送信を中止しました。最新の候補を確認してください。")
+          }
         />
       )}
       {curve?.data_through && (
