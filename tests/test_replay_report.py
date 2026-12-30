@@ -781,3 +781,25 @@ def test_manual_detail_holds_do_not_count_as_evidence_failures():
     for steps in ({"initial_article": {}}, {"initial_check": {}, "repair_article": {}}):
         slot = dict(result="DETAIL_NOT_DISTINCT", decision="selected", steps=steps)
         assert _reason(slot) == "詳細が要約以下の長さ・要約の繰り返し"
+
+
+@pytest.mark.parametrize("count, picked", [(41, 41), (100, 100), (101, 100)])
+def test_manual_day_selection_limit(count, picked):
+    from pjt03.operations import manual_review
+
+    rows = [
+        bulletins.read("workers", rss(bulletins.FEEDS["workers"][2] + f"example-{i}/"))[0]
+        for i in range(count)
+    ]
+    items = [
+        dict(
+            ref=bulletins.identity(r),
+            version=digest(encoded(r["facts"])),
+            **{k: r[k] for k in ("title", "url", "when", "day")},
+        )
+        for r in rows
+    ]
+    frozen = dict(day="2026-12-23", groups={"workers": {"items": items}})
+    selected, counts = manual_review.shortlist(frozen, {"workers": rows}, set(), lambda *_: True)
+    assert len(selected) == picked
+    assert counts["capacity"] == count - picked
