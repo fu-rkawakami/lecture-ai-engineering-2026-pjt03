@@ -116,11 +116,7 @@ class NoteCalls(Calls):
 
     def __call__(self, event, stage, **fields):
         output = super().__call__(event, stage, **fields)
-        if (
-            stage == "select"
-            and "garden_grant" in self.rights
-            and not getattr(self, "comparison", False)
-        ):
+        if stage == "select" and "garden_grant" in self.rights:
             from pjt03.editorial.paper_pilot import checked_selection
 
             if (decision := mode_selection(event)) and not checked_selection(

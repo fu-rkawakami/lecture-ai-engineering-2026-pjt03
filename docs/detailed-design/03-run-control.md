@@ -193,4 +193,4 @@
 
 <a name="fact-recovery"></a>
 
-12月23日配信分の1回限りの事実再生・復旧処理（`recover_reviewed_facts` 等）は完了後に削除した。保存済みの費用台帳に対する互換検査（`allocations.supplement`・`costs.exhausted_replay`）のみ維持する。
+12月23日配信分の1回限りの事実再生・復旧処理（`recover_reviewed_facts` 等）と新規予約側の未使用参照は完了後に削除した。保存済みの費用台帳に対する互換検査・精算処理（`allocations.supplement`・`costs.exhausted_replay`・`costs.exhausted_check`・`Budget.settle` / `_trial_route`）のみ維持する。

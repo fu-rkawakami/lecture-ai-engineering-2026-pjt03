@@ -229,18 +229,3 @@ def test_interrupted_failure_is_never_resent(isolated, monkeypatch, outcome):
     total = store.get("PROBE_DAY#" + clock.now().date().isoformat(), "TOTAL")
     assert total["providers"]["google"]["reserved"] == (86016 if outcome == "unknown" else 0)
     assert not list(store.query("NEWS", ""))
-
-
-@pytest.mark.parametrize("flag", ["recovery_day", "comparison"])
-def test_special_runs_do_not_enable_repair(isolated, flag):
-    from types import SimpleNamespace
-
-    from pjt03.run_control.costs import can_repair
-
-    store, clock = isolated
-    assert not can_repair(
-        store,
-        clock.now().date(),
-        SimpleNamespace(event_id="fixture"),
-        SimpleNamespace(**{flag: True}),
-    )

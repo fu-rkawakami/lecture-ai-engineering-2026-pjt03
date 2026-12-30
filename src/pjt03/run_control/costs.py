@@ -329,12 +329,7 @@ def exhausted_replay(store, day, event_id, stage):
 
 def can_repair(store, day, event, sender):
     """Resume pre-policy drafts with their original cache and no additional calls."""
-    if (
-        store.settings != OperationsLedger("early")
-        or getattr(sender, "recovery_day", None) is not None
-        or getattr(sender, "comparison", False)
-        or getattr(sender, "short_record", False)
-    ):
+    if store.settings != OperationsLedger("early") or getattr(sender, "short_record", False):
         return False
     key = digest(encoded([event.event_id, "article", None]))
     initial = store.get("PROBE#" + day.isoformat(), "RUN#" + key)
@@ -719,7 +714,6 @@ class Budget:
         rewrite_version: int | None = None,
         correction_version: int | None = None,
         repair_phase: str | None = None,
-        retry_truncated: bool = False,
     ) -> Attempt:
         if (
             not all(
@@ -812,7 +806,7 @@ class Budget:
         if repair_phase is not None:
             if (
                 self.store.settings != OperationsLedger("early")
-                or repair_phase not in ("initial", "repair", "editor_check", "targeted")
+                or repair_phase not in ("initial", "repair")
                 or stage not in ("article", "check", "question")
                 or simulated
                 or comparison is not False
@@ -821,38 +815,6 @@ class Budget:
                 or selected != expected
             ):
                 raise Hold("ROUTE_DENIED")
-            if repair_phase == "targeted":
-                # Exactly one follow-up per stage, for a known, settled correction.
-                binding = self.store.get("SETUP", "READY")
-                job = self.store.get("CACHE", "FACT_REPLAY#" + event_id)
-                if (
-                    day != date(2026, 12, 23)
-                    or development
-                    or binding.get("fact_replay", {}).get(event_id)
-                    != digest(encoded(job.get("spec")))
-                    or job.get("state") != "STARTED"
-                    or job.get("targeted") is not True
-                    or self.store.get("NEWS", event_id)
-                ):
-                    raise Hold("REVISION_MISMATCH")
-                previous_key = (
-                    _repair_key(event_id, "check")
-                    if stage == "article"
-                    else digest(
-                        encoded(["targeted", event_id, "article" if stage == "check" else "check"])
-                    )
-                )
-                previous = self.store.get(pk, "RUN#" + previous_key)
-                if (
-                    previous.get("status") != "SETTLED"
-                    or previous.get("repair_policy") != REPAIR_POLICY
-                ):
-                    raise Hold("REVISION_MISMATCH")
-                key = digest(encoded(["targeted", event_id, stage]))
-            if repair_phase == "editor_check":
-                if stage != "check" or not exhausted_check(self.store, day, event_id):
-                    raise Hold("REVISION_MISMATCH")
-                key = _repair_key(event_id, stage)
             if repair_phase == "repair":
                 prior = {
                     "article": digest(encoded([event_id, "check", None])),
@@ -867,18 +829,6 @@ class Budget:
                 ):
                     raise Hold("REVISION_MISMATCH")
                 key = _repair_key(event_id, stage)
-        if retry_truncated:
-            if (
-                retry_truncated is not True
-                or simulated
-                or stage not in ("article", "check")
-                or repair_phase != "initial"
-                or self.max_outputs != (24576 if stage == "article" else 12288)
-                or day != date(2026, 12, 23)
-                or not exhausted_replay(self.store, day, event_id, stage)
-            ):
-                raise Hold("RETRY_BLOCKED")
-            key = digest(encoded([f"replay-extended-{stage}", event_id, stage]))
         if rewrite_version is not None:
             current = self.store.get("NEWS", event_id)
             if (
@@ -929,7 +879,7 @@ class Budget:
             ):
                 raise Hold(run["output_limit"])
             raise Hold("ALREADY_SETTLED")
-        if repair_phase in ("repair", "editor_check", "targeted") and run["status"] == "STOPPED":
+        if repair_phase == "repair" and run["status"] == "STOPPED":
             # A later interruption of another story must not pause on this
             # completed failure forever or send the same correction again.
             prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)

@@ -249,17 +249,10 @@ class Calls:
         limits = self.limits(stage)
         if repair_phase is not None and (
             store.settings != OperationsLedger("early")
-            or repair_phase not in ("initial", "repair", "editor_check", "targeted")
-            or (repair_phase == "targeted" and not getattr(self, "targeted", False))
-            or (
-                repair_phase == "editor_check"
-                and (stage != "check" or not getattr(self, "editor_check", False))
-            )
+            or repair_phase not in ("initial", "repair")
             or stage not in ("article", "check", "question")
             or review_version is not None
             or rewrite_version is not None
-            or getattr(self, "recovery_day", None) is not None
-            or getattr(self, "comparison", False)
         ):
             raise Hold("PURPOSE_DENIED")
         daily_paper = (
@@ -268,17 +261,11 @@ class Calls:
             and store.settings == OperationsLedger("early")
             and policy_day(self.day) >= PAPER_CHECK_EDITION
         )
-        if repair_phase == "editor_check":
-            limits = (limits[0], 12288)
-        elif stage == "check" and getattr(self, "extended_replay_check", False):
-            limits = (limits[0], 12288)
-        elif stage == "check" and getattr(self, "publisher_check", False):
+        if stage == "check" and getattr(self, "publisher_check", False):
             limits = (limits[0], 8192)
         elif stage == "check" and daily_paper:
             limits = (limits[0], paper_check_cap(store.settings, self.day))
-        if ("repair_request" in fields) != (
-            repair_phase in ("repair", "targeted") and stage == "article"
-        ):
+        if ("repair_request" in fields) != (repair_phase == "repair" and stage == "article"):
             raise Hold("PURPOSE_DENIED")
         generation = correction_version is not None
         if (
@@ -358,10 +345,7 @@ class Calls:
             limits,
             paper=paper,
             require_live=bool(
-                repair_phase
-                or release_lease is not None
-                or rewrite_version is not None
-                or getattr(self, "comparison", False)
+                repair_phase or release_lease is not None or rewrite_version is not None
             ),
         )
         if cached is not None:
@@ -381,7 +365,7 @@ class Calls:
         budget = Budget(store, permit.limit, *limits)
         now = self.guard(event)
         window_shared = False
-        if type(store.settings) is OperationsLedger and not getattr(self, "comparison", False):
+        if type(store.settings) is OperationsLedger:
             from pjt03.operations.owner_window import window
 
             marker = getattr(getattr(store, "run", None), "marker", None)
@@ -403,15 +387,7 @@ class Calls:
                 correction_version=correction_version,
                 rewrite_version=rewrite_version,
                 repair_phase=repair_phase,
-                comparison=getattr(self, "comparison", False),
                 development=getattr(self, "development", False),
-                retry_truncated=(
-                    repair_phase == "initial"
-                    and (
-                        (stage == "article" and getattr(self, "retry_truncated", False))
-                        or (stage == "check" and getattr(self, "extended_replay_check", False))
-                    )
-                ),
             )
         except Hold as exc:
             if isinstance(exc, TerminalHold):
@@ -549,7 +525,7 @@ class Calls:
             if (
                 decision.outcome == "TEMPORARY_FAILURE"
                 and ticket.number < 3
-                and repair_phase not in ("repair", "editor_check", "targeted")
+                and repair_phase != "repair"
             ):
                 raise Pause(decision.reason, decision.retry_at)
             raise Hold(decision.reason)
