@@ -1,11 +1,26 @@
 """Offline end-to-end consistency check between Admin review and Reader detail (Refs #40).
 
-Standalone test verifying the real backend projection path:
-  moto.mock_aws() + OperationsLedger("early") + shared_run + api.dispatch
-  -> Admin UI (DailyReview, READY v1->v2 and separate article draft)
-  -> approval via Admin UI (`approve_both` / `approve`)
-  -> real `Desk.publish()`
-  -> Reader UI (list card, pre-answer isolation, post-answer exercise, article detail)
+Standalone test verifying two separate offline scenarios on the real backend projection path
+(`moto.mock_aws()` + `OperationsLedger("early")` + `shared_run` + `api.dispatch` + `Desk.publish()`
++ `DailyShelf` / `Reader`):
+1. Synthetic pre-rewritten display scenario (`Harness`: `ID_TARGET` reject -> simulated rewrite
+   with `previous`, plus `ID_OTHER` without question):
+   - Treated strictly as a display consistency check for a synthetic pre-rewritten input,
+     NOT counted as reproducing post-approval editing.
+   - Verifies Reader list cards by article ID (title, summary, source) as well as Admin DOM,
+     pre-approval / pre-publish hiding, pre-answer isolation, and Reader detail DOM.
+2. Real post-approval manual edit -> recheck -> re-approval (`approve_both`) scenario
+   (`ReapprovalHarness`: `ID_REAPP` paper with question):
+   - Unpublished v1 approved via `approve_both` -> edited via real `POST /api/admin/edit`
+     -> `RECHECK` (old approval & question approval invalidated, no `previous` diff)
+     -> real `revision.recheck()` inside `shared_io.isolated` with deterministic check reply
+     -> `READY` v2 (`version` increments, `edition` increments on edit and stays unchanged on
+        re-approval)
+     -> separate publish-time gate checks at real publish time for `RECHECK` and
+        pre-reapproval `READY` (0 published, empty list, direct URL 404 & hidden)
+     -> UI `approve_both` re-approval -> real `Desk.publish()` -> Reader list/detail check
+        (confirming question exists in published edition before pre-answer non-exposure and
+        post-answer match checks).
 
 No product code, contracts, CI, or existing tests are modified.
 Zero external network access and zero real AWS usage:
@@ -144,14 +159,16 @@ from moto import mock_aws  # noqa: E402
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
 
 from pjt03.adapters.dynamo import Conflict, Store, test_client  # noqa: E402
+from pjt03.adapters.models import WireReply  # noqa: E402
+from pjt03.collection.feed import normalize  # noqa: E402
 from pjt03.common.clock import JST, FixtureClock, millis  # noqa: E402
-from pjt03.common.config import Hold, OperationsLedger  # noqa: E402
-from pjt03.daily import early, quality  # noqa: E402
+from pjt03.common.config import Hold, OperationsLedger, digest, encoded  # noqa: E402
+from pjt03.daily import early, quality, revision  # noqa: E402
 from pjt03.daily.approval import proof_binding  # noqa: E402
 from pjt03.daily.desk import Desk, minute  # noqa: E402
 from pjt03.daily.scope import exclusions  # noqa: E402
 from pjt03.editorial.paper_pilot import TERMS  # noqa: E402
-from pjt03.operations import api, manual, runtime, shared_run  # noqa: E402
+from pjt03.operations import api, manual, runtime, shared_io, shared_run  # noqa: E402
 from pjt03.reader.contract import ApiError  # noqa: E402
 from pjt03.reader.daily import DailyShelf  # noqa: E402
 from pjt03.reader.service import Reader, Role  # noqa: E402
@@ -246,6 +263,72 @@ OTHER_SOURCE = dict(
     facts=["架空出典Bの事実1：週次の分布確認で異常検知と差し戻し率を記録した。"],
 )
 
+# Isolated real post-approval manual edit -> recheck -> re-approval scenario (Refs #40).
+REAPP_BASE = "2612.90010"
+REAPP_VERSION = f"{REAPP_BASE}v1"
+REAPP_URL = f"https://arxiv.org/abs/{REAPP_VERSION}"
+ID_REAPP = digest(encoded(("source", f"https://arxiv.org/abs/{REAPP_BASE}")))
+REAPP_V1_MARKER = "手動改稿前旧版マーカー"
+REAPP_V2_MARKER = "手動改稿後新版マーカー"
+REAPP_FACTS = [
+    "架空出典Cの事実1：評価集合は質問80件で構成され、2種類の再ランク規則を比較した。"
+]
+REAPP_DESC_HASH = digest(normalize("\n".join(REAPP_FACTS)).encode())
+REAPP_SOURCE = dict(
+    issuer="arXiv",
+    kind="research",
+    kind_label="研究論文",
+    url=REAPP_URL,
+    version=REAPP_VERSION,
+    original_title="Synthetic Re-ranking Evaluation Study v1",
+    facts=REAPP_FACTS,
+)
+REAPP_RELATION = "実践"
+REAPP_V1_ARTICLE = dict(
+    title=f"架空の再ランク規則評価の初版（{REAPP_V1_MARKER}）",
+    summary=f"架空の要約：{REAPP_V1_MARKER}。質問80件の評価集合で2種類の再ランク規則を比較した初版。",
+    detail=f"架空の詳細：{REAPP_V1_MARKER}。同一の質問80件を用いて2種類の順序付け規則の差分を集計した。",
+    significance=f"架空の注意点：{REAPP_V1_MARKER}。試験用の記録であり実運用への保証ではない。",
+    example=f"架空の活用例：{REAPP_V1_MARKER}。仮に技術文書検索へ当てはめる場合は代表例の順位を確認する。",
+    explanation=f"旧版の手動改稿前解説：{REAPP_V1_MARKER}。検索後の並び替えで指標の前提を先に揃える説明。",
+    focus=f"旧版の手動改稿前着眼点：{REAPP_V1_MARKER}。どの指標の変化を優先して点検するか。",
+    discussion=f"旧版の手動改稿前議論：{REAPP_V1_MARKER}。最初にどの条件を固定しますか？",
+)
+REAPP_V2_ARTICLE = dict(
+    title=f"架空の再ランク規則比較の改訂版（{REAPP_V2_MARKER}）",
+    summary=f"架空の要約：{REAPP_V2_MARKER}。質問80件の評価集合で2種類の再ランク規則を比べた改訂版。",
+    detail=f"架空の詳細：{REAPP_V2_MARKER}。質問80件を対象に2種類の順序付け規則の入れ替わり傾向を整理した。",
+    significance=f"架空の注意点：{REAPP_V2_MARKER}。限定的な評価記録であり一般化には追加確認が必要である。",
+    example=f"架空の活用例：{REAPP_V2_MARKER}。仮にヘルプ検索へ応用するなら順位変動の大きい質問を抽出して点検する。",
+    explanation=(
+        f"新版の手動改稿後解説：{REAPP_V2_MARKER}。出典の事実と仮定を分けて読むことで、"
+        "並び替えの差を過大解釈せずに改善判断へつなげられる。"
+    ),
+    focus=f"新版の手動改稿後着眼点：{REAPP_V2_MARKER}。順位変動の大きい事例をどの観点で切り分けるか。",
+    discussion=f"新版の手動改稿後議論：{REAPP_V2_MARKER}。評価対象から外れやすい質問群をどう見つけますか？",
+)
+REAPP_QUESTION = dict(
+    topic="K05",
+    situation="仮に、社内ナレッジ検索の並び替え規則を更新し、利用部門から回答の取りこぼしが指摘された場面を考える。",
+    choices=[
+        "順位が下がった重要文書を洗い出し、再現率の変化を確かめてから採用を決める",
+        "上位表示の応答速度だけを測り、手順を簡略化して全面切り替えする",
+        "更新前の並び替えへ戻さず、月次の問い合わせ件数だけで様子を見る",
+    ],
+    reasons=[
+        "見落としやすい必要文書の欠落を先に把握し、誤った全面適用を避けるため",
+        "表示時間の短縮さえ満たせば回答品質の変動は問題にならないため",
+        "問い合わせ数の増減だけで検索順位の妥当性を完全に判定できるため",
+    ],
+    conditions=[
+        "重要文書の確認リストを準備でき、取りこぼし防止を重視する場合に向く。",
+        "遅延制約が非常に厳しく、多少の網羅性低下を受け入れられる場合に向く。",
+        "即時の影響把握よりも長期の傾向観測だけを行いたい場合に向く。",
+    ],
+    rationale="更新直後は見落としの大きい項目から影響を確認し、根拠が揃ってから展開する。",
+    answer=[0, 0],
+)
+
 
 def _independent_expectations(target_pub_date: str, other_pub_date: str) -> dict[str, Any]:
     """Build expectations strictly from fixed test input constants."""
@@ -302,6 +385,43 @@ def _independent_expectations(target_pub_date: str, other_pub_date: str) -> dict
             target_marker=V2_MARKER,
             target_explanation=TARGET_V2_ARTICLE["explanation"],
         ),
+    )
+
+
+def _reapproval_expectations(pub_date: str) -> dict[str, Any]:
+    """Build independent expectations strictly from fixed v2 constants for ID_REAPP."""
+    choice_to_condition = dict(
+        zip(REAPP_QUESTION["choices"], REAPP_QUESTION["conditions"], strict=True)
+    )
+    ans_choice_idx, ans_reason_idx = REAPP_QUESTION["answer"]
+    return dict(
+        id=ID_REAPP,
+        relation=REAPP_RELATION,
+        edition_v2=2,
+        title=REAPP_V2_ARTICLE["title"],
+        summary=REAPP_V2_ARTICLE["summary"],
+        detail=REAPP_V2_ARTICLE["detail"],
+        example=REAPP_V2_ARTICLE["example"],
+        significance=REAPP_V2_ARTICLE["significance"],
+        explanation=REAPP_V2_ARTICLE["explanation"],
+        focus=REAPP_V2_ARTICLE["focus"],
+        discussion=REAPP_V2_ARTICLE["discussion"],
+        situation=REAPP_QUESTION["situation"],
+        choices_to_conditions=choice_to_condition,
+        correct_choice=REAPP_QUESTION["choices"][ans_choice_idx],
+        correct_reason=REAPP_QUESTION["reasons"][ans_reason_idx],
+        wrong_choice=REAPP_QUESTION["choices"][1],
+        wrong_reason=REAPP_QUESTION["reasons"][1],
+        rationale=REAPP_QUESTION["rationale"],
+        source=dict(
+            issuer=REAPP_SOURCE["issuer"],
+            kind_label=REAPP_SOURCE["kind_label"],
+            published=pub_date,
+            url=REAPP_SOURCE["url"],
+        ),
+        v1_marker=REAPP_V1_MARKER,
+        v2_marker=REAPP_V2_MARKER,
+        other_marker=OTHER_MARKER,
     )
 
 
@@ -407,8 +527,8 @@ def _dispatch_api(
         return 400, dict(code="INVALID_INPUT")
 
 
-class Harness:
-    """Isolated offline harness backed by real moto DynamoDB, Desk, DailyShelf, and Reader."""
+class _BaseOfflineHarness:
+    """Shared isolated offline moto DynamoDB + shared_run + real api.dispatch base."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -465,127 +585,13 @@ class Harness:
             shared_run.start(self.store, self.clock, OWNER_SUB)
             run = manual.current(self.store, self.clock, OWNER_SUB)
             scoped, sim_clock, permit = shared_run.session(run)
-            desk = Desk(scoped, sim_clock, permit)
-            day = run.day
-
-            target_pub_dt = sim_clock.now() - timedelta(hours=2)
-            other_pub_dt = sim_clock.now() - timedelta(hours=26)
-            self.target_pub_date = target_pub_dt.astimezone(JST).date().isoformat()
-            self.other_pub_date = other_pub_dt.astimezone(JST).date().isoformat()
-            self.expected = _independent_expectations(self.target_pub_date, self.other_pub_date)
-
-            # Seed ID_TARGET: enqueue v1 (unpublished), reject -> simulate rewrite -> READY v2
-            target_lead = SimpleNamespace(
-                title=TARGET_SOURCE["original_title"],
-                source=SimpleNamespace(source_id="arxiv"),
-                announcement=SimpleNamespace(issuer=TARGET_SOURCE["issuer"]),
-                published_at=millis(target_pub_dt),
-                facts=list(TARGET_SOURCE["facts"]),
-                url=TARGET_SOURCE["url"],
-                version=TARGET_SOURCE["version"],
-                description_hash="a" * 64,
-            )
-            target_v1_record = dict(
-                status="DRAFT",
-                event_id=ID_TARGET,
-                article=deepcopy(TARGET_V1_ARTICLE),
-                selection=dict(
-                    primary=5,
-                    related=[4],
-                    topic="K05",
-                    relation=TARGET_RELATION,
-                    strength="強",
-                    reason="架空選定理由（主対象）",
-                    deadline=None,
-                ),
-                proof=dict(
-                    reference="authored",
-                    claims=[
-                        dict(
-                            field="explanation",
-                            kind="fact",
-                            text="評価集合は質問120件で構成され、3種類の除外規則を比較した。",
-                            verdict="一致",
-                            reason="架空照合で確認済み",
-                            evidence=[0],
-                            premise_ids=[],
-                        )
-                    ],
-                ),
-                question=deepcopy(TARGET_V2_QUESTION),
-            )
-            assert desk.enqueue(
-                day,
-                SimpleNamespace(event_id=ID_TARGET, lead=target_lead),
-                target_v1_record,
-                source_ids=["arxiv"],
-            )
-            scoped.commit(dict(pk="NIGHT", sk=day.isoformat(), state="DONE", grant=permit.grant))
-            # Move v1 (never approved, never published) to REJECTED (version 1 -> 2), then rewrite to READY v2 (version 2 -> 3, edition 2).
-            desk.decide(ID_TARGET, 1, "reject", "v1改稿前の差し戻し")
-            row = scoped.get("NEWS", ID_TARGET)
-            row["previous"] = dict(TARGET_V1_ARTICLE)
-            quality.record(
-                row,
-                sim_clock.now(),
-                "ai_rewrite",
-                None,
-                fields=sorted(TARGET_V2_ARTICLE.keys()),
-            )
-            row["item"].update(deepcopy(TARGET_V2_ARTICLE))
-            row["state"] = "READY"
-            row["proof_binding"] = proof_binding(row)
-            scoped.commit(row)
-
-            # Seed ID_OTHER: unpublished standalone article (no question, version=1, edition=1)
-            other_lead = SimpleNamespace(
-                title=OTHER_SOURCE["original_title"],
-                source=SimpleNamespace(source_id="arxiv"),
-                announcement=SimpleNamespace(issuer=OTHER_SOURCE["issuer"]),
-                published_at=millis(other_pub_dt),
-                facts=list(OTHER_SOURCE["facts"]),
-                url=OTHER_SOURCE["url"],
-                version=OTHER_SOURCE["version"],
-                description_hash="b" * 64,
-            )
-            other_record = dict(
-                status="DRAFT",
-                event_id=ID_OTHER,
-                article=deepcopy(OTHER_ARTICLE),
-                selection=dict(
-                    primary=8,
-                    related=[],
-                    topic="K08",
-                    relation=OTHER_RELATION,
-                    strength="中",
-                    reason="架空選定理由（対照別稿）",
-                    deadline=None,
-                ),
-                proof=dict(
-                    reference="authored",
-                    claims=[
-                        dict(
-                            field="explanation",
-                            kind="fact",
-                            text="週次の分布確認で異常検知と差し戻し率を記録した。",
-                            verdict="一致",
-                            reason="架空照合で確認済み",
-                            evidence=[0],
-                            premise_ids=[],
-                        )
-                    ],
-                ),
-                question=None,
-            )
-            assert desk.enqueue(
-                day,
-                SimpleNamespace(event_id=ID_OTHER, lead=other_lead),
-                other_record,
-                source_ids=["arxiv"],
-            )
+            self._seed(run, scoped, sim_clock, permit)
         except Exception:
             self._mock.stop()
             raise
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        raise NotImplementedError
 
     def close(self) -> None:
         self._mock.stop()
@@ -605,6 +611,355 @@ class Harness:
             shared_run.move(run, minute(run.day, 7))
             run = manual.current(self.store, self.clock, OWNER_SUB)
             return Desk(*shared_run.session(run)).publish()
+
+
+class Harness(_BaseOfflineHarness):
+    """Synthetic pre-rewritten display scenario (`ID_TARGET` with `previous` + `ID_OTHER`)."""
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        desk = Desk(scoped, sim_clock, permit)
+        day = run.day
+
+        target_pub_dt = sim_clock.now() - timedelta(hours=2)
+        other_pub_dt = sim_clock.now() - timedelta(hours=26)
+        self.target_pub_date = target_pub_dt.astimezone(JST).date().isoformat()
+        self.other_pub_date = other_pub_dt.astimezone(JST).date().isoformat()
+        self.expected = _independent_expectations(self.target_pub_date, self.other_pub_date)
+
+        # Seed ID_TARGET: enqueue v1 (unpublished), reject -> simulate rewrite -> READY v2
+        target_lead = SimpleNamespace(
+            title=TARGET_SOURCE["original_title"],
+            source=SimpleNamespace(source_id="arxiv"),
+            announcement=SimpleNamespace(issuer=TARGET_SOURCE["issuer"]),
+            published_at=millis(target_pub_dt),
+            facts=list(TARGET_SOURCE["facts"]),
+            url=TARGET_SOURCE["url"],
+            version=TARGET_SOURCE["version"],
+            description_hash="a" * 64,
+        )
+        target_v1_record = dict(
+            status="DRAFT",
+            event_id=ID_TARGET,
+            article=deepcopy(TARGET_V1_ARTICLE),
+            selection=dict(
+                primary=5,
+                related=[4],
+                topic="K05",
+                relation=TARGET_RELATION,
+                strength="強",
+                reason="架空選定理由（主対象）",
+                deadline=None,
+            ),
+            proof=dict(
+                reference="authored",
+                claims=[
+                    dict(
+                        field="explanation",
+                        kind="fact",
+                        text="評価集合は質問120件で構成され、3種類の除外規則を比較した。",
+                        verdict="一致",
+                        reason="架空照合で確認済み",
+                        evidence=[0],
+                        premise_ids=[],
+                    )
+                ],
+            ),
+            question=deepcopy(TARGET_V2_QUESTION),
+        )
+        assert desk.enqueue(
+            day,
+            SimpleNamespace(event_id=ID_TARGET, lead=target_lead),
+            target_v1_record,
+            source_ids=["arxiv"],
+        )
+        scoped.commit(dict(pk="NIGHT", sk=day.isoformat(), state="DONE", grant=permit.grant))
+        # Move v1 (never approved, never published) to REJECTED (version 1 -> 2), then rewrite to READY v2 (version 2 -> 3, edition 2).
+        desk.decide(ID_TARGET, 1, "reject", "v1改稿前の差し戻し")
+        row = scoped.get("NEWS", ID_TARGET)
+        row["previous"] = dict(TARGET_V1_ARTICLE)
+        quality.record(
+            row,
+            sim_clock.now(),
+            "ai_rewrite",
+            None,
+            fields=sorted(TARGET_V2_ARTICLE.keys()),
+        )
+        row["item"].update(deepcopy(TARGET_V2_ARTICLE))
+        row["state"] = "READY"
+        row["proof_binding"] = proof_binding(row)
+        scoped.commit(row)
+
+        # Seed ID_OTHER: unpublished standalone article (no question, version=1, edition=1)
+        other_lead = SimpleNamespace(
+            title=OTHER_SOURCE["original_title"],
+            source=SimpleNamespace(source_id="arxiv"),
+            announcement=SimpleNamespace(issuer=OTHER_SOURCE["issuer"]),
+            published_at=millis(other_pub_dt),
+            facts=list(OTHER_SOURCE["facts"]),
+            url=OTHER_SOURCE["url"],
+            version=OTHER_SOURCE["version"],
+            description_hash="b" * 64,
+        )
+        other_record = dict(
+            status="DRAFT",
+            event_id=ID_OTHER,
+            article=deepcopy(OTHER_ARTICLE),
+            selection=dict(
+                primary=8,
+                related=[],
+                topic="K08",
+                relation=OTHER_RELATION,
+                strength="中",
+                reason="架空選定理由（対照別稿）",
+                deadline=None,
+            ),
+            proof=dict(
+                reference="authored",
+                claims=[
+                    dict(
+                        field="explanation",
+                        kind="fact",
+                        text="週次の分布確認で異常検知と差し戻し率を記録した。",
+                        verdict="一致",
+                        reason="架空照合で確認済み",
+                        evidence=[0],
+                        premise_ids=[],
+                    )
+                ],
+            ),
+            question=None,
+        )
+        assert desk.enqueue(
+            day,
+            SimpleNamespace(event_id=ID_OTHER, lead=other_lead),
+            other_record,
+            source_ids=["arxiv"],
+        )
+
+
+def _build_deterministic_check_reply(route, payload: bytes) -> WireReply:
+    """Build a valid OpenAI WireReply verifying edited v2 sentences without calling any API."""
+    assert route.provider == "openai", f"unexpected provider for check: {route}"
+    req_obj = json.loads(payload.decode("utf-8"))
+    user_data = json.loads(req_obj["input"][1]["content"])
+    sentences_list = user_data["sentences"]
+    joined = "\n".join(part["text"] for part in sentences_list)
+    assert REAPP_V2_MARKER in joined, "recheck payload did not contain edited v2 content"
+    assert REAPP_V1_MARKER not in joined, "recheck payload leaked v1 content"
+    summary_idx = next(
+        i for i, part in enumerate(sentences_list) if part["field"] == "summary"
+    )
+    claims_out = []
+    for i, part in enumerate(sentences_list):
+        if part["field"] in ("title", "summary", "detail"):
+            claims_out.append(
+                dict(
+                    sentence=part["sentence"],
+                    end=None,
+                    kind="fact",
+                    evidence=[0],
+                    premise_ids=[],
+                    verdict="一致",
+                    reason="架空出典で確認済み",
+                )
+            )
+        else:
+            claims_out.append(
+                dict(
+                    sentence=part["sentence"],
+                    end=None,
+                    kind="inference",
+                    evidence=[],
+                    premise_ids=[summary_idx],
+                    verdict="妥当",
+                    reason="要約の事実に基づく架空考察",
+                )
+            )
+        assert i == part["sentence"]
+    reply_text = json.dumps(
+        dict(reference=user_data["reference"], claims=claims_out), ensure_ascii=False
+    )
+    body = dict(
+        object="response",
+        status="completed",
+        error=None,
+        incomplete_details=None,
+        model=route.model,
+        output=[
+            dict(
+                type="message",
+                role="assistant",
+                status="completed",
+                content=[dict(type="output_text", text=reply_text, annotations=[])],
+            )
+        ],
+        usage=dict(
+            input_tokens=100,
+            output_tokens=100,
+            total_tokens=200,
+            input_tokens_details=dict(cached_tokens=0),
+            output_tokens_details=dict(reasoning_tokens=0),
+        ),
+    )
+    return WireReply(200, body)
+
+
+class ReapprovalHarness(_BaseOfflineHarness):
+    """Real post-approval manual edit -> RECHECK -> revision.recheck -> READY v2 -> re-approval."""
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        desk = Desk(scoped, sim_clock, permit)
+        day = run.day
+        pub_dt = sim_clock.now() - timedelta(hours=2)
+        self.pub_date = pub_dt.astimezone(JST).date().isoformat()
+        self.expected = _reapproval_expectations(self.pub_date)
+        lead = SimpleNamespace(
+            title=REAPP_SOURCE["original_title"],
+            source=SimpleNamespace(source_id=early.SOURCE_ID),
+            announcement=SimpleNamespace(issuer=REAPP_SOURCE["issuer"]),
+            published_at=millis(pub_dt),
+            facts=list(REAPP_SOURCE["facts"]),
+            url=REAPP_SOURCE["url"],
+            version=REAPP_SOURCE["version"],
+            description_hash=REAPP_DESC_HASH,
+        )
+        v1_record = dict(
+            status="DRAFT",
+            event_id=ID_REAPP,
+            article=deepcopy(REAPP_V1_ARTICLE),
+            selection=dict(
+                primary=5,
+                related=[4],
+                topic="K05",
+                relation=REAPP_RELATION,
+                strength="強",
+                reason="架空選定理由（承認後手動編集の再承認）",
+                evidence=0,
+                condition=0,
+                deadline=None,
+                deadline_evidence=None,
+            ),
+            proof=dict(
+                reference="authored",
+                claims=[
+                    dict(
+                        field="summary",
+                        kind="fact",
+                        text="質問80件の評価集合で2種類の再ランク規則を比較した。",
+                        verdict="一致",
+                        reason="架空照合で確認済み",
+                        evidence=[0],
+                        premise_ids=[],
+                    )
+                ],
+            ),
+            question=deepcopy(REAPP_QUESTION),
+        )
+        assert desk.enqueue(
+            day,
+            SimpleNamespace(event_id=ID_REAPP, lead=lead),
+            v1_record,
+            source_ids=["arxiv"],
+        )
+        scoped.commit(dict(pk="NIGHT", sk=day.isoformat(), state="DONE", grant=permit.grant))
+
+    def _assert_hidden_via_api(self, stage: str) -> None:
+        st, news = self.api("GET", "/api/v1/news")
+        assert st == 200 and news["items"] == [] and news["total"] == 0, (
+            f"{stage}: expected empty reader news, got status={st} body={news}"
+        )
+        st, detail = self.api("GET", f"/api/v1/news/{ID_REAPP}")
+        assert st == 404 and detail["code"] == "UNAVAILABLE", (
+            f"{stage}: expected 404 UNAVAILABLE for {ID_REAPP}, got status={st} body={detail}"
+        )
+
+    def _desk_article(self) -> dict[str, Any]:
+        st, desk = self.api("GET", "/api/admin/desk")
+        assert st == 200, f"desk status={st} body={desk}"
+        assert desk["settings_snapshot"]["live"] is False
+        by_id = {a["id"]: a for a in desk["articles"]}
+        assert set(by_id) == {ID_REAPP}, f"unexpected articles: {set(by_id)}"
+        assert "edition" in by_id[ID_REAPP], "missing edition on ID_REAPP"
+        return by_id[ID_REAPP]
+
+    def approve_v1(self) -> dict[str, Any]:
+        initial = self._desk_article()
+        assert (initial["state"], initial["version"], initial["edition"]) == ("READY", 1, 1)
+        assert initial["with_question"] is False
+        st, resp = self.api(
+            "POST",
+            "/api/admin/decision",
+            body=dict(
+                id=ID_REAPP,
+                version=1,
+                action="approve_both",
+                reason="v1初回承認（未掲載）",
+                confirmed=True,
+            ),
+        )
+        assert st == 200, f"approve_v1 failed: status={st} body={resp}"
+        approved = self._desk_article()
+        assert (approved["state"], approved["version"], approved["edition"]) == ("APPROVED", 2, 1)
+        assert approved["with_question"] is True
+        self._assert_hidden_via_api("reapp_after_v1_approve")
+        return approved
+
+    def manual_edit_v2(self) -> dict[str, Any]:
+        st, resp = self.api(
+            "POST",
+            "/api/admin/edit",
+            body=dict(
+                id=ID_REAPP,
+                version=2,
+                kind="article",
+                changes=deepcopy(REAPP_V2_ARTICLE),
+                reason="v1承認後の手動改稿",
+            ),
+        )
+        assert st == 200, f"manual_edit_v2 failed: status={st} body={resp}"
+        edited = self._desk_article()
+        assert (edited["state"], edited["version"], edited["edition"]) == ("RECHECK", 3, 2)
+        assert edited["with_question"] is False
+        assert "previous" not in edited
+        actions = [(h["action"], h.get("edition")) for h in edited.get("history", [])]
+        assert ("approve_both", 1) in actions and ("edit_article", 1) in actions, (
+            f"unexpected edit history: {actions}"
+        )
+        self._assert_hidden_via_api("reapp_after_manual_edit_recheck")
+        return edited
+
+    def run_real_recheck(self) -> dict[str, Any]:
+        check_calls: list[str] = []
+
+        def send_check(route, payload: bytes) -> WireReply:
+            check_calls.append(route.model)
+            return _build_deterministic_check_reply(route, payload)
+
+        with self.lock:
+            assert os.environ["LIVE_ENABLED"] == "false"
+            assert runtime.live() is False
+            run = manual.current(self.store, self.clock, OWNER_SUB)
+            scoped, sim_clock, permit = shared_run.session(run)
+            desk = Desk(scoped, sim_clock, permit)
+            inputs = shared_io.Inputs(
+                as_of=sim_clock.now(),
+                until=self.clock.now() + timedelta(hours=1),
+                send=send_check,
+            )
+            with shared_io.isolated(scoped, sim_clock, inputs):
+                result = revision.recheck(desk, run.day)
+        assert result == {"state": "READY"}, f"revision.recheck returned {result}"
+        assert len(check_calls) == 1, f"expected 1 check call, got {check_calls}"
+        ready = self._desk_article()
+        assert (ready["state"], ready["version"], ready["edition"]) == ("READY", 4, 2)
+        assert ready["with_question"] is False
+        assert "previous" not in ready
+        assert ready["flags"] == [], f"unexpected review flags on v2: {ready['flags']}"
+        assert ready["title"] == REAPP_V2_ARTICLE["title"]
+        actions = [(h["action"], h.get("edition")) for h in ready.get("history", [])]
+        assert ("approve_both", 1) in actions and ("edit_article", 1) in actions
+        self._assert_hidden_via_api("reapp_after_real_recheck_ready")
+        return ready
 
 
 # ---------------------------------------------------------------------------
@@ -705,6 +1060,61 @@ def verify_preflight_smoke() -> None:
         h.close()
 
 
+def verify_reapproval_preflight() -> None:
+    """Confirm real approve_v1 -> POST /api/admin/edit -> revision.recheck -> approve_both -> publish."""
+    h = ReapprovalHarness()
+    try:
+        h.approve_v1()
+        h.manual_edit_v2()
+        h.run_real_recheck()
+
+        st, _ = h.api(
+            "POST",
+            "/api/admin/decision",
+            body=dict(
+                id=ID_REAPP,
+                version=4,
+                action="approve_both",
+                reason="v2設問込み再承認",
+                confirmed=True,
+            ),
+        )
+        assert st == 200
+        reapproved = h._desk_article()
+        assert (reapproved["state"], reapproved["version"], reapproved["edition"]) == (
+            "APPROVED",
+            5,
+            2,
+        )
+        assert reapproved["with_question"] is True
+        h._assert_hidden_via_api("reapp_preflight_post_reapproval_pre_publish")
+
+        issue = h.publish()
+        assert issue["ids"] == [ID_REAPP], f"unexpected reapp preflight issue: {issue}"
+
+        st, news = h.api("GET", "/api/v1/news")
+        assert st == 200 and [c["entry_id"] for c in news["items"]] == [ID_REAPP]
+        st, det = h.api("GET", f"/api/v1/news/{ID_REAPP}")
+        assert st == 200 and det["kind"] == "exercise"
+        assert isinstance(det.get("question"), dict) and det["question"].get("question_id")
+        qid = det["question"]["question_id"]
+        st, fb = h.api(
+            "POST",
+            f"/api/v1/practice/{qid}/answers",
+            body=dict(
+                entry_id=ID_REAPP,
+                entry_version=det["article"]["entry_version"],
+                question_version=det["question"]["question_version"],
+                operation_id=det["operation"]["operation_id"],
+                choice=0,
+                reason=0,
+            ),
+        )
+        assert st == 200 and fb["entry_version"] == det["article"]["entry_version"]
+    finally:
+        h.close()
+
+
 # ---------------------------------------------------------------------------
 # 6. Offline loopback route handler (web/out static + loopback OAuth + real api.dispatch)
 # ---------------------------------------------------------------------------
@@ -795,7 +1205,7 @@ def _make_route_handler(
 # ---------------------------------------------------------------------------
 
 
-def _extract_admin_target(page, row) -> dict[str, Any]:
+def _extract_admin_target(page, row, *, expect_previous: bool = True) -> dict[str, Any]:
     row.locator("summary").first.click()
     byline_text = _norm_ws(row.locator("summary").first.inner_text())
     left = row.locator("div > section").nth(0)
@@ -872,10 +1282,14 @@ def _extract_admin_target(page, row) -> dict[str, Any]:
         }"""
     )
 
-    # Previous diff & history
+    # Previous diff (present only for simulated ai_rewrite / auto_repair, absent for manual edit)
     prev_summary = row.locator("summary", has_text="改稿前の原稿と比較")
-    prev_summary.click()
-    prev_text = _norm_ws(prev_summary.locator("xpath=..").inner_text())
+    if expect_previous:
+        prev_summary.click()
+        prev_text: str | None = _norm_ws(prev_summary.locator("xpath=..").inner_text())
+    else:
+        expect(prev_summary).to_have_count(0)
+        prev_text = None
     hist_summary = row.locator("summary", has_text="判断の履歴")
     hist_summary.click()
     hist_text = _norm_ws(hist_summary.locator("xpath=..").inner_text())
@@ -961,6 +1375,37 @@ def _extract_admin_other(row) -> dict[str, Any]:
             url=src_data["url"],
         ),
     )
+
+
+def _extract_reader_list_cards(page) -> dict[str, dict[str, str]]:
+    """Extract Reader list cards keyed by article ID (`a[id='link-<id>']`)."""
+    raw_cards = page.locator(".story-card").evaluate_all(
+        """cards => cards.map(card => {
+            const link = card.querySelector('h2 a[id^="link-"]');
+            const summaryEl = card.querySelector('.card-copy > p');
+            const sourceEl = card.querySelector('.card-source');
+            return {
+                link_id: link?.getAttribute('id') ?? '',
+                title: link?.textContent ?? '',
+                summary: summaryEl?.textContent ?? '',
+                source: sourceEl?.textContent ?? '',
+            };
+        })"""
+    )
+    cards: dict[str, dict[str, str]] = {}
+    for entry in raw_cards:
+        link_id = entry["link_id"]
+        if not link_id.startswith("link-") or len(link_id) <= 5:
+            raise ConsistencyMismatch("reader.list", "entry_id", f"missing link id: {entry!r}")
+        entry_id = link_id.removeprefix("link-")
+        if entry_id in cards:
+            raise ConsistencyMismatch("reader.list", "entry_id", f"duplicate card id: {entry_id}")
+        cards[entry_id] = dict(
+            title=_norm_ws(entry["title"]),
+            summary=_norm_ws(entry["summary"]),
+            source=_strip_prefix("reader.list", "source", entry["source"], "出典"),
+        )
+    return cards
 
 
 def _extract_reader_source(page, screen: str) -> dict[str, str]:
@@ -1241,6 +1686,19 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         _assert_absent("admin.other", field, ao[field], o_exp["target_marker"])
     _assert_eq("admin.other", "sources", ao["source"], o_exp["source"])
 
+    # --- Reader List Cards (by article ID) ---
+    rl = snap["reader_list"]
+    _assert_eq("reader.list", "entry_ids", set(rl), {t_exp["id"], o_exp["id"]})
+    for screen, exp_item in (("reader.list.target", t_exp), ("reader.list.other", o_exp)):
+        card = rl[exp_item["id"]]
+        _assert_eq(screen, "title", card["title"], exp_item["title"])
+        _assert_eq(screen, "summary", card["summary"], exp_item["summary"])
+        _assert_eq(screen, "source", card["source"], exp_item["source"]["issuer"])
+        for field in ("title", "summary"):
+            _assert_absent(screen, field, card[field], exp_item["v1_marker"])
+            other_m = exp_item.get("other_marker") or exp_item.get("target_marker")
+            _assert_absent(screen, field, card[field], other_m)
+
     # --- Reader Target (exercise) ---
     rt = snap["reader_target"]
     for forbidden_name, forbidden_text in [
@@ -1303,6 +1761,124 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         _assert_absent("reader.other", field, ro[field], o_exp["v1_marker"])
         _assert_absent("reader.other", field, ro[field], o_exp["target_marker"])
     _assert_eq("reader.other", "sources", ro["source"], o_exp["source"])
+
+
+def compare_reapproval_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
+    """Compare Admin, Reader list card, and Reader detail DOM for the real re-approval scenario."""
+    at = snap["admin_target"]
+    _assert_present("admin.reapproval", "edition_label", at["byline"], f"原稿 v{expected['edition_v2']}")
+    _assert_eq("admin.reapproval", "previous_diff", at["previous_text"], None)
+    _assert_present("admin.reapproval", "history", at["history_text"], "v1")
+    _assert_present("admin.reapproval", "history", at["history_text"], "記事・設問承認")
+    _assert_present("admin.reapproval", "history", at["history_text"], "原稿修正")
+    for field in (
+        "title",
+        "summary",
+        "detail",
+        "example",
+        "significance",
+        "explanation",
+        "discussion",
+        "focus",
+        "situation",
+        "correct_choice",
+        "correct_reason",
+        "rationale",
+    ):
+        _assert_eq("admin.reapproval", field, at[field], expected[field])
+        _assert_absent("admin.reapproval", field, at[field], expected["v1_marker"])
+        _assert_absent("admin.reapproval", field, at[field], expected["other_marker"])
+    _assert_eq(
+        "admin.reapproval",
+        "choices_to_conditions",
+        at["choices_to_conditions"],
+        expected["choices_to_conditions"],
+    )
+    _assert_eq(
+        "admin.reapproval",
+        "sources",
+        {k: at["source"][k] for k in ("issuer", "kind_label", "published", "url")},
+        expected["source"],
+    )
+    _assert_eq(
+        "admin.reapproval",
+        "evidence_sources.issuer",
+        at["source"]["ev_issuer"],
+        expected["source"]["issuer"],
+    )
+    _assert_eq(
+        "admin.reapproval", "evidence_sources.url", at["source"]["ev_url"], expected["source"]["url"]
+    )
+
+    rl = snap["reader_list"]
+    _assert_eq("reader.list.reapproval", "entry_ids", set(rl), {expected["id"]})
+    card = rl[expected["id"]]
+    _assert_eq("reader.list.reapproval", "title", card["title"], expected["title"])
+    _assert_eq("reader.list.reapproval", "summary", card["summary"], expected["summary"])
+    _assert_eq("reader.list.reapproval", "source", card["source"], expected["source"]["issuer"])
+    _assert_absent("reader.list.reapproval", "title", card["title"], expected["v1_marker"])
+    _assert_absent("reader.list.reapproval", "summary", card["summary"], expected["v1_marker"])
+
+    rt = snap["reader_target"]
+    for forbidden_name, forbidden_text in [
+        ("explanation", expected["explanation"]),
+        ("focus", expected["focus"]),
+        ("discussion", expected["discussion"]),
+        ("rationale", expected["rationale"]),
+        ("v1_marker", expected["v1_marker"]),
+        ("other_marker", expected["other_marker"]),
+        *[("condition", c) for c in expected["choices_to_conditions"].values()],
+    ]:
+        _assert_absent(
+            "reader.reapproval.pre_answer_dom",
+            forbidden_name,
+            rt["pre_dom_collapsed"],
+            forbidden_text,
+        )
+        _assert_absent(
+            "reader.reapproval.pre_answer_dom",
+            forbidden_name,
+            rt["pre_dom_expanded"],
+            forbidden_text,
+        )
+    for field in (
+        "title",
+        "summary",
+        "detail",
+        "example",
+        "significance",
+        "relation",
+        "explanation",
+        "discussion",
+        "focus",
+        "situation",
+        "rationale",
+    ):
+        _assert_eq("reader.reapproval", field, rt[field], expected[field])
+        _assert_absent("reader.reapproval", field, rt[field], expected["v1_marker"])
+        _assert_absent("reader.reapproval", field, rt[field], expected["other_marker"])
+    _assert_eq(
+        "reader.reapproval", "outcome_heading", rt["outcome_heading"], "判断も理由も正解です"
+    )
+    _assert_eq(
+        "reader.reapproval",
+        "choices_to_conditions",
+        rt["choices_to_conditions"],
+        expected["choices_to_conditions"],
+    )
+    _assert_eq("reader.reapproval", "sources", rt["source"], expected["source"])
+    _assert_eq(
+        "reader.reapproval",
+        "wrong_retry.correct_choice",
+        rt["wrong_retry_correct_choice"],
+        expected["correct_choice"],
+    )
+    _assert_eq(
+        "reader.reapproval",
+        "wrong_retry.correct_reason",
+        rt["wrong_retry_correct_reason"],
+        expected["correct_reason"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1467,6 +2043,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
             assert re.fullmatch(r"[a-f0-9]{64}", card["entry_version"])
             assert card["source_names"] == ["arXiv"]
         expect(page.locator(".story-card")).to_have_count(2)
+        reader_list = _extract_reader_list_cards(page)
         list_text = page.locator("main").inner_text()
         _assert_absent("reader.list", "body", list_text, V1_MARKER)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
@@ -1538,6 +2115,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
         snapshot = dict(
             admin_target=admin_target,
             admin_other=admin_other,
+            reader_list=reader_list,
             reader_target=reader_target,
             reader_other=reader_other,
         )
@@ -1551,6 +2129,243 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
             f"{width}px Python external requests: {_PYTHON_NET_VIOLATIONS}"
         )
         assert len(confirmations) == 2, f"{width}px unexpected confirm dialogs: {confirmations}"
+        page.close()
+        return dict(snapshot=snapshot, expected=harness.expected)
+    finally:
+        harness.close()
+
+
+def _verify_single_publish_gate(browser, out: Path, stage: str, *, run_recheck: bool) -> None:
+    """Advance an isolated RECHECK or pre-reapproval READY article to real publish time."""
+    harness = ReapprovalHarness()
+    api_log: list[dict[str, Any]] = []
+    browser_net_violations: list[str] = []
+    page_errors: list[str] = []
+    origin = "http://127.0.0.1"
+    try:
+        harness.approve_v1()
+        harness.manual_edit_v2()
+        if run_recheck:
+            harness.run_real_recheck()
+
+        issue = harness.publish()
+        assert issue["ids"] == [], f"{stage}: expected 0 published, got issue={issue}"
+        harness._assert_hidden_via_api(f"gate_after_publish_{stage}")
+
+        page = browser.new_page(offline=True, viewport={"width": 320, "height": 844})
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.route(
+            "**/*",
+            _make_route_handler(out, harness, api_log, browser_net_violations, origin),
+        )
+        page.goto(origin + "/")
+        page.get_by_role("button", name="ログイン →").click()
+        page.get_by_role("link", name="Confirm").click()
+        expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
+        expect(page.locator(".story-card")).to_have_count(0)
+        list_text = page.locator("main").inner_text()
+        _assert_absent(f"reader.gate.{stage}", "list", list_text, REAPP_V1_MARKER)
+        _assert_absent(f"reader.gate.{stage}", "list", list_text, REAPP_V2_MARKER)
+        _assert_direct_hidden_and_404(
+            page,
+            api_log,
+            ID_REAPP,
+            f"publish_gate_{stage}",
+            [REAPP_V1_MARKER, REAPP_V2_MARKER],
+        )
+        assert not page_errors, f"gate {stage} page errors: {page_errors}"
+        assert not browser_net_violations, (
+            f"gate {stage} browser external requests: {browser_net_violations}"
+        )
+        assert not _PYTHON_NET_VIOLATIONS, (
+            f"gate {stage} Python external requests: {_PYTHON_NET_VIOLATIONS}"
+        )
+        page.close()
+    finally:
+        harness.close()
+
+
+def verify_reapproval_publish_gates(browser, out: Path) -> None:
+    """Confirm RECHECK and pre-reapproval READY both publish 0 items at real publish time."""
+    _verify_single_publish_gate(browser, out, "recheck", run_recheck=False)
+    _verify_single_publish_gate(browser, out, "ready_pre_reapproval", run_recheck=True)
+
+
+def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
+    """Positive E2E for real approve_v1 -> edit -> recheck -> UI approve_both -> publish."""
+    harness = ReapprovalHarness()
+    api_log: list[dict[str, Any]] = []
+    browser_net_violations: list[str] = []
+    page_errors: list[str] = []
+    confirmations: list[str] = []
+    origin = "http://127.0.0.1"
+    markers = [REAPP_V1_MARKER, REAPP_V2_MARKER, OTHER_MARKER]
+
+    try:
+        harness.approve_v1()
+        harness.manual_edit_v2()
+        harness.run_real_recheck()
+
+        page = browser.new_page(offline=True, viewport={"width": width, "height": 844})
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("dialog", lambda d: (confirmations.append(d.message), d.accept()))
+
+        page.route(
+            "**/*",
+            _make_route_handler(out, harness, api_log, browser_net_violations, origin),
+        )
+        page.goto(origin + "/")
+        page.get_by_role("button", name="ログイン →").click()
+        page.get_by_role("link", name="Confirm").click()
+
+        # Before re-approval: empty list + direct URL API 404 & DOM hidden.
+        expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
+        expect(page.locator(".story-card")).to_have_count(0)
+        _assert_direct_hidden_and_404(page, api_log, ID_REAPP, "reapp_pre_reapproval", markers)
+
+        # Open Admin screen and confirm real v2 READY state (version=4, edition=2, no previous).
+        with page.expect_response(
+            lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
+        ) as desk_info:
+            page.get_by_role("button", name="運営画面へ").click()
+        desk_pre = desk_info.value.json()
+        assert desk_pre["settings_snapshot"]["live"] is False
+        pre_item = next(a for a in desk_pre["articles"] if a["id"] == ID_REAPP)
+        assert (pre_item["state"], pre_item["version"], pre_item["edition"]) == ("READY", 4, 2)
+        assert pre_item["with_question"] is False
+        assert "previous" not in pre_item
+
+        rows = page.locator('details[name="active-draft"]:visible')
+        expect(rows).to_have_count(1)
+        row = rows.first
+        admin_target = _extract_admin_target(page, row, expect_previous=False)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
+            f"{width}px reapproval admin horizontal overflow"
+        )
+
+        # Re-approve BOTH article and question (`approve_both`) in Admin UI.
+        if row.get_attribute("open") is None:
+            row.locator("summary").first.click()
+        expect(row).to_have_attribute("open", "")
+        row.get_by_label("判断の理由").fill("手動編集後v2を記事と設問で再承認")
+        decision_start = len(api_log)
+        with page.expect_response(
+            lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
+        ) as after_info:
+            row.get_by_role("button", name="記事と設問を承認").click()
+        decision_posts = [
+            entry
+            for entry in api_log[decision_start:]
+            if entry["method"] == "POST" and entry["path"] == "/api/admin/decision"
+        ]
+        assert len(decision_posts) == 1, f"expected 1 decision post, got {decision_posts}"
+        assert decision_posts[0]["status"] == 200
+        assert decision_posts[0]["body"]["id"] == ID_REAPP
+        assert decision_posts[0]["body"]["version"] == 4
+        assert decision_posts[0]["body"]["action"] == "approve_both"
+        post_item = next(a for a in after_info.value.json()["articles"] if a["id"] == ID_REAPP)
+        assert (post_item["state"], post_item["version"], post_item["edition"]) == (
+            "APPROVED",
+            5,
+            2,
+        )
+        assert post_item["with_question"] is True
+
+        # Approved, BEFORE publish(): still hidden on Reader list and direct URLs.
+        page.get_by_role("button", name="← 記事一覧へ").click()
+        expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
+        expect(page.locator(".story-card")).to_have_count(0)
+        _assert_direct_hidden_and_404(
+            page, api_log, ID_REAPP, "reapp_post_reapproval_pre_publish", markers
+        )
+
+        # Real Desk.publish() at virtual 07:00
+        issue = harness.publish()
+        assert issue["ids"] == [ID_REAPP], f"expected [ID_REAPP] published, got {issue}"
+
+        with page.expect_response(
+            lambda res: urlsplit(res.url).path == "/api/v1/news" and res.status == 200
+        ) as news_info:
+            page.get_by_role("button", name="再読み込み").click()
+        news_api = news_info.value.json()
+        assert news_api["status"] == "PUBLISHED"
+        assert [c["entry_id"] for c in news_api["items"]] == [ID_REAPP]
+        expect(page.locator(".story-card")).to_have_count(1)
+        reader_list = _extract_reader_list_cards(page)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
+            f"{width}px reapproval reader list horizontal overflow"
+        )
+
+        # Verify published detail HAS question BEFORE checking pre-answer non-exposure.
+        with page.expect_response(
+            lambda res: urlsplit(res.url).path == f"/api/v1/news/{ID_REAPP}" and res.status == 200
+        ) as det_info:
+            page.locator(f'a[id="link-{ID_REAPP}"]').click()
+        det_api = det_info.value.json()
+        assert det_api["kind"] == "exercise", f"expected exercise detail, got {det_api['kind']}"
+        assert isinstance(det_api.get("question"), dict) and bool(
+            det_api["question"].get("question_id")
+        ), "published re-approved article is missing question"
+        pre_api_dump = json.dumps(det_api, ensure_ascii=False)
+        for leak_label, leak_value in [
+            ("explanation", REAPP_V2_ARTICLE["explanation"]),
+            ("focus", REAPP_V2_ARTICLE["focus"]),
+            ("discussion", REAPP_V2_ARTICLE["discussion"]),
+            ("rationale", REAPP_QUESTION["rationale"]),
+            ("v1_marker", REAPP_V1_MARKER),
+            ("other_marker", OTHER_MARKER),
+            ("answer_key", '"answer"'),
+            ("solution_key", '"solution"'),
+            ("commentary_key", '"commentary"'),
+            ("conditions_key", '"conditions"'),
+            *[("condition", c) for c in REAPP_QUESTION["conditions"]],
+        ]:
+            _assert_absent(
+                "reader.reapproval.pre_answer_api", leak_label, pre_api_dump, leak_value
+            )
+
+        reader_target = _extract_reader_target_exercise(page, harness.expected)
+        assert (
+            reader_target["correct_feedback"]["entry_version"]
+            == det_api["article"]["entry_version"]
+        )
+        assert (
+            reader_target["correct_feedback"]["question_version"]
+            == det_api["question"]["question_version"]
+        )
+        assert reader_target["correct_feedback"]["correct"] is True
+        assert (
+            reader_target["wrong_feedback"]["entry_version"]
+            == det_api["article"]["entry_version"]
+        )
+        assert (
+            reader_target["wrong_feedback"]["question_version"]
+            == det_api["question"]["question_version"]
+        )
+        assert reader_target["wrong_feedback"]["correct"] is False
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
+            f"{width}px reapproval reader detail horizontal overflow"
+        )
+
+        snapshot = dict(
+            admin_target=admin_target,
+            reader_list=reader_list,
+            reader_target=reader_target,
+        )
+        compare_reapproval_snapshot(snapshot, harness.expected)
+
+        assert not page_errors, f"{width}px reapproval page errors: {page_errors}"
+        assert not browser_net_violations, (
+            f"{width}px reapproval browser external requests: {browser_net_violations}"
+        )
+        assert not _PYTHON_NET_VIOLATIONS, (
+            f"{width}px reapproval Python external requests: {_PYTHON_NET_VIOLATIONS}"
+        )
+        assert len(confirmations) == 1, (
+            f"{width}px reapproval unexpected confirm dialogs: {confirmations}"
+        )
         page.close()
         return dict(snapshot=snapshot, expected=harness.expected)
     finally:
@@ -1666,6 +2481,81 @@ def verify_negative_self_checks(base_snapshot: dict[str, Any], expected: dict[st
         lambda s: s["reader_target"].__setitem__("wrong_retry_correct_choice", c1),
     )
 
+    # 7. Reader list card swaps & tampering
+    def swap_list_summaries(rl: dict[str, dict[str, str]]) -> None:
+        rl[ID_TARGET]["summary"], rl[ID_OTHER]["summary"] = (
+            rl[ID_OTHER]["summary"],
+            rl[ID_TARGET]["summary"],
+        )
+
+    def swap_list_cards(rl: dict[str, dict[str, str]]) -> None:
+        rl[ID_TARGET], rl[ID_OTHER] = rl[ID_OTHER], rl[ID_TARGET]
+
+    inject(
+        "swap_reader_list_target_other_summary",
+        "reader.list.target",
+        "summary",
+        lambda s: swap_list_summaries(s["reader_list"]),
+    )
+    inject(
+        "swap_reader_list_target_other_cards",
+        "reader.list.target",
+        "title",
+        lambda s: swap_list_cards(s["reader_list"]),
+    )
+    inject(
+        "tamper_reader_list_other_source",
+        "reader.list.other",
+        "source",
+        lambda s: s["reader_list"][ID_OTHER].__setitem__("source", "偽出典"),
+    )
+
+
+def verify_reapproval_negative_self_checks(
+    base_snapshot: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    def inject(name: str, expected_screen: str, expected_field: str, mutate) -> None:
+        mutated = deepcopy(base_snapshot)
+        mutate(mutated)
+        try:
+            compare_reapproval_snapshot(mutated, expected)
+        except ConsistencyMismatch as exc:
+            if (exc.screen, exc.field) != (expected_screen, expected_field):
+                raise AssertionError(
+                    f"negative {name} raised wrong location: "
+                    f"expected ({expected_screen}, {expected_field}), "
+                    f"got ({exc.screen}, {exc.field}): {exc}"
+                ) from exc
+        else:
+            raise AssertionError(f"negative {name} was NOT detected!")
+
+    c0, c1 = REAPP_QUESTION["choices"][0], REAPP_QUESTION["choices"][1]
+
+    inject(
+        "reapp_leak_v1_into_reader_explanation",
+        "reader.reapproval",
+        "explanation",
+        lambda s: s["reader_target"].__setitem__(
+            "explanation", s["reader_target"]["explanation"] + REAPP_V1_MARKER
+        ),
+    )
+    inject(
+        "reapp_tamper_reader_list_title",
+        "reader.list.reapproval",
+        "title",
+        lambda s: s["reader_list"][ID_REAPP].__setitem__("title", "改変された見出し"),
+    )
+
+    def swap_conditions(mapping: dict[str, str]) -> None:
+        mapping[c0], mapping[c1] = mapping[c1], mapping[c0]
+
+    inject(
+        "reapp_swap_choice_conditions",
+        "reader.reapproval",
+        "choices_to_conditions",
+        lambda s: swap_conditions(s["reader_target"]["choices_to_conditions"]),
+    )
+
 
 def main() -> int:
     default_out = Path(__file__).resolve().parents[1] / "out"
@@ -1684,12 +2574,21 @@ def main() -> int:
         print(f"Missing built export: {out / 'index.html'}", file=sys.stderr)
         return 2
 
-    # Step 1: Pre-flight smoke check on real Desk / DailyShelf / Reader
+    # Step 1: Pre-flight smoke checks on real Desk / DailyShelf / Reader
     verify_preflight_smoke()
-    print("preflight_smoke OK (Desk/DailyShelf/Reader, target v1->v2 + other, LIVE_ENABLED=false)")
+    print(
+        "preflight_smoke OK (pre-rewritten display scenario: target v1->v2 + other, "
+        "LIVE_ENABLED=false)"
+    )
+    verify_reapproval_preflight()
+    print(
+        "reapproval_preflight OK (approve_v1 -> edit -> revision.recheck -> approve_both -> "
+        "publish, LIVE_ENABLED=false)"
+    )
 
-    # Step 2-3: Positive browser checks at 320px and 1180px
+    # Step 2: Positive browser checks (320px/1180px) and publish-time gate checks
     last_result: dict[str, Any] | None = None
+    last_reapp_result: dict[str, Any] | None = None
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             channel="chrome",
@@ -1700,13 +2599,22 @@ def main() -> int:
             for width in (320, 1180):
                 last_result = run_browser_check(browser, out, width)
                 print(f"admin_reader_consistency_40 {width}px OK")
+            verify_reapproval_publish_gates(browser, out)
+            print("reapproval_publish_gates OK (RECHECK=0 published, READY=0 published)")
+            for width in (320, 1180):
+                last_reapp_result = run_reapproval_browser_check(browser, out, width)
+                print(f"reapproval_consistency_40 {width}px OK")
         finally:
             browser.close()
 
-    assert last_result is not None
-    # Step 4: Negative self-checks on copies of extracted snapshots
+    assert last_result is not None and last_reapp_result is not None
+    # Step 3: Negative self-checks on copies of extracted snapshots
     verify_negative_self_checks(last_result["snapshot"], last_result["expected"])
-    print("negative_self_checks OK (11 injected defects caught at exact screen/field)")
+    print("negative_self_checks OK (14 injected defects caught at exact screen/field)")
+    verify_reapproval_negative_self_checks(
+        last_reapp_result["snapshot"], last_reapp_result["expected"]
+    )
+    print("reapproval_negative_self_checks OK (3 injected defects caught at exact screen/field)")
 
     assert not _PYTHON_NET_VIOLATIONS, (
         f"Python external network violations: {_PYTHON_NET_VIOLATIONS}"
