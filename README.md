@@ -11,7 +11,7 @@ AIE Journalは、AIエンジニアリング実践講座の受講生が、気に�
 
 **[架空の記事でデモを試す](#demo)**　新着論文と話題のニュースが、講義回や掲載日とともに一つの一覧に並ぶ。受講生への配信はまだ始めていない。本人限定の試験段階で、掲載実績と照合精度の課題は[検証状況](#verified)にまとめている。
 
-[記事の読み方](#screens) · [工夫したポイント](#features) · [検証状況](#verified) · [定期実行](#schedule) · [情報源と利用条件](#licenses) · [設計書と版管理](#versioning)
+[記事の読み方](#screens) · [工夫したポイント](#features) · [開発体制](#development) · [検証状況](#verified) · [定期実行](#schedule) · [情報源と利用条件](#licenses) · [設計書と版管理](#versioning)
 
 <a name="screens"></a>
 
@@ -95,6 +95,57 @@ flowchart LR
 | O-6 | デモ動画は未提出。 |
 
 [必須要件 M-1〜M-9 の実装状況](docs/evaluation/requirements-audit.md) · [要件と試験の対応表](docs/requirements.md#mapping)
+
+</details>
+
+<a name="development"></a>
+
+### AIエージェントによる開発体制
+
+開発者はT3 CodeでPMに方針を伝える。PMは仕様をまとめ、フロントエンド（FE）とバックエンド（BE）に作業を割り振る。Git worktreeで担当ごとに作業フォルダを分けているため、互いの編集中のファイルに触れずに並行して作業できる。
+
+2026年12月時点では、FE・BEともにAntigravityのOrchestratorを使い、Neonが作業を計画し、Heliumが実装と試験を進める。PMは仕様を確定する前と、各担当がプルリクエスト（PR）を作る前に、Claude Opus 5.6 Highに独立レビューを依頼する。
+
+```mermaid
+flowchart TD
+  Owner(["開発者が方針を決定"]) --> PM["PM · GPT-6.3 Astra High<br/>pjt03 · main<br/>仕様案を作成"]
+  PM --> Spec["① 仕様案の独立レビュー<br/>Claude Opus 5.6 High"]
+  Spec --> Assign["PMが仕様と担当を確定"]
+  Assign --> FE["FE · 画面と操作<br/>pjt03-fe · fe/*<br/>Neon が計画<br/>Helium が実装・試験"]
+  Assign --> BE["BE · APIと記事生成<br/>pjt03-be · be/*<br/>Neon が計画<br/>Helium が実装・試験"]
+  FE --> ReviewFE["② FE差分の独立レビュー"]
+  BE --> ReviewBE["② BE差分の独立レビュー"]
+  ReviewFE -->|FE の PR| Merge["PMが差分とCIを確認<br/>PRごとに main に統合"]
+  ReviewBE -->|BE の PR| Merge
+  classDef frontend fill:#eaf4ff,stroke:#2472ae,color:#123d60
+  classDef backend fill:#e6f7f2,stroke:#18826c,color:#104c40
+  classDef review fill:#f5edff,stroke:#8654b0,color:#512777
+  class FE frontend
+  class BE backend
+  class Spec,ReviewFE,ReviewBE review
+```
+
+<details>
+<summary>Gitブランチの分岐と統合を見る</summary>
+
+PMは `pjt03` で `main` を管理する。FEは `fe/*`、BEは `be/*` のブランチで作業し、それぞれレビューの指摘に対応して再試験を終えてからPRを作る。下図のブランチ名と統合順は一例で、実際には変更の依存関係に応じてPMが統合順を決める。
+
+```mermaid
+gitGraph
+  commit id: "基点"
+  branch fe/ui
+  commit id: "画面"
+  checkout main
+  branch be/api
+  commit id: "API"
+  checkout fe/ui
+  commit id: "表示試験"
+  checkout be/api
+  commit id: "API試験"
+  checkout main
+  merge fe/ui id: "FEのPR"
+  merge be/api id: "BEのPR"
+```
 
 </details>
 
