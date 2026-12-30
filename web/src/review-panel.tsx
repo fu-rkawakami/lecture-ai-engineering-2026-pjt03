@@ -7,7 +7,6 @@ import type { Draft, Question, ReviewArticle, Send } from "./review-model";
 import { toneOfStatus, type FeatureRow } from "./review-queue";
 import { storySections } from "./story-sections";
 import { CloudAttribution } from "./cloud-notes";
-import { sourceCredits } from "./source-credits";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -138,40 +137,26 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
   const ready = item.state === "READY";
   const published = item.state === "PUBLISHED";
   const urls = Object.values(item.sources);
-  if (item.retrospective && (item.license !== "https://creativecommons.org/licenses/by/4.0/" ||
-      !sourceCredits(urls).length || !urls.every(sourceUrl))) {
-    return <p role="alert">公式出典と利用条件を確認できないため、過去の発表を表示できません。</p>;
-  }
-  const article = item.retrospective ? { ...item.article, related: item.related } : item.article;
   function decide(action: "approve" | "reject" | "withdraw") {
     const message = {
-      approve: item.manual ? "承認し、仮想日の翌朝の掲載候補にしますか？" : "承認し、本人用の記事一覧にすぐ掲載しますか？",
+      approve: "承認し、本人用の記事一覧にすぐ掲載しますか？",
       reject: "却下しますか？",
       withdraw: "本人用の記事一覧から取り下げますか？",
     }[action];
     void send("products/decision", {
       id: item.id, version: batchVersion, action, confirmed: true,
-    }, `「${article.title}」の${item.q ? "記事と設問" : "記事"}を${message}`);
+    }, `「${item.article.title}」の記事と設問を${message}`);
   }
   return (
     <details className={styles.story} name="active-draft">
       <ReviewSummary status={item.state} title={item.article.title} primary={item.primary}
-        origin={item.manual ? "ニュース · 手動運転 · 設問なし" : item.retrospective ? "ニュース · 過去の発表 · 設問なし" : "ニュース · 特集"}
-        date={item.retrospective && item.manual ? item.issue : item.date} version={item.manual ? 1 : batchVersion} feature={!item.manual} />
+        origin="ニュース · 特集" date={item.date} version={batchVersion} feature />
       <div className={styles.columns}>
         <section>
-          <ReviewContent article={article} question={item.q} primary={item.primary} />
+          <ReviewContent article={item.article} question={item.q} primary={item.primary} />
         </section>
         <section>
           <h3>出典と照合</h3>
-          {item.manual && <p>発表日　{item.date}</p>}
-          {item.retrospective && (
-            <p>利用期限　<time dateTime={new Date(item.until * 1000).toISOString()}>
-              {new Date(item.until * 1000).toLocaleString("ja-JP", {
-                timeZone: "Asia/Tokyo", dateStyle: "long", timeStyle: "short",
-              })}
-            </time>（日本時間）</p>
-          )}
           <p>見つけた経路　{item.route}</p>
           {Object.entries(item.sources).map(([name, url]) => {
             const link = sourceUrl(url);
@@ -181,22 +166,14 @@ export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
             );
           })}
           <CloudAttribution urls={urls} />
-          {item.retrospective && <>
-            <h4>元の根拠</h4>
-            <ul className="list-disc pl-5">
-              {item.facts.map((fact, i) => <li key={i}><bdi>{fact}</bdi></li>)}
-            </ul>
-          </>}
         </section>
       </div>
       {(ready || published) && (
         <div className={styles.decision}>
           {ready ? <>
-            <p>{item.manual ? "承認した原稿は仮想日の翌朝の掲載候補になります。日付は自動で進みません。" : item.q
-              ? "出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。"
-              : "出典と根拠を確認してください。承認すると、記事が本人用の記事一覧にすぐ掲載されます。設問はありません。"}</p>
+            <p>出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。</p>
             <div className="flex gap-2 flex-wrap">
-              <Button onClick={() => decide("approve")}>{item.manual ? "承認する" : "承認してすぐ掲載"}</Button>
+              <Button onClick={() => decide("approve")}>承認してすぐ掲載</Button>
               <Button variant="outline" onClick={() => decide("reject")}>却下</Button>
             </div>
           </> : <Button variant="outline" onClick={() => decide("withdraw")}>取り下げ</Button>}

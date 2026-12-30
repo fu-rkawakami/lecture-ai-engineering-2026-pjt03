@@ -533,13 +533,13 @@ const snapshotClock = (ms: number): string | null => {
   return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))} ${iso.slice(11, 16)}`;
 };
 
-export function ReportHeading({
+function ReportHeading({
   kind,
   days,
   date,
   choose,
 }: {
-  kind: "配信" | "収集";
+  kind: "配信";
   days: string[];
   date: string;
   choose: (day: string) => void;
