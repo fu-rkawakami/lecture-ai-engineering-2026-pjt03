@@ -218,27 +218,6 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 
 論文は同期要求で渡し、出力は手元の非公開領域に保存する。テンプレートやZIPには入れない。終了後は期限の設定を外し、IAMの読み戻しと残りの差分を確認する。費用台帳は未精算分と重複起動の照合に残す。
 
-<a name="model-probe"></a>
-
-### 架空記事1件の接続確認
-
-`make model-probe` は3社の[担当工程](05-editorial.md#probe)を固定応答とMotoで再現する。出力の `simulated` は全行で `true`。端末にキーがあってもモデルを呼ばない。
-
-**手動で実接続するとき**　1回に1社だけ選ぶ。通常のCIや収集用Lambdaからは起動しない。リポジトリ直下で次の順に準備する。
-
-1. 同期対象外のディスクを使うDynamoDB Localを `127.0.0.1:8000` に限定して起動する。再起動しても同じ台帳を参照できるようにする。試験用のインメモリDBとは分離する。
-2. `PJT03_ENV=local`、`PJT03_PURPOSE=dev`、`PJT03_DDB_ENDPOINT=http://127.0.0.1:8000` を環境に設定し、RSS取得・観測・要旨保存用の設定は外す。初回だけ `PYTHONPATH=src uv run --locked python -m pjt03.entrypoints.model_probe --init-ledger` で表を作成する。既存の表は置き換えない。
-3. 日次上限 `PJT03_DAILY_LIMIT_MICRO_USD` を正の整数で指定する。3社で日次上限を共有し、当日中は変更できない。事業者に対応する認証だけをプロセスへ渡す。Bedrockは講座の自分用SSOプロファイルと `us-east-1` を使う。
-4. `PYTHONPATH=src uv run --locked python -m pjt03.entrypoints.model_probe --live PROVIDER` の `PROVIDER` を `openai`、`google`、`bedrock` のいずれかに置き換える。HTTPの自動再送、リダイレクト追従、別の事業者への切り替えはしない。保留や費用未確定も終了コード1となる。自動で再実行せず、[台帳](02-database.md#probe-cost)と照合する。
-
-| 事業者 | 入力の予約数 | 出力の上限 | 予約額（マイクロ米ドル） |
-| --- | ---: | ---: | ---: |
-| [OpenAI](https://developers.openai.com/api/docs/pricing) | 8,192 | 4,096 | 2,868 |
-| [Google](https://aistudio.google.com/docs/pricing#gemini-helium) | 8,192 | 4,096 | 43,008 |
-| [Amazon Bedrock](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json) | 8,192 | 1,024 | 738 |
-
-試験用の予約額は推論を出力に含めて算出した。Googleは2026年12月19日に確認したHeliumの単価、OpenAIとAmazon Bedrockは同月14日に確認した単価を使う。入力は固定した資料と指示文のUTF-8合計を8,192バイト以内に制限し、余裕を持って8,192トークン分を予約する。実測の入力数や事業者の請求上限とは区別する。
-
 <a name="observation"></a>
 
 ## 代替観測と稼働確認

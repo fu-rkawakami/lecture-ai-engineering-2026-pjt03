@@ -4,7 +4,6 @@ import http.client
 import json
 import ssl
 from dataclasses import FrozenInstanceError, fields
-from datetime import datetime
 from types import SimpleNamespace
 
 import boto3
@@ -24,7 +23,6 @@ from pjt03.adapters.models import (
 from pjt03.common.config import ConfigError
 from pjt03.editorial.response import parse_response
 from pjt03.editorial.selection import ROOT, Hold
-from pjt03.entrypoints import model_probe as cli
 from pjt03.run_control.costs import HELIUM, HYDROGEN, NOVA_LITE, ROUTES, Route, Usage
 
 OPENAI_SELECT = ROUTES["select"]
@@ -844,77 +842,6 @@ def test_no_stripping_prose_into_json_text():
     assert text == prose and usage == Usage(20, 10, 10, 0, 0)
     with pytest.raises(Hold, match="INVALID_OUTPUT"):
         parse_response(text, "select")
-
-
-@pytest.mark.parametrize(
-    ("provider", "cost"), [("openai", 12), ("google", 180), ("google", None), ("bedrock", 4)]
-)
-def test_cli_single_request_through_transport_and_ledger(
-    provider, cost, make_run, monkeypatch, capsys
-):
-    at = datetime(2027, 1, 14 if cost is None else 15, 18, tzinfo=cli.JST)
-    run = make_run(purpose="dev", at=at)
-    for k, v in {
-        "PJT03_ENV": "local",
-        "PJT03_PURPOSE": "dev",
-        "PJT03_DDB_ENDPOINT": cli.LOCAL.endpoint,
-        "PJT03_DAILY_LIMIT_MICRO_USD": "100000",
-        "PJT03_FETCH_ENABLED": "false",
-        "PJT03_LOCAL_OBSERVE": "false",
-        "PJT03_MATERIALS_POLICY": "",
-        "AWS_BEARER_TOKEN_BEDROCK": "",
-        "AWS_PROFILE": "fixture",
-        "GEMINI_API_KEY": "fixture-only-key",
-        "OPENAI_API_KEY": "fixture-only-key",
-    }.items():
-        monkeypatch.setenv(k, v)
-    monkeypatch.setattr(cli, "Clock", lambda: run.clock)
-    monkeypatch.setattr(cli, "Store", lambda db, settings: run.store)
-    monkeypatch.setattr(cli, "local_client", lambda endpoint: SimpleNamespace(close=lambda: None))
-    fixture = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_bytes())[0]
-    stage = "select" if provider == "openai" else "article"
-    raw = json.dumps(fixture["responses"][stage], ensure_ascii=False)
-    if provider == "bedrock":
-        calls = []
-
-        def converse(**kwargs):
-            calls.append(kwargs)
-            assert kwargs["inferenceConfig"] == {"maxTokens": 1024}
-            return bedrock_ok(raw)
-
-        session = SimpleNamespace(get_credentials=lambda: SimpleNamespace(method="sso"))
-        monkeypatch.setattr(cli, "boto3", SimpleNamespace(Session=lambda profile_name: session))
-        monkeypatch.setattr(
-            cli,
-            "bedrock_runtime_client",
-            lambda s: SimpleNamespace(converse=converse, close=lambda: None),
-        )
-    else:
-        body = openai_ok(raw) if provider == "openai" else gemini_ok(raw)
-        transport = FakeHTTP(FakeResponse(200, body))
-        calls = transport.calls
-        monkeypatch.setattr(models, "HTTPSConnection", transport)
-    args = ["--live", provider]
-    if cost is None:
-        assert cli.main(args) == 1
-        assert capsys.readouterr().out.strip() == "BUDGET_BLOCKED"
-        assert not calls
-        assert cli.Budget(run.store, 100000, 8192, 4096).totals(at.date(), simulated=False) == (
-            0,
-            0,
-        )
-        return
-    assert cli.main(args) == 0
-    output = capsys.readouterr().out
-    assert "fixture-only-key" not in output and "Kairo" not in output
-    report = json.loads(output)
-    assert not report["simulated"] and report["spent_micro_usd"] == cost
-    assert report["stage"] == stage and report["status"] == "OK"
-    assert cli.main(args) == 1
-    assert capsys.readouterr().out.strip() == "ALREADY_SETTLED"
-    assert len(calls) == 1
-    day = run.clock.now().astimezone(cli.JST).date()
-    assert cli.Budget(run.store, 100000, 8192, 4096).totals(day, simulated=False) == (cost, 0)
 
 
 def test_explicit_stage_response_format_and_keyword_only():

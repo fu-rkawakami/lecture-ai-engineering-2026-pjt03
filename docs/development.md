@@ -65,7 +65,6 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | `make check-contract` | [契約試験](detailed-design/11-testing.md#web-test)、型の再生成差分、回答前と採点後の型の区別。事前に [Node.jsの指定版](../web/.nvmrc) で `npm --prefix web ci --ignore-scripts` を実行します。受講生用と管理用の型をまとめて更新するには `npm --prefix web run generate`、片方だけなら `generate:reader` または `generate:admin` を使います。`npm --prefix web run check:generated` は両方の差分をファイルに書き込まずに調べます。 |
 | `make test-infra` | プレビュー用ZIPを生成し、5構成のTerraformモック試験を実行します。実環境の状態ファイルと認証情報は使いません。 |
 | `make daily-test` | 収集・掲載・費用管理を含む[日次処理の結合試験](detailed-design/11-testing.md#daily-test)。 |
-| `make model-probe` | 3社のモデルAPIへの接続を固定応答で再現します。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査します。初回はPlaywrightを取得します。 |
 
 [GitHub ActionsのCI](../.github/workflows/ci.yml) では、すべてのpush・プルリクエスト・手動実行で `Verify Submission` が全履歴を取得し、`python3 scripts/check_submission.py` で提出物を検査します。`main` へのpushと手動実行では、以下の3種類の検査もすべて実行します。作業ブランチへのpushでは提出検査だけを行います。

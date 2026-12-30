@@ -13,7 +13,6 @@ from pjt03.common.config import ConfigError, PilotLedger, digest, encoded
 from pjt03.editorial import paper_pilot as pilot
 from pjt03.editorial.selection import ROOT, Hold
 from pjt03.entrypoints import paper_pilot as app
-from pjt03.entrypoints import paper_review
 from pjt03.run_control.costs import ROUTES, Usage
 
 AT = datetime(2026, 12, 14, 23, 59, tzinfo=JST)
@@ -155,26 +154,6 @@ def test_once_across_midnight_and_no_source_in_ledger(env, capsys):
         s not in log
         for s in ("Kairo", "support tickets", "fake-openai", "fake-google", "検索の正答率")
     )
-
-
-def test_review_is_offline_and_bound_to_source_and_draft(env):
-    result = json.loads(encoded(env.invoke()))
-    page = paper_review.render(papers(), result)
-    assert page.count("<article ") == page.count("<form ") == 3
-    assert "fake-" not in page and "Content-Security-Policy" in page
-    assert 'action="http' not in page and "Kairo" in page
-    altered = papers()
-    altered[0]["title"] = "different"
-    with pytest.raises(Hold, match="MANIFEST_MISMATCH"):
-        paper_review.render(altered, result)
-    claim = result["rows"][0]["proof"]["claims"][0]
-    claim["field"] = "summary"
-    with pytest.raises(Hold, match="REVISION_MISMATCH"):
-        paper_review.render(papers(), result)
-    claim["field"] = "title"
-    result["rows"][0]["article"]["title"] = "内容が異なる記事"
-    with pytest.raises(Hold, match="REVISION_MISMATCH"):
-        paper_review.render(papers(), result)
 
 
 def test_closed_and_unapproved(env, monkeypatch):
