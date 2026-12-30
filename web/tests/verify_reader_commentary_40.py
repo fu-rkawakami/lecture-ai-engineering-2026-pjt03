@@ -1,7 +1,6 @@
 """Offline Playwright regression check for Issue #40 Reader visibility & commentary ends.
 
-Deliberately avoids duplicating `verify_sections_39.py`'s 3-section (`detail`/`example`/
-`significance` and `架空の例`) checks. Covers strictly:
+Covers strictly:
 1. Unapproved draft isolation: unapproved canary never appears in Reader list or on
    direct URL `/?entry=<id>` (`404 {"code": "UNAVAILABLE"}`) before or after publication.
 2. Full readability to end-markers across 3 explanation+focus length profiles and both
