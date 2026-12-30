@@ -533,6 +533,170 @@ def check_registration(panel, posts):
     expect(panel.get_by_role("checkbox")).to_have_count(0)
 
 
+def check_discovery_guards(page, panel, posts):
+    def match_discovery(u):
+        return urlsplit(u).path == DISCOVERY
+
+    def match_primary(u):
+        return urlsplit(u).path == DISCOVERY + "/primary"
+
+    def match_desk(u):
+        return urlsplit(u).path == "/api/admin/desk"
+
+    def default_discovery(r):
+        return r.fulfill(json=CANDIDATES)
+
+    def reply_status(status):
+        def handler(r):
+            return r.fulfill(status=status)
+
+        return handler
+
+    def reply_abort(r):
+        return r.abort("failed")
+
+    def reply_truncated(r):
+        return r.fulfill(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            body='{"ok": tru',
+        )
+
+    def reply_ok(r):
+        return r.fulfill(json={"ok": True})
+
+    state = {"discovery": default_discovery, "primary": reply_status(500), "desk_500": False}
+    guarded_posts: list[object] = []
+    posts_before = len(posts)
+    form_loc = panel.get_by_role("form", name="出典の登録")
+    refresh_btn = page.get_by_role("button", name="更新", exact=True)
+    unknown_notice = "処理結果を確認できません。再送せず、最新の情報に更新してください。"
+    desk_notice = "保存しましたが、再取得できませんでした。「更新」で確認してください。"
+
+    def handle_discovery(r):
+        return state["discovery"](r)
+
+    def handle_primary(r):
+        guarded_posts.append(r.request.post_data_json)
+        return state["primary"](r)
+
+    def handle_desk(r):
+        if state["desk_500"]:
+            state["desk_500"] = False
+            return r.fulfill(status=500)
+        return r.fallback()
+
+    def fill_primary(tag):
+        first_box = panel.get_by_role("checkbox").first
+        expect(first_box).to_be_visible()
+        first_box.check()
+        for key, value in dict(
+            official=HOME + f"announcement-{tag}",
+            issuer="架空の研究所",
+            product="SkyErr",
+            release="1.0",
+            change="一般公開",
+            date="2026-02-08",
+            basis=HOME + "terms",
+            interval="3600",
+        ).items():
+            form_loc.locator(f'input[name="{key}"]').fill(value)
+        form_loc.locator('input[name="confirmed"]').check()
+        return first_box
+
+    def submit_primary():
+        form_loc.get_by_role("button", name="出典を登録する").click()
+        panel.get_by_role("dialog", name="出典の登録内容を確認").get_by_role(
+            "button", name="登録を確定する"
+        ).click()
+
+    page.route(match_discovery, handle_discovery)
+    page.route(match_primary, handle_primary)
+    page.route(match_desk, handle_desk)
+    try:
+        refresh_btn.click()
+        unknown_cases = [
+            ("500", reply_status(500), False, unknown_notice),
+            ("503", reply_status(503), False, unknown_notice),
+            ("abort", reply_abort, False, unknown_notice),
+            ("trunc200", reply_truncated, False, unknown_notice),
+            ("desk500", reply_ok, True, desk_notice),
+        ]
+        for tag, primary_reply, fail_desk, expected_notice in unknown_cases:
+            guarded_posts.clear()
+            state["primary"] = primary_reply
+            state["desk_500"] = fail_desk
+            fill_primary(tag)
+            submit_primary()
+            warning = page.get_by_text(expected_notice)
+            if fail_desk:
+                expect(warning).to_be_visible()
+                expect(page.get_by_role("button", name="再送")).to_have_count(0)
+                expect(panel).to_have_count(0)
+                assert len(guarded_posts) == 1, tag
+                refresh_btn.click()
+                expect(panel.get_by_role("checkbox").first).to_be_visible()
+            else:
+                expect(form_loc).to_have_count(0)
+                first_box = panel.get_by_role("checkbox").first
+                expect(first_box).to_be_visible()
+                expect(warning).to_be_visible()
+                expect(page.get_by_role("button", name="再送")).to_have_count(0)
+                assert len(guarded_posts) == 1, tag
+                if tag == "500":
+                    first_box.check()
+                    expect(warning).to_be_visible()
+                    first_box.uncheck()
+                    expect(warning).to_be_visible()
+
+        def revoked_discovery(r):
+            return r.fulfill(json=dict(CANDIDATES, can_register=False, day="2026-02-10"))
+
+        permission_cases = [
+            ("can_register_false", revoked_discovery, reply_status(500), False),
+            ("submit_401", default_discovery, reply_status(401), True),
+            ("discovery_403", reply_status(403), reply_status(500), False),
+        ]
+        for kind, disc_reply, primary_reply, do_submit in permission_cases:
+            guarded_posts.clear()
+            fill_primary(kind)
+            state["discovery"] = disc_reply
+            state["primary"] = primary_reply
+            if do_submit:
+                submit_primary()
+            else:
+                refresh_btn.click()
+            if kind == "can_register_false":
+                expect(panel).to_contain_text("配信日　2026-02-10")
+                expect(panel).to_contain_text("出典未確認のモデル")
+                expect(panel.get_by_role("checkbox")).to_have_count(0)
+                expect(form_loc).to_have_count(0)
+                expect(panel).not_to_contain_text("非表示タイトル")
+                assert len(guarded_posts) == 0, kind
+            elif kind == "submit_401":
+                expect(
+                    page.get_by_text("操作権限を確認できません。ログインし直してください。")
+                ).to_be_visible()
+                expect(panel).to_have_count(0)
+                expect(page.get_by_role("button", name="再送")).to_have_count(0)
+                assert len(guarded_posts) == 1, kind
+            else:
+                expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
+                expect(panel.get_by_role("checkbox")).to_have_count(0)
+                expect(form_loc).to_have_count(0)
+                expect(panel).not_to_contain_text("出典未確認のモデル")
+                assert len(guarded_posts) == 0, kind
+            state["discovery"] = default_discovery
+            if kind != "discovery_403":
+                refresh_btn.click()
+                expect(panel.get_by_role("checkbox").first).to_be_visible()
+        assert len(posts) == posts_before
+    finally:
+        page.unroute(match_desk)
+        page.unroute(match_primary)
+        page.unroute(match_discovery)
+
+
 def check_discovery(page, reads, posts):
     assert DISCOVERY not in reads
     page.get_by_role("button", name="情報源").click()
@@ -690,50 +854,7 @@ def check_discovery(page, reads, posts):
     expect(durability_route).not_to_contain_text("220")
     expect(durability_route.locator("dd").nth(2).locator("span")).to_have_text("候補 0件")
     assert reads.count(DISCOVERY) == 4
-    # 500 error shows "再送せず" warning without retry button and clears selection on remount.
-    failed_posts: list[object] = []
-    posts_before_500 = len(posts)
-    page.route(
-        lambda u: urlsplit(u).path == DISCOVERY,
-        lambda r: r.fulfill(json=CANDIDATES),
-        times=2,
-    )
-    page.route(
-        lambda u: urlsplit(u).path == DISCOVERY + "/primary",
-        lambda r: (failed_posts.append(r.request.post_data_json), r.fulfill(status=500)),
-        times=1,
-    )
-    page.get_by_role("button", name="更新", exact=True).click()
-    first_box = panel.get_by_role("checkbox").first
-    expect(first_box).to_be_visible()
-    first_box.check()
-    err_form = panel.get_by_role("form", name="出典の登録")
-    for key, value in dict(
-        official=HOME + "announcement-500",
-        issuer="架空の研究所",
-        product="SkyErr",
-        release="1.0",
-        change="一般公開",
-        date="2026-02-08",
-        basis=HOME + "terms",
-        interval="3600",
-    ).items():
-        err_form.locator(f'input[name="{key}"]').fill(value)
-    err_form.locator('input[name="confirmed"]').check()
-    err_form.get_by_role("button", name="出典を登録する").click()
-    panel.get_by_role("dialog", name="出典の登録内容を確認").get_by_role(
-        "button", name="登録を確定する"
-    ).click()
-    warning = page.get_by_text("処理結果を確認できません。再送せず、最新の情報に更新してください。")
-    expect(warning).to_be_visible()
-    expect(page.get_by_role("button", name="再送")).to_have_count(0)
-    expect(panel.get_by_role("form", name="出典の登録")).to_have_count(0)
-    assert len(failed_posts) == 1
-    assert len(posts) == posts_before_500
-    first_box.check()
-    expect(warning).to_be_visible()
-    first_box.uncheck()
-    expect(warning).to_be_visible()
+    check_discovery_guards(page, panel, posts)
 
 
 def check_optional(page):
