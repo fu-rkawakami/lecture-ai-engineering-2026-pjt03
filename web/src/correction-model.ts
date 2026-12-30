@@ -16,12 +16,8 @@ export type AdminRevisionErrorCode = NonNullable<AdminCorrection["revision_error
 export type AdminConflictError = components["schemas"]["ConflictError"];
 export type AdminConflictCode = AdminConflictError["code"];
 export type AdminBadRequestError = components["schemas"]["BadRequestError"];
-export type AdminBadRequestCode = AdminBadRequestError["code"];
 export type AdminProposalRequest = components["schemas"]["ProposalRequest"];
 export type AdminRevisionRequest = components["schemas"]["RevisionRequest"];
-export type AdminProposalQueuedResponse = components["schemas"]["ProposalQueuedResponse"];
-export type AdminRevisionQueuedResponse = components["schemas"]["RevisionQueuedResponse"];
-export type AdminRevisionUnchangedResponse = components["schemas"]["RevisionUnchangedResponse"];
 
 export type DecisionChoice = "accept" | "skip";
 
@@ -464,20 +460,6 @@ export function generateUuidV4(): string {
 
 export function proposalReasonText(reason: string): string {
   return reason.trim() ? reason : EMPTY_REASON_FALLBACK;
-}
-
-export function safeHttpsHref(raw: string | null | undefined): string | null {
-  if (!raw || !/^https:\/\/[^\s\\]+$/i.test(raw)) return null;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return null;
-    const labels = parsed.hostname.split(".");
-    if (labels.length < 2 || !labels.every((s) => /^[a-z0-9-]+$/.test(s))) return null;
-    if (/^(?:\d+|local|localhost|internal|lan)$/.test(labels[labels.length - 1])) return null;
-    return parsed.href;
-  } catch {
-    return null;
-  }
 }
 
 const jstFormatter = new Intl.DateTimeFormat("ja-JP", {

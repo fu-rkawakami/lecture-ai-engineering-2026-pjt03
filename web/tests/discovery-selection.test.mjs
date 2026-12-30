@@ -13,7 +13,6 @@ import {
   resolveSelectedEntries,
   sanitizeDisplayText,
   truncateCodePoints,
-  validateSubmissionIds,
   validateSubmissionSnapshot,
 } from "../src/discovery-selection.ts";
 
@@ -155,34 +154,6 @@ test("computeNextSelectedIds returns changed=false when capped or redundant", ()
     nextIds: ["1", "2", "3"],
     changed: true,
   });
-});
-
-test("validateSubmissionIds enforces order, eligibility, permission, and exact ID match", () => {
-  const visible = [
-    makeItem({ id: "a" }),
-    makeItem({ id: "b" }),
-    makeItem({ id: "c", verified: true, reviewable: false, reason: "VERIFIED_DRAFT" }),
-  ];
-  assert.equal(
-    validateSubmissionIds({ ids: ["b", "a"], activeIds: ["b", "a"], visible, canRegister: true }),
-    true,
-  );
-  assert.equal(
-    validateSubmissionIds({ ids: ["a", "b"], activeIds: ["b", "a"], visible, canRegister: true }),
-    false,
-  );
-  assert.equal(
-    validateSubmissionIds({ ids: ["a"], activeIds: ["a"], visible, canRegister: false }),
-    false,
-  );
-  assert.equal(
-    validateSubmissionIds({ ids: ["c"], activeIds: ["c"], visible, canRegister: true }),
-    false,
-  );
-  assert.equal(
-    validateSubmissionIds({ ids: [], activeIds: [], visible, canRegister: true }),
-    false,
-  );
 });
 
 test("buildSelectionSnapshotKey ignores offList changes and tracks day, canDraft, title, routes, and order", () => {

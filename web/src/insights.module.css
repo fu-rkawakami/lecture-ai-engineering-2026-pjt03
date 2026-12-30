@@ -55,7 +55,7 @@
   padding: 17px 21px 14px; border-radius: 3px 8px 8px 3px;
 }
 .result[data-tone="success"] {--mark: #106349; --wash: #eef8f4}
-.result[data-tone="warn"], .result[data-tone="attention"] {--mark: #87450a; --wash: #fff7e9}
+.result[data-tone="warn"] {--mark: #87450a; --wash: #fff7e9}
 .result[data-tone="critical"] {--mark: #9f1d1d; --wash: #fdf2f2}
 .lead, .milestones, .milestones div {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

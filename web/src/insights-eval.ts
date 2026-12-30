@@ -1,7 +1,6 @@
 import type {
   AdminDay,
   AdminEvidenceSource,
-  AdminMetrics,
   AdminPipeline,
   AdminRouteOutcome,
   AdminSourceOutcome,
@@ -10,8 +9,6 @@ import type {
 
 export type DayState = AdminDay["state"];
 export type MonitorState = AdminDay["monitor"];
-export type PublicationIntegrity = AdminDay["publication_integrity"];
-export type BudgetStatus = AdminMetrics["budget_status"];
 export type SourceOutcomeStatus = AdminSourceOutcome["status"];
 export type SourceOutcomeUnit = AdminSourceOutcome["unit"];
 
@@ -734,17 +731,6 @@ export function formatSourceDatedText(
     return "";
   }
   return `日付確認済み ${row.datedCount.toLocaleString("ja-JP")} 件`;
-}
-
-export function shouldShowSourceDatedCount(
-  row: Pick<NormalizedSourceItem, "sourceId" | "unitLabel" | "count" | "datedCount">,
-): boolean {
-  return (
-    row.sourceId !== "durability" &&
-    row.unitLabel !== "" &&
-    row.datedCount !== null &&
-    (row.count === null || row.datedCount !== row.count)
-  );
 }
 
 export type InitialReachedItem = {

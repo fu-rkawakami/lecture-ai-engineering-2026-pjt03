@@ -6,15 +6,10 @@ export type AdminMetrics = components["schemas"]["Metrics"];
 export type AdminInsights = components["schemas"]["Insights"];
 export type AdminDay = components["schemas"]["Day"];
 export type AdminPipeline = components["schemas"]["Pipeline"];
-export type AdminFunnel = components["schemas"]["Funnel"];
-export type AdminDiscovery = components["schemas"]["Discovery"];
 export type AdminDiscoveryStops = components["schemas"]["DiscoveryStops"];
 export type AdminRouteOutcome = components["schemas"]["RouteOutcome"];
-export type AdminSearch = components["schemas"]["Search"];
 export type AdminSourceOutcome = components["schemas"]["SourceOutcome"];
-export type AdminDeskArticle = components["schemas"]["DeskArticle"];
 export type AdminEvidenceSource = components["schemas"]["EvidenceSource"];
-export type AdminQuality = components["schemas"]["Quality"];
 
 export type DiscoveryStopKey = keyof AdminDiscoveryStops;
 
