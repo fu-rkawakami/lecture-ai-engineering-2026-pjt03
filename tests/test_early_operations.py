@@ -1002,3 +1002,46 @@ def test_diagnostic_exception_cannot_prevent_settlement(isolated, monkeypatch):
     assert ticket["status"] == "SETTLED" and ticket["actual_micro_usd"] > 0
     assert not list(store.query("NEWS", ""))
     assert store.get("NIGHT", "2026-12-23")["check_error_counts"] == {"INVALID_OUTPUT": 1}
+
+
+@pytest.mark.parametrize("retry,approve", [(True, True), (False, False)])
+def test_web_check_recovery_and_zero_publication(isolated, monkeypatch, retry, approve):
+    from pjt03.operations import probe
+
+    store, clock = isolated
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    if approve:
+        call(
+            isolated,
+            "admin/decision",
+            dict(
+                id=draft["id"],
+                version=draft["version"],
+                action="approve",
+                reason="照合済み",
+                confirmed=True,
+                review=dict(seconds=23, human="correct"),
+            ),
+        )
+    clock.at = early.START.replace(day=17, hour=7)
+    day = clock.at.date().isoformat()
+    if retry:
+        with monkeypatch.context() as m:
+            m.setattr(probe, "verify_remote", lambda *_: "WEB_UNREACHABLE")
+            assert wake(isolated) == "CHECK_REQUIRED"
+        issue = store.get("ISSUE", day)
+        assert issue and store.get("WEB_CHECK", day)["state"] == "CHECK_REQUIRED"
+        clock.advance(300)
+    assert wake(isolated) == ("PUBLISHED" if approve else "NO_PUBLICATION")
+    if retry:
+        assert store.get("ISSUE", day) == issue
+    check = store.get("WEB_CHECK", day)
+    assert check["state"] == "OK" and check["attempts"] == 1 + retry
+    if retry:
+        assert check["last_failure"] == "WEB_UNREACHABLE"
+    clock.at = clock.at.replace(minute=15)
+    assert wake(isolated) == "OK"
+    assert store.get("MONITOR", day)["state"] == "OK"
+    assert len(calls) == 5

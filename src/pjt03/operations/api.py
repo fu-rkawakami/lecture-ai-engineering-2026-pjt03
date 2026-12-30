@@ -248,7 +248,9 @@ def dispatch(store, clock, event, operator=False):
         run = current(store, clock, sid)
         if owner_only and (not run or run.marker.get("shared_daily") is not True):
             deny()
-        if run and run.marker.get("shared_daily") is True:
+        if run:
+            if run.marker.get("shared_daily") is not True:
+                deny()
             from pjt03.operations import shared_api
 
             return shared_api.route(run, sid, operator, method, path, query, event)

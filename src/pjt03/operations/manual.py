@@ -58,7 +58,7 @@ def current(store, clock, owner):
 
 
 class Run:
-    """Read each frozen partition by run ID. No fallback to the live ledger."""
+    """Verified handle for an active SETUP/OWNER_RUN marker, permit, and session deadline."""
 
     def __init__(self, store, clock, permit, marker, *, extension=None, session_until=None):
         self.base = store

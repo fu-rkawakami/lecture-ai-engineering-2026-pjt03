@@ -203,7 +203,7 @@ def test_race_with_revision_change(isolated, monkeypatch):
     assert not store.get("INSPECTION", view["day"])
 
 
-def test_backlog_by_day_matches_report_and_expiry(isolated, monkeypatch):
+def test_backlog_by_day_matches_desk_and_expiry(isolated, monkeypatch):
     store, clock = isolated
     exclude(isolated, monkeypatch)
     first = inspect(isolated)["entries"][0]

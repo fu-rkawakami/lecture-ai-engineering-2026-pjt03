@@ -193,3 +193,27 @@ def test_record_counts_only_keep_classified_totals_for_the_current_plan(env, mon
     run["grant"] = "other"
     capture(store, run)
     assert "record_counts" not in run
+
+
+def test_recorded_outcome_rejects_invalid_values():
+    from pjt03.daily.route_outcomes import recorded_outcome
+
+    assert recorded_outcome(dict(status="DONE", count=37, reason="=secret")) == dict(
+        status="DONE", count=37, reason=""
+    )
+    assert recorded_outcome(dict(status="HELD", count=None, reason="COST_OVERRUN")) == dict(
+        status="HELD", count=None, reason="COST_OVERRUN"
+    )
+    assert recorded_outcome(dict(status="PARTIAL", count=2, reason="=secret")) == dict(
+        status="PARTIAL", count=2, reason="UNCONFIRMED"
+    )
+    unconfirmed = dict(status="PENDING", count=None, reason="UNCONFIRMED")
+    for bad in (
+        dict(status="DONE", count=True),
+        dict(status="DONE", count=0),
+        dict(status="EMPTY", count=1),
+        dict(status="=secret", count=0),
+        None,
+        "invalid",
+    ):
+        assert recorded_outcome(bad) == unconfirmed

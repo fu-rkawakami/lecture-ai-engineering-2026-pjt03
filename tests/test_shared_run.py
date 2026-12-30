@@ -79,12 +79,21 @@ def test_legacy_cutover_requires_matching_revision_and_retains_marker(isolated):
         active_grant=permit.grant,
     )
     prior = base.get(*manual.KEY)
+    for path in ("admin/desk", "admin/products/desk", "v1/session", "v1/news"):
+        with pytest.raises(ApiError) as exc:
+            call(isolated, path)
+        assert exc.value.status == 403
+    with pytest.raises(ApiError) as exc:
+        manual.advance(*isolated, "owner", manual.START + timedelta(days=1))
+    assert exc.value.status == 409
     for rev in (None, 0, True):
         with pytest.raises(ApiError):
             shared_run.start(*isolated, "owner", replace_revision=rev)
         assert base.get(*manual.KEY) == prior
     shared_run.start(*isolated, "owner", replace_revision=prior["revision"])
     assert base.get("OWNER_PRODUCTS", "ARCHIVE#" + prior["run_id"])["marker"] == prior
+    assert call(isolated, "v1/session")["shared_daily"] is True
+    assert call(isolated, "admin/desk")["shared_daily"] is True
     run = current(isolated)
     assert prior["run_id"] != run.marker["run_id"]
     assert run.marker["expires_at"] <= prior["expires_at"]
