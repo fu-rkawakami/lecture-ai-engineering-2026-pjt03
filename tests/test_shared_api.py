@@ -52,13 +52,18 @@ def test_only_rehearsal_routes_and_frozen_time(isolated):
     assert desk["metrics"]["views"] == 0 and desk["metrics"]["last_monitor"] == "本日未確認"
     assert desk["inspection"]["day"] == desk["insights"]["days"][-1]["day"] == flags["manual_day"]
     assert call(isolated, "admin/costs")["day"] == flags["manual_day"]
-    assert not call(isolated, "admin/products/desk")["items"]
     assert not call(isolated, "v1/news")["items"]
     with pytest.raises(ApiError):
         call(isolated, "v1/session", user="reader")
     with pytest.raises(ApiError):
         call(isolated, "admin/desk", query="day=2026-12-24")
-    for path in ("admin/early-report", "admin/report", "admin/pilot/desk", "v1/trial"):
+    for path in (
+        "admin/early-report",
+        "admin/products/desk",
+        "admin/report",
+        "admin/pilot/desk",
+        "v1/trial",
+    ):
         with pytest.raises(ApiError):
             call(isolated, path)
     for path in (

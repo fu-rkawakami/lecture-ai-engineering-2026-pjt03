@@ -60,15 +60,40 @@ def test_daily_clock_cycle(isolated, monkeypatch):
 
 
 def test_legacy_cutover_requires_matching_revision_and_retains_marker(isolated):
+    from pjt03.common.config import digest, encoded
+    from pjt03.daily import early
+    from pjt03.operations import runtime
+
     base, clock = isolated
-    manual.start(*isolated, "owner")
+    permit = runtime.active(base, clock.now())
+    base.commit(
+        dict(
+            pk=manual.KEY[0],
+            sk=manual.KEY[1],
+            owner=digest(encoded("owner")),
+            run_id="0" * 32,
+            grant=permit.grant,
+            day=manual.START.isoformat(),
+            expires_at=min(permit.until // 1000, int(early.STOP.timestamp())),
+        ),
+        active_grant=permit.grant,
+    )
     prior = base.get(*manual.KEY)
+    for path in ("admin/desk", "admin/products/desk", "v1/session", "v1/news"):
+        with pytest.raises(ApiError) as exc:
+            call(isolated, path)
+        assert exc.value.status == 403
+    with pytest.raises(ApiError) as exc:
+        manual.advance(*isolated, "owner", manual.START + timedelta(days=1))
+    assert exc.value.status == 409
     for rev in (None, 0, True):
         with pytest.raises(ApiError):
             shared_run.start(*isolated, "owner", replace_revision=rev)
         assert base.get(*manual.KEY) == prior
     shared_run.start(*isolated, "owner", replace_revision=prior["revision"])
     assert base.get("OWNER_PRODUCTS", "ARCHIVE#" + prior["run_id"])["marker"] == prior
+    assert call(isolated, "v1/session")["shared_daily"] is True
+    assert call(isolated, "admin/desk")["shared_daily"] is True
     run = current(isolated)
     assert prior["run_id"] != run.marker["run_id"]
     assert run.marker["expires_at"] <= prior["expires_at"]

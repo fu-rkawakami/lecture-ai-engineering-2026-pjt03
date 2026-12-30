@@ -8,8 +8,6 @@
 
 [記事生成の開発用入力](08-trial-evaluation.md#development-input)は発表単位で4組に分ける。従来の[改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
 
-[過去分の再検証](08-trial-evaluation.md#retrospective)は、日別の素材数を比較し、利用可能な候補から日ごとの合格稿数と合格がない日数を測る。[手動運転](09-web-admin.md#manual-day)ではこの過去集計や既存原稿を読み込まない。
-
 [日別合算と繰越の試算](08-trial-evaluation.md#combined-supply)・[文字列検査の診断](05-editorial.md#text-hold)・[6媒体のリンク取得試験](04-collection.md#media-probe)・[個別確認した発表の原稿化](04-collection.md#press-intake)・[翌日への繰越候補](09-web-admin.md#reserve-suggestion)
 
 [教材検索](05-editorial.md#course-index)は既定で無効。実教材と開発用論文で[候補検索と入力サイズ](../evaluation/requirements-audit.md#retrieval-check)を検証した。[選定AIの比較](../evaluation/requirements-audit.md#course-pairs)では参考判定との一致は両条件とも7/10件。[受講生限定の試読](08-trial-evaluation.md#trial-ui)の集計は架空データで確認した。
@@ -52,7 +50,7 @@
 | [06 公開と通知](06-delivery.md) | F04・F05・F07、公開と失効 | AWSのAPI照合と端末内のHTTP確認 | 掲載順・締切・取り下げ・監視を模擬試験。Slack投稿は未接続 |
 | [07 練習・復習](07-learning.md) | D02・D03の採点と推薦、D04の集計 | 判定部分を作成 | 架空プロフィールの12件と匿名回答の重複を検証 |
 | [08 試読と評価](08-trial-evaluation.md) | X01の進行と撤回、評価記事の抽出・採点、作業時間比較 | 試読設定と集計の入出力を作成 | 13問の初稿で6割り付け・54回答を模擬。人による試読は未実施 |
-| [09 Webと運営画面](09-web-admin.md) | 読者・運営・試読の認証、情報源候補と運転状態 | [AWS用Web](09-web-admin.md#operations)、[過去分を含む論文の点検](09-web-admin.md#exclusion-check)と[確認時間・運転実績・AI評価](09-web-admin.md#operator-quality)を実装 | [全11日分の出力](09-web-admin.md#early-report)は[模擬試験](11-testing.md#operator-quality)済み。[AWS反映と初回前の実表照合](11-testing.md#early)済み。ログイン後の保存と掲載実績の照合は未実施 |
+| [09 Webと運営画面](09-web-admin.md) | 読者・運営・試読の認証、情報源候補と運転状態 | [AWS用Web](09-web-admin.md#operations)、[過去分を含む論文の点検](09-web-admin.md#exclusion-check)と[確認時間・運転実績・AI評価](09-web-admin.md#operator-quality)を実装 | [AWS反映と初回前の実表照合](11-testing.md#early)済み。ログイン後の保存と掲載実績の照合は未実施 |
 | [10 インフラ](10-infrastructure.md) | 配置方式、IAM、秘密情報、Scheduler、Lambda、ログ | 観測、接続試験、本人用デモ、[受講生用Web](10-infrastructure.md#web-stack)を分離 | 講座AWSで観測の定期起動と、別のLambdaからのモデル情報取得を確認。本人用デモの[定時記録](../../infra/journal/README.md#timing)を配置 |
 | [11 結合試験](11-testing.md) | 試験環境、結合・再現手順、[T01〜T11](../requirements.md#sec09)の証拠 | [Web移行試験](11-testing.md#web-test)を定義 | 既存画面と案Aの端末内の操作を確認。受講生としてログイン後の通し試験は未実施 |
 

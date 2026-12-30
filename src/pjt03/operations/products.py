@@ -19,7 +19,6 @@ from pjt03.editorial.checks import (
 )
 from pjt03.editorial.selection import TOPICS, Hold, exact, fold, plain
 from pjt03.learning.scoring import feedback
-from pjt03.operations import retrospective
 from pjt03.operations.runtime import active
 from pjt03.reader.contract import ApiError
 
@@ -117,7 +116,7 @@ class PublishedDesk(Desk):
         try:
             permit, row = _verified(self.store, self.clock, self.owner)
             if row and permit.grant == self.permit.grant:
-                return _current(row) | retrospective.available(self.store, self.clock, row)[0]
+                return _current(row)
         except ApiError, Hold, BotoCoreError, ClientError, KeyError, TypeError, ValueError:
             # Only the supplemental records fail closed. Daily approvals are independent.
             return {}
@@ -189,8 +188,7 @@ def route(store, clock, owner, method, path, body):
     now = clock.now()
     if method == "GET" and path in ("desk", "read"):
         items = []
-        extra, _ = retrospective.available(store, clock, row)
-        for key, rec in (_current(row) | extra).items():
+        for key, rec in _current(row).items():
             item = rec["item"]
             if path == "desk":
                 items.append(dict(id=key, state=rec["state"], **item))
@@ -221,10 +219,6 @@ def route(store, clock, owner, method, path, body):
     exact(body, "id version choice reason" if path == "answer" else "id version action confirmed")
     key = body["id"]
     rec = _current(row).get(key)
-    setup_revision = None
-    if rec is None and key in row.get("retrospective", {}):
-        records, setup_revision = retrospective.available(store, clock, row)
-        rec = records.get(key)
     if not rec or type(body["version"]) is not int or body["version"] != row["revision"]:
         raise Hold("REVISION_MISMATCH")
     if path == "answer":
@@ -248,15 +242,11 @@ def route(store, clock, owner, method, path, body):
     state = transition.get((rec["state"], body["action"]))
     if not state or body["confirmed"] is not True:
         raise Hold("REVIEW_REQUIRED")
-    if setup_revision is not None:
-        if clock.now().timestamp() >= rec["item"]["until"]:
-            raise Hold("REVIEW_REQUIRED")
-        rec = row["retrospective"][key]
-    elif state == "PUBLISHED":
+    if state == "PUBLISHED":
         validate(rec["item"], now.astimezone(JST).date())
     permit.check(clock.now())
     if state == "HIDDEN":
         rec["listed_at"] = rec["at"]
     rec.update(state=state, at=now.isoformat())
-    store.commit(row, active_grant=permit.grant, setup_revision=setup_revision)
+    store.commit(row, active_grant=permit.grant)
     return dict(ok=True)

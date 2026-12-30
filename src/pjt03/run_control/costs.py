@@ -257,76 +257,6 @@ def _repair_key(event_id, stage):
     return digest(encoded(["auto_repair", event_id, stage]))
 
 
-def exhausted_check(store, day, event_id):
-    """Only an accounted first check with its entire allowance spent reasoning."""
-    pk = "PROBE#" + day.isoformat()
-    key = digest(encoded([event_id, "check", None]))
-    run = store.get(pk, "RUN#" + key)
-    if (
-        run.get("status") != "SETTLED"
-        or run.get("repair_policy") != REPAIR_POLICY
-        or run.get("repair_phase") != "initial"
-        or run.get("route") != asdict(editorial_route("check"))
-        or store.get(pk, "RUN#" + _repair_key(event_id, "article"))
-        or store.get(pk, "RUN#" + _repair_key(event_id, "check"))
-        or store.get("NEWS", event_id)
-    ):
-        return False
-    attempt = store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
-    usage = attempt.get("usage", {})
-    return (
-        attempt.get("event_id") == event_id
-        and attempt.get("stage") == "check"
-        and attempt.get("outcome") == "DONE"
-        and attempt.get("status") == "SETTLED"
-        and attempt.get("output_hash") == ""
-        and attempt.get("request_hash") == run["request_hash"]
-        and usage.get("visible") == 0
-        and usage.get("thinking") in (4096, 8192)
-        and run.get("max_output", 4096) == attempt.get("max_output", 4096) == usage["thinking"]
-        and attempt.get("reserved_micro_usd")
-        == editorial_route("check").micros(12288, usage["thinking"])
-    )
-
-
-def exhausted_article(store, day, event_id):
-    return exhausted_replay(store, day, event_id, "article")
-
-
-def exhausted_replay(store, day, event_id, stage):
-    """Require the actual billed response and no usable text, not a client-reported error."""
-    if store.settings != OperationsLedger("early") or day != date(2026, 12, 23):
-        return False
-    if stage not in ("article", "check"):
-        return False
-    cap = 16384 if stage == "article" else 8192
-    binding = store.get("SETUP", "READY")
-    if event_id not in binding.get("fact_replay", {}) or store.get("NEWS", event_id):
-        return False
-    pk = "PROBE#" + str(day)
-    key = digest(encoded([event_id, stage, None]))
-    run = store.get(pk, "RUN#" + key)
-    if run.get("status") != "SETTLED" or run.get("repair_policy") != REPAIR_POLICY:
-        return False
-    a = store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
-    usage = a.get("usage", {})
-    return (
-        a.get("outcome") == "DONE"
-        and a.get("status") == "SETTLED"
-        and a.get("stage") == stage
-        and a.get("event_id") == event_id
-        and a.get("route") == asdict(ROUTES[stage])
-        and a.get("simulated") is False
-        and a.get("request_hash") == run.get("request_hash")
-        and a.get("output_hash") == ""
-        and a.get("repair_phase") == "initial"
-        and a.get("max_output") == cap
-        and usage.get("visible", 0) + usage.get("thinking", 0) == cap
-        and not a.get("overrun")
-        and not store.get("CACHE", a["request_hash"])
-    )
-
-
 def can_repair(store, day, event, sender):
     """Resume pre-policy drafts with their original cache and no additional calls."""
     if store.settings != OperationsLedger("early") or getattr(sender, "short_record", False):
@@ -709,7 +639,6 @@ class Budget:
         route: Route | None = None,
         simulated: bool = True,
         review_version: int | None = None,
-        comparison: bool = False,
         development: bool = False,
         rewrite_version: int | None = None,
         correction_version: int | None = None,
@@ -733,7 +662,7 @@ class Budget:
         )
         cost_day = now.astimezone(JST).date().isoformat()
         trial = openai_editorial()
-        window_shared = not simulated and not comparison and _is_window_shared_store(self.store)
+        window_shared = not simulated and _is_window_shared_store(self.store)
         window_run_id = ""
         if trial:
             io = rehearsal.get()
@@ -782,7 +711,6 @@ class Budget:
                 or correction_version < 1
                 or stage != "article"
                 or simulated
-                or comparison is not False
                 or review_version is not None
                 or rewrite_version is not None
                 or repair_phase is not None
@@ -809,7 +737,6 @@ class Budget:
                 or repair_phase not in ("initial", "repair")
                 or stage not in ("article", "check", "question")
                 or simulated
-                or comparison is not False
                 or review_version is not None
                 or rewrite_version is not None
                 or selected != expected
@@ -834,7 +761,6 @@ class Budget:
             if (
                 type(rewrite_version) is not int
                 or rewrite_version < 1
-                or comparison is not False
                 or simulated
                 or review_version is not None
                 or stage not in ("article", "check", "question")
@@ -847,25 +773,6 @@ class Budget:
             # One rewrite per issue and event. Keep the pending lock and daily
             # provider counters shared with the first draft, even on restart.
             key = digest(encoded(["rewrite", event_id, stage]))
-        if comparison is not False:
-            # One separately identifiable comparison per settled production operation.
-            # Pending requests, issue draft slots and provider limits remain shared.
-            if (
-                comparison is not True
-                or simulated
-                or review_version is not None
-                or self.store.settings != OperationsLedger("early")
-                or stage not in ("select", "article", "check")
-            ):
-                raise Hold("ROUTE_DENIED")
-            previous = self.store.get(pk, "RUN#" + key)
-            if (
-                previous.get("status") != "SETTLED"
-                or previous.get("route") != asdict(selected)
-                or previous.get("request_hash") == request_hash
-            ):
-                raise Hold("COMPARISON_DENIED")
-            key = digest(encoded(["comparison", event_id, stage]))
         run = self.store.get(pk, "RUN#" + key) or dict(
             pk=pk, sk="RUN#" + key, attempt_no=0, status="READY"
         )
@@ -888,7 +795,6 @@ class Budget:
             # Historical owner probes use an isolated run partition but share TOTAL.
             development = bool(
                 development
-                or comparison
                 or self.store.settings.purpose == "rehearsal"
                 or self.store.partition(pk).removeprefix("DAILY#") != pk
             )
@@ -1097,8 +1003,6 @@ class Budget:
             attempt["correction_version"] = correction_version
         if rewrite_version is not None:
             attempt["rewrite_version"] = rewrite_version
-        if comparison:
-            attempt["comparison"] = True
         changes = [run, attempt, total, pending]
         if rollover_record is not None:
             changes.append(rollover_record)
@@ -1124,7 +1028,6 @@ class Budget:
                         raise Hold("ROUTE_DENIED")
                     if (
                         not simulated
-                        and not comparison
                         and rewrite_version is None
                         and correction_version is None
                         and repair_phase in (None, "initial")
@@ -1134,7 +1037,6 @@ class Budget:
                         allow_owner_supply = True
                 if len(slots["events"]) >= MAX_DRAFT_EVENTS and (
                     simulated
-                    or comparison
                     or (development and not allow_owner_supply)
                     or not budgeted_supply(self.store.settings, day)
                 ):

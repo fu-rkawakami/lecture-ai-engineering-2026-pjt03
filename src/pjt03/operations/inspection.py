@@ -1,6 +1,5 @@
 """One operator-only spot check per delivery day, independent of publication and scoring."""
 
-from collections import Counter
 from datetime import date
 
 from pjt03.collection.feed import ARXIV_ABS_PATH
@@ -136,27 +135,6 @@ def _read(desk: Desk):
     )
     desk.check(desk.now())
     return summary, rows, samples
-
-
-def report_metrics(store, grant, now):
-    reviews, checks = _records(store, grant, now)
-    samples = _samples(reviews, checks, grant, now)
-    counts = Counter(r["day"] for r in reviews if _eligible(r))
-    deferred = Counter(r["day"] for r in reviews if _deferred(r))
-
-    def metrics(day, state):
-        ready = state in {"DONE", "PARTIAL"} and day <= delivery_day(now, "early")
-        check = samples[day][1] if ready and day in samples else None
-        return dict(
-            excluded=counts[day] if ready else None,
-            deferred=deferred[day] if ready else None,
-            inspect_targets=int(day in samples) if ready else None,
-            inspect_checked=int(bool(check)) if ready else None,
-            inspect_mistaken=int(check["mistaken"]) if check else None,
-            inspect_seconds=check["seconds"] if check else None,
-        )
-
-    return metrics
 
 
 def dashboard(desk):

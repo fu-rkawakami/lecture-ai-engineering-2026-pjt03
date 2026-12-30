@@ -617,7 +617,7 @@ def test_window_old_policy_day_and_direct_dev_calls_keep_six_limit(isolated, mon
             )
 
 
-def test_window_owner_supply_rejects_rewrite_comparison_and_simulated(isolated, monkeypatch):
+def test_window_owner_supply_rejects_rewrite_and_simulated(isolated, monkeypatch):
     base, clock, win, run = _setup_window_shared(isolated, monkeypatch)
     store, sim, permit = shared_run.session(run)
     due = VIRTUAL_START + timedelta(days=1)
@@ -662,17 +662,6 @@ def test_window_owner_supply_rejects_rewrite_comparison_and_simulated(isolated, 
                     "r" * 64,
                     route=SOL,
                     simulated=True,
-                )
-            with pytest.raises(Hold, match="COMPARISON_DENIED"):
-                b.reserve(
-                    due,
-                    sim.now(),
-                    "c" * 64,
-                    "article",
-                    "r" * 64,
-                    route=SOL,
-                    simulated=False,
-                    comparison=True,
                 )
             # Also verify regular early 2026-12-24 stays capped at 6.
     base_clock = isolated[1]

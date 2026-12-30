@@ -265,3 +265,36 @@ def test_private_version_is_per_article_and_invalid_grant_preserves_papers(isola
 
     monkeypatch.setattr(products.Desk, "detail", fake_detail)
     assert [r["entry_id"] for r in call(isolated, "v1/news")["items"]] == [paper["id"]]
+
+
+def test_archive_hides_feature_without_erasing_records(isolated):
+    store, clock = isolated
+    other = dict(ITEM, name="Second", sources={"発表": "https://example.org/second"})
+    row = products.batch([ITEM, other], "owner", store.get("SETUP", "READY")["grant"], clock.now())
+    store.commit(row)
+    archived_key, active_key = list(row["records"])
+    row["records"][archived_key].update(
+        state="PUBLISHED", at=clock.now().isoformat(), archived_at=1
+    )
+    store.commit(row)
+    desk = call(isolated, BASE + "desk")
+    assert [i["id"] for i in desk["items"]] == [active_key]
+    assert not call(isolated, BASE + "read")["items"]
+    assert not call(isolated, "v1/news")["items"]
+    with pytest.raises(ApiError):
+        call(isolated, "v1/news/" + archived_key)
+    with pytest.raises(Hold):
+        call(
+            isolated,
+            BASE + "decision",
+            dict(id=archived_key, action="withdraw", version=row["revision"], confirmed=True),
+        )
+    call(
+        isolated,
+        BASE + "decision",
+        dict(id=active_key, version=desk["version"], action="approve", confirmed=True),
+    )
+    assert [i["entry_id"] for i in call(isolated, "v1/news")["items"]] == [active_key]
+    stored = store.get(products.PK, products.SK)["records"]
+    assert stored[archived_key] == row["records"][archived_key]
+    assert stored[archived_key]["archived_at"] == 1

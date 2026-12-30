@@ -1,7 +1,5 @@
 """Operator exclusion sampling with a simulated feed, model and transaction store."""
 
-import csv
-import io
 import json
 from datetime import timedelta
 
@@ -86,23 +84,7 @@ def test_exclusion_from_feed(isolated, monkeypatch):
         call(isolated, "admin/inspection", {}, user="reader")
     assert not list(store.query("INSPECTION", ""))
 
-    def row():
-        report = call(isolated, "admin/early-report")
-        assert item["title"] not in report["csv"] + report["markdown"]
-        return next(csv.DictReader(io.StringIO(report["csv"])))
-
-    before = row()
-    assert before["除外点検済み"] == "0" and before["誤除外"] == before["除外点検秒数"] == ""
     submit(isolated, view)
-    after = row()
-    assert (
-        after["除外点検済み"]
-        == after["除外点検対象"]
-        == after["誤除外"]
-        == after["AI対象外"]
-        == "1"
-    )
-    assert after["除外点検秒数"] == "43"
     with pytest.raises(Hold):
         submit(isolated, view, mistaken=False)
     done = inspect(isolated)
@@ -221,7 +203,7 @@ def test_race_with_revision_change(isolated, monkeypatch):
     assert not store.get("INSPECTION", view["day"])
 
 
-def test_backlog_by_day_matches_report_and_expiry(isolated, monkeypatch):
+def test_backlog_by_day_matches_desk_and_expiry(isolated, monkeypatch):
     store, clock = isolated
     exclude(isolated, monkeypatch)
     first = inspect(isolated)["entries"][0]
@@ -247,8 +229,6 @@ def test_backlog_by_day_matches_report_and_expiry(isolated, monkeypatch):
     assert len(view["entries"]) == view["totals"]["targets"] == view["totals"]["checked"] == 1
     assert view["entries"][0]["day"] == first["day"]
     assert call(isolated, "admin/desk")["review_count"] == 1
-    report = call(isolated, "admin/early-report")
-    assert list(csv.DictReader(io.StringIO(report["csv"])))[1]["除外点検対象"] == "0"
 
 
 def test_hidden_or_expired_target_cannot_be_scored(isolated, monkeypatch):
@@ -288,8 +268,5 @@ def test_checked_event_stays_pinned_or_disappears_with_its_record(isolated, monk
     updated = inspect(isolated)
     assert not updated["entries"]
     assert updated["totals"] == dict(targets=0, checked=0, mistaken=0, seconds=0)
-    report = call(isolated, "admin/early-report")
-    row = next(csv.DictReader(io.StringIO(report["csv"])))
-    assert row["除外点検済み"] == row["除外点検対象"] == "0"
     with pytest.raises(Hold):
         submit(isolated, view, id="another", version=1)
