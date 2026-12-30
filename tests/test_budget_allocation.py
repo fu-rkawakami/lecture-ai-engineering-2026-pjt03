@@ -146,3 +146,30 @@ def test_invalid_grant_cannot_raise_limit(day, extra):
             ),
             4000000,
         )
+
+
+def test_google_replay_grant_supplement_bounds():
+    from pjt03.run_control.allocations import breakdown, supplement
+
+    assert supplement({}) == (0, ())
+    eid = "a" * 64
+    total = dict(
+        pk="PROBE_DAY#2026-12-22",
+        sk="TOTAL",
+        google_replay_grant=dict(
+            day="2026-12-22", edition="2026-12-23", events=[eid], extra_micro_usd=750_000
+        ),
+    )
+    assert supplement(total) == (750_000, [eid])
+    assert breakdown(total, 4_000_000) == breakdown(
+        dict(pk="PROBE_DAY#2026-12-22", sk="TOTAL"), 4_000_000
+    )
+    for bad in (
+        dict(total, pk="PROBE_DAY#2026-12-23"),
+        dict(
+            total, google_replay_grant=dict(total["google_replay_grant"], extra_micro_usd=750_001)
+        ),
+        dict(total, google_replay_grant=dict(total["google_replay_grant"], events=["bad"])),
+    ):
+        with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+            supplement(bad)

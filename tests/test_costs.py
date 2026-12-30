@@ -249,3 +249,56 @@ def test_prior_effort_routes_denied(budget, stage, previous):
     budget.settle(ticket, NOW, "UNKNOWN")
     actual = budget.settle(ticket, NOW, "CHARGED_FAILURE", usage=USAGE)
     assert actual == old.micros(USAGE.inputs, USAGE.outputs)
+
+
+def test_exhausted_replay_and_article_checks_settled_cap(make_run):
+    from dataclasses import asdict
+    from datetime import date
+
+    from pjt03.adapters.dynamo import pack
+    from pjt03.common.config import OperationsLedger, digest, encoded
+    from pjt03.run_control.costs import REPAIR_POLICY, Attempt, exhausted_article, exhausted_replay
+
+    store = make_run(purpose="dev").store
+    store.settings = OperationsLedger("early")
+    day = date(2026, 12, 23)
+    eid = "b" * 64
+    pk = "PROBE#" + str(day)
+    key = digest(encoded([eid, "article", None]))
+    attempt_sk = Attempt(pk, key, 1).sk
+    req_hash = "c" * 64
+    store.commit(
+        dict(pk="SETUP", sk="READY", fact_replay={eid: "a" * 64}),
+        dict(
+            pk=pk,
+            sk="RUN#" + key,
+            status="SETTLED",
+            repair_policy=REPAIR_POLICY,
+            attempt_no=1,
+            request_hash=req_hash,
+        ),
+        dict(
+            pk=pk,
+            sk=attempt_sk,
+            outcome="DONE",
+            status="SETTLED",
+            stage="article",
+            event_id=eid,
+            route=asdict(ROUTES["article"]),
+            simulated=False,
+            request_hash=req_hash,
+            output_hash="",
+            repair_phase="initial",
+            max_output=16384,
+            usage=dict(visible=152, thinking=16232),
+        ),
+    )
+    assert exhausted_article(store, day, eid)
+    assert not exhausted_replay(store, day, "other", "article")
+    assert not exhausted_replay(store, date(2026, 12, 24), eid, "article")
+    assert not exhausted_replay(store, day, eid, "question")
+    store.commit(dict(pk="CACHE", sk=req_hash, value="cached"))
+    assert not exhausted_article(store, day, eid)
+    store.client.delete_item(TableName=store.table, Key=pack(dict(pk="CACHE", sk=req_hash)))
+    store.commit(dict(pk="NEWS", sk=eid, state="READY"))
+    assert not exhausted_article(store, day, eid)
