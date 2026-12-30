@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { PrimaryRegistration, type Register } from "./discovery-primary";
+import { PrimaryRegistration, type PrimarySubmit, type Register } from "./discovery-primary";
 import {
   MAX_SELECTED_CANDIDATES,
+  buildSelectionSnapshotKey,
   candidateNumberMap,
   computeNextSelectedIds,
   formatCandidateTitle,
@@ -12,7 +13,8 @@ import {
   isReviewableCandidate,
   resolveSelectedEntries,
   truncateCodePoints,
-  validateSubmissionIds,
+  validateSubmissionSnapshot,
+  type SubmissionSnapshot,
 } from "./discovery-selection";
 import { freshnessDays, freshnessLabel } from "./freshness";
 import { DiscoveryRules, type FeedRule } from "./discovery-rules";
@@ -286,10 +288,11 @@ function normalizeQuery(value: string) {
   return value.normalize("NFKC").toLowerCase().trim();
 }
 
-function Candidates({ report, register }: { report: DiscoveryReport; register: Register }) {
+export function Candidates({ report, register }: { report: DiscoveryReport; register: PrimarySubmit }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [invalidationNotice, setInvalidationNotice] = useState("");
   const canRegister = report.can_register === true;
+  const canDraft = report.can_draft === true;
   const reviewable = (item: Candidate) => isReviewableCandidate(canRegister, item);
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(10);
@@ -325,37 +328,98 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
   const selectedIdSet = new Set(activeIds);
   const activeIdsKey = activeIds.join(":");
   const droppedIdsKey = droppedIds.join(":");
-  const latestReportRef = useRef({ visible, canRegister, activeIds });
-  latestReportRef.current = { visible, canRegister, activeIds };
+  const selectionContentKey = buildSelectionSnapshotKey({
+    day: report.day,
+    canDraft,
+    entries: selectedEntries,
+  });
+  const latestReportRef = useRef({
+    day: report.day,
+    visible,
+    canRegister,
+    canDraft,
+    activeIds,
+  });
+  latestReportRef.current = {
+    day: report.day,
+    visible,
+    canRegister,
+    canDraft,
+    activeIds,
+  };
+  const prevReportMetaRef = useRef({
+    day: report.day,
+    activeIdsKey,
+    contentKey: selectionContentKey,
+  });
 
   const registerDirtyChecker = useCallback((checker: () => boolean) => {
     isFormDirtyRef.current = checker;
+  }, []);
+  const unregisterDirtyChecker = useCallback((checker: () => boolean) => {
+    if (isFormDirtyRef.current === checker) {
+      isFormDirtyRef.current = () => false;
+    }
   }, []);
   const registerRemoveButton = useCallback((id: string, element: HTMLButtonElement | null) => {
     if (element) removeButtonsRef.current.set(id, element);
     else removeButtonsRef.current.delete(id);
   }, []);
   const validateSubmission = useCallback(
-    (ids: string[]) =>
-      validateSubmissionIds({
-        ids,
-        activeIds: latestReportRef.current.activeIds,
-        visible: latestReportRef.current.visible,
-        canRegister: latestReportRef.current.canRegister,
+    (snapshot: SubmissionSnapshot) =>
+      validateSubmissionSnapshot({
+        snapshot,
+        current: {
+          day: latestReportRef.current.day,
+          activeIds: latestReportRef.current.activeIds,
+          visible: latestReportRef.current.visible,
+          canRegister: latestReportRef.current.canRegister,
+          canDraft: latestReportRef.current.canDraft,
+          routeNames: names,
+        },
       }),
     [],
   );
 
   useEffect(() => {
-    if (droppedIds.length === 0) return;
-    setSelectedIds(activeIds);
-    isFormDirtyRef.current = () => false;
-    setInvalidationNotice(
-      activeIds.length > 0
-        ? "選択中の一部候補が登録対象外または非表示になったため選択から除外し、入力内容を初期化しました。残りの候補を確認のうえ入力し直してください。"
-        : "選択中の候補が登録対象外または非表示になったため選択を解除しました。",
-    );
-  }, [droppedIdsKey, activeIdsKey, droppedIds.length, activeIds]);
+    const prev = prevReportMetaRef.current;
+    prevReportMetaRef.current = {
+      day: report.day,
+      activeIdsKey,
+      contentKey: selectionContentKey,
+    };
+    if (prev.day !== report.day && (selectedIds.length > 0 || activeIds.length > 0)) {
+      setSelectedIds([]);
+      setInvalidationNotice("配信日が変わったため選択と入力を初期化しました。最新の候補を確認してください。");
+      return;
+    }
+    if (droppedIds.length > 0) {
+      setSelectedIds(activeIds);
+      setInvalidationNotice(
+        activeIds.length > 0
+          ? "選択中の一部候補が登録対象外または非表示になったため選択から除外し、入力内容を初期化しました。残りの候補を確認のうえ入力し直してください。"
+          : "選択中の候補が登録対象外または非表示になったため選択を解除しました。",
+      );
+      return;
+    }
+    if (
+      activeIds.length > 0 &&
+      prev.activeIdsKey === activeIdsKey &&
+      prev.contentKey !== selectionContentKey
+    ) {
+      setInvalidationNotice(
+        "原稿作成の許可条件または取得結果が変わったため、確認と入力を初期化しました。最新の内容を確認のうえ入力し直してください。",
+      );
+    }
+  }, [
+    report.day,
+    droppedIdsKey,
+    activeIdsKey,
+    selectionContentKey,
+    droppedIds.length,
+    activeIds,
+    selectedIds.length,
+  ]);
 
   useEffect(() => {
     const target = pendingFocusRef.current;
@@ -485,7 +549,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
             {report.total > visible.length && "絞り込みの対象は表示可能な" + visible.length + "件です。"}
           </p>
           {visible.some((i) => i.priority) && (
-            <p className={styles.muted}>同じ番号は同一発表の可能性があります。内容を確認して個別に登録するか、上の「出典の継続許可」で対象範囲を指定してください。</p>
+            <p className={styles.muted}>同じ「確認候補」番号は同一発表の可能性があります。内容を確認して個別に登録するか、上の「出典の継続許可」で対象範囲を指定してください。</p>
           )}
           {invalidationNotice && <p role="alert" className={styles.alertNotice}>{invalidationNotice}</p>}
           {visible.some(reviewable) && (
@@ -547,17 +611,18 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
       )}
       {selectedEntries.length > 0 && canRegister && (
         <PrimaryRegistration
-          key={activeIdsKey}
+          key={selectionContentKey}
           day={report.day}
-          canDraft={report.can_draft === true}
+          canDraft={canDraft}
           entries={selectedEntries}
           register={register}
           onRemove={handleRemove}
           registerDirtyChecker={registerDirtyChecker}
+          unregisterDirtyChecker={unregisterDirtyChecker}
           registerRemoveButton={registerRemoveButton}
           validateSubmission={validateSubmission}
           onSubmissionInvalidated={() =>
-            setInvalidationNotice("送信対象の候補または登録権限が変わったため送信を中止しました。最新の候補を確認してください。")
+            setInvalidationNotice("送信対象の候補・取得結果・または登録権限が変わったため送信を中止しました。最新の候補を確認してください。")
           }
         />
       )}
@@ -573,7 +638,7 @@ function Candidates({ report, register }: { report: DiscoveryReport; register: R
   );
 }
 
-export function Discovery({ load, register, manage }: { load: () => Promise<DiscoveryReport>; register: Register; manage: Register }) {
+export function Discovery({ load, register, manage }: { load: () => Promise<DiscoveryReport>; register: PrimarySubmit; manage: Register }) {
   const [report, setReport] = useState<DiscoveryReport | null>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {

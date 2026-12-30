@@ -2,9 +2,11 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
+  entryContentSignature,
   sanitizeDisplayText,
   type SelectableCandidate,
   type SelectedCandidateEntry,
+  type SubmissionSnapshot,
 } from "./discovery-selection";
 import { SourceType, type ProductKind } from "./source-type";
 import { sourceKinds } from "./source-footer";
@@ -15,18 +17,17 @@ import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
 
 export type Register = (data: object, confirmation: string) => Promise<void>;
+export type PrimarySubmit = (data: object) => Promise<void>;
 
 const https = { type: "url", pattern: "https://.+", maxLength: 1024 };
 
-type PendingSubmission<T extends SelectableCandidate> = {
-  ids: string[];
+type PendingSubmission<T extends SelectableCandidate> = SubmissionSnapshot & {
   entries: SelectedCandidateEntry<T>[];
   payload: object;
   kind: ProductKind;
   sourceName: string;
   product: string;
   release: string;
-  allowDraft: boolean;
 };
 
 const FOCUSABLE_SELECTOR =
@@ -39,6 +40,7 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
   canDraft,
   onRemove,
   registerDirtyChecker,
+  unregisterDirtyChecker,
   registerRemoveButton,
   validateSubmission,
   onSubmissionInvalidated,
@@ -46,11 +48,12 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
   canDraft: boolean;
   day: string;
   entries: SelectedCandidateEntry<T>[];
-  register: Register;
+  register: PrimarySubmit;
   onRemove: (id: string, index: number) => void;
   registerDirtyChecker: (checker: () => boolean) => void;
+  unregisterDirtyChecker: (checker: () => boolean) => void;
   registerRemoveButton: (id: string, element: HTMLButtonElement | null) => void;
-  validateSubmission: (ids: string[]) => boolean;
+  validateSubmission: (snapshot: SubmissionSnapshot) => boolean;
   onSubmissionInvalidated: () => void;
 }) {
   const [kind, setKind] = useState<ProductKind>("official");
@@ -78,7 +81,7 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
           if (["button", "submit", "reset", "hidden"].includes(control.type)) continue;
           if (control.type === "checkbox" || control.type === "radio") {
             if (control.checked) return true;
-          } else if (control.value !== "") {
+          } else if (control.value !== "" || control.validity.badInput) {
             return true;
           }
         } else if (control instanceof HTMLTextAreaElement) {
@@ -93,9 +96,9 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
     };
     registerDirtyChecker(isDirty);
     return () => {
-      registerDirtyChecker(() => false);
+      unregisterDirtyChecker(isDirty);
     };
-  }, [kind, draft, registerDirtyChecker]);
+  }, [kind, draft, registerDirtyChecker, unregisterDirtyChecker]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -119,7 +122,15 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
 
   const approveConfirm = () => {
     if (!pending || approvingRef.current) return;
-    if (!validateSubmission(pending.ids)) {
+    if (
+      (pending.allowDraft && !canDraft) ||
+      !validateSubmission({
+        day: pending.day,
+        ids: pending.ids,
+        allowDraft: pending.allowDraft,
+        entrySignatures: pending.entrySignatures,
+      })
+    ) {
       closeConfirm();
       onSubmissionInvalidated();
       return;
@@ -128,7 +139,7 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
     const { payload } = pending;
     if (dialogRef.current?.open) dialogRef.current.close();
     setPending(null);
-    void register(payload, "");
+    void register(payload);
   };
 
   const trapDialogTab = (event: KeyboardEvent<HTMLDialogElement>) => {
@@ -169,13 +180,18 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
         onSubmit={(event) => {
           event.preventDefault();
           const ids = entries.map((entry) => entry.item.id);
-          if (ids.length < 1 || ids.length > 5 || !validateSubmission(ids)) {
-            onSubmissionInvalidated();
-            return;
-          }
+          const entrySignatures = entries.map(entryContentSignature);
           const form = new FormData(event.currentTarget);
           const read = (key: string) => String(form.get(key) ?? "").trim();
           const allowDraft = canDraft && draft && form.has("draft");
+          if (
+            ids.length < 1 ||
+            ids.length > 5 ||
+            !validateSubmission({ day, ids, allowDraft, entrySignatures })
+          ) {
+            onSubmissionInvalidated();
+            return;
+          }
           const sourceName = read("source_name");
           const productValue = read("product");
           const releaseValue = read("release");
@@ -195,17 +211,23 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
             confirmed: form.has("confirmed"),
             ...(allowDraft ? { draft: true, draft_basis: read("draft_basis") } : {}),
           };
-          returnFocusRef.current = submitButtonRef.current;
+          const active = document.activeElement;
+          returnFocusRef.current =
+            active instanceof HTMLElement && formRef.current?.contains(active)
+              ? active
+              : submitButtonRef.current;
           approvingRef.current = false;
           setPending({
+            day,
             ids,
+            allowDraft,
+            entrySignatures,
             entries: entries.map((entry) => ({ ...entry })),
             payload,
             kind,
             sourceName,
             product: productValue,
             release: releaseValue,
-            allowDraft,
           });
         }}
       >
@@ -317,7 +339,7 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
         {pending && (
           <>
             <h4 id={confirmTitleId}>出典の登録内容を確認</h4>
-            <div className={styles.confirmBody}>
+            <div className={styles.confirmBody} role="region" aria-label="登録確認の詳細" tabIndex={0}>
               <p id={confirmDescId}>
                 選択した{pending.ids.length}件を、同じ出典（{sourceKinds[pending.kind]}）に紐付けて登録しますか？
               </p>

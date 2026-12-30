@@ -501,6 +501,10 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   ) => {
     if (sharedDaily && !["decision", "edit", "inspection"].includes(path)) return;
     const skipNativeConfirm = confirmedInDialog && path === "discovery/primary";
+    if (stale && skipNativeConfirm) {
+      setNotice("表示が最新ではありません。「更新」で最新の情報を取得してから登録してください。");
+      return;
+    }
     if (locked.current || stale || (!skipNativeConfirm && !window.confirm(confirmText))) return;
     deskEpoch.current += 1;
     let advanced = false;
@@ -935,7 +939,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                     <Discovery
                       load={loadDiscovery}
-                      register={(data, confirmation) => dispatchSend("discovery/primary", data, confirmation, undefined, true)}
+                      register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
                     />
                   )}

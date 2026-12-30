@@ -163,6 +163,83 @@ export function computeNextSelectedIds(
   };
 }
 
+export type SubmissionSnapshot = {
+  day: string;
+  ids: string[];
+  allowDraft: boolean;
+  entrySignatures: string[];
+};
+
+export function entryContentSignature(
+  entry: Pick<SelectedCandidateEntry, "item" | "fullTitle" | "routeLabel">,
+): string {
+  return `${entry.item.id}\0${entry.fullTitle}\0${entry.routeLabel}`;
+}
+
+export function buildSelectionSnapshotKey({
+  day,
+  canDraft,
+  entries,
+}: {
+  day: string;
+  canDraft: boolean;
+  entries: readonly Pick<SelectedCandidateEntry, "item" | "fullTitle" | "routeLabel">[];
+}): string {
+  return JSON.stringify([day, canDraft === true, entries.map(entryContentSignature)]);
+}
+
+export function validateSubmissionSnapshot<T extends SelectableCandidate>({
+  snapshot,
+  current,
+}: {
+  snapshot: SubmissionSnapshot;
+  current: {
+    day: string;
+    activeIds: readonly string[];
+    visible: readonly T[];
+    canRegister: boolean;
+    canDraft: boolean;
+    routeNames: ReadonlyMap<string, string>;
+  };
+}): boolean {
+  if (
+    current.canRegister !== true ||
+    snapshot.day !== current.day ||
+    (snapshot.allowDraft && current.canDraft !== true) ||
+    snapshot.ids.length < 1 ||
+    snapshot.ids.length > MAX_SELECTED_CANDIDATES ||
+    snapshot.ids.length !== current.activeIds.length ||
+    snapshot.entrySignatures.length !== snapshot.ids.length
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  const visibleById = new Map<string, T>();
+  for (const item of current.visible) {
+    visibleById.set(item.id, item);
+  }
+  for (let i = 0; i < snapshot.ids.length; i += 1) {
+    const id = snapshot.ids[i];
+    if (id !== current.activeIds[i] || seen.has(id)) {
+      return false;
+    }
+    seen.add(id);
+    const item = visibleById.get(id);
+    if (!item || !isReviewableCandidate(current.canRegister, item)) {
+      return false;
+    }
+    const sig = entryContentSignature({
+      item,
+      fullTitle: formatCandidateTitle(item.title),
+      routeLabel: formatRouteLabel(item.routes, current.routeNames),
+    });
+    if (sig !== snapshot.entrySignatures[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function validateSubmissionIds<T extends SelectableCandidate>({
   ids,
   activeIds,

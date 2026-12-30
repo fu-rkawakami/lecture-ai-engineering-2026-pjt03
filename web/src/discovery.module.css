@@ -193,6 +193,11 @@
   flex: 1 1 auto;
   padding-right: 4px;
 }
+.confirmBody:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: -3px;
+  border-radius: 4px;
+}
 .confirmDialog .confirmBody > p { margin-top: 0; font-size: 14px; line-height: 1.6; color: var(--ink); }
 .confirmMeta {
   margin: 12px 0;

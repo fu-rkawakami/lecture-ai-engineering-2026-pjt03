@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   MAX_SELECTED_CANDIDATES,
   TITLE_SUMMARY_CODE_POINTS,
+  buildSelectionSnapshotKey,
   candidateNumberMap,
   computeNextSelectedIds,
+  entryContentSignature,
   formatCandidateTitle,
   formatRouteLabel,
   isReviewableCandidate,
@@ -12,6 +14,7 @@ import {
   sanitizeDisplayText,
   truncateCodePoints,
   validateSubmissionIds,
+  validateSubmissionSnapshot,
 } from "../src/discovery-selection.ts";
 
 const ROUTE_NAMES = new Map([
@@ -178,6 +181,137 @@ test("validateSubmissionIds enforces order, eligibility, permission, and exact I
   );
   assert.equal(
     validateSubmissionIds({ ids: [], activeIds: [], visible, canRegister: true }),
+    false,
+  );
+});
+
+test("buildSelectionSnapshotKey ignores offList changes and tracks day, canDraft, title, routes, and order", () => {
+  const visible = [
+    makeItem({ id: "a", title: "Alpha", routes: ["hf_hub"] }),
+    makeItem({ id: "b", title: "Beta", routes: ["web_search"], cited: true }),
+  ];
+  const r1 = resolveSelectedEntries({
+    selectedIds: ["a", "b"],
+    visible,
+    renderedIds: new Set(["a", "b"]),
+    canRegister: true,
+    routeNames: ROUTE_NAMES,
+  });
+  const r2 = resolveSelectedEntries({
+    selectedIds: ["a", "b"],
+    visible,
+    renderedIds: new Set(),
+    canRegister: true,
+    routeNames: ROUTE_NAMES,
+  });
+  const keyBase = buildSelectionSnapshotKey({
+    day: "2026-12-30",
+    canDraft: true,
+    entries: r1.entries,
+  });
+  assert.equal(
+    buildSelectionSnapshotKey({ day: "2026-12-30", canDraft: true, entries: r2.entries }),
+    keyBase,
+  );
+  assert.notEqual(
+    buildSelectionSnapshotKey({ day: "2026-12-31", canDraft: true, entries: r1.entries }),
+    keyBase,
+  );
+  assert.notEqual(
+    buildSelectionSnapshotKey({ day: "2026-12-30", canDraft: false, entries: r1.entries }),
+    keyBase,
+  );
+  assert.notEqual(
+    buildSelectionSnapshotKey({
+      day: "2026-12-30",
+      canDraft: true,
+      entries: [r1.entries[1], r1.entries[0]],
+    }),
+    keyBase,
+  );
+  const renamed = resolveSelectedEntries({
+    selectedIds: ["a", "b"],
+    visible: [makeItem({ id: "a", title: "Alpha Renamed", routes: ["hf_hub"] }), visible[1]],
+    renderedIds: new Set(["a", "b"]),
+    canRegister: true,
+    routeNames: ROUTE_NAMES,
+  });
+  assert.notEqual(
+    buildSelectionSnapshotKey({ day: "2026-12-30", canDraft: true, entries: renamed.entries }),
+    keyBase,
+  );
+});
+
+test("validateSubmissionSnapshot rejects can_draft revocation, day change, title/route change, and order mismatch", () => {
+  const visible = [
+    makeItem({ id: "a", title: "Alpha", routes: ["hf_hub"] }),
+    makeItem({ id: "b", title: "Beta", routes: ["web_search"], cited: true }),
+  ];
+  const resolved = resolveSelectedEntries({
+    selectedIds: ["a", "b"],
+    visible,
+    renderedIds: new Set(["a", "b"]),
+    canRegister: true,
+    routeNames: ROUTE_NAMES,
+  });
+  const baseSnapshot = {
+    day: "2026-12-30",
+    ids: ["a", "b"],
+    allowDraft: true,
+    entrySignatures: resolved.entries.map(entryContentSignature),
+  };
+  const current = {
+    day: "2026-12-30",
+    activeIds: ["a", "b"],
+    visible,
+    canRegister: true,
+    canDraft: true,
+    routeNames: ROUTE_NAMES,
+  };
+  assert.equal(validateSubmissionSnapshot({ snapshot: baseSnapshot, current }), true);
+  assert.equal(
+    validateSubmissionSnapshot({ snapshot: baseSnapshot, current: { ...current, canDraft: false } }),
+    false,
+  );
+  assert.equal(
+    validateSubmissionSnapshot({
+      snapshot: { ...baseSnapshot, allowDraft: false },
+      current: { ...current, canDraft: false },
+    }),
+    true,
+  );
+  assert.equal(
+    validateSubmissionSnapshot({
+      snapshot: baseSnapshot,
+      current: { ...current, day: "2026-12-31" },
+    }),
+    false,
+  );
+  assert.equal(
+    validateSubmissionSnapshot({
+      snapshot: baseSnapshot,
+      current: {
+        ...current,
+        visible: [makeItem({ id: "a", title: "Changed", routes: ["hf_hub"] }), visible[1]],
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    validateSubmissionSnapshot({
+      snapshot: baseSnapshot,
+      current: {
+        ...current,
+        visible: [makeItem({ id: "a", title: "Alpha", routes: ["durability"] }), visible[1]],
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    validateSubmissionSnapshot({
+      snapshot: { ...baseSnapshot, ids: ["b", "a"] },
+      current,
+    }),
     false,
   );
 });

@@ -29,8 +29,11 @@ import asyncio
 import json
 import mimetypes
 import os
+import shutil
 import socket
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -732,17 +735,103 @@ async def run_selection_suite(browser, out_dir: Path, width: int, height: int) -
         await expect(panel).to_contain_text("選択中 2件")
         await expect(form).not_to_contain_text("候補 #11")
 
-        # 5. Also verify dirty detection for source_kind change
-        await form.get_by_label("出典の種類").select_option("report")
-        state["dialog_queue"] = ["accept"]
-        state["dialogs"].clear()
-        await form.get_by_role("button", name="候補 #1（").press("Enter")
-        assert len(state["dialogs"]) == 1
-        await expect(form.get_by_role("button", name="候補 #2（")).to_be_focused()
-        await expect(form.get_by_label("出典の種類")).to_have_value("official")
+        # 4b. Priority-number disambiguation note
+        await expect(panel).to_contain_text("同じ「確認候補」番号は同一発表の可能性があります。")
 
-        # 6. Last item removal while filtered to 0 matches focuses permanent heading
-        await form.locator('input[name="official"]').fill("https://example.org/tmp")
+        # 5. Individual dirty-field checks + checkbox add/remove/zero-removal discard confirm
+        for field_name, setup_fn in (
+            (
+                "source_kind",
+                lambda: form.get_by_label("出典の種類").select_option("report"),
+            ),
+            (
+                "source_name",
+                lambda: form.locator('input[name="source_name"]').fill("SynthOutlet"),
+            ),
+            (
+                "official",
+                lambda: form.locator('input[name="official"]').fill("https://example.org/dirty"),
+            ),
+            ("confirmed", lambda: form.locator('input[name="confirmed"]').check()),
+            ("draft", lambda: form.locator('input[name="draft"]').check()),
+            (
+                "draft_basis",
+                lambda: form.locator('input[name="draft_basis"]').fill("https://example.org/lic"),
+            ),
+        ):
+            await setup_fn()
+            # Trigger via checkbox add (#3) -> dismiss retains selection & value
+            cb3 = panel.get_by_role("checkbox", name="候補 #3（")
+            state["dialog_queue"] = ["dismiss"]
+            state["dialogs"].clear()
+            await cb3.click()
+            assert len(state["dialogs"]) == 1, f"{field_name}: discard confirm missing on add"
+            await expect(cb3).not_to_be_checked()
+            await expect(cb3).to_be_focused()
+            if field_name == "source_kind":
+                await expect(form.get_by_label("出典の種類")).to_have_value("report")
+                # Keep report selected so next iteration tests source_name cleanly
+                continue
+            if field_name == "draft":
+                await expect(form.locator('input[name="draft"]')).to_be_checked()
+                # Keep draft checked so next iteration tests draft_basis cleanly
+                continue
+            state["dialog_queue"] = ["accept"]
+            state["dialogs"].clear()
+            await cb3.click()
+            assert len(state["dialogs"]) == 1, f"{field_name}: discard confirm missing on accept"
+            await expect(cb3).to_be_checked()
+            await expect(cb3).to_be_focused()
+            # Uncheck #3 cleanly (form is fresh after accept)
+            state["dialogs"].clear()
+            await cb3.click()
+            assert len(state["dialogs"]) == 0
+            await expect(cb3).not_to_be_checked()
+
+        # Numeric badInput ("1e" leaves value === "" while validity.badInput === true)
+        interval_input = form.locator('input[name="interval"]')
+        await interval_input.click()
+        await page.keyboard.type("1e")
+        assert await interval_input.evaluate(
+            "el => el.value === '' && el.validity.badInput === true"
+        )
+        cb3 = panel.get_by_role("checkbox", name="候補 #3（")
+        state["dialog_queue"] = ["dismiss"]
+        state["dialogs"].clear()
+        await cb3.click()
+        assert len(state["dialogs"]) == 1, "badInput did not trigger discard confirm"
+        await expect(cb3).not_to_be_checked()
+        state["dialog_queue"] = ["accept"]
+        await cb3.click()
+        await expect(cb3).to_be_checked()
+        await cb3.click()  # back to #1, #2 cleanly
+
+        # Checkbox partial removal (2->1) while dirty: dismiss keeps both & input, accept clears
+        await form.locator('input[name="official"]').fill("https://example.org/cb-remove")
+        cb1 = panel.get_by_role("checkbox", name="候補 #1（")
+        state["dialog_queue"] = ["dismiss"]
+        state["dialogs"].clear()
+        await cb1.click()
+        assert len(state["dialogs"]) == 1 and len(state["posts"]) == 0
+        await expect(cb1).to_be_checked()
+        await expect(cb1).to_be_focused()
+        await expect(form.locator('input[name="official"]')).to_have_value(
+            "https://example.org/cb-remove"
+        )
+        state["dialog_queue"] = ["accept"]
+        await cb1.click()
+        await expect(cb1).not_to_be_checked()
+        await expect(form.locator('input[name="official"]')).to_have_value("")
+
+        # 6. Last item removal via checkbox & button while filtered to 0 matches focuses permanent heading
+        await form.locator('input[name="official"]').fill("https://example.org/cb-zero")
+        cb2 = panel.get_by_role("checkbox", name="候補 #2（")
+        state["dialog_queue"] = ["dismiss"]
+        await cb2.click()
+        await expect(cb2).to_be_checked()
+        await expect(form.locator('input[name="official"]')).to_have_value(
+            "https://example.org/cb-zero"
+        )
         await panel.get_by_label("発見経路で絞り込む").select_option("arxiv")
         await expect(panel).to_contain_text("表示範囲にこの経路の候補はありません。")
         state["dialog_queue"] = ["accept"]
@@ -780,12 +869,17 @@ async def run_selection_suite(browser, out_dir: Path, width: int, height: int) -
         await expect(dialog).to_contain_text("候補 #1")
         await assert_no_horizontal_overflow(page, f"{width}px confirm dialog")
 
-        # Tab trap inside dialog
+        # Tab trap inside dialog: scroll region -> cancel -> approve -> scroll region
+        confirm_body = dialog.get_by_role("region", name="登録確認の詳細")
         cancel_btn = dialog.get_by_role("button", name="キャンセル")
         approve_btn = dialog.get_by_role("button", name="登録を確定する")
         await expect(cancel_btn).to_be_focused()
         await page.keyboard.press("Shift+Tab")
+        await expect(confirm_body).to_be_focused()
+        await page.keyboard.press("Shift+Tab")
         await expect(approve_btn).to_be_focused()
+        await page.keyboard.press("Tab")
+        await expect(confirm_body).to_be_focused()
         await page.keyboard.press("Tab")
         await expect(cancel_btn).to_be_focused()
 
@@ -797,6 +891,16 @@ async def run_selection_suite(browser, out_dir: Path, width: int, height: int) -
         await expect(form.locator('input[name="official"]')).to_have_value(
             "https://example.org/ORDER/release"
         )
+
+        # Pressing Enter inside an input field opens dialog and Escape/Cancel restores focus to that input
+        change_input = form.locator('input[name="change"]')
+        await change_input.focus()
+        await page.keyboard.press("Enter")
+        await expect(dialog).to_be_visible()
+        await page.keyboard.press("Escape")
+        await expect(dialog).not_to_be_visible()
+        assert len(state["posts"]) == 0
+        await expect(change_input).to_be_focused()
 
         # Re-submit still requires explicit confirmation; cancel button also keeps 0 POST
         await submit_btn.click()
@@ -887,16 +991,25 @@ async def run_selection_suite(browser, out_dir: Path, width: int, height: int) -
         await page.get_by_role("button", name="情報源").click()
         await heading.wait_for(state="visible")
 
-        # 10. can_register=false & 401/403 & tab leave clear selection and send 0 invalid POST
+        # 10. Permission loss / 403 / 401 / tab leave starting WITH active selection AND dirty inputs
+        # 10a. can_register becomes false while #1 and off-list #11 are selected and filled
+        await search.fill("INT4")
+        await panel.get_by_role("checkbox", name="候補 #11").check()
+        await panel.get_by_role("button", name="絞り込みを解除").click()
+        await panel.get_by_role("checkbox", name="候補 #1（").check()
+        await fill_valid_form(form, "REVOKED", with_draft=True)
         state["can_register"] = False
+        state["posts"].clear()
         await page.get_by_role("button", name="更新").click()
         await page.get_by_role("button", name="情報源").wait_for(state="visible")
         await page.get_by_role("button", name="情報源").click()
         await heading.wait_for(state="visible")
         await expect(panel.get_by_role("checkbox")).to_have_count(0)
         await expect(form).to_have_count(0)
+        await expect(panel).not_to_contain_text("HIDDEN_UNCITED_SECRET_TITLE")
+        assert len(state["posts"]) == 0
 
-        # 401 on submit tears down desk and sends no hidden/invalid IDs
+        # 10b. 401 on submit tears down desk and sends no hidden/invalid IDs
         state["can_register"] = True
         await page.get_by_role("button", name="更新").click()
         await page.get_by_role("button", name="情報源").click()
@@ -913,19 +1026,25 @@ async def run_selection_suite(browser, out_dir: Path, width: int, height: int) -
         assert await page.locator('section[aria-label="ニュースの発見経路"]').count() == 0
         assert len(state["posts"]) == 1
 
-        # Tab leave clears selection
+        # 10c. Tab leave with selection & input clears selection
         state["post_mode"] = "ok"
         await page.get_by_role("button", name="更新").click()
         await page.get_by_role("button", name="情報源").click()
         await heading.wait_for(state="visible")
         await panel.get_by_role("checkbox", name="候補 #1（").check()
+        await form.locator('input[name="official"]').fill("https://example.org/tab-leave")
         await page.get_by_role("button", name="原稿").click()
         await page.get_by_role("button", name="情報源").click()
         await heading.wait_for(state="visible")
         await expect(panel).to_contain_text("選択中 0件")
         await expect(form).to_have_count(0)
 
-        # 403 on discovery fetch clears candidates and sends 0 invalid POST
+        # 10d. 403 on discovery fetch starting WITH active selection & dirty inputs
+        await search.fill("INT4")
+        await panel.get_by_role("checkbox", name="候補 #11").check()
+        await panel.get_by_role("button", name="絞り込みを解除").click()
+        await panel.get_by_role("checkbox", name="候補 #1（").check()
+        await fill_valid_form(form, "FETCH403", with_draft=True)
         state["discovery_status"] = 403
         state["posts"].clear()
         await page.get_by_role("button", name="更新").click()
@@ -933,6 +1052,7 @@ async def run_selection_suite(browser, out_dir: Path, width: int, height: int) -
         await expect(panel.get_by_role("alert")).to_contain_text("取得記録を読み込めませんでした。")
         await expect(panel.get_by_role("checkbox")).to_have_count(0)
         await expect(form).to_have_count(0)
+        await expect(panel).not_to_contain_text("opt-team/Core-2.0-INT4-Fast")
         await expect(panel).not_to_contain_text("HIDDEN_UNCITED_SECRET_TITLE")
         assert len(state["posts"]) == 0
         state["discovery_status"] = 200
@@ -1016,6 +1136,53 @@ async def run_dup_suite(browser, out_dir: Path, width: int, height: int) -> None
         dialog_no_x = await dialog.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         assert dialog_no_x, f"{width}px dup-5 dialog internal horizontal overflow"
 
+        # Keyboard-only scrolling of confirmBody to the end (5th duplicate item)
+        confirm_body = dialog.get_by_role("region", name="登録確認の詳細")
+        await expect(dialog.get_by_role("button", name="キャンセル")).to_be_focused()
+        await page.keyboard.press("Shift+Tab")
+        await expect(confirm_body).to_be_focused()
+        scroll_metrics = await confirm_body.evaluate(
+            "el => ({ sh: el.scrollHeight, ch: el.clientHeight, st: el.scrollTop })"
+        )
+        if width == 320:
+            assert scroll_metrics["sh"] > scroll_metrics["ch"], (
+                f"320px dup-5 confirmBody must be scrollable: {scroll_metrics}"
+            )
+            await page.keyboard.press("PageDown")
+            await page.wait_for_function(
+                """() => {
+                  const el = document.querySelector('[role="region"][aria-label="登録確認の詳細"]');
+                  return !!el && el.scrollTop > 0;
+                }""",
+                timeout=3000,
+            )
+            await page.keyboard.press("End")
+            await page.wait_for_function(
+                """() => {
+                  const el = document.querySelector('[role="region"][aria-label="登録確認の詳細"]');
+                  return !!el && el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+                }""",
+                timeout=3000,
+            )
+            fifth_visible = (
+                await dialog.locator("ol li")
+                .nth(4)
+                .evaluate(
+                    """(li) => {
+                  const body = li.closest('[role="region"]');
+                  const br = body.getBoundingClientRect();
+                  const lr = li.getBoundingClientRect();
+                  return lr.bottom <= br.bottom + 2 && lr.top >= br.top - 2;
+                }"""
+                )
+            )
+            assert fifth_visible, "5th duplicate candidate not visible after keyboard scroll"
+        # Tab cycles from scroll region -> cancel -> approve
+        await page.keyboard.press("Tab")
+        await expect(dialog.get_by_role("button", name="キャンセル")).to_be_focused()
+        await page.keyboard.press("Tab")
+        await expect(dialog.get_by_role("button", name="登録を確定する")).to_be_focused()
+
         # Cancel, remove #11 via unique button aria-label while off-list, accept discard confirm, re-submit
         await dialog.get_by_role("button", name="キャンセル").click()
         await expect(dialog).not_to_be_visible()
@@ -1038,6 +1205,316 @@ async def run_dup_suite(browser, out_dir: Path, width: int, height: int) -> None
         await ctx.close()
 
 
+async def run_same_mount_harness(browser, repo_root: Path) -> None:
+    """Test same-mount Candidates invalidation/can_draft/day/title defenses via isolated temp build."""
+    with tempfile.TemporaryDirectory(prefix="fe121-harness-") as tmp_str:
+        tmp_root = Path(tmp_str)
+        web_dst = tmp_root / "web"
+        shutil.copytree(repo_root / "web/src", web_dst / "src")
+        for cfg in ("next.config.ts", "tsconfig.json", "postcss.config.mjs", "package.json"):
+            shutil.copy2(repo_root / "web" / cfg, web_dst / cfg)
+        (tmp_root / "config").mkdir()
+        shutil.copy2(repo_root / "config/topics.json", tmp_root / "config/topics.json")
+
+        # Read-only symlink view of existing node_modules (zero installs, zero mutations)
+        nm_src = repo_root / "web/node_modules"
+        nm_dst = web_dst / "node_modules"
+        nm_dst.mkdir()
+        for entry in sorted(nm_src.iterdir()):
+            if entry.name == ".cache":
+                continue
+            (nm_dst / entry.name).symlink_to(entry.resolve())
+
+        harness_tsx = """"use client";
+
+import { useState } from "react";
+import { Candidates, type DiscoveryReport } from "../discovery";
+
+function baseReport(): DiscoveryReport {
+  return {
+    day: "2026-12-30",
+    enabled: true,
+    window_open: true,
+    next_at: "2026-12-31T06:00:00+09:00",
+    can_register: true,
+    can_draft: true,
+    draft_until: "2026-12-30T06:45:00+09:00",
+    hidden_search: 0,
+    routes: [
+      { id: "web_search", status: "DONE", observed_at: null, data_through: "", count: 1, held: 0, reason: "" },
+      { id: "hf_hub", status: "DONE", observed_at: null, data_through: "", count: 2, held: 0, reason: "" },
+    ],
+    total: 3,
+    items: [
+      {
+        id: "cand-1",
+        title: "Harness Alpha Model",
+        routes: ["hf_hub"],
+        verified: false,
+        reviewable: true,
+        url: "https://huggingface.co/org/alpha",
+        reason: "EVIDENCE_REQUIRED",
+        attribution: "",
+      },
+      {
+        id: "cand-2",
+        title: "Harness Beta Model",
+        routes: ["hf_hub"],
+        verified: false,
+        reviewable: true,
+        url: "https://huggingface.co/org/beta",
+        reason: "EVIDENCE_REQUIRED",
+        attribution: "",
+      },
+      {
+        id: "cand-3",
+        title: "Harness Gamma Model",
+        routes: ["web_search"],
+        verified: false,
+        reviewable: true,
+        cited: true,
+        url: "https://example.org/gamma",
+        reason: "EVIDENCE_REQUIRED",
+        attribution: "",
+      },
+    ],
+  };
+}
+
+export function SameMountHarness() {
+  const [report, setReport] = useState<DiscoveryReport>(() => baseReport());
+  const [posts, setPosts] = useState<object[]>([]);
+  return (
+    <main className="shell">
+      <div>
+        <button type="button" onClick={() => setReport(baseReport())}>H_RESET</button>
+        <button
+          type="button"
+          onClick={() =>
+            setReport((cur) => ({
+              ...cur,
+              items: cur.items.map((it) =>
+                it.id === "cand-2" ? { ...it, verified: true, reviewable: false, reason: "VERIFIED_DRAFT" } : it,
+              ),
+            }))
+          }
+        >
+          H_INVALIDATE_CAND2
+        </button>
+        <button
+          type="button"
+          onClick={() => setReport((cur) => ({ ...cur, can_draft: false }))}
+        >
+          H_REVOKE_DRAFT
+        </button>
+        <button
+          type="button"
+          onClick={() => setReport((cur) => ({ ...cur, can_register: false }))}
+        >
+          H_REVOKE_REGISTER
+        </button>
+        <button
+          type="button"
+          onClick={() => setReport((cur) => ({ ...cur, day: "2026-12-31" }))}
+        >
+          H_CHANGE_DAY
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            setReport((cur) => ({
+              ...cur,
+              items: cur.items.map((it) =>
+                it.id === "cand-1" ? { ...it, title: "Harness Alpha RENAMED" } : it,
+              ),
+            }))
+          }
+        >
+          H_RENAME_CAND1
+        </button>
+        <output data-testid="harness-posts">{JSON.stringify(posts)}</output>
+      </div>
+      <section aria-label="ニュースの発見経路">
+        <Candidates
+          report={report}
+          register={async (data) => {
+            setPosts((prev) => [...prev, data]);
+          }}
+        />
+      </section>
+    </main>
+  );
+}
+"""
+        (web_dst / "src/app/harness.tsx").write_text(harness_tsx, encoding="utf-8")
+        (web_dst / "src/app/page.tsx").write_text(
+            'import { SameMountHarness } from "./harness";\nexport default function Page() { return <SameMountHarness />; }\n',
+            encoding="utf-8",
+        )
+
+        fake_home = tmp_root / "fake-home"
+        fake_tmp = tmp_root / "tmp"
+        fake_home.mkdir()
+        fake_tmp.mkdir()
+        node_bin = shutil.which("node")
+        assert node_bin, "node binary not found"
+        clean_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(fake_home),
+            "TMPDIR": str(fake_tmp),
+            "NODE_ENV": "production",
+            "NEXT_TELEMETRY_DISABLED": "1",
+            "DO_NOT_TRACK": "1",
+            "CI": "1",
+        }
+        proc = subprocess.run(
+            [node_bin, str(web_dst / "node_modules/next/dist/bin/next"), "build", "--webpack"],
+            cwd=str(web_dst),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"Harness build failed:\n{proc.stdout}\n{proc.stderr}"
+        harness_out = (web_dst / "out").resolve()
+
+        for width, height in ((320, 800), (1180, 900)):
+            dialogs: list[dict[str, str]] = []
+            dialog_queue: list[str] = []
+            browser_net_violations: list[str] = []
+            page_errors: list[str] = []
+            ctx = await browser.new_context(
+                viewport={"width": width, "height": height}, service_workers="block"
+            )
+            page = await ctx.new_page()
+
+            async def handle_harness_route(
+                route,
+                *,
+                _out=harness_out,
+                _violations=browser_net_violations,
+            ):
+                url = route.request.url
+                if not (url.startswith(BASE_URL + "/") or url == BASE_URL):
+                    _violations.append(url)
+                    await route.abort()
+                    return
+                path = urlparse(url).path or "/"
+                rel = path.lstrip("/")
+                if not rel or rel.endswith("/"):
+                    rel = rel + "index.html"
+                target = (_out / rel).resolve()
+                if not str(target).startswith(str(_out)) or not target.is_file():
+                    await route.fulfill(status=404, body="Not found")
+                    return
+                ctype, _ = mimetypes.guess_type(str(target))
+                await route.fulfill(
+                    status=200,
+                    headers={"Content-Type": ctype or "application/octet-stream"},
+                    body=target.read_bytes(),
+                )
+
+            await page.route("**/*", handle_harness_route)
+            page.on("pageerror", lambda err, _errs=page_errors: _errs.append(str(err)))
+
+            async def on_dialog(d, _dialogs=dialogs, _queue=dialog_queue):
+                action = _queue.pop(0) if _queue else "dismiss"
+                _dialogs.append({"type": d.type, "action": action, "message": d.message})
+                if action == "accept":
+                    await d.accept()
+                else:
+                    await d.dismiss()
+
+            page.on("dialog", lambda d, _cb=on_dialog: asyncio.create_task(_cb(d)))
+
+            try:
+                await page.goto(BASE_URL + "/", wait_until="networkidle")
+                panel = page.get_by_role("region", name="ニュースの発見経路")
+                form = panel.get_by_role("form", name="出典の登録")
+                dialog = panel.get_by_role("dialog", name="出典の登録内容を確認")
+
+                # Finding 2 regression: partial invalidation must NOT overwrite child isDirty checker
+                await panel.get_by_role("checkbox", name="候補 #1（").check()
+                await panel.get_by_role("checkbox", name="候補 #2（").check()
+                await form.locator('input[name="official"]').fill("https://example.org/pre")
+                await page.get_by_role("button", name="H_INVALIDATE_CAND2").click()
+                await expect(form).not_to_contain_text("Harness Beta Model")
+                await expect(panel.get_by_role("alert")).to_contain_text("一部候補が登録対象外")
+                await expect(form.locator('input[name="official"]')).to_have_value("")
+                # Fill only official & product (leaving kind="official" and draft=false)
+                await form.locator('input[name="official"]').fill("https://example.org/after")
+                await form.locator('input[name="product"]').fill("AfterProduct")
+                dialog_queue.clear()
+                dialog_queue.append("dismiss")
+                dialogs.clear()
+                await panel.get_by_role("checkbox", name="候補 #3（").click()
+                assert len(dialogs) == 1, f"{width}px Finding 2: discard confirm did not fire!"
+                await expect(form.locator('input[name="official"]')).to_have_value(
+                    "https://example.org/after"
+                )
+                await expect(panel.get_by_role("checkbox", name="候補 #3（")).not_to_be_checked()
+                dialog_queue.append("accept")
+                await panel.get_by_role("checkbox", name="候補 #3（").click()
+                await expect(panel.get_by_role("checkbox", name="候補 #3（")).to_be_checked()
+                await expect(form.locator('input[name="official"]')).to_have_value("")
+
+                # Finding 3a: can_draft true -> false while confirm dialog is open with draft=true
+                await page.get_by_role("button", name="H_RESET").click()
+                await panel.get_by_role("checkbox", name="候補 #3（").uncheck()
+                await fill_valid_form(form, "DRAFTREV", with_draft=True)
+                await form.get_by_role("button", name="出典を登録する").click()
+                await expect(dialog).to_be_visible()
+                await page.locator("button", has_text="H_REVOKE_DRAFT").evaluate("el => el.click()")
+                await expect(dialog).not_to_be_visible()
+                await expect(form.locator('input[name="draft"]')).to_be_disabled()
+                await expect(form.locator('input[name="draft"]')).not_to_be_checked()
+                await expect(form.locator('input[name="draft_basis"]')).to_have_count(0)
+                await expect(panel.get_by_role("alert")).to_contain_text("許可条件または取得結果")
+                assert await page.get_by_test_id("harness-posts").inner_text() == "[]"
+
+                # Finding 3b: same-ID title change while dialog is open discards dialog & inputs
+                await page.get_by_role("button", name="H_RESET").click()
+                await fill_valid_form(form, "RENAME", with_draft=False)
+                await form.get_by_role("button", name="出典を登録する").click()
+                await expect(dialog).to_be_visible()
+                await page.locator("button", has_text="H_RENAME_CAND1").evaluate("el => el.click()")
+                await expect(dialog).not_to_be_visible()
+                await expect(form.locator('input[name="official"]')).to_have_value("")
+                await expect(panel.get_by_role("alert")).to_contain_text("許可条件または取得結果")
+                assert await page.get_by_test_id("harness-posts").inner_text() == "[]"
+
+                # Finding 3c: day change while dialog is open clears selection & inputs
+                await page.get_by_role("button", name="H_RESET").click()
+                await fill_valid_form(form, "DAYCHG", with_draft=False)
+                await form.get_by_role("button", name="出典を登録する").click()
+                await expect(dialog).to_be_visible()
+                await page.locator("button", has_text="H_CHANGE_DAY").evaluate("el => el.click()")
+                await expect(dialog).not_to_be_visible()
+                await expect(form).to_have_count(0)
+                await expect(panel.get_by_role("alert")).to_contain_text("配信日が変わった")
+                assert await page.get_by_test_id("harness-posts").inner_text() == "[]"
+
+                # Finding 3d: can_register false while dialog is open tears down form immediately
+                await page.get_by_role("button", name="H_RESET").click()
+                await panel.get_by_role("checkbox", name="候補 #1（").check()
+                await fill_valid_form(form, "REGREV", with_draft=False)
+                await form.get_by_role("button", name="出典を登録する").click()
+                await expect(dialog).to_be_visible()
+                await page.locator("button", has_text="H_REVOKE_REGISTER").evaluate(
+                    "el => el.click()"
+                )
+                await expect(dialog).not_to_be_visible()
+                await expect(form).to_have_count(0)
+                await expect(panel.get_by_role("checkbox")).to_have_count(0)
+                assert await page.get_by_test_id("harness-posts").inner_text() == "[]"
+
+                await assert_no_horizontal_overflow(page, f"harness {width}px")
+                assert not browser_net_violations, browser_net_violations
+                assert not page_errors, page_errors
+            finally:
+                await ctx.close()
+            print(f"same_mount_harness {width}px OK")
+
+
 async def check_public_non_exposure(browser, public_out: Path) -> None:
     index_html = (public_out / "index.html").read_text(encoding="utf-8")
     assert 'name="pjt03-operations"' not in index_html, "public build leaked pjt03-operations meta"
@@ -1053,6 +1530,7 @@ async def check_public_non_exposure(browser, public_out: Path) -> None:
 
         async def handle_pub_route(
             route,
+            *,
             _admin_requests=admin_requests,
             _browser_net_violations=browser_net_violations,
         ):
@@ -1150,6 +1628,7 @@ async def main() -> int:
                 print(f"selection_121 {width}px OK")
                 await run_dup_suite(browser, ops_out, width, height)
                 print(f"dup5_121 {width}px OK")
+            await run_same_mount_harness(browser, Path(__file__).resolve().parents[2])
             if len(sys.argv) == 3:
                 pub_out = Path(sys.argv[2]).resolve()
                 await check_public_non_exposure(browser, pub_out)
