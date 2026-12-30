@@ -84,7 +84,6 @@ python -m pjt03.evaluation report "$private/measurements.json" "$private/report.
 
 各段階の入力例は [demo.py](../../src/pjt03/evaluation/demo.py) の `observation()`、`selection()`、`labeled(order)`、`records()` を参照。出力の `sha256` は自分自身を除くキー順固定のUTF-8 JSONのハッシュ。後続処理は種別とハッシュを検証する。これは取り違えの検出用で、原記録の真正性や権限を証明しない。実行時のGitコミット、取得元・許可の版、母集団の抜け、欠測の理由も別途保存する。
 
-<a name="retrospective"></a>
 <a name="combined-supply"></a>
 
 ### 日別合算と翌日への繰越試算

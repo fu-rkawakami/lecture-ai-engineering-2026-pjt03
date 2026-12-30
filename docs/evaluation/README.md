@@ -1,6 +1,6 @@
 # AIE Journal 評価データ管理台帳
 
-2026年12月29日 16時44分（日本時間）の在庫点検　｜　[対象版 543ec10](https://github.com/fu-rkawakami/lecture-ai-engineering-2026-pjt03/tree/543ec10)　｜　点検時の要件 v3.1.1　｜　[現行要件 v3.3.0](../requirements.md#sampling)　｜　[管理 #105](https://github.com/fu-rkawakami/lecture-ai-engineering-2026-pjt03/issues/105)
+2026年12月29日 16時44分（日本時間）の在庫点検　｜　[対象版 543ec10](https://github.com/fu-rkawakami/lecture-ai-engineering-2026-pjt03/tree/543ec10)　｜　点検時の要件 v3.1.1　｜　[現行要件 v3.3.1](../requirements.md#sampling)　｜　[管理 #105](https://github.com/fu-rkawakami/lecture-ai-engineering-2026-pjt03/issues/105)
 
 **今、品質について言えること**　開発用の過去記事と架空例で改善前後を比較できる。未使用の記事での精度、作業時間の短縮、受講生の学習効果はまだ確定していない。作業時間の比較では14日間の観測が完了したが、同じ論文を重ねずに選べるのは最大2日分だった。
 
