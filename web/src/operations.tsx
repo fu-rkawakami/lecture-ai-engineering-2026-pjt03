@@ -1,7 +1,7 @@
 "use client";
 
 import { ReviewList } from "./review-list";
-import { activeFeatures, reviewRows, type FeatureBatch } from "./review-queue";
+import { reviewRows, type FeatureBatch } from "./review-queue";
 import { Explanation, FeatureReview } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import {
@@ -15,8 +15,7 @@ import { repairLabel, type CorrectionSendResult, type Draft, type ReviewRecord, 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
-import { EarlyReport } from "./early-report";
-import { Performance, Quality, ReaderUsage, ReportHeading, statusLabel } from "./insights";
+import { Performance, Quality, ReaderUsage, statusLabel } from "./insights";
 import { resolveReferenceNowMs } from "./insights-eval";
 import { parseSettingsSnapshot, formatSettingsUntilJst } from "./settings-snapshot";
 import type { AdminDesk } from "./insights-model";
@@ -61,113 +60,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
   );
 }
 
-type CollectionFeed = {
-  name: string;
-  count: number;
-  kept: number;
-  archive: boolean;
-  excluded?: { outside: number; undated: number; duplicate: number } | null;
-};
-
-type Collection = {
-  search_incomplete?: ("ja" | "en")[];
-  published?: number;
-  review?: {
-    eligible: number;
-    evaluated: number;
-    selected: number;
-    generated: number;
-    staged: number;
-    reasons: { label: string; count: number }[];
-  };
-  day: string;
-  feeds: CollectionFeed[];
-};
-
-function exclusionReason({ count, kept, excluded }: CollectionFeed) {
-  if (count === kept) return "—";
-  if (!excluded) return "内訳の記録なし";
-  return [
-    excluded.outside && `期間外 ${excluded.outside}件`,
-    excluded.undated && `発表日不明 ${excluded.undated}件`,
-    excluded.duplicate && `重複 ${excluded.duplicate}件`,
-  ].filter(Boolean).join("、");
-}
-
-function CollectionTable({ feeds, archive }: { feeds: CollectionFeed[]; archive: boolean }) {
-  const count = feeds.reduce((sum, feed) => sum + feed.count, 0);
-  const kept = feeds.reduce((sum, feed) => sum + feed.kept, 0);
-  return (
-    <table>
-      <caption>{archive ? "論文・モデル一覧・検索" : "公式フィード"}</caption>
-      <thead><tr>
-        <th scope="col">情報源</th><th scope="col">{archive ? "取得" : "期間内"}</th>
-        <th scope="col">除外</th><th scope="col">候補</th><th scope="col">除外理由</th>
-      </tr></thead>
-      <tbody>{feeds.map(f => (
-        <tr key={f.name}>
-          <th scope="row">{f.name}</th><td>{f.count}</td><td>{f.count - f.kept}</td>
-          <td>{f.kept}</td><td data-empty={f.count === f.kept}>{exclusionReason(f)}</td>
-        </tr>
-      ))}</tbody>
-      <tfoot><tr>
-        <th scope="row">小計</th><td>{count}</td><td>{count - kept}</td><td>{kept}</td><td />
-      </tr></tfoot>
-    </table>
-  );
-}
-
-function CollectionHistory({reports}: {reports: Collection[]}) {
-  const [date, choose] = useState("");
-  // Collections arrive newest first. Expired days disappear on refresh.
-  const selected = reports.find(report => report.day === date) ?? reports[0];
-  if (!selected) return <p>運転実績はありません。まだ収集を開始していません。</p>;
-  return <>
-    <ReportHeading kind="収集" days={reports.map(report => report.day)} date={selected.day} choose={choose} />
-    {date && date !== selected.day && <p role="status">指定した収集日は表示期間外のため、最新の収集分を表示しています。</p>}
-    <CollectionResults key={selected.day} report={selected} />
-  </>;
-}
-
-function nextMorning(day: string) {
-  const date = new Date(day);
-  date.setUTCDate(date.getUTCDate() + 1);
-  return date.toISOString().slice(0, 10);
-}
-
-function CollectionResults({ report }: { report: Collection }) {
-  const review = report.review;
-  const total = report.feeds.reduce((sum, feed) => sum + feed.kept, 0);
-  return <section className={styles.collection} aria-label={report.day + " の収集結果"}>
-    <CollectionTable feeds={report.feeds.filter(f => f.archive)} archive />
-    {!!report.search_incomplete?.length && <p>
-      初回のWeb検索（{report.search_incomplete.map(lang => lang === "ja" ? "日本語" : "英語").join("・")}）は出力上限に達したため、候補数に含めていません。
-    </p>}
-    <CollectionTable feeds={report.feeds.filter(f => !f.archive)} archive={false} />
-    <div className={styles.candidateTotal}>候補合計（延べ）<strong>{total}件</strong></div>
-    {!review && <p>収集済みです。まだ選定・原稿作成は行っていません。</p>}
-    {review && <>
-      <h3>{report.published === undefined ? "候補から確認待ちまで" : `候補から翌朝の掲載まで（${nextMorning(report.day)} 掲載分）`}</h3>
-      <dl className={styles.stats}>
-        <div><dt>今回の選定対象</dt><dd>{review.eligible}件</dd></div>
-        <div><dt>AIで選定</dt><dd>{review.evaluated}件</dd></div>
-        <div><dt>選定通過</dt><dd>{review.selected}件</dd></div>
-        <div><dt>原稿を生成</dt><dd>{review.generated}件</dd></div>
-        <div><dt>確認待ちに登録</dt><dd>{review.staged}件</dd></div>
-        {report.published !== undefined && <div><dt>翌朝に掲載</dt><dd>{report.published}件</dd></div>}
-      </dl>
-      {review.reasons.length > 0 && <details open={review.staged === 0}>
-        <summary>確認待ちに進まなかった理由（{total - review.staged}件）</summary>
-        <dl>{review.reasons.map(r =>
-          <div key={r.label}><dt>{r.label}</dt><dd>{r.count}件</dd></div>
-        )}</dl>
-      </details>}
-    </>}
-  </section>;
-}
-
 type LocalDeskFields = {
-  collections?: Collection[];
   snapshot: number;
   articles: Draft[];
   discovery_enabled?: boolean;
@@ -372,25 +265,6 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [batch, setBatch] = useState<FeatureBatch | null>();
-  // A past announcement may expire while the operator is reading another tab.
-  useEffect(() => {
-    if (!batch) return;
-    const until = Math.min(...batch.items.flatMap(item => item.retrospective ? [item.until] : []));
-    if (!Number.isFinite(until)) return;
-    let timer: number;
-    function check() {
-      window.clearTimeout(timer);
-      const remaining = until * 1000 - Date.now();
-      if (remaining > 0) timer = window.setTimeout(check, Math.min(remaining, 30_000));
-      else setBatch(current => current && activeFeatures(current));
-    }
-    check();
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", check);
-    };
-  }, [batch]);
   const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
     const snapshot = Date.now();
@@ -485,7 +359,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       setStale(false);
       setPollStopped(false);
       setDesk(latest);
-      setBatch(special && activeFeatures(special));
+      setBatch(special);
       if (!latest || (section === "運転実績" && !hasPerformance(latest)) ||
           (section === "AI評価" && !latest.insights)) setSection("原稿");
       if (!latest && !special) return "原稿を取得できませんでした。「更新」で再確認してください。";
@@ -516,7 +390,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
         if (!r.ok) throw Error();
         saved = true;
         if (feature) {
-          setBatch(activeFeatures(await admin<FeatureBatch>("products/desk")));
+          setBatch(await admin<FeatureBatch>("products/desk"));
           const updated = await loadDesk().catch(error => {
             if (error === 401 || error === 403) throw error;
             return undefined;
@@ -724,11 +598,9 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     </button>
   ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
-  const legacyManual = desk?.manual_day && !sharedDaily;
   const sections = tabs.filter((t) => {
     if (t === "原稿") return true;
     if (t === "運転実績") return hasPerformance(desk);
-    if (legacyManual) return false;
     if (t === "AI評価") return !!desk?.insights;
     if (t === "情報源") return !limited || (desk?.discovery_enabled && !archive && !desk.preview);
     if (t === "試読") return !sharedDaily && !limited;
@@ -898,9 +770,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       heading.current?.focus();
                       window.scrollTo(0, 0);
                     }} />}
-                  {legacyManual && <CollectionHistory reports={desk.collections ?? []} />}
-                  {!legacyManual && <ReaderUsage sharedDaily={sharedDaily} views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />}
-                  {!desk.manual_day && desk.early && desk.insights && <EarlyReport load={() => admin("early-report")} />}
+                  <ReaderUsage sharedDaily={sharedDaily} views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
                 </>
               )}
               {section === "AI評価" && desk.insights && (
@@ -931,7 +801,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={!legacyManual && (sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} batch={batch} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={(sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
                 </>
               )}
               {section === "情報源" && (

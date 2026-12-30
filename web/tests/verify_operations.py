@@ -3,7 +3,6 @@
 import mimetypes
 import sys
 from pathlib import Path
-from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -1048,95 +1047,6 @@ def check_filters(page):
     expect(page.get_by_label("講義回で絞り込む")).to_have_value("")
 
 
-def check_past_announcements(page, inbox, confirmations):
-    desk = "**/api/admin/products/desk"
-    submit = "**/api/admin/products/decision"
-    items = [
-        dict(
-            id=f"{i:064x}",
-            state="READY",
-            retrospective=True,
-            issue="2026-12-02",
-            date="2026-12-01",
-            until=int(time()) + 120,
-            primary=None,
-            related=[5] if i == 10 else [],
-            route="公式発表",
-            sources={"Google Cloud": CLOUD_PAGE},
-            license=LICENSE,
-            facts=["Original evidence", "x" * 300],
-            article=dict(
-                **STORY, title=f"発表の例 {i:02d}", summary="製品の概要", explanation="背景"
-            ),
-            q=None,
-        )
-        for i in range(12)
-    ]
-    actions = []
-
-    def decide(route):
-        data = route.request.post_data_json
-        action = data["action"]
-        item = items[11 if action == "reject" else 10]
-        assert data == dict(id=item["id"], action=action, version=10 + len(actions), confirmed=True)
-        item["state"] = {"approve": "PUBLISHED", "withdraw": "HIDDEN", "reject": "REJECTED"}[action]
-        actions.append(action)
-        route.fulfill(json=dict(ok=True))
-
-    page.route(desk, lambda r: r.fulfill(json=dict(items=items, version=10 + len(actions))))
-    page.route(submit, decide)
-    refresh = page.get_by_role("button", name="更新", exact=True)
-    refresh.click()
-    kind = inbox.get_by_role("combobox", name="原稿の種類")
-    kind.select_option("retrospective")
-    expect(inbox).to_contain_text("1–10 / 12件")
-    inbox.get_by_role("navigation", name="原稿のページ送り").get_by_role(
-        "button", name="次へ"
-    ).click()
-    # The daily draft retains an unsaved note off the filtered page.
-    rows = inbox.locator('details[name="active-draft"]:visible')
-    expect(rows).to_have_count(2)
-    row = rows.filter(has_text="発表の例 10")
-    summary = row.locator("summary").first
-    for label in ("過去の発表", "発表日 2026-12-01", "設問なし", "承認後すぐ"):
-        expect(summary).to_contain_text(label)
-    summary.click()
-    expect(row).not_to_contain_text("設問と解答")
-    expect(row).not_to_contain_text("第回")
-    for label in ("第5回　検索とデータ", "元の根拠", "Original evidence", "利用期限", "日本時間"):
-        expect(row.get_by_text(label)).to_be_visible()
-    check_attribution(row, CLOUD_PAGE)
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    row.get_by_role("button", name="承認してすぐ掲載").click()
-    expect(rows).to_have_count(1)
-    expect(rows.first.locator("summary").first).to_be_focused()
-    assert "本人用" in confirmations[-1] and "設問" not in confirmations[-1]
-    expect(rows.first.get_by_text("関連する講義回")).to_have_count(0)
-    rows.first.get_by_role("button", name="却下").click()
-    expect(rows).to_have_count(10)
-    assert "設問" not in confirmations[-1]
-    state_button(inbox, "published").click()
-    summary.click()
-    row.get_by_role("button", name="取り下げ").click()
-    expect(rows).to_have_count(0)
-    assert "設問" not in confirmations[-1]
-    state_button(inbox, "history").click()
-    expect(rows).to_have_count(2)
-    assert actions == ["approve", "reject", "withdraw"]
-    state_button(inbox, "ready").click()
-    items[0].update(until=int(time()) + 2)
-    items[1].update(license="unknown")
-    refresh.click()
-    expect(inbox.get_by_role("alert")).to_contain_text("利用条件")
-    expect(inbox).not_to_contain_text("発表の例 01")
-    expect(inbox).not_to_contain_text("発表の例 00")
-    page.unroute(submit)
-    page.unroute(desk)
-    kind.select_option("all")
-    refresh.click()
-    expect(rows).to_have_count(1)
-
-
 def check_monitor_jump(page, *, early):
     headers = page.locator("#metrics dt")
     expect(headers).to_have_count(4)
@@ -1831,9 +1741,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
 
 
-def check(browser, out, role, width, *, early=False, preview=False, manual=False, shared=False):
-    manual_reports = []
-    manual_decisions = []
+def check(browser, out, role, width, *, early=False, preview=False, shared=False):
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
     errors, posts, reads = [], [], []
@@ -1901,7 +1809,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
         date="2026-12-14",
         route="取得経路",
         primary=6,
-        sources={"例": HOME},
+        sources={"例": HOME, "Google Cloud": CLOUD_PAGE},
         article=dict(title="製品の特集例", summary="説明"),
         q=dict(situation="どの方法？", choices=["甲", "乙", "丙"], reasons=["一", "二", "三"]),
     )
@@ -2046,59 +1954,6 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                     early_desk["metrics"]["answers"] += 1
                 elif path.endswith(feature["id"]):
                     early_desk["metrics"]["views"] += 1
-            if manual:
-                if path == "/api/admin/products/decision":
-                    assert req.method == "POST" and req.post_data_json == dict(
-                        id="f" * 64, action="approve", confirmed=True, version=3
-                    )
-                    manual_decisions.append("APPROVED")
-                    return r.fulfill(json=dict(ok=True))
-                if path == "/api/admin/products/desk":
-                    draft = dict(feature, manual=True, retrospective=True, q=None,
-                                 state="APPROVED" if manual_decisions else "READY",
-                                 article={**feature["article"], **lesson, **STORY},
-                                 until=4102444800, facts=["検証用の根拠"], related=[],
-                                 issue="2026-12-19", license="https://creativecommons.org/licenses/by/4.0/",
-                                 sources={"例": "https://docs.cloud.google.com/release-notes#December_14_2026"})
-                    return r.fulfill(json=dict(version=3+len(manual_decisions),
-                                              items=[draft] if manual_reports else []))
-                assert req.method == "GET"
-                day = manual_reports[0]["day"] if manual_reports else "2026-12-18"
-                return r.fulfill(
-                    json={
-                        "/api/v1/session": dict(
-                            role="operator", private_features=True, manual_day=day
-                        ),
-                        "/api/v1/news": dict(
-                            status="PENDING",
-                            total=0,
-                            issue_day=day,
-                            today_count=0,
-                            updated_at=None,
-                            items=[],
-                            next_cursor=None,
-                        ),
-                        "/api/admin/desk": dict(
-                            server_now="2026-12-19T08:00:00+09:00",
-                            manual_day=day,
-                            collections=manual_reports,
-                            early=True,
-                            articles=[],
-                            reviews=[],
-                            sources=[],
-                            control=None,
-                            metrics=dict(
-                                views=0,
-                                answers=0,
-                                published=0,
-                                last_monitor="本日未確認",
-                                monitor_day=day,
-                                spent_micro_usd=0,
-                                budget_status=None,
-                            ),
-                        ),
-                    }[path]
-                )
             if path.startswith("/api/admin/products/"):
                 assert role == "operator" and early
                 action = path.split("/")[-1]
@@ -2338,13 +2193,6 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                     "/api/admin/pilot/desk": archive,
                     "/api/admin/desk": early_desk if early else archive if preview else daily_desk,
                     "/api/admin/costs": COSTS,
-                    "/api/admin/early-report": dict(
-                        as_of="2026-12-19T08:30:00+09:00",
-                        due=3,
-                        missing=1,
-                        csv="\ufeff配信日,掲載件数\r\n2026-12-17,0\r\n",
-                        markdown="# 先行運転の実績",
-                    ),
                     "/api/admin/results": dict(version="v1", closed=False),
                     "/api/v1/trial": dict(
                         kind="initial_survey", operation_id="a", presentation_id="b"
@@ -2362,93 +2210,6 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
     page.get_by_text("Confirm").click()
     if shared:
         check_shared_daily(page, posts, confirmations, early_desk, shared_state)
-        assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-        page.close()
-        return
-    if manual:
-        expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
-        expect(page.locator("time[datetime='2026-12-18']")).to_be_visible()
-        page.get_by_role("button", name="運営画面へ").click()
-        expect(page.get_by_text("手動運転　仮想日 2026-12-18", exact=False)).to_be_visible()
-        expect(page.get_by_role("region", name="原稿の確認")).to_be_visible()
-        page.get_by_role("button", name="運転実績", exact=True).click()
-        expect(page.get_by_text("運転実績はありません。", exact=False)).to_be_visible()
-        manual_reports.append(dict(day="2026-12-18", review=dict(
-            eligible=3, evaluated=2, selected=1, generated=1, staged=1,
-            reasons=[dict(label="根拠未確認", count=3), dict(label="選定枠外", count=1),
-                     dict(label="選定で対象外", count=1)],
-        ), feeds=[
-            dict(name="Hub", count=5, kept=4, archive=True),
-            dict(name="The Durability Curve", count=3, kept=0, archive=True,
-                 excluded=dict(outside=1, undated=2, duplicate=0)),
-            dict(name="Cloudflare Workers AI", count=3, kept=2, archive=False,
-                 excluded=dict(outside=0, undated=0, duplicate=1)),
-        ]))
-        page.get_by_role("button", name="更新", exact=True).click()
-        expect(page.get_by_text("手動運転　仮想日 2026-12-18", exact=False)).to_be_visible()
-        picker = page.get_by_label("収集日", exact=True)
-        expect(picker).to_have_value("2026-12-18")
-        expect(page.get_by_role("heading", name="収集実績")).to_be_visible()
-        expect(page.get_by_text("運転実績はありません。", exact=False)).to_have_count(0)
-        tables = page.get_by_role("table")
-        sources = tables.filter(has_text="論文・モデル一覧・検索")
-        official = tables.filter(has_text="公式フィード")
-        expect(sources.get_by_role("row", name="Hub 5 1 4")).to_contain_text("内訳の記録なし")
-        expect(sources.get_by_text("期間外 1件、発表日不明 2件")).to_be_visible()
-        expect(sources.get_by_role("row", name="小計 8 4 4")).to_be_visible()
-        expect(official.get_by_role("row", name="Cloudflare Workers AI 3 1 2")).to_be_visible()
-        expect(official.get_by_text("重複 1件")).to_be_visible()
-        expect(official.get_by_role("row", name="小計 3 1 2")).to_be_visible()
-        expect(page.get_by_text("確認待ちに登録")).to_be_visible()
-        section = page.get_by_role("region", name="2026-12-18 の収集結果")
-        for text in ("再利用", "再現", "承認・却下後", "検証で合格"):
-            expect(section).not_to_contain_text(text)
-        expect(section.get_by_text("6件", exact=True)).to_be_visible()
-        content = section.inner_text()
-        assert content.index("公式フィード") < content.index("候補合計") < content.index("確認待ちに登録")
-        assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
-        section.get_by_text("確認待ちに進まなかった理由（5件）").click()
-        expect(section.get_by_text("根拠未確認")).to_be_visible()
-        expect(section.get_by_text("翌朝に掲載")).to_have_count(0)
-        manual_reports[0]["published"] = 0
-        page.get_by_role("button", name="更新", exact=True).click()
-        expect(section.get_by_text("翌朝に掲載")).to_be_visible()
-        expect(section.get_by_text("0件", exact=True)).to_be_visible()
-        expect(section.get_by_text("候補から翌朝の掲載まで（2026-12-19 掲載分）")).to_be_visible()
-        manual_reports.insert(0, dict(day="2026-12-19", search_incomplete=["ja"], feeds=[
-            dict(name="Web Search", count=3, kept=3, archive=True),
-            dict(name="Cloudflare Workers AI", count=1, kept=1, archive=False),
-        ]))
-        page.get_by_role("button", name="更新", exact=True).click()
-        expect(picker).to_have_value("2026-12-19")
-        expect(picker.locator("option")).to_have_text(["2026-12-19 収集分", "2026-12-18 収集分"])
-        latest = page.get_by_role("region", name="2026-12-19 の収集結果")
-        expect(latest.get_by_text("収集済みです。", exact=False)).to_be_visible()
-        expect(latest.get_by_text("Web検索（日本語）は出力上限", exact=False)).to_be_visible()
-        expect(latest.get_by_text("4件", exact=True)).to_be_visible()
-        expect(section).to_have_count(0)
-        expect(page.get_by_text("確認待ちに登録")).to_have_count(0)
-        picker.select_option("2026-12-18")
-        expect(section.get_by_text("翌朝に掲載")).to_be_visible()
-        expect(latest).to_have_count(0)
-        expect(page.get_by_text("収集済みです。", exact=False)).to_have_count(0)
-        page.get_by_role("button", name="更新", exact=True).click()
-        expect(picker).to_have_value("2026-12-18")
-        expect(page.get_by_text("手動運転　仮想日 2026-12-19", exact=False)).to_be_visible()
-        assert not manual_decisions and section.evaluate("el => el.scrollWidth <= el.clientWidth")
-        manual_reports.pop()
-        page.get_by_role("button", name="更新", exact=True).click()
-        expect(picker).to_have_value("2026-12-19")
-        expect(page.get_by_text("指定した収集日は表示期間外", exact=False)).to_be_visible()
-        page.get_by_role("button", name="原稿", exact=True).click()
-        page.get_by_text("製品の特集例", exact=True).first.click()
-        expect(page.get_by_text("承認してすぐ掲載")).to_have_count(0)
-        expect(page.get_by_text("検証用の根拠")).to_be_visible()
-        page.get_by_role("button", name="承認する", exact=True).click()
-        expect(page.get_by_text("更新しました。", exact=False)).to_be_visible()
-        assert manual_decisions == ["APPROVED"]
-        for label in ("プレ本番を開く", "翌日へ", "7日間の結果を見る", "レポートを作成"):
-            expect(page.get_by_text(label)).to_have_count(0)
         assert not errors and page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.close()
         return
@@ -2496,7 +2257,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 rows = inbox.locator('details[name="active-draft"]')
                 expect(rows).to_have_count(2)
                 expect(inbox.locator('option[value="product"]')).to_have_text("ニュース")
-                expect(inbox).to_contain_text("ニュース特集と過去の発表")
+                expect(inbox.locator('option[value="retrospective"]')).to_have_count(0)
+                expect(inbox).to_contain_text("ニュース特集は発表日で絞り込みます。")
                 expect(state_button(inbox, "ready")).to_contain_text("2")
                 expect(page.get_by_text("選定結果はまだ")).to_have_count(0)
                 expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_have_count(0)
@@ -2593,6 +2355,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 member.get_by_text("設問と解答", exact=True).click()
                 expect(member.get_by_text(marks["rationale"])).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                check_attribution(member, CLOUD_PAGE)
                 member.get_by_role("button", name="承認してすぐ掲載").click()
                 expect(state_button(inbox, "ready")).to_contain_text("1")
                 expect(state_button(inbox, "published")).to_contain_text("1")
@@ -2600,7 +2363,6 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                 expect(daily_row.locator("summary").first).to_be_focused()
                 expect(daily_row.get_by_label("判断の理由")).to_have_value("作業中のメモ")
                 assert "すぐ掲載" in confirmations[-1]
-                check_past_announcements(page, inbox, confirmations)
                 if width == 1180:
                     check_review_failures(page, feature, lesson, marks)
                 page.get_by_role("button", name="← 記事一覧へ").click()
@@ -2777,25 +2539,8 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
             day.select_option("2027-02-08")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert "/api/admin/replay-report" not in reads
-            create = page.get_by_role("button", name="レポートを作成", exact=True)
-            if early:
-                create.click()
-                expect(page.get_by_text("3日", exact=True)).to_be_visible()
-                expect(page.get_by_text("1日", exact=True)).to_be_visible()
-                for label, ext, marker in [
-                    ("CSV", "csv", "\ufeff配信日"),
-                    ("Markdown", "md", "# 先行運転の実績"),
-                ]:
-                    with page.expect_download() as download:
-                        page.get_by_role("button", name=label + "を保存", exact=True).click()
-                    file = download.value
-                    assert file.suggested_filename == "early-report." + ext
-                    assert file.path().read_text().startswith(marker)
-                    file.delete()
-                assert reads.count("/api/admin/early-report") == 1
-                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-            else:
-                expect(create).to_have_count(0)
+            expect(page.get_by_role("button", name="レポートを作成", exact=True)).to_have_count(0)
+            assert "/api/admin/early-report" not in reads
             expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
             page.get_by_role("button", name="AI評価", exact=True).click()
             expect(page.get_by_role("region", name="過去分の再検証")).to_have_count(0)
@@ -3719,9 +3464,6 @@ if __name__ == "__main__":
         for width in (320, 390, 1180):
             check_issue11_corrections(chrome, Path(sys.argv[1]).resolve(), width)
             print("issue11", width, "OK")
-        for width in (320, 1180):
-            check(chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, manual=True)
-            print("manual", width, "OK")
         for width in (320, 390, 1180):
             check(chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, shared=True)
             print("shared", width, "OK")

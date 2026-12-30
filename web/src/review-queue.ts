@@ -3,34 +3,17 @@ import type { Draft, Question, ReviewArticle } from "./review-model";
 // Only the operator endpoint returns the full article, answer and rationale.
 type FeatureDraft = {
   id: string;
-  manual?: boolean;
   state: "READY" | "APPROVED" | "PUBLISHED" | "REJECTED" | "HIDDEN";
   date: string;
+  primary: number;
   route: string;
   sources: Record<string, string>;
   article: ReviewArticle;
-} & (
-  | { retrospective?: false; primary: number; q: Question }
-  | {
-      retrospective: true;
-      issue: string;
-      until: number;
-      facts: string[];
-      license: string;
-      related: number[];
-      primary: number | null;
-      q: null;
-    }
-);
+  q: Question;
+};
 export type FeatureBatch = { items: FeatureDraft[]; version: number };
 export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; batchVersion: number };
 export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
-
-export function activeFeatures(batch: FeatureBatch, now = Date.now()): FeatureBatch {
-  const items = batch.items.filter(item => !item.retrospective ||
-    (Number.isSafeInteger(item.until) && item.until * 1000 > now));
-  return items.length === batch.items.length ? batch : { ...batch, items };
-}
 
 function statusOf(row: ReviewRow): string {
   return row.kind === "daily" ? draftStatus(row.item) : row.item.state;
@@ -65,7 +48,7 @@ export type Bucket = "ready" | "held" | "published" | "history" | "all";
 export type Filters = {
   bucket: Bucket;
   query: string;
-  kind: "all" | "paper" | "product" | "retrospective";
+  kind: "all" | "paper" | "product";
   from: string;
   to: string;
 };
@@ -130,7 +113,6 @@ export function rowDate(row: ReviewRow): string {
   if (row.kind === "daily" && !row.item.approval_closed && row.item.approval_day) {
     return row.item.approval_day;
   }
-  if (row.kind === "feature" && row.item.retrospective && row.item.manual) return row.item.issue;
   return row.item.date;
 }
 
@@ -149,9 +131,7 @@ export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {
     }
     // The daily desk sets release_granted for a NEWS row with a release.
     // Unmatched product holds are a separate log, never a reviewable paper.
-    if (filters.kind === "retrospective") {
-      if (row.kind !== "feature" || !row.item.retrospective || row.item.manual) return false;
-    } else if (filters.kind !== "all") {
+    if (filters.kind !== "all") {
       const isProduct = row.kind === "feature" || Boolean(row.item.release_granted);
       if (filters.kind === "product" ? !isProduct : isProduct) {
         return false;
