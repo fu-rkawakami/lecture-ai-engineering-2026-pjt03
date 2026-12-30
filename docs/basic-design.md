@@ -634,7 +634,7 @@ Web検索の利用にあたっては、[OpenAIの契約 §4](https://openai.com/
 
 **AWSでの認証確認**　[接続確認用Lambda](./detailed-design/10-infrastructure.md#editorial-check)は手動で起動する。指定した1社の現行キーを使い、その提供元のモデル情報だけを取得する。キーを読む権限には有効期限を設け、試験後すぐに外す。収集・掲載・CIからは起動しない。権限の確認ではアプリの実行ロールと、関数やロールを変更できる管理者を分けて扱う。
 
-**個別の接続試験**　[試験専用の入口](./detailed-design/05-editorial.md#probe)で、OpenAIには講義との関連判定、GoogleとAmazon Bedrockには同じ選定結果を使った原稿生成を依頼できる。各社の応答を本文、入力数、表示出力数、推論数、キャッシュ使用量に変換し、通常の書式検査と[費用管理](./detailed-design/03-run-control.md#model-cost)に渡す。本文と鍵は台帳や画面に残さない。承認・掲載・通知は起動しない。失敗時に他社への切り替えや自動再送は行わない。
+**個別の接続試験**　試験専用の入口は役目を終えて削除した。[接続試験](./detailed-design/05-editorial.md#probe)では、OpenAIには講義との関連判定、GoogleとAmazon Bedrockには同じ選定結果を使った原稿生成を依頼した。各社の応答を本文、入力数、表示出力数、推論数、キャッシュ使用量に変換し、通常の書式検査と[費用管理](./detailed-design/03-run-control.md#model-cost)に渡す。本文と鍵は台帳や画面に残さない。承認・掲載・通知は起動しない。失敗時に他社への切り替えや自動再送は行わない。
 
 <a name="release"></a>
 
