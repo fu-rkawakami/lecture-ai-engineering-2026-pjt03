@@ -17,10 +17,13 @@ Covers:
    400 input check without restoration, 500/503/connectionreset/truncated 200 preserving "再送せず" warning,
    200 followed by desk 500 refresh notice
 7. Shared component regression: DiscoveryRules keeps SourceType & native window.confirm
-8. Optional public-build non-exposure check when second arg is supplied
+8. Public-build non-exposure check when second arg is supplied; reported as SKIPPED otherwise
 
 Usage:
-  uv run --offline --with playwright python web/tests/verify_discovery_selection_121.py web/out [public_out]
+  # Operations build only: success exits 0 with SKIPPED and OPS_ONLY_OK, never ALL_OK.
+  uv run --offline --with playwright python web/tests/verify_discovery_selection_121.py web/out
+  # Operations + public builds: ALL_OK only when the public-build check also passes.
+  uv run --offline --with playwright python web/tests/verify_discovery_selection_121.py web/out public_out
 """
 
 from __future__ import annotations
@@ -1649,11 +1652,19 @@ async def main() -> int:
                 pub_out = Path(sys.argv[2]).resolve()
                 await check_public_non_exposure(browser, pub_out)
                 print("public_non_exposure OK (runtime DOM & API, 320px/1180px)")
+            else:
+                print("public_non_exposure SKIPPED (public_out not supplied)")
         finally:
             await browser.close()
 
     assert not _PY_NET_VIOLATIONS, f"Python external network violations: {_PY_NET_VIOLATIONS}"
-    print("DISCOVERY_SELECTION_121_ALL_OK widths=320,1180 external_net_violations=0")
+    if len(sys.argv) == 3:
+        print("DISCOVERY_SELECTION_121_ALL_OK widths=320,1180 external_net_violations=0")
+    else:
+        print(
+            "DISCOVERY_SELECTION_121_OPS_ONLY_OK widths=320,1180 "
+            "external_net_violations=0 public_non_exposure=SKIPPED"
+        )
     return 0
 
 
