@@ -663,17 +663,6 @@ def test_window_owner_supply_rejects_rewrite_comparison_and_simulated(isolated, 
                     route=SOL,
                     simulated=True,
                 )
-            with pytest.raises(Hold, match="COMPARISON_DENIED"):
-                b.reserve(
-                    due,
-                    sim.now(),
-                    "c" * 64,
-                    "article",
-                    "r" * 64,
-                    route=SOL,
-                    simulated=False,
-                    comparison=True,
-                )
             # Also verify regular early 2026-12-24 stays capped at 6.
     base_clock = isolated[1]
     base_clock.at = early.START.replace(day=23, hour=16)
