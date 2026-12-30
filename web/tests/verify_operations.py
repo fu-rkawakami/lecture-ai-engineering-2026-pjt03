@@ -1789,6 +1789,7 @@ def check(browser, out, role, width, *, early=False, preview=False, manual=False
                             body=STORY,
                             sources=[dict(issuer="例", url=HOME)],
                             record_events=shared,
+                            **({"event_token": "e" * 64} if shared else {}),
                             question=dict(
                                 question_id="b" * 64,
                                 question_version="c" * 64,

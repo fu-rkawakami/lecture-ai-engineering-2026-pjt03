@@ -3,7 +3,7 @@
 Deliberately avoids duplicating `verify_sections_39.py`'s 3-section (`detail`/`example`/
 `significance` and `架空の例`) checks. Covers strictly:
 1. Unapproved draft isolation: unapproved canary never appears in Reader list or on
-   direct URL `/?entry=<id>` (`404 {"code": "NOT_FOUND"}`) before or after publication.
+   direct URL `/?entry=<id>` (`404 {"code": "UNAVAILABLE"}`) before or after publication.
 2. Full readability to end-markers across 3 explanation+focus length profiles and both
    Reader paths (synthetic Japanese data only):
    - Short (`kind: "article"`, <150 chars total)
@@ -315,7 +315,7 @@ def run_for_width(browser, out: Path, width: int) -> None:
             entry_id = path.rsplit("/", 1)[-1]
             if not state["published"] or entry_id == ID_UNAPP:
                 detail_404_paths.append(path)
-                return r.fulfill(status=404, json=dict(code="NOT_FOUND"))
+                return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
             return r.fulfill(json=_detail(entry_id))
         if path == f"/api/v1/practice/{QID_OVER}/answers" and req.method == "POST":
             return r.fulfill(

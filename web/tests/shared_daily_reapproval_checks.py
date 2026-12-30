@@ -258,7 +258,8 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
                 )
             )
         if path.startswith("/api/v1/news/") and req.method == "GET":
-            return r.fulfill(status=404, json=dict(code="NOT_FOUND"))
+            # Match contracts/openapi.yaml responses.Unavailable (404 UNAVAILABLE).
+            return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
         if path.startswith("/api/"):
             unexpected.append(f"{req.method} {path}")
             return r.abort()
