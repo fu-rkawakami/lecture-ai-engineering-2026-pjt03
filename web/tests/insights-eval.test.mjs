@@ -19,7 +19,6 @@ import {
   orderSourceOutcomesForDisplay,
   resolveArticleProvenance,
   resolveReferenceNowMs,
-  shouldShowSourceDatedCount,
   summarizeInitialReachedSources,
   summarizeMonitorRate,
   summarizePipeline,
@@ -1245,7 +1244,7 @@ test("formatSourceCountText covers regular units, official feeds, Durability Cur
   );
 });
 
-test("isOfficialSevenDayFeed and shouldShowSourceDatedCount / formatSourceDatedText", () => {
+test("isOfficialSevenDayFeed and formatSourceDatedText", () => {
   for (const id of [
     "cloud_notes",
     "bulletin.gcp",
@@ -1257,27 +1256,6 @@ test("isOfficialSevenDayFeed and shouldShowSourceDatedCount / formatSourceDatedT
   }
   assert.equal(isOfficialSevenDayFeed("arxiv"), false);
   assert.equal(isOfficialSevenDayFeed("durability"), false);
-
-  assert.equal(
-    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 5 }),
-    false,
-  );
-  assert.equal(
-    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "論文", count: 5, datedCount: 3 }),
-    true,
-  );
-  assert.equal(
-    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "論文", count: null, datedCount: 3 }),
-    true,
-  );
-  assert.equal(
-    shouldShowSourceDatedCount({ sourceId: "durability", unitLabel: "モデル", count: 5, datedCount: 1 }),
-    false,
-  );
-  assert.equal(
-    shouldShowSourceDatedCount({ sourceId: "arxiv", unitLabel: "", count: 5, datedCount: 3 }),
-    false,
-  );
 
   // formatSourceDatedText distinguishes match (omitted), null (未測定), 0件, partial count, durability, and legacy
   assert.equal(

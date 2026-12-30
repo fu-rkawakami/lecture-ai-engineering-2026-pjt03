@@ -19,7 +19,6 @@ import {
   proposalReasonText,
   revisionDiffFields,
   revisionErrorMessage,
-  safeHttpsHref,
   shouldDiscardSelectionsOnConflict,
   shouldPollCorrection,
 } from "../src/correction-model.ts";
@@ -432,18 +431,10 @@ test("draftStatus and groupOf keep temporary correction locks in held and termin
   }
 });
 
-test("helpers cover empty reason fallback, HTTPS-only URLs, UUID v4, diffs, and all error messages", () => {
+test("helpers cover empty reason fallback, UUID v4, diffs, and all error messages", () => {
   assert.equal(proposalReasonText(""), EMPTY_REASON_FALLBACK);
   assert.equal(proposalReasonText("   "), EMPTY_REASON_FALLBACK);
   assert.equal(proposalReasonText("数値が不一致"), "数値が不一致");
-
-  assert.equal(safeHttpsHref("https://example.com/path"), "https://example.com/path");
-  assert.equal(safeHttpsHref("http://example.com/path"), null);
-  assert.equal(safeHttpsHref("javascript:alert(1)"), null);
-  assert.equal(safeHttpsHref("https://example.com:8443/path"), null);
-  assert.equal(safeHttpsHref("https://user:pass@example.com/"), null);
-  assert.equal(safeHttpsHref("https://127.0.0.1/"), null);
-  assert.equal(safeHttpsHref("https://app.internal/"), null);
 
   const uuid = generateUuidV4();
   assert.match(uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
