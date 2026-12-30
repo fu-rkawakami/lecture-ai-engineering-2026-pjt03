@@ -492,9 +492,20 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       return "";
     });
 
-  const send: Send = async (path, payload, confirmText, onSaved) => {
+  const dispatchSend = async (
+    path: string,
+    payload: object,
+    confirmText: string,
+    onSaved?: () => void,
+    confirmedInDialog = false,
+  ) => {
     if (sharedDaily && !["decision", "edit", "inspection"].includes(path)) return;
-    if (locked.current || stale || !window.confirm(confirmText)) return;
+    const skipNativeConfirm = confirmedInDialog && path === "discovery/primary";
+    if (stale && skipNativeConfirm) {
+      setNotice("表示が最新ではありません。「更新」で最新の情報を取得してから登録してください。");
+      return;
+    }
+    if (locked.current || stale || (!skipNativeConfirm && !window.confirm(confirmText))) return;
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {
@@ -552,6 +563,9 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     });
     if (!advanced) window.scrollTo(0, 0);
   };
+
+  const send: Send = (path, payload, confirmText, onSaved) =>
+    dispatchSend(path, payload, confirmText, onSaved, false);
 
   const sendCorrection: SendCorrection = async (path, payload, confirmText) => {
     if (locked.current || stale || !window.confirm(confirmText)) return { cancelled: true };
@@ -925,7 +939,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                     <Discovery
                       load={loadDiscovery}
-                      register={(data, confirmation) => send("discovery/primary", data, confirmation)}
+                      register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
                     />
                   )}
