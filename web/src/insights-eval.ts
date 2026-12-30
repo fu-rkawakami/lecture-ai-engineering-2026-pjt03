@@ -838,8 +838,8 @@ export function formatSourceReason(
   }
   if (row.reasonCode === "INVALID_RESPONSE") {
     return row.status === "PARTIAL"
-      ? "一部で想定外の形式のデータが返ったため、その分の取り込みを見送りました。続く場合は取得処理の確認が必要です。"
-      : "取得先から想定外の形式のデータが返ったため、今回の取り込みを見送りました。続く場合は取得処理の確認が必要です。";
+      ? "一部の取得内容を確認できなかったため、その分の取り込みを見送りました。続く場合は取得処理を確認してください。"
+      : "取得内容を確認できなかったため、今回の取り込みを見送りました。続く場合は取得処理を確認してください。";
   }
   if (row.reasonCode) {
     return lookup(row.reasonCode);

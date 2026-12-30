@@ -149,7 +149,7 @@ const reasons = new Map([
   ["ROUTE_BLOCKED", "取得を停止しています。"],
   ["BUDGET_BLOCKED", "予算を確保できません。"],
   ["BILLING_BLOCKED", "支払い条件を確認してください。"],
-  ["INVALID_RESPONSE", "応答の形式を確認できません。"],
+  ["INVALID_RESPONSE", "取得内容を確認できませんでした。"],
   ["UNCONFIRMED", "取得結果が確定していません。"],
   ["OUTCOME_UNKNOWN", "実行結果の照合が必要です。"],
   ["TEMPORARY_FAILURE", "一時的に取得できませんでした。"],
