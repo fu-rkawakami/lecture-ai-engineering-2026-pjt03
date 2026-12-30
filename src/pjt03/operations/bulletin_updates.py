@@ -181,11 +181,7 @@ class BulletinCalls(NoteCalls):
         return self._routine() and uses_detail(self.rights)
 
     def _routine(self):
-        return (
-            ADAPTIVE_FROM <= policy_day(self.day) <= LAST
-            and not getattr(self, "comparison", False)
-            and getattr(self, "recovery_day", None) is None
-        )
+        return ADAPTIVE_FROM <= policy_day(self.day) <= LAST
 
     def __call__(self, event, stage, **fields):
         if "correction_version" in fields:
