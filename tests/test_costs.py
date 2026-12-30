@@ -302,3 +302,67 @@ def test_exhausted_replay_and_article_checks_settled_cap(make_run):
     store.client.delete_item(TableName=store.table, Key=pack(dict(pk="CACHE", sk=req_hash)))
     store.commit(dict(pk="NEWS", sk=eid, state="READY"))
     assert not exhausted_article(store, day, eid)
+
+
+def test_exhausted_check_requires_settled_reasoning_cap(make_run, monkeypatch):
+    from dataclasses import asdict
+    from datetime import date
+
+    from pjt03.common.config import digest, encoded
+    from pjt03.run_control.costs import REPAIR_POLICY, Attempt, editorial_route, exhausted_check
+
+    store = make_run(purpose="dev").store
+    day = date(2026, 12, 17)
+    eid = "d" * 64
+    pk = "PROBE#" + day.isoformat()
+    key = digest(encoded([eid, "check", None]))
+    route = editorial_route("check")
+    attempt_sk = Attempt(pk, key, 1).sk
+    req_hash = "e" * 64
+    store.commit(
+        dict(
+            pk=pk,
+            sk="RUN#" + key,
+            status="SETTLED",
+            repair_policy=REPAIR_POLICY,
+            repair_phase="initial",
+            route=asdict(route),
+            attempt_no=1,
+            request_hash=req_hash,
+            max_output=8192,
+        ),
+        dict(
+            pk=pk,
+            sk=attempt_sk,
+            event_id=eid,
+            stage="check",
+            outcome="DONE",
+            status="SETTLED",
+            output_hash="",
+            request_hash=req_hash,
+            usage=dict(visible=0, thinking=8192),
+            max_output=8192,
+            reserved_micro_usd=route.micros(12288, 8192),
+        ),
+    )
+    assert exhausted_check(store, day, eid)
+    read = store.get
+    for change in (
+        {"status": "UNKNOWN"},
+        {"usage": dict(visible=1, thinking=8192)},
+        {"max_output": 4096},
+        {"output_hash": "nonempty"},
+        {"reserved_micro_usd": 1},
+    ):
+        with monkeypatch.context() as bad:
+
+            def altered(partition, key, change=change):
+                row = read(partition, key)
+                if (partition, key) == (pk, attempt_sk):
+                    return dict(row, **change)
+                return row
+
+            bad.setattr(store, "get", altered)
+            assert not exhausted_check(store, day, eid)
+    store.commit(dict(pk="NEWS", sk=eid, state="READY"))
+    assert not exhausted_check(store, day, eid)

@@ -168,23 +168,7 @@ class Calls:
         now = self.desk.now()
         opening = early.opening(self.desk.permit.purpose)
         start = minute(self.day - timedelta(days=1), opening.hour, opening.minute)
-        source_day = getattr(self, "recovery_day", None)
-        if getattr(self, "comparison", False):
-            from pjt03.operations.comparison import guard
-
-            guard(self.desk, self.day, event.event_id, now)
-        elif source_day is not None:
-            from pjt03.operations.recovery import check_window
-
-            check_window(
-                self.desk,
-                source_day,
-                self.day,
-                event,
-                now,
-                nomination=getattr(self, "nomination", False),
-            )
-        elif not start <= now < minute(self.day, 6, 45):
+        if not start <= now < minute(self.day, 6, 45):
             raise Pause("WINDOW_CLOSED")
         if self.desk.clock.monotonic() - self.start >= 600:
             raise Pause("TIME_SLICE")

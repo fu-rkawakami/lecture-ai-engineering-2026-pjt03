@@ -66,68 +66,12 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
     if (
         lane == "job"
         and store.settings.purpose == "early"
-        and event == {"action": "diagnose_search"}
-    ):
-        from .search_diagnostic import diagnose
-
-        return diagnose(store, clock, active(store, now))
-    if (
-        lane == "job"
-        and store.settings.purpose == "early"
         and event in ({"action": "supplement_garden"}, {"action": "review_garden_modes"})
     ):
         from .cloud_updates import supplement_garden
 
         return supplement_garden(
             store, clock, active(store, now), review_modes=event["action"] == "review_garden_modes"
-        )
-    if lane == "job" and store.settings.purpose == "early" and event == {"action": "recover_empty"}:
-        from pjt03.operations.recovery import recover
-
-        return recover(store, clock, active(store, now))
-    if (
-        lane == "job"
-        and store.settings.purpose == "early"
-        and set(event) == {"action", "proposal_hash"}
-        and event["action"] == "check_nomination"
-    ):
-        from pjt03.operations.recovery import review_nomination
-
-        return review_nomination(store, clock, active(store, now), event["proposal_hash"])
-    if (
-        lane == "job"
-        and store.settings.purpose == "early"
-        and set(event) == {"action", "receipt_hash"}
-        and event["action"] == "compare_prompts"
-    ):
-        from pjt03.operations.comparison import compare
-
-        return compare(store, clock, active(store, now), event["receipt_hash"])
-    if (
-        lane == "job"
-        and store.settings.purpose == "early"
-        and set(event) == {"action", "approval"}
-        and event["action"] == "prepare_release"
-    ):
-        from .prepare_release import prepare
-
-        return prepare(store, clock, active(store, now), event["approval"])
-    if (
-        lane == "job"
-        and store.settings.purpose == "early"
-        and set(event) == {"action", "approval", "proposal_hash"}
-        and event["action"] == "verify_editor_revision"
-    ):
-        from .prepare_release import prepare
-
-        if type(event["proposal_hash"]) is not str or len(event["proposal_hash"]) != 64:
-            raise ValueError
-        return prepare(
-            store,
-            clock,
-            active(store, now),
-            event["approval"],
-            proposal_hash=event["proposal_hash"],
         )
     if set(event) != {"scheduled_at"}:
         raise ValueError

@@ -162,7 +162,7 @@ python -m pytest -q tests/test_early_discovery.py -k four_routes_wait_for_owner
 
 ### 本人用の単発診断と原稿補完の試験
 
-- [Web検索](../../tests/test_search_diagnostic.py)は12月19日16時から同日中に、本人用の実行関数で固定した質問を1回だけ受け付ける。日次2件と別の `TRY#WEB#DIAGNOSTIC#ONCE` を使い、未精算分を含む当日の共通予算から当時の上限で最大47,204マイクロ米ドルを予約した。候補一覧を変更せず、再実行、時刻外、予算超過、質問の差し替えを拒否する。保存するのは試行・使用量・結果区分で、回答本文とURLは残さない。
+- 12月19日に実施した本人用の単発Web検索診断（`operations/search_diagnostic.py`・`tests/test_search_diagnostic.py`）は完了後に削除した。以下の実測記録のみ残す。
 - [提供元](../../tests/test_publisher_directory.py)は18社の発表ページで引用付きの候補を優先し、類似ドメインや引用のない候補と区別する。Hubでは組織IDの大小文字やURLの不一致、転載・派生モデルを区別する。他社モデルの変換版やホスティングの告知は通常の一覧に残す。優先表示した候補も未確認状態を保つ。
 - [言語別URL](../../tests/test_publisher_locales.py)の優先順と対象外URL、[架空の公式RSS](../../tests/test_release_locales.py)の審査経路を検査する。日英検索の2つの引用が同一発表なら許可済みRSSだけを1回取得し、確認待ち1件、承認前の掲載0件とする。同じ特集が確認待ち・掲載中・却下・取り下げの各場合は新規の製品原稿0件とする。
 - [設問上限](../../tests/test_question_budget.py)は推論だけで出力枠を使い切る状況を再現する。
