@@ -452,7 +452,15 @@ async def make_context_and_page(browser, out_dir: Path, width: int, height: int,
                     await route.fulfill(
                         status=200,
                         headers=headers,
-                        body=json.dumps({"day": "2026-12-30", "items": []}),
+                        body=json.dumps(
+                            {
+                                "status": "PENDING",
+                                "updated_at": None,
+                                "issue_day": "2026-12-30",
+                                "items": [],
+                                "next_cursor": None,
+                            }
+                        ),
                     )
                     return
                 if path == "/api/admin/pilot/status":
@@ -1552,7 +1560,15 @@ async def check_public_non_exposure(browser, public_out: Path) -> None:
                 await route.fulfill(
                     status=200,
                     headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
-                    body=json.dumps({"day": "2026-12-30", "items": []}),
+                    body=json.dumps(
+                        {
+                            "status": "PENDING",
+                            "updated_at": None,
+                            "issue_day": "2026-12-30",
+                            "items": [],
+                            "next_cursor": None,
+                        }
+                    ),
                 )
                 return
             if path.startswith("/api/"):
