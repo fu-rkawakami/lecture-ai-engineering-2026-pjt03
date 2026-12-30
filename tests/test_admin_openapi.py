@@ -53,26 +53,22 @@ def test_desk_initial_and_active(env, contract):
     assert not contract.is_valid(desk)
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_manual_days_do_not_warn_before_start(isolated, shared, contract):
+def test_manual_days_do_not_warn_before_start(isolated, contract):
     _, clock = isolated
     clock.at += timedelta(days=8)
-    contract.validate(call(isolated, "admin/desk"))
-    (shared_run if shared else manual).start(*isolated, "owner")
+    regular = call(isolated, "admin/desk")
+    contract.validate(regular)
+    sample = deepcopy(regular)
+    sample["settings_snapshot"] = dict(
+        until="2026-12-28T00:00:00+09:00",
+        limit_micro_usd=3_500_000,
+        enabled=True,
+        live=True,
+    )
+    assert not contract.is_valid(sample)
+    shared_run.start(*isolated, "owner")
     desk = call(isolated, "admin/desk")
     contract.validate(desk)
-    if not shared:
-        assert "insights" not in desk
-        assert "settings_snapshot" not in desk
-        sample = deepcopy(desk)
-        sample["settings_snapshot"] = dict(
-            until="2026-12-28T00:00:00+09:00",
-            limit_micro_usd=3_500_000,
-            enabled=True,
-            live=True,
-        )
-        assert not contract.is_valid(sample)
-        return
     assert [d["day"] for d in desk["insights"]["days"]] == [str(manual.START)]
     del desk["manual_now"]
     assert not contract.is_valid(desk)

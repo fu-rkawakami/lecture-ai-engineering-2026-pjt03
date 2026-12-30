@@ -98,7 +98,7 @@ export interface components {
             manual_now?: string;
             /** @description 共有日次ロジックによる手動運転か。 */
             shared_daily?: boolean;
-            /** @description 手動運転（shared_daily=true）成功時のみ返す、この運転で参照する許可設定の読み取り専用スナップショット。通常運転・旧手動運転では省略する。 */
+            /** @description 手動運転（shared_daily=true）成功時のみ返す、この運転で参照する許可設定の読み取り専用スナップショット。通常運転では省略する。 */
             settings_snapshot?: components["schemas"]["SettingsSnapshot"];
             /** @description 審査対象の原稿一覧。閲覧権限と保持期限に従い、表示可能な情報のみを返す。 */
             articles: components["schemas"]["DeskArticle"][];

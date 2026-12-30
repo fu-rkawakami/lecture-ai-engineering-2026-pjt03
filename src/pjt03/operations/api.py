@@ -252,36 +252,6 @@ def dispatch(store, clock, event, operator=False):
             from pjt03.operations import shared_api
 
             return shared_api.route(run, sid, operator, method, path, query, event)
-        if run:
-            from pjt03.operations import manual_review
-
-            if (
-                operator
-                and not query
-                and method == "POST"
-                and path == "/api/admin/products/decision"
-            ):
-                return manual_review.decide(run, request_body(event, 2048))
-            if method != "GET":
-                deny()
-            if operator and not query:
-                if path == "/api/admin/desk":
-                    return run.dashboard()
-                if path == "/api/admin/products/desk":
-                    return manual_review.batch(run)
-            if not operator and path == "/api/v1/session" and not query:
-                return dict(role=role, private_features=True, manual_day=run.day.isoformat())
-            if not operator:
-                reader = Reader(DailyShelf(run.desk()), clock, lambda: Role.MONITOR)
-                if path == "/api/v1/news":
-                    result = reader.news(**list_query(query))
-                elif detail := re.fullmatch(r"/api/v1/news/([a-f0-9]{64})", path):
-                    result = reader.detail(detail[1], **query)
-                else:
-                    raise ApiError(404, "UNAVAILABLE")
-                run.check()
-                return result
-            raise ApiError(404, "UNAVAILABLE")
     if operator:
         if sid != os.environ["OWNER_SUB"] or role != "operator":
             deny()

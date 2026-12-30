@@ -60,8 +60,24 @@ def test_daily_clock_cycle(isolated, monkeypatch):
 
 
 def test_legacy_cutover_requires_matching_revision_and_retains_marker(isolated):
+    from pjt03.common.config import digest, encoded
+    from pjt03.daily import early
+    from pjt03.operations import runtime
+
     base, clock = isolated
-    manual.start(*isolated, "owner")
+    permit = runtime.active(base, clock.now())
+    base.commit(
+        dict(
+            pk=manual.KEY[0],
+            sk=manual.KEY[1],
+            owner=digest(encoded("owner")),
+            run_id="0" * 32,
+            grant=permit.grant,
+            day=manual.START.isoformat(),
+            expires_at=min(permit.until // 1000, int(early.STOP.timestamp())),
+        ),
+        active_grant=permit.grant,
+    )
     prior = base.get(*manual.KEY)
     for rev in (None, 0, True):
         with pytest.raises(ApiError):
