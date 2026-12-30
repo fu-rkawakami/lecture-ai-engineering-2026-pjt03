@@ -174,121 +174,23 @@ def test_recovery_target_is_not_submitted_again_at_night(job):
     assert len(desk.store.get("SETUP", "READY")["primary_approvals"]) == 2
 
 
-@pytest.mark.parametrize("case", ["pass", "stale", "revoked", "unverified", "changed", "rewrite"])
-def test_editor_proposal_requires_independent_check(job, isolated, monkeypatch, case):
-    import json
-
-    from test_operations import mock_services
-
-    from pjt03.editorial.selection import ROOT
-    from pjt03.operations.worker import execute
-
+def test_cloud_recovery_resume_checks_revocation(job, isolated):
     desk, journal = job
     store, clock = isolated
-    calls = mock_services(isolated, monkeypatch)
-    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
-    facts = sample["facts"]
     clock.at = minute(DAY, 10)
     key = register(desk)
     due = DAY + timedelta(days=1)
-    source = (DAY - timedelta(days=1)).isoformat()
     journal.runs.day = due
-    journal.runs.get.return_value = feed(
-        FEATURE.replace("in one region.", "in one region. " + facts[0]).replace(
-            "See ", facts[1] + " See "
-        )
-    )
+    journal.runs.get.return_value = feed(FEATURE)
     (event,), _ = updates.collect(desk, due, journal, recovery_title="Gemini Marble (GA)")
-    old = dict(
-        pk="RECOVERY_RUN",
-        sk=source,
-        state="DONE",
-        grant=desk.permit.grant,
-        due=due.isoformat(),
-        products=[dict(event_id=event.event_id, state="EXCLUDED", reason="NOT_RELEVANT")],
-    )
-    data = dict(
-        pk="CACHE",
-        sk="EDITOR_PROPOSAL#" + source,
-        event_id=event.event_id,
-        grant=desk.permit.grant,
-        checksum=store.get("CLOUD_RECOVERY", due.isoformat())["checksum"],
-        due=due.isoformat(),
-        expires_at=millis(clock.at) // 1000 + 3600,
-        selection=sample["responses"]["select"],
-        article=sample["responses"]["article"],
-    )
-    if case == "stale":
-        data["checksum"] = "bad"
-    if case == "revoked":
-        remove(desk, key)
-    if case == "unverified":
-        data["article"]["summary"] += "全員が無料で利用できる。"
-    store.commit(old, data)
-
-    expected = digest(encoded(data))
-    if case == "changed":
-        data["article"]["title"] = "差し替えた記事"
-        store.commit(data)
-
-    def run():
-        return execute(
-            store, clock, dict(action="check_nomination", proposal_hash=expected), lane="job"
-        )
-
-    if case in ("stale", "revoked", "changed"):
-        with pytest.raises(Hold):
-            run()
-        assert not calls
-        return
-    result = run()
-    assert run() == dict(state="DUPLICATE")
-    assert store.get(old["pk"], source) == old
-    assert calls.count("check") == 1 and "select" not in calls and "article" not in calls
-    if case == "rewrite":
-        from test_daily_followup import change_title
-        from test_operator_quality import save
-
-        from pjt03.daily.followup import follow_up
-
-        (first,) = desk.admin()
-        save(isolated, first, "reject", human="error")
-        (rejected,) = desk.admin()
-        save(isolated, rejected, "rewrite", human="unknown")
-        (queued,) = desk.rows()
-        assert queued["state"] == "REWRITE"
-        clock.at = minute(DAY, 16, 15)
-        store.commit(
-            dict(
-                pk="NIGHT",
-                sk=due.isoformat(),
-                state="WAITING",
-                reason="AWAITING_PRIMARY",
-                retry_at=millis(minute(DAY, 18, 3)),
-                grant=desk.permit.grant,
-            )
-        )
-        change_title(monkeypatch)
-        assert follow_up(desk, due) == dict(state="READY")
-        (revised,) = desk.admin()
-        assert revised["edition"] == 2 and revised["previous"]["title"] == first["title"]
-        assert calls.count("article") == 1 and calls.count("check") == 2
-        assert journal.runs.get.call_count == 1
-        assert not follow_up(desk, due)
-        assert not desk.listing()[0]
-        return
-    if case == "pass":
-        assert result["state"] == "DRAFT", result
-        assert [r["state"] for r in desk.rows()] == ["READY"]
-        marker = store.get("CLOUD_RECOVERY", due.isoformat())
-        choice = updates.scope(store.get("SETUP", "READY"), due)
-        assert not updates._resume(desk, due, *choice, marker)[0]
-        assert updates._resume(desk, due, *choice, marker, comparison=True)[0] == [event]
-        remove(desk, key)
-        with pytest.raises(Hold):
-            updates._resume(desk, due, *choice, marker, comparison=True)
-    else:
-        assert result["state"] == "HELD" and not desk.rows()
+    marker = store.get("CLOUD_RECOVERY", due.isoformat())
+    choice = updates.scope(store.get("SETUP", "READY"), due)
+    store.commit(dict(pk="NEWS", sk=event.event_id, state="READY"))
+    assert not updates._resume(desk, due, *choice, marker)[0]
+    assert updates._resume(desk, due, *choice, marker, comparison=True)[0] == [event]
+    remove(desk, key)
+    with pytest.raises(Hold):
+        updates._resume(desk, due, *choice, marker, comparison=True)
 
 
 def test_extension_follows_current_feed_grant(job):

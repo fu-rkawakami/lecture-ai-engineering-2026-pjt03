@@ -706,3 +706,68 @@ def test_search_snapshot_disabled():
         paper_holds=0,
     )
     assert discovery._search_snapshot(batch, dict(routes=["durability", "hf_hub"])) == {}
+
+
+def test_operator_upgrade_preserves_approvals_and_existing_attempts(isolated, monkeypatch):
+    from pjt03.common.clock import millis
+    from pjt03.daily import early
+    from pjt03.discovery.search import QUERIES, SearchPolicy
+    from pjt03.editorial.selection import ROOT
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from upgrade_search import upgrade_search
+
+    store, clock = isolated
+    clock.at = early.START.replace(day=19, hour=18, minute=30)
+    setup_row = store.get("SETUP", "READY")
+    discovery.configure(
+        setup_row,
+        dict(
+            routes=["web_search"],
+            metadata=True,
+            search_bounds_verified=True,
+            policy_id="early-example",
+            min_interval_s=300,
+            until=millis(early.STOP),
+        ),
+    )
+    policy = SearchPolicy(131072, setup_row["discovery_plan"]["until"], True)
+    setup_row["web_search"] = policy.legacy_fingerprint
+    pk = "PROBE#2026-12-19"
+    total_pk = "PROBE_DAY#2026-12-19"
+    store.commit(
+        setup_row,
+        dict(
+            pk=total_pk,
+            sk="TOTAL",
+            providers={"openai": dict(reserved=88_264, spent=0)},
+            reserved_micro_usd=88_264,
+            spent_micro_usd=0,
+            limit_micro_usd=4_000_000,
+        ),
+        *(dict(pk=pk, sk="TRY#WEB#" + lang, status="UNKNOWN") for lang in QUERIES),
+    )
+    original = store.get("SETUP", "READY")
+    total = store.get(total_pk, "TOTAL")
+    old = list(store.query(pk, "TRY#"))
+    args = dict(grant=original["grant"], revision=original["revision"], evidence="a" * 64)
+    for replacement, reason in [
+        ({"revision": 0}, "REVISION_MISMATCH"),
+        ({"evidence": ""}, "INVALID_RECEIPT"),
+        ({"grant": "other"}, "PERMISSION_CHANGED"),
+    ]:
+        with pytest.raises(Hold, match=reason):
+            upgrade_search(store, clock.now(), **(args | replacement))
+        assert original == store.get("SETUP", "READY")
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        upgrade_search(store, early.STOP, **args)
+    upgrade_search(store, clock.now(), **args)
+    assert store.get("SETUP", "READY") == dict(
+        original, revision=original["revision"] + 1, web_search=policy.fingerprint
+    )
+    assert list(store.query(pk, "TRY#")) == old
+    assert total == store.get(total_pk, "TOTAL")
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        upgrade_search(store, clock.now(), **args)
+    [audit] = store.query("RESOLUTION", "")
+    assert audit["action"] == "upgrade_search" and audit["action_cap"] == 25
