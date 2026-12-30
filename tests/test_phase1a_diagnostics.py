@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -15,7 +15,7 @@ from test_discovery_pipeline import DATA, DAY, MODELS, NOW, POLICIES, UNTIL
 from pjt03.adapters.dynamo import Store, create_fixture_table
 from pjt03.adapters.dynamo import test_client as fixture_client
 from pjt03.adapters.feed_http import HttpsFeed, Reply
-from pjt03.common.clock import JST, FixtureClock, millis
+from pjt03.common.clock import JST, FixtureClock, millis, utc
 from pjt03.common.config import ConfigError, DailyLedger, Hold, OperationsLedger, digest, encoded
 from pjt03.common.diagnostics import (
     DETAIL_CODES,
@@ -1030,3 +1030,105 @@ def test_discovery_log_failure_preserves_outcome(discovery_store):
         )
     finally:
         LOGGER.handlers = old_h
+
+
+class _NoExpiryStore:
+    def __init__(self, *, run_clock: FixtureClock, session_until: datetime, expires: int):
+        from types import SimpleNamespace
+
+        self.run = SimpleNamespace(clock=run_clock)
+        self.session_until = session_until
+        self.expires = expires
+        self.check_calls = 0
+
+    def check(self) -> None:
+        self.check_calls += 1
+
+
+@pytest.mark.parametrize("limiting_deadline", ["material_until", "session_until"])
+@pytest.mark.parametrize("channel", ["feed", "document"])
+@pytest.mark.parametrize(
+    "timing,offset_seconds",
+    [("before", -1), ("at", 0), ("after", 1)],
+    ids=["before", "at", "after"],
+)
+def test_shared_io_expiry_beats_rehearsal_no_input_for_empty_inputs(
+    limiting_deadline, channel, timing, offset_seconds
+):
+    from types import SimpleNamespace
+
+    as_of = datetime(2027, 2, 7, 11, 0, 0, tzinfo=JST)
+    shortest = datetime(2027, 2, 7, 12, 0, 0, tzinfo=JST)
+    now = shortest + timedelta(seconds=offset_seconds)
+    other_deadline = shortest + timedelta(hours=2)
+    inputs_until = shortest + timedelta(hours=3)
+    retention_until = shortest + timedelta(hours=4)
+    send_until = shortest + timedelta(hours=5)
+    store_expires = int((shortest + timedelta(hours=6)).timestamp())
+
+    if limiting_deadline == "material_until":
+        material_until = shortest
+        session_until = other_deadline
+    else:
+        session_until = shortest
+        material_until = other_deadline
+
+    transport_clock = FixtureClock(now)
+    run_clock = FixtureClock(now)
+    store = _NoExpiryStore(
+        run_clock=run_clock,
+        session_until=session_until,
+        expires=store_expires,
+    )
+    inputs = shared_io.Inputs(
+        as_of=as_of,
+        until=inputs_until,
+        feeds={},
+        documents={},
+        material_until=material_until,
+        send_until=send_until,
+        retention_until=retention_until,
+    )
+    transport = shared_io.Transport(store, transport_clock, inputs)
+
+    assert transport_clock.now() == run_clock.now() == now
+    assert now.astimezone(JST).date() == as_of.astimezone(JST).date()
+    assert utc(as_of) <= utc(now)
+    expected_deadline = utc(shortest)
+    assert transport.material_deadline() == expected_deadline
+    for later in (
+        other_deadline,
+        inputs_until,
+        retention_until,
+        send_until,
+        datetime.fromtimestamp(store.expires, UTC),
+    ):
+        assert utc(later) > expected_deadline
+
+    source = SimpleNamespace(feed_url="https://example.invalid/feed.xml")
+    doc_url = "https://example.invalid/doc.json"
+
+    with trial_diagnostics() as diag:
+        if timing == "before":
+            result = transport.feed(source) if channel == "feed" else transport.document(doc_url)
+            if channel == "feed":
+                assert isinstance(result, Reply)
+                assert result.status == 503
+            else:
+                assert result is None
+            assert diag._code == "REHEARSAL_NO_INPUT"
+            assert diag._conflict is False
+            assert diag.is_rehearsal_missing() is True
+            assert diag.resolve_failure_detail() == "REHEARSAL_NO_INPUT"
+        else:
+            with pytest.raises(Hold) as exc_info:
+                if channel == "feed":
+                    transport.feed(source)
+                else:
+                    transport.document(doc_url)
+            assert exc_info.value.reason == "PERMISSION_CHANGED"
+            assert diag._code is None
+            assert diag._conflict is False
+            assert diag.is_rehearsal_missing() is False
+
+    assert store.check_calls == 1
