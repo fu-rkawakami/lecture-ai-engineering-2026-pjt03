@@ -277,9 +277,7 @@ python -m pytest -q tests/test_product_intake_design.py tests/test_feed_rules.py
 
 ### 実績の照合手順
 
-[検証処理](../../src/pjt03/evaluation/replay_receipts.py)の `verified_funnel(desk, articles, split_selection=True)` に、本人用の運転記録を読み取る `Desk` と同時点の管理画面の `articles` を渡す。実行時と同じ講義一覧・キーワードを使う。公開デモ用の講義例で検証すると、照合対象の版が一致しない。
-
-期限内に限り、精算済みの選定・生成・照合の応答をハッシュで確認し、同じ検査に通す。自動修正の前後を含めて、原稿・選定・主張ごとの照合結果を再現できたものを集計する。新しいモデル呼び出しや書き込みはない。期限後の再現のために本文や応答を延長保存しない。[回帰試験](../../tests/test_fact_replay.py)では模擬扱い、結果不明、期限切れ、内容変更、管理画面からの欠落をそれぞれ除外する。
+12月23日分の実績照合に使った1回限りの検証コード（`evaluation/replay_receipts.py`）と専用回帰試験（`tests/test_fact_replay.py`）は完了後に削除した。以下は削除前の実測記録。
 
 ### 実測結果（12月23日 0時11分、日本時間）
 
