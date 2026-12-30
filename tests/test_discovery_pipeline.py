@@ -644,3 +644,19 @@ def test_owner_selection_changes_only_product_prompt_and_keeps_all_evidence(jour
     assert payload == original and b"Official fact." in payload
     assert (ROOT / "prompts/release-select-v2.txt").read_text() in new
     assert build(paper, 23) == build(paper, 24)
+
+
+def test_reserve_endpoint_respects_both_short_and_long_intervals(journal):
+    clock = journal.runs.clock
+    assert journal.reserve_endpoint(FEED, 300)
+    cursor = journal._cursor(FEED)
+    assert cursor["next_at"] - cursor["at"] == 300 * 1000
+    clock.advance(299)
+    assert not journal.reserve_endpoint(FEED, 300)
+    clock.advance(1)
+    assert not journal.reserve_endpoint(FEED, 3600)
+    assert journal.reserve_endpoint(FEED, 300)
+    clock.advance(3600)
+    assert journal.reserve_endpoint(FEED, 3600)
+    clock.advance(300)
+    assert not journal.reserve_endpoint(FEED, 300)
