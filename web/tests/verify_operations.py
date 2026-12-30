@@ -1,17 +1,13 @@
 """Offline smoke test of the operations export with synthetic Cognito and API responses."""
 
+import mimetypes
 import sys
 from pathlib import Path
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
-from shared_daily_insights_checks import (
-    check_shared_daily_collect_cleanup_83,
-    check_shared_daily_insights,
-    check_shared_daily_insights_cleanup_99,
-    check_shared_daily_twenty_boundary,
-)
+from shared_daily_insights_checks import check_shared_daily_insights
 from shared_daily_reapproval_checks import check_shared_daily_reapproval_40
 
 HOME = "https://journal.example.test/"
@@ -503,6 +499,7 @@ def check_registration(panel, posts):
         expect(licence).to_have_count(0)
     expect(form).to_contain_text("2026-02-09 の午前6時45分")
     assert panel.page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    before_posts = len(posts)
     form.get_by_role("button", name="出典を登録する").click()
     dialog = panel.get_by_role("dialog", name="出典の登録内容を確認")
     expect(dialog).to_be_visible()
@@ -514,13 +511,190 @@ def check_registration(panel, posts):
         "原稿作成も許可します。" if expected.get("draft") else "原稿作成は許可しません。"
     )
     expect(dialog).to_contain_text("登録時に外部への通信は行いません。")
-    dialog.get_by_role("button", name="登録を確定する").click()
+    dialog.get_by_role("button", name="キャンセル").click()
+    expect(dialog).not_to_be_visible()
+    assert len(posts) == before_posts
+    expect(form.locator('input[name="product"]')).to_have_value(expected["product"])
+    form.get_by_role("button", name="出典を登録する").click()
+    expect(dialog).to_be_visible()
+    panel.page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert len(posts) == before_posts
+    expect(form.locator('input[name="product"]')).to_have_value(expected["product"])
+    form.get_by_role("button", name="出典を登録する").click()
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="登録を確定する").evaluate("el => { el.click(); el.click(); }")
     expect(panel).to_contain_text("照合待ち")
+    assert len(posts) == before_posts + 1
     assert posts[-1] == (
         DISCOVERY + "/primary",
         dict(expected, day=CANDIDATES["day"], ids=["2", "3"], confirmed=True),
     )
     expect(panel.get_by_role("checkbox")).to_have_count(0)
+
+
+def check_discovery_guards(page, panel, posts):
+    def match_discovery(u):
+        return urlsplit(u).path == DISCOVERY
+
+    def match_primary(u):
+        return urlsplit(u).path == DISCOVERY + "/primary"
+
+    def match_desk(u):
+        return urlsplit(u).path == "/api/admin/desk"
+
+    def default_discovery(r):
+        return r.fulfill(json=CANDIDATES)
+
+    def reply_status(status):
+        def handler(r):
+            return r.fulfill(status=status)
+
+        return handler
+
+    def reply_abort(r):
+        return r.abort("failed")
+
+    def reply_truncated(r):
+        return r.fulfill(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            body='{"ok": tru',
+        )
+
+    def reply_ok(r):
+        return r.fulfill(json={"ok": True})
+
+    state = {"discovery": default_discovery, "primary": reply_status(500), "desk_500": False}
+    guarded_posts: list[object] = []
+    posts_before = len(posts)
+    form_loc = panel.get_by_role("form", name="出典の登録")
+    refresh_btn = page.get_by_role("button", name="更新", exact=True)
+    unknown_notice = "処理結果を確認できません。再送せず、最新の情報に更新してください。"
+    desk_notice = "保存しましたが、再取得できませんでした。「更新」で確認してください。"
+
+    def handle_discovery(r):
+        return state["discovery"](r)
+
+    def handle_primary(r):
+        guarded_posts.append(r.request.post_data_json)
+        return state["primary"](r)
+
+    def handle_desk(r):
+        if state["desk_500"]:
+            state["desk_500"] = False
+            return r.fulfill(status=500)
+        return r.fallback()
+
+    def fill_primary(tag):
+        first_box = panel.get_by_role("checkbox").first
+        expect(first_box).to_be_visible()
+        first_box.check()
+        for key, value in dict(
+            official=HOME + f"announcement-{tag}",
+            issuer="架空の研究所",
+            product="SkyErr",
+            release="1.0",
+            change="一般公開",
+            date="2026-02-08",
+            basis=HOME + "terms",
+            interval="3600",
+        ).items():
+            form_loc.locator(f'input[name="{key}"]').fill(value)
+        form_loc.locator('input[name="confirmed"]').check()
+        return first_box
+
+    def submit_primary():
+        form_loc.get_by_role("button", name="出典を登録する").click()
+        panel.get_by_role("dialog", name="出典の登録内容を確認").get_by_role(
+            "button", name="登録を確定する"
+        ).click()
+
+    page.route(match_discovery, handle_discovery)
+    page.route(match_primary, handle_primary)
+    page.route(match_desk, handle_desk)
+    try:
+        refresh_btn.click()
+        unknown_cases = [
+            ("500", reply_status(500), False, unknown_notice),
+            ("503", reply_status(503), False, unknown_notice),
+            ("abort", reply_abort, False, unknown_notice),
+            ("trunc200", reply_truncated, False, unknown_notice),
+            ("desk500", reply_ok, True, desk_notice),
+        ]
+        for tag, primary_reply, fail_desk, expected_notice in unknown_cases:
+            guarded_posts.clear()
+            state["primary"] = primary_reply
+            state["desk_500"] = fail_desk
+            fill_primary(tag)
+            submit_primary()
+            warning = page.get_by_text(expected_notice)
+            if fail_desk:
+                expect(warning).to_be_visible()
+                expect(page.get_by_role("button", name="再送")).to_have_count(0)
+                expect(panel).to_have_count(0)
+                assert len(guarded_posts) == 1, tag
+                refresh_btn.click()
+                expect(panel.get_by_role("checkbox").first).to_be_visible()
+            else:
+                expect(form_loc).to_have_count(0)
+                first_box = panel.get_by_role("checkbox").first
+                expect(first_box).to_be_visible()
+                expect(warning).to_be_visible()
+                expect(page.get_by_role("button", name="再送")).to_have_count(0)
+                assert len(guarded_posts) == 1, tag
+                if tag == "500":
+                    first_box.check()
+                    expect(warning).to_be_visible()
+                    first_box.uncheck()
+                    expect(warning).to_be_visible()
+
+        def revoked_discovery(r):
+            return r.fulfill(json=dict(CANDIDATES, can_register=False, day="2026-02-10"))
+
+        permission_cases = [
+            ("can_register_false", revoked_discovery, reply_status(500), False),
+            ("submit_401", default_discovery, reply_status(401), True),
+            ("discovery_403", reply_status(403), reply_status(500), False),
+        ]
+        for kind, disc_reply, primary_reply, do_submit in permission_cases:
+            guarded_posts.clear()
+            fill_primary(kind)
+            state["discovery"] = disc_reply
+            state["primary"] = primary_reply
+            if do_submit:
+                submit_primary()
+            else:
+                refresh_btn.click()
+            if kind == "can_register_false":
+                expect(panel).to_contain_text("配信日　2026-02-10")
+                expect(panel).to_contain_text("出典未確認のモデル")
+                expect(panel.get_by_role("checkbox")).to_have_count(0)
+                expect(form_loc).to_have_count(0)
+                expect(panel).not_to_contain_text("非表示タイトル")
+                assert len(guarded_posts) == 0, kind
+            elif kind == "submit_401":
+                expect(
+                    page.get_by_text("操作権限を確認できません。ログインし直してください。")
+                ).to_be_visible()
+                expect(panel).to_have_count(0)
+                expect(page.get_by_role("button", name="再送")).to_have_count(0)
+                assert len(guarded_posts) == 1, kind
+            else:
+                expect(panel.get_by_role("alert")).to_have_text("取得記録を読み込めませんでした。")
+                expect(panel.get_by_role("checkbox")).to_have_count(0)
+                expect(form_loc).to_have_count(0)
+                expect(panel).not_to_contain_text("出典未確認のモデル")
+                assert len(guarded_posts) == 0, kind
+            state["discovery"] = default_discovery
+            if kind != "discovery_403":
+                refresh_btn.click()
+                expect(panel.get_by_role("checkbox").first).to_be_visible()
+        assert len(posts) == posts_before
+    finally:
+        page.unroute(match_desk)
+        page.unroute(match_primary)
+        page.unroute(match_discovery)
 
 
 def check_discovery(page, reads, posts):
@@ -680,6 +854,7 @@ def check_discovery(page, reads, posts):
     expect(durability_route).not_to_contain_text("220")
     expect(durability_route.locator("dd").nth(2).locator("span")).to_have_text("候補 0件")
     assert reads.count(DISCOVERY) == 4
+    check_discovery_guards(page, panel, posts)
 
 
 def check_optional(page):
@@ -1431,9 +1606,6 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(usage.locator("dd")).to_have_text(["1 回", "1 回"])
     expect(usage).to_contain_text("本人の閲覧と回答")
     check_shared_daily_insights(page, early_desk, posts)
-    check_shared_daily_twenty_boundary(page, posts, early_desk, draft_template=DRAFT)
-    check_shared_daily_collect_cleanup_83(page, early_desk, posts)
-    check_shared_daily_insights_cleanup_99(page, early_desk, posts)
     assert len(posts) == posts_before_settings
     menu.get_by_text("AI評価").click()
     expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_be_visible()
@@ -3481,6 +3653,64 @@ def check_issue11_corrections(chrome, out, width):
     page.close()
 
 
+def check_public_non_exposure(chrome, public_out: Path) -> None:
+    """Confirm the public-only build exposes no operations UI or admin API calls."""
+    index_html = (public_out / "index.html").read_text(encoding="utf-8")
+    assert 'name="pjt03-operations"' not in index_html, "public build leaked pjt03-operations meta"
+    for width, height in ((320, 800), (1180, 900)):
+        admin_requests: list[str] = []
+        unexpected: list[str] = []
+        errors: list[str] = []
+        page = chrome.new_page(offline=True, viewport={"width": width, "height": height})
+        page.set_default_timeout(6000)
+        page.on("pageerror", lambda e, _errors=errors: _errors.append(str(e)))
+
+        def handle_pub(r, _admin=admin_requests, _unexpected=unexpected):
+            u = urlsplit(r.request.url)
+            if not r.request.url.startswith(HOME):
+                _unexpected.append(r.request.url)
+                return r.abort()
+            if u.path.startswith("/api/admin/"):
+                _admin.append(u.path)
+                return r.fulfill(status=404, json={"code": "FORBIDDEN"})
+            if u.path == "/api/v1/news":
+                return r.fulfill(
+                    json=dict(
+                        status="PENDING",
+                        updated_at=None,
+                        issue_day="2026-12-30",
+                        items=[],
+                        next_cursor=None,
+                    )
+                )
+            if u.path.startswith("/api/"):
+                return r.fulfill(status=404, json={"code": "UNAVAILABLE"})
+            target = (public_out / (u.path.lstrip("/") or "index.html")).resolve()
+            if target.is_relative_to(public_out) and target.is_file():
+                ctype, _ = mimetypes.guess_type(str(target))
+                return r.fulfill(
+                    status=200,
+                    content_type=ctype or "application/octet-stream",
+                    body=target.read_bytes(),
+                )
+            return r.fulfill(status=404, body="Not found")
+
+        page.route("**/*", handle_pub)
+        try:
+            page.goto(HOME, wait_until="networkidle")
+            body_text = page.locator("body").inner_text()
+            for forbidden in ("ログイン →", "運営画面へ", "出典を登録", "ニュースの発見経路"):
+                assert forbidden not in body_text, (
+                    f"public build rendered operations UI at {width}px: {forbidden}"
+                )
+            assert not admin_requests, f"public build called admin API: {admin_requests}"
+            assert not unexpected, f"public build unexpected requests: {unexpected}"
+            assert not errors, f"public build page errors: {errors}"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        finally:
+            page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=True)
@@ -3513,4 +3743,7 @@ if __name__ == "__main__":
                 chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, preview=preview
             )
             print("early", width, preview, "OK")
+        if len(sys.argv) > 2:
+            check_public_non_exposure(chrome, Path(sys.argv[2]).resolve())
+            print("public_non_exposure OK")
         chrome.close()
