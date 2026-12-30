@@ -72,13 +72,10 @@
 - 必須項目は `id`（版付き）、`title`、`abstract`、`published`、`updated`、`category` だけ。日時は時差付きで初版から更新日までが観測開始前。版を除いたURLを出来事IDに結び、同じ論文の別版を拒否する。一覧全体を `digest(encoded(papers))` で固定する。以降の比較・評価抽出では当該URLと出来事IDを除く。
 - [編集処理](../../src/pjt03/editorial/paper_pilot.py)は要旨を根拠配列に分け、工程別指示に[要旨用の補足](../../prompts/paper.txt)を加える。OpenAIの選定と照合は [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) の厳密なJSON Schemaを指定する。構造を確認した後も通常と共通の論点、根拠番号、主張、数値、設問の検査を行う。
 - 先に選定し、順位上位3件まで原稿を作る。検査を通過した原稿は `DRAFT`。未承認の状態で終え、通常の配信処理へ渡さない。設問だけ保留する場合は `question_issue` を残す。
-- [端末内の表示](../../src/pjt03/entrypoints/paper_review.py)は保存した一覧、記事の版と主張の照合を再検査する。根拠番号と正解位置は画面上で1始まり。静的HTMLの正解は閲覧者が確認できるので、試読に使わない。
 
 <a name="probe"></a>
 
 ### 架空記事による接続試験
-
-`probe(provider, budget, clock, *, live=False, ...)` は実行のたびに自作例、論点表、選定・原稿用指示文のSHA-256を照合する。自作例の先頭1件に限り、選定には事実と論点表、原稿には事実と固定した選定結果を渡す。試験入口は外部のファイル名、任意のモデル、出典URLを入力に取らない。
 
 | 事業者 | 工程とAPI | 応答と使用量 |
 | --- | --- | --- |
