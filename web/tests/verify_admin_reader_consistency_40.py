@@ -49,9 +49,23 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 # 1. Environment isolation & Python socket guard BEFORE any AWS/moto imports
 # ---------------------------------------------------------------------------
 
-_PROXY_AND_AWS_PREFIXES = ("AWS_", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+_STRIP_ENV_PREFIXES = (
+    "AWS_",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "OPENAI_",
+    "GOOGLE_",
+    "GEMINI_",
+    "ANTHROPIC_",
+    "CLAUDE_",
+    "PJT03_",
+)
+_STRIP_ENV_KEYS = frozenset({"SEARCH_SECRET_ARN", "FETCH_ENABLED", "OWNER_WINDOW_ID"})
 for _env_key in list(os.environ):
-    if _env_key.upper().startswith(_PROXY_AND_AWS_PREFIXES):
+    _upper_key = _env_key.upper()
+    if _upper_key.startswith(_STRIP_ENV_PREFIXES) or _upper_key in _STRIP_ENV_KEYS:
         del os.environ[_env_key]
 
 os.environ.update(
@@ -270,9 +284,7 @@ REAPP_URL = f"https://arxiv.org/abs/{REAPP_VERSION}"
 ID_REAPP = digest(encoded(("source", f"https://arxiv.org/abs/{REAPP_BASE}")))
 REAPP_V1_MARKER = "手動改稿前旧版マーカー"
 REAPP_V2_MARKER = "手動改稿後新版マーカー"
-REAPP_FACTS = [
-    "架空出典Cの事実1：評価集合は質問80件で構成され、2種類の再ランク規則を比較した。"
-]
+REAPP_FACTS = ["架空出典Cの事実1：評価集合は質問80件で構成され、2種類の再ランク規則を比較した。"]
 REAPP_DESC_HASH = digest(normalize("\n".join(REAPP_FACTS)).encode())
 REAPP_SOURCE = dict(
     issuer="arXiv",
@@ -336,6 +348,18 @@ def _independent_expectations(target_pub_date: str, other_pub_date: str) -> dict
         zip(TARGET_V2_QUESTION["choices"], TARGET_V2_QUESTION["conditions"], strict=True)
     )
     ans_choice_idx, ans_reason_idx = TARGET_V2_QUESTION["answer"]
+    target_source = dict(
+        issuer=TARGET_SOURCE["issuer"],
+        kind_label=TARGET_SOURCE["kind_label"],
+        published=target_pub_date,
+        url=TARGET_SOURCE["url"],
+    )
+    other_source = dict(
+        issuer=OTHER_SOURCE["issuer"],
+        kind_label=OTHER_SOURCE["kind_label"],
+        published=other_pub_date,
+        url=OTHER_SOURCE["url"],
+    )
     return dict(
         target=dict(
             id=ID_TARGET,
@@ -350,18 +374,17 @@ def _independent_expectations(target_pub_date: str, other_pub_date: str) -> dict
             focus=TARGET_V2_ARTICLE["focus"],
             discussion=TARGET_V2_ARTICLE["discussion"],
             situation=TARGET_V2_QUESTION["situation"],
+            choices=list(TARGET_V2_QUESTION["choices"]),
+            reasons=list(TARGET_V2_QUESTION["reasons"]),
             choices_to_conditions=choice_to_condition,
             correct_choice=TARGET_V2_QUESTION["choices"][ans_choice_idx],
             correct_reason=TARGET_V2_QUESTION["reasons"][ans_reason_idx],
             wrong_choice=TARGET_V2_QUESTION["choices"][1],
             wrong_reason=TARGET_V2_QUESTION["reasons"][1],
             rationale=TARGET_V2_QUESTION["rationale"],
-            source=dict(
-                issuer=TARGET_SOURCE["issuer"],
-                kind_label=TARGET_SOURCE["kind_label"],
-                published=target_pub_date,
-                url=TARGET_SOURCE["url"],
-            ),
+            sources=[target_source],
+            evidence_sources=[dict(issuer=TARGET_SOURCE["issuer"], url=TARGET_SOURCE["url"])],
+            history=[(1, "却下"), (2, "AI改稿")],
             v1_marker=V1_MARKER,
             other_marker=OTHER_MARKER,
             other_explanation=OTHER_ARTICLE["explanation"],
@@ -375,12 +398,8 @@ def _independent_expectations(target_pub_date: str, other_pub_date: str) -> dict
             explanation=OTHER_ARTICLE["explanation"],
             focus=OTHER_ARTICLE["focus"],
             discussion=OTHER_ARTICLE["discussion"],
-            source=dict(
-                issuer=OTHER_SOURCE["issuer"],
-                kind_label=OTHER_SOURCE["kind_label"],
-                published=other_pub_date,
-                url=OTHER_SOURCE["url"],
-            ),
+            sources=[other_source],
+            evidence_sources=[dict(issuer=OTHER_SOURCE["issuer"], url=OTHER_SOURCE["url"])],
             v1_marker=V1_MARKER,
             target_marker=V2_MARKER,
             target_explanation=TARGET_V2_ARTICLE["explanation"],
@@ -394,6 +413,12 @@ def _reapproval_expectations(pub_date: str) -> dict[str, Any]:
         zip(REAPP_QUESTION["choices"], REAPP_QUESTION["conditions"], strict=True)
     )
     ans_choice_idx, ans_reason_idx = REAPP_QUESTION["answer"]
+    reapp_source = dict(
+        issuer=REAPP_SOURCE["issuer"],
+        kind_label=REAPP_SOURCE["kind_label"],
+        published=pub_date,
+        url=REAPP_SOURCE["url"],
+    )
     return dict(
         id=ID_REAPP,
         relation=REAPP_RELATION,
@@ -407,18 +432,18 @@ def _reapproval_expectations(pub_date: str) -> dict[str, Any]:
         focus=REAPP_V2_ARTICLE["focus"],
         discussion=REAPP_V2_ARTICLE["discussion"],
         situation=REAPP_QUESTION["situation"],
+        choices=list(REAPP_QUESTION["choices"]),
+        reasons=list(REAPP_QUESTION["reasons"]),
         choices_to_conditions=choice_to_condition,
         correct_choice=REAPP_QUESTION["choices"][ans_choice_idx],
         correct_reason=REAPP_QUESTION["reasons"][ans_reason_idx],
         wrong_choice=REAPP_QUESTION["choices"][1],
         wrong_reason=REAPP_QUESTION["reasons"][1],
         rationale=REAPP_QUESTION["rationale"],
-        source=dict(
-            issuer=REAPP_SOURCE["issuer"],
-            kind_label=REAPP_SOURCE["kind_label"],
-            published=pub_date,
-            url=REAPP_SOURCE["url"],
-        ),
+        sources=[reapp_source],
+        evidence_sources=[dict(issuer=REAPP_SOURCE["issuer"], url=REAPP_SOURCE["url"])],
+        history_pre=[(1, "記事・設問承認"), (1, "原稿修正")],
+        history_post=[(1, "記事・設問承認"), (1, "原稿修正"), (2, "記事・設問承認")],
         v1_marker=REAPP_V1_MARKER,
         v2_marker=REAPP_V2_MARKER,
         other_marker=OTHER_MARKER,
@@ -674,7 +699,7 @@ class Harness(_BaseOfflineHarness):
         )
         scoped.commit(dict(pk="NIGHT", sk=day.isoformat(), state="DONE", grant=permit.grant))
         # Move v1 (never approved, never published) to REJECTED (version 1 -> 2), then rewrite to READY v2 (version 2 -> 3, edition 2).
-        desk.decide(ID_TARGET, 1, "reject", "v1改稿前の差し戻し")
+        desk.decide(ID_TARGET, 1, "reject", "改稿前の差し戻し")
         row = scoped.get("NEWS", ID_TARGET)
         row["previous"] = dict(TARGET_V1_ARTICLE)
         quality.record(
@@ -746,9 +771,7 @@ def _build_deterministic_check_reply(route, payload: bytes) -> WireReply:
     joined = "\n".join(part["text"] for part in sentences_list)
     assert REAPP_V2_MARKER in joined, "recheck payload did not contain edited v2 content"
     assert REAPP_V1_MARKER not in joined, "recheck payload leaked v1 content"
-    summary_idx = next(
-        i for i, part in enumerate(sentences_list) if part["field"] == "summary"
-    )
+    summary_idx = next(i for i, part in enumerate(sentences_list) if part["field"] == "summary")
     claims_out = []
     for i, part in enumerate(sentences_list):
         if part["field"] in ("title", "summary", "detail"):
@@ -893,7 +916,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
                 id=ID_REAPP,
                 version=1,
                 action="approve_both",
-                reason="v1初回承認（未掲載）",
+                reason="初回承認（未掲載）",
                 confirmed=True,
             ),
         )
@@ -913,7 +936,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
                 version=2,
                 kind="article",
                 changes=deepcopy(REAPP_V2_ARTICLE),
-                reason="v1承認後の手動改稿",
+                reason="承認後の手動改稿",
             ),
         )
         assert st == 200, f"manual_edit_v2 failed: status={st} body={resp}"
@@ -922,7 +945,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
         assert edited["with_question"] is False
         assert "previous" not in edited
         actions = [(h["action"], h.get("edition")) for h in edited.get("history", [])]
-        assert ("approve_both", 1) in actions and ("edit_article", 1) in actions, (
+        assert actions == [("approve_both", 1), ("edit_article", 1)], (
             f"unexpected edit history: {actions}"
         )
         self._assert_hidden_via_api("reapp_after_manual_edit_recheck")
@@ -957,7 +980,9 @@ class ReapprovalHarness(_BaseOfflineHarness):
         assert ready["flags"] == [], f"unexpected review flags on v2: {ready['flags']}"
         assert ready["title"] == REAPP_V2_ARTICLE["title"]
         actions = [(h["action"], h.get("edition")) for h in ready.get("history", [])]
-        assert ("approve_both", 1) in actions and ("edit_article", 1) in actions
+        assert actions == [("approve_both", 1), ("edit_article", 1)], (
+            f"unexpected recheck history: {actions}"
+        )
         self._assert_hidden_via_api("reapp_after_real_recheck_ready")
         return ready
 
@@ -1075,7 +1100,7 @@ def verify_reapproval_preflight() -> None:
                 id=ID_REAPP,
                 version=4,
                 action="approve_both",
-                reason="v2設問込み再承認",
+                reason="設問込み再承認",
                 confirmed=True,
             ),
         )
@@ -1087,6 +1112,10 @@ def verify_reapproval_preflight() -> None:
             2,
         )
         assert reapproved["with_question"] is True
+        post_actions = [(e["action"], e.get("edition")) for e in reapproved.get("history", [])]
+        assert post_actions == [("approve_both", 1), ("edit_article", 1), ("approve_both", 2)], (
+            f"unexpected post-reapproval history: {post_actions}"
+        )
         h._assert_hidden_via_api("reapp_preflight_post_reapproval_pre_publish")
 
         issue = h.publish()
@@ -1205,7 +1234,64 @@ def _make_route_handler(
 # ---------------------------------------------------------------------------
 
 
-def _extract_admin_target(page, row, *, expect_previous: bool = True) -> dict[str, Any]:
+def _extract_admin_history(row, screen: str) -> list[tuple[int, str]]:
+    """Extract structured `(edition, action_label)` pairs from Admin history `<details>`."""
+    hist_summary = row.locator("summary", has_text="判断の履歴")
+    if hist_summary.count() != 1:
+        raise ConsistencyMismatch(
+            screen, "history", f"expected 1 history summary, got {hist_summary.count()}"
+        )
+    hist_details = hist_summary.locator("xpath=..")
+    if hist_details.get_attribute("open") is None:
+        hist_summary.click()
+    raw_labels = hist_details.evaluate(
+        "el => Array.from(el.querySelectorAll('div > div > b')).map(b => b.textContent ?? '')"
+    )
+    if not raw_labels:
+        raise ConsistencyMismatch(screen, "history", "no history entries rendered")
+    entries: list[tuple[int, str]] = []
+    for raw in raw_labels:
+        norm = _norm_ws(raw)
+        m = re.fullmatch(r"v(\d+)\s+(.+)", norm)
+        if not m:
+            raise ConsistencyMismatch(screen, "history", f"malformed history entry: {norm!r}")
+        entries.append((int(m.group(1)), m.group(2)))
+    return entries
+
+
+def _extract_admin_sources(right, screen: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Extract ALL primary source links and ALL evidence links from Admin right section."""
+    src_data = right.evaluate(
+        """el => ({
+            issuer: el.querySelector(':scope > strong')?.textContent ?? '',
+            spans: Array.from(el.querySelectorAll(':scope > span')).map(s => s.textContent ?? ''),
+            primary_links: Array.from(el.querySelectorAll(':scope > a')).map(a => a.getAttribute('href') ?? ''),
+            evidence_links: Array.from(el.querySelectorAll('dl a')).map(a => ({
+                issuer: a.textContent ?? '',
+                url: a.getAttribute('href') ?? '',
+            })),
+        })"""
+    )
+    if len(src_data["spans"]) < 2:
+        raise ConsistencyMismatch(screen, "sources", f"missing source metadata spans: {src_data!r}")
+    if not src_data["primary_links"]:
+        raise ConsistencyMismatch(screen, "sources", "no primary source link found")
+    issuer = _norm_ws(src_data["issuer"])
+    kind_label = _norm_source_kind_block(screen, src_data["spans"][0])
+    published = _strip_suffix(screen, "sources.published", src_data["spans"][1], " 公開")
+    sources = [
+        dict(issuer=issuer, kind_label=kind_label, published=published, url=href)
+        for href in src_data["primary_links"]
+    ]
+    evidence_sources = [
+        dict(issuer=_norm_ws(ev["issuer"]), url=ev["url"]) for ev in src_data["evidence_links"]
+    ]
+    return sources, evidence_sources
+
+
+def _extract_admin_target(
+    page, row, *, expect_previous: bool = True, screen: str = "admin.target"
+) -> dict[str, Any]:
     row.locator("summary").first.click()
     byline_text = _norm_ws(row.locator("summary").first.inner_text())
     left = row.locator("div > section").nth(0)
@@ -1227,7 +1313,7 @@ def _extract_admin_target(page, row, *, expect_previous: bool = True) -> dict[st
             return out;
         }"""
     )
-    assert copy_pairs is not None, "admin target copy section not found"
+    assert copy_pairs is not None, f"{screen}: copy section not found"
 
     # Question <details>
     q_details = left.locator("details").first
@@ -1257,30 +1343,20 @@ def _extract_admin_target(page, row, *, expect_previous: bool = True) -> dict[st
     )
     m_c = re.fullmatch(r"判断（正解 ([123])）", q_data["choice_heading"])
     m_r = re.fullmatch(r"理由（正解 ([123])）", q_data["reason_heading"])
-    assert m_c and m_r, f"unexpected admin question headings: {q_data}"
+    if not (m_c and m_r):
+        raise ConsistencyMismatch(
+            screen, "question.headings", f"unexpected question headings: {q_data!r}"
+        )
     correct_choice = q_data["choices"][int(m_c.group(1)) - 1]["choice"]
     correct_reason = q_data["reasons"][int(m_r.group(1)) - 1]
+    choices = [_norm_ws(item["choice"]) for item in q_data["choices"]]
+    reasons = [_norm_ws(r) for r in q_data["reasons"]]
     choices_to_conditions = {
         _norm_ws(item["choice"]): _norm_ws(item["condition"]) for item in q_data["choices"]
     }
 
-    # Source section
-    src_data = right.evaluate(
-        """el => {
-            const issuer = el.querySelector(':scope > strong')?.textContent ?? '';
-            const spans = Array.from(el.querySelectorAll(':scope > span')).map(s => s.textContent ?? '');
-            const link = el.querySelector(':scope > a');
-            const evLink = el.querySelector('dl a');
-            return {
-                issuer,
-                kind_raw: spans[0] ?? '',
-                date_raw: spans[1] ?? '',
-                url: link?.getAttribute('href') ?? '',
-                ev_issuer: evLink?.textContent ?? '',
-                ev_url: evLink?.getAttribute('href') ?? '',
-            };
-        }"""
-    )
+    # All primary sources & evidence links
+    sources, evidence_sources = _extract_admin_sources(right, screen)
 
     # Previous diff (present only for simulated ai_rewrite / auto_repair, absent for manual edit)
     prev_summary = row.locator("summary", has_text="改稿前の原稿と比較")
@@ -1290,9 +1366,7 @@ def _extract_admin_target(page, row, *, expect_previous: bool = True) -> dict[st
     else:
         expect(prev_summary).to_have_count(0)
         prev_text = None
-    hist_summary = row.locator("summary", has_text="判断の履歴")
-    hist_summary.click()
-    hist_text = _norm_ws(hist_summary.locator("xpath=..").inner_text())
+    history_entries = _extract_admin_history(row, screen)
 
     return dict(
         byline=byline_text,
@@ -1305,22 +1379,16 @@ def _extract_admin_target(page, row, *, expect_previous: bool = True) -> dict[st
         discussion=_norm_ws(copy_pairs.get("議論の問い", "")),
         focus=_norm_ws(copy_pairs.get("着眼点", "")),
         situation=_norm_ws(q_data["situation"]),
+        choices=choices,
+        reasons=reasons,
         choices_to_conditions=choices_to_conditions,
         correct_choice=_norm_ws(correct_choice),
         correct_reason=_norm_ws(correct_reason),
         rationale=_norm_ws(q_data["rationale"]),
-        source=dict(
-            issuer=_norm_ws(src_data["issuer"]),
-            kind_label=_norm_source_kind_block("admin.target", src_data["kind_raw"]),
-            published=_strip_suffix(
-                "admin.target", "sources.published", src_data["date_raw"], " 公開"
-            ),
-            url=src_data["url"],
-            ev_issuer=_norm_ws(src_data["ev_issuer"]),
-            ev_url=src_data["ev_url"],
-        ),
+        sources=sources,
+        evidence_sources=evidence_sources,
         previous_text=prev_text,
-        history_text=hist_text,
+        history=history_entries,
     )
 
 
@@ -1345,19 +1413,7 @@ def _extract_admin_other(row) -> dict[str, Any]:
         }"""
     )
     assert copy_pairs is not None, "admin other copy section not found"
-    src_data = right.evaluate(
-        """el => {
-            const issuer = el.querySelector(':scope > strong')?.textContent ?? '';
-            const spans = Array.from(el.querySelectorAll(':scope > span')).map(s => s.textContent ?? '');
-            const link = el.querySelector(':scope > a');
-            return {
-                issuer,
-                kind_raw: spans[0] ?? '',
-                date_raw: spans[1] ?? '',
-                url: link?.getAttribute('href') ?? '',
-            };
-        }"""
-    )
+    sources, evidence_sources = _extract_admin_sources(right, "admin.other")
     return dict(
         byline=byline_text,
         title=_norm_ws(row.locator("summary strong").first.inner_text()),
@@ -1366,14 +1422,8 @@ def _extract_admin_other(row) -> dict[str, Any]:
         discussion=_norm_ws(copy_pairs.get("議論の問い", "")),
         focus=_norm_ws(copy_pairs.get("着眼点", "")),
         has_question_details=left.locator("details").count() > 0,
-        source=dict(
-            issuer=_norm_ws(src_data["issuer"]),
-            kind_label=_norm_source_kind_block("admin.other", src_data["kind_raw"]),
-            published=_strip_suffix(
-                "admin.other", "sources.published", src_data["date_raw"], " 公開"
-            ),
-            url=src_data["url"],
-        ),
+        sources=sources,
+        evidence_sources=evidence_sources,
     )
 
 
@@ -1408,26 +1458,69 @@ def _extract_reader_list_cards(page) -> dict[str, dict[str, str]]:
     return cards
 
 
-def _extract_reader_source(page, screen: str) -> dict[str, str]:
-    li = page.locator("footer.source ul li").first
-    raw = li.evaluate(
+def _extract_reader_sources(page, screen: str) -> list[dict[str, str]]:
+    """Extract ALL rendered sources from Reader footer list."""
+    raw_items = page.locator("footer.source ul li").evaluate_all(
+        """els => els.map(el => ({
+            issuer: el.querySelector('div strong')?.textContent ?? '',
+            divText: el.querySelector('div')?.textContent ?? '',
+            timeText: el.querySelector('div time')?.textContent ?? '',
+            url: el.querySelector('a')?.getAttribute('href') ?? '',
+        }))"""
+    )
+    if not raw_items:
+        raise ConsistencyMismatch(screen, "sources", "no sources rendered in footer.source")
+    sources: list[dict[str, str]] = []
+    for raw in raw_items:
+        div_norm = _norm_ws(raw["divText"])
+        m = re.search(r"（([^）]+)）", div_norm)
+        if not m:
+            raise ConsistencyMismatch(screen, "sources.kind", f"missing kind label in {div_norm!r}")
+        sources.append(
+            dict(
+                issuer=_norm_ws(raw["issuer"]),
+                kind_label=m.group(1).strip(),
+                published=_strip_suffix(screen, "sources.published", raw["timeText"], " 公開"),
+                url=raw["url"],
+            )
+        )
+    return sources
+
+
+def _capture_dom_views(page) -> dict[str, Any]:
+    """Capture visible text, hidden textContent, and outerHTML of `<main>` (full and sans `.next-story`)."""
+    main = page.locator("main")
+    stripped = main.evaluate(
         """el => {
-            const issuer = el.querySelector('div strong')?.textContent ?? '';
-            const divText = el.querySelector('div')?.textContent ?? '';
-            const timeText = el.querySelector('div time')?.textContent ?? '';
-            const url = el.querySelector('a')?.getAttribute('href') ?? '';
-            return { issuer, divText, timeText, url };
+            const clone = el.cloneNode(true);
+            const links = Array.from(clone.querySelectorAll('a.next-story'));
+            const hrefs = links.map(a => a.getAttribute('href') ?? '');
+            for (const a of links) a.remove();
+            return {
+                text_content: clone.textContent ?? '',
+                outer_html: clone.outerHTML,
+                next_story_hrefs: hrefs,
+            };
         }"""
     )
-    div_norm = _norm_ws(raw["divText"])
-    m = re.search(r"（([^）]+)）", div_norm)
-    if not m:
-        raise ConsistencyMismatch(screen, "sources.kind", f"missing kind label in {div_norm!r}")
     return dict(
-        issuer=_norm_ws(raw["issuer"]),
-        kind_label=m.group(1).strip(),
-        published=_strip_suffix(screen, "sources.published", raw["timeText"], " 公開"),
-        url=raw["url"],
+        inner_text=main.inner_text(),
+        text_content=main.evaluate("el => el.textContent ?? ''"),
+        outer_html=main.evaluate("el => el.outerHTML"),
+        body_text_content=stripped["text_content"],
+        body_outer_html=stripped["outer_html"],
+        next_story_hrefs=stripped["next_story_hrefs"],
+    )
+
+
+def _find_option(
+    opts: list[dict[str, Any]], expected_text: str, screen: str, field: str
+) -> dict[str, Any]:
+    for opt in opts:
+        if _norm_ws(opt["text"]) == expected_text:
+            return opt
+    raise ConsistencyMismatch(
+        screen, field, f"option {expected_text!r} not found in {[o['text'] for o in opts]!r}"
     )
 
 
@@ -1442,7 +1535,9 @@ def _read_option_map(page, group_name: str) -> list[dict[str, Any]]:
     )
 
 
-def _extract_reader_target_exercise(page, exp: dict[str, Any]) -> dict[str, Any]:
+def _extract_reader_target_exercise(
+    page, exp: dict[str, Any], *, screen: str = "reader.target"
+) -> dict[str, Any]:
     title = _norm_ws(page.locator("#article-title").inner_text())
     summary = _norm_ws(page.locator(".abstract").inner_text())
     story_sections = page.locator(".story-body section").evaluate_all(
@@ -1452,22 +1547,28 @@ def _extract_reader_target_exercise(page, exp: dict[str, Any]) -> dict[str, Any]
         }))"""
     )
     sec_map = {s["heading"]: _norm_ws(s["text"]) for s in story_sections}
-    source = _extract_reader_source(page, "reader.target")
+    sources = _extract_reader_sources(page, screen)
 
     # Pre-answer DOM isolation check (before expanding quiz and after expanding quiz).
-    pre_dom_collapsed = page.locator("main").inner_text()
+    pre_outcome_collapsed = page.locator(".outcome").count()
+    pre_notes_collapsed = page.locator(".notes").count()
+    pre_dom_collapsed = _capture_dom_views(page)
     page.locator(".practice > summary").click()
     expect(page.locator(".quiz")).to_be_visible()
-    pre_dom_expanded = page.locator("main").inner_text()
+    pre_outcome_expanded = page.locator(".outcome").count()
+    pre_notes_expanded = page.locator(".notes").count()
+    pre_dom_expanded = _capture_dom_views(page)
 
     situation = _norm_ws(page.locator(".quiz p.situation").inner_text())
     choice_opts = _read_option_map(page, "どの案を選びますか？")
     reason_opts = _read_option_map(page, "その理由は何ですか？")
+    choices = [_norm_ws(o["text"]) for o in choice_opts]
+    reasons = [_norm_ws(o["text"]) for o in reason_opts]
     letter_to_choice = {o["label"]: _norm_ws(o["text"]) for o in choice_opts}
 
     # Select CORRECT answer by text (completely independent of A/B/C and 1/2/3 shuffle order).
-    c_target = next(o for o in choice_opts if _norm_ws(o["text"]) == exp["correct_choice"])
-    r_target = next(o for o in reason_opts if _norm_ws(o["text"]) == exp["correct_reason"])
+    c_target = _find_option(choice_opts, exp["correct_choice"], screen, "correct_choice")
+    r_target = _find_option(reason_opts, exp["correct_reason"], screen, "correct_reason")
     page.get_by_role("radiogroup", name="どの案を選びますか？").get_by_role("radio").nth(
         c_target["idx"]
     ).click()
@@ -1501,29 +1602,28 @@ def _extract_reader_target_exercise(page, exp: dict[str, Any]) -> dict[str, Any]
     for row in cond_rows:
         letter = row["letter"]
         if letter not in letter_to_choice:
-            raise ConsistencyMismatch(
-                "reader.target", "choices_to_conditions", f"unknown letter {letter!r}"
-            )
-        cond_text = _strip_prefix("reader.target", "choices_to_conditions", row["full"], letter)
+            raise ConsistencyMismatch(screen, "choices_to_conditions", f"unknown letter {letter!r}")
+        cond_text = _strip_prefix(screen, "choices_to_conditions", row["full"], letter)
         choices_to_conditions[letter_to_choice[letter]] = cond_text
 
     # Notes section: relation + explanation, discussion, collapsed -> expanded focus.
     notes_exp_full = _norm_ws(page.locator(".notes > p").nth(0).inner_text())
     notes_rel = _norm_ws(page.locator(".notes > p").nth(0).locator("strong").inner_text())
-    notes_explanation = _strip_prefix("reader.target", "explanation", notes_exp_full, notes_rel)
+    notes_explanation = _strip_prefix(screen, "explanation", notes_exp_full, notes_rel)
     notes_discussion = _norm_ws(page.locator(".notes > p").nth(1).inner_text())
     notes_focus_summary = page.locator(".notes details summary", has_text="着眼点を見る")
     notes_focus_summary.click()
     notes_focus_p = page.locator(".notes details p")
     expect(notes_focus_p).to_be_visible()
     notes_focus = _norm_ws(notes_focus_p.inner_text())
+    post_dom_correct = _capture_dom_views(page)
 
     # Retry with WRONG answer by text to verify grading + displayed 正答 independently of order.
     page.get_by_role("button", name="もう一度解く").click()
     choice_opts_2 = _read_option_map(page, "どの案を選びますか？")
     reason_opts_2 = _read_option_map(page, "その理由は何ですか？")
-    c_wrong = next(o for o in choice_opts_2 if _norm_ws(o["text"]) == exp["wrong_choice"])
-    r_wrong = next(o for o in reason_opts_2 if _norm_ws(o["text"]) == exp["wrong_reason"])
+    c_wrong = _find_option(choice_opts_2, exp["wrong_choice"], screen, "wrong_choice")
+    r_wrong = _find_option(reason_opts_2, exp["wrong_reason"], screen, "wrong_reason")
     page.get_by_role("radiogroup", name="どの案を選びますか？").get_by_role("radio").nth(
         c_wrong["idx"]
     ).click()
@@ -1538,10 +1638,10 @@ def _extract_reader_target_exercise(page, exp: dict[str, Any]) -> dict[str, Any]
     assert wrong_resp_info.value.status == 200
     expect(page.locator(".outcome h2")).to_have_text("解答と比べてみましょう")
     wrong_choice_ans = _strip_choice_label(
-        "reader.target",
+        screen,
         "wrong_retry.correct_choice",
         _strip_prefix(
-            "reader.target",
+            screen,
             "wrong_retry.correct_choice",
             page.locator(".outcome .wrong").nth(0).locator("p").nth(1).inner_text(),
             "正答",
@@ -1549,16 +1649,17 @@ def _extract_reader_target_exercise(page, exp: dict[str, Any]) -> dict[str, Any]
         "ABC",
     )
     wrong_reason_ans = _strip_choice_label(
-        "reader.target",
+        screen,
         "wrong_retry.correct_reason",
         _strip_prefix(
-            "reader.target",
+            screen,
             "wrong_retry.correct_reason",
             page.locator(".outcome .wrong").nth(1).locator("p").nth(1).inner_text(),
             "正答",
         ),
         "123",
     )
+    post_dom_wrong = _capture_dom_views(page)
 
     return dict(
         title=title,
@@ -1566,10 +1667,16 @@ def _extract_reader_target_exercise(page, exp: dict[str, Any]) -> dict[str, Any]
         detail=sec_map.get("詳しい内容", ""),
         example=sec_map.get("活用のイメージ架空の例", ""),
         significance=sec_map.get("注目する理由と注意点", ""),
-        source=source,
+        sources=sources,
+        pre_outcome_count=pre_outcome_collapsed + pre_outcome_expanded,
+        pre_notes_count=pre_notes_collapsed + pre_notes_expanded,
         pre_dom_collapsed=pre_dom_collapsed,
         pre_dom_expanded=pre_dom_expanded,
+        post_dom_correct=post_dom_correct,
+        post_dom_wrong=post_dom_wrong,
         situation=situation,
+        choices=choices,
+        reasons=reasons,
         outcome_heading=outcome_heading,
         rationale=rationale,
         choices_to_conditions=choices_to_conditions,
@@ -1596,7 +1703,8 @@ def _extract_reader_other_article(page) -> dict[str, Any]:
     focus_p = page.locator(".reflection details p")
     expect(focus_p).to_be_visible()
     focus = _norm_ws(focus_p.inner_text())
-    source = _extract_reader_source(page, "reader.other")
+    sources = _extract_reader_sources(page, "reader.other")
+    post_dom = _capture_dom_views(page)
     return dict(
         title=title,
         summary=summary,
@@ -1604,7 +1712,8 @@ def _extract_reader_other_article(page) -> dict[str, Any]:
         explanation=conn_exp,
         discussion=discussion,
         focus=focus,
-        source=source,
+        sources=sources,
+        post_dom=post_dom,
     )
 
 
@@ -1626,6 +1735,114 @@ def _assert_absent(screen: str, field: str, haystack: str, needle: str) -> None:
 def _assert_present(screen: str, field: str, haystack: str, needle: str) -> None:
     if needle not in haystack:
         raise ConsistencyMismatch(screen, field, f"expected marker missing: {needle!r}")
+
+
+def _assert_pre_answer_exercise_api(
+    screen: str, det_api: dict[str, Any], exp: dict[str, Any]
+) -> None:
+    """Enforce strict allowlists on pre-answer ExerciseDetail API JSON + value leak checks."""
+    _assert_eq(
+        screen,
+        "detail_keys",
+        set(det_api),
+        {"kind", "article", "sources", "record_events", "question", "operation", "body"},
+    )
+    _assert_eq(
+        screen,
+        "question_keys",
+        set(det_api["question"]),
+        {"question_id", "question_version", "challenge"},
+    )
+    _assert_eq(
+        screen,
+        "challenge_keys",
+        set(det_api["question"]["challenge"]),
+        {"situation", "choices", "reasons"},
+    )
+    _assert_eq(
+        screen,
+        "operation_keys",
+        set(det_api["operation"]),
+        {"operation_id", "operation_expires_at"},
+    )
+    pre_api_dump = json.dumps(det_api, ensure_ascii=False)
+    for leak_label, leak_value in [
+        ("explanation", exp["explanation"]),
+        ("focus", exp["focus"]),
+        ("discussion", exp["discussion"]),
+        ("rationale", exp["rationale"]),
+        ("v1_marker", exp["v1_marker"]),
+        ("other_marker", exp["other_marker"]),
+        *[("condition", c) for c in exp["choices_to_conditions"].values()],
+    ]:
+        _assert_absent(screen, leak_label, pre_api_dump, leak_value)
+
+
+def _assert_pre_answer_dom(screen: str, rt: dict[str, Any], exp: dict[str, Any]) -> None:
+    """Check visible inner_text, hidden textContent, and outerHTML before answering."""
+    _assert_eq(screen, "outcome_count", rt["pre_outcome_count"], 0)
+    _assert_eq(screen, "notes_count", rt["pre_notes_count"], 0)
+    forbidden: list[tuple[str, str]] = [
+        ("explanation", exp["explanation"]),
+        ("focus", exp["focus"]),
+        ("discussion", exp["discussion"]),
+        ("rationale", exp["rationale"]),
+        ("v1_marker", exp["v1_marker"]),
+        *[("condition", c) for c in exp["choices_to_conditions"].values()],
+        ("answer_indicator", "正答"),
+        ("answer_indicator", "判断の根拠"),
+        ("answer_indicator", "各案が有効になる条件"),
+        ("answer_indicator", "判断も理由も正解です"),
+        ("answer_indicator", "解答と比べてみましょう"),
+        ("answer_attr", "data-answer"),
+        ("answer_attr", "data-correct"),
+    ]
+    for dom_key in ("pre_dom_collapsed", "pre_dom_expanded"):
+        views = rt[dom_key]
+        for view_name in ("inner_text", "text_content", "outer_html"):
+            haystack = views[view_name]
+            for forbidden_name, forbidden_text in forbidden:
+                _assert_absent(screen, forbidden_name, haystack, forbidden_text)
+        # Allow legitimate `a.next-story` recommendation card title only; never allow
+        # the other article's marker anywhere inside the article/quiz/footer DOM.
+        for view_name in ("body_text_content", "body_outer_html"):
+            _assert_absent(screen, "other_marker", views[view_name], exp["other_marker"])
+
+
+def _assert_post_answer_clean(
+    screen: str,
+    dom_views: dict[str, Any],
+    *,
+    v1_marker: str,
+    other_marker: str,
+    allowed_next_href: str | None = None,
+    feedback: dict[str, Any] | None = None,
+) -> None:
+    for view_name in ("inner_text", "text_content", "outer_html"):
+        _assert_absent(screen, f"post_dom.{view_name}", dom_views[view_name], v1_marker)
+    allowed_hrefs = {allowed_next_href} if allowed_next_href else set()
+    for href in dom_views["next_story_hrefs"]:
+        if href not in allowed_hrefs:
+            raise ConsistencyMismatch(
+                screen,
+                "post_dom.next_story",
+                f"unexpected next-story href {href!r}, allowed={sorted(allowed_hrefs)!r}",
+            )
+    for view_name in ("body_text_content", "body_outer_html"):
+        _assert_absent(screen, f"post_dom.{view_name}", dom_views[view_name], other_marker)
+    if feedback is not None:
+        dump = json.dumps(feedback, ensure_ascii=False)
+        for marker in (v1_marker, other_marker):
+            _assert_absent(screen, "feedback_api", dump, marker)
+
+
+def _assert_options_exact(
+    screen: str, actual_choices: list[str], actual_reasons: list[str], exp: dict[str, Any]
+) -> None:
+    _assert_eq(screen, "choices.count", len(actual_choices), len(exp["choices"]))
+    _assert_eq(screen, "choices", sorted(actual_choices), sorted(exp["choices"]))
+    _assert_eq(screen, "reasons.count", len(actual_reasons), len(exp["reasons"]))
+    _assert_eq(screen, "reasons", sorted(actual_reasons), sorted(exp["reasons"]))
 
 
 def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
@@ -1652,29 +1869,19 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         _assert_eq("admin.target", field, at[field], t_exp[field])
         _assert_absent("admin.target", field, at[field], t_exp["v1_marker"])
         _assert_absent("admin.target", field, at[field], t_exp["other_marker"])
+    _assert_options_exact("admin.target", at["choices"], at["reasons"], t_exp)
     _assert_eq(
         "admin.target",
         "choices_to_conditions",
         at["choices_to_conditions"],
         t_exp["choices_to_conditions"],
     )
+    _assert_eq("admin.target", "sources", at["sources"], t_exp["sources"])
     _assert_eq(
-        "admin.target",
-        "sources",
-        {k: at["source"][k] for k in ("issuer", "kind_label", "published", "url")},
-        t_exp["source"],
-    )
-    _assert_eq(
-        "admin.target",
-        "evidence_sources.issuer",
-        at["source"]["ev_issuer"],
-        t_exp["source"]["issuer"],
-    )
-    _assert_eq(
-        "admin.target", "evidence_sources.url", at["source"]["ev_url"], t_exp["source"]["url"]
+        "admin.target", "evidence_sources", at["evidence_sources"], t_exp["evidence_sources"]
     )
     _assert_present("admin.target", "previous_diff", at["previous_text"], t_exp["v1_marker"])
-    _assert_present("admin.target", "history", at["history_text"], "v1")
+    _assert_eq("admin.target", "history", at["history"], t_exp["history"])
 
     # --- Admin Other ---
     ao = snap["admin_other"]
@@ -1684,7 +1891,8 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         _assert_eq("admin.other", field, ao[field], o_exp[field])
         _assert_absent("admin.other", field, ao[field], o_exp["v1_marker"])
         _assert_absent("admin.other", field, ao[field], o_exp["target_marker"])
-    _assert_eq("admin.other", "sources", ao["source"], o_exp["source"])
+    _assert_eq("admin.other", "sources", ao["sources"], o_exp["sources"])
+    _assert_eq("admin.other", "evidence_sources", ao["evidence_sources"], o_exp["evidence_sources"])
 
     # --- Reader List Cards (by article ID) ---
     rl = snap["reader_list"]
@@ -1693,7 +1901,7 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         card = rl[exp_item["id"]]
         _assert_eq(screen, "title", card["title"], exp_item["title"])
         _assert_eq(screen, "summary", card["summary"], exp_item["summary"])
-        _assert_eq(screen, "source", card["source"], exp_item["source"]["issuer"])
+        _assert_eq(screen, "source", card["source"], exp_item["sources"][0]["issuer"])
         for field in ("title", "summary"):
             _assert_absent(screen, field, card[field], exp_item["v1_marker"])
             other_m = exp_item.get("other_marker") or exp_item.get("target_marker")
@@ -1701,22 +1909,8 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
 
     # --- Reader Target (exercise) ---
     rt = snap["reader_target"]
-    for forbidden_name, forbidden_text in [
-        ("explanation", t_exp["explanation"]),
-        ("focus", t_exp["focus"]),
-        ("discussion", t_exp["discussion"]),
-        ("rationale", t_exp["rationale"]),
-        ("v1_marker", t_exp["v1_marker"]),
-        ("other_marker", t_exp["other_marker"]),
-        *[("condition", c) for c in t_exp["choices_to_conditions"].values()],
-    ]:
-        _assert_absent(
-            "reader.target.pre_answer_dom", forbidden_name, rt["pre_dom_collapsed"], forbidden_text
-        )
-        _assert_absent(
-            "reader.target.pre_answer_dom", forbidden_name, rt["pre_dom_expanded"], forbidden_text
-        )
-
+    _assert_pre_answer_dom("reader.target.pre_answer_dom", rt, t_exp)
+    _assert_options_exact("reader.target", rt["choices"], rt["reasons"], t_exp)
     for field in (
         "title",
         "summary",
@@ -1740,7 +1934,7 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         rt["choices_to_conditions"],
         t_exp["choices_to_conditions"],
     )
-    _assert_eq("reader.target", "sources", rt["source"], t_exp["source"])
+    _assert_eq("reader.target", "sources", rt["sources"], t_exp["sources"])
     _assert_eq(
         "reader.target",
         "wrong_retry.correct_choice",
@@ -1753,6 +1947,22 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         rt["wrong_retry_correct_reason"],
         t_exp["correct_reason"],
     )
+    _assert_post_answer_clean(
+        "reader.target",
+        rt["post_dom_correct"],
+        v1_marker=t_exp["v1_marker"],
+        other_marker=t_exp["other_marker"],
+        allowed_next_href=f"/?entry={o_exp['id']}",
+        feedback=rt["correct_feedback"],
+    )
+    _assert_post_answer_clean(
+        "reader.target",
+        rt["post_dom_wrong"],
+        v1_marker=t_exp["v1_marker"],
+        other_marker=t_exp["other_marker"],
+        allowed_next_href=f"/?entry={o_exp['id']}",
+        feedback=rt["wrong_feedback"],
+    )
 
     # --- Reader Other (article) ---
     ro = snap["reader_other"]
@@ -1760,17 +1970,30 @@ def compare_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
         _assert_eq("reader.other", field, ro[field], o_exp[field])
         _assert_absent("reader.other", field, ro[field], o_exp["v1_marker"])
         _assert_absent("reader.other", field, ro[field], o_exp["target_marker"])
-    _assert_eq("reader.other", "sources", ro["source"], o_exp["source"])
+    _assert_eq("reader.other", "sources", ro["sources"], o_exp["sources"])
+    _assert_post_answer_clean(
+        "reader.other",
+        ro["post_dom"],
+        v1_marker=o_exp["v1_marker"],
+        other_marker=o_exp["target_marker"],
+        allowed_next_href=f"/?entry={t_exp['id']}",
+    )
 
 
 def compare_reapproval_snapshot(snap: dict[str, Any], expected: dict[str, Any]) -> None:
     """Compare Admin, Reader list card, and Reader detail DOM for the real re-approval scenario."""
     at = snap["admin_target"]
-    _assert_present("admin.reapproval", "edition_label", at["byline"], f"原稿 v{expected['edition_v2']}")
+    _assert_present(
+        "admin.reapproval", "edition_label", at["byline"], f"原稿 v{expected['edition_v2']}"
+    )
     _assert_eq("admin.reapproval", "previous_diff", at["previous_text"], None)
-    _assert_present("admin.reapproval", "history", at["history_text"], "v1")
-    _assert_present("admin.reapproval", "history", at["history_text"], "記事・設問承認")
-    _assert_present("admin.reapproval", "history", at["history_text"], "原稿修正")
+    _assert_eq("admin.reapproval", "history", at["history"], expected["history_pre"])
+    _assert_eq(
+        "admin.reapproval.post",
+        "history",
+        snap["admin_post_history"],
+        expected["history_post"],
+    )
     for field in (
         "title",
         "summary",
@@ -1788,26 +2011,19 @@ def compare_reapproval_snapshot(snap: dict[str, Any], expected: dict[str, Any]) 
         _assert_eq("admin.reapproval", field, at[field], expected[field])
         _assert_absent("admin.reapproval", field, at[field], expected["v1_marker"])
         _assert_absent("admin.reapproval", field, at[field], expected["other_marker"])
+    _assert_options_exact("admin.reapproval", at["choices"], at["reasons"], expected)
     _assert_eq(
         "admin.reapproval",
         "choices_to_conditions",
         at["choices_to_conditions"],
         expected["choices_to_conditions"],
     )
+    _assert_eq("admin.reapproval", "sources", at["sources"], expected["sources"])
     _assert_eq(
         "admin.reapproval",
-        "sources",
-        {k: at["source"][k] for k in ("issuer", "kind_label", "published", "url")},
-        expected["source"],
-    )
-    _assert_eq(
-        "admin.reapproval",
-        "evidence_sources.issuer",
-        at["source"]["ev_issuer"],
-        expected["source"]["issuer"],
-    )
-    _assert_eq(
-        "admin.reapproval", "evidence_sources.url", at["source"]["ev_url"], expected["source"]["url"]
+        "evidence_sources",
+        at["evidence_sources"],
+        expected["evidence_sources"],
     )
 
     rl = snap["reader_list"]
@@ -1815,32 +2031,13 @@ def compare_reapproval_snapshot(snap: dict[str, Any], expected: dict[str, Any]) 
     card = rl[expected["id"]]
     _assert_eq("reader.list.reapproval", "title", card["title"], expected["title"])
     _assert_eq("reader.list.reapproval", "summary", card["summary"], expected["summary"])
-    _assert_eq("reader.list.reapproval", "source", card["source"], expected["source"]["issuer"])
+    _assert_eq("reader.list.reapproval", "source", card["source"], expected["sources"][0]["issuer"])
     _assert_absent("reader.list.reapproval", "title", card["title"], expected["v1_marker"])
     _assert_absent("reader.list.reapproval", "summary", card["summary"], expected["v1_marker"])
 
     rt = snap["reader_target"]
-    for forbidden_name, forbidden_text in [
-        ("explanation", expected["explanation"]),
-        ("focus", expected["focus"]),
-        ("discussion", expected["discussion"]),
-        ("rationale", expected["rationale"]),
-        ("v1_marker", expected["v1_marker"]),
-        ("other_marker", expected["other_marker"]),
-        *[("condition", c) for c in expected["choices_to_conditions"].values()],
-    ]:
-        _assert_absent(
-            "reader.reapproval.pre_answer_dom",
-            forbidden_name,
-            rt["pre_dom_collapsed"],
-            forbidden_text,
-        )
-        _assert_absent(
-            "reader.reapproval.pre_answer_dom",
-            forbidden_name,
-            rt["pre_dom_expanded"],
-            forbidden_text,
-        )
+    _assert_pre_answer_dom("reader.reapproval.pre_answer_dom", rt, expected)
+    _assert_options_exact("reader.reapproval", rt["choices"], rt["reasons"], expected)
     for field in (
         "title",
         "summary",
@@ -1866,7 +2063,7 @@ def compare_reapproval_snapshot(snap: dict[str, Any], expected: dict[str, Any]) 
         rt["choices_to_conditions"],
         expected["choices_to_conditions"],
     )
-    _assert_eq("reader.reapproval", "sources", rt["source"], expected["source"])
+    _assert_eq("reader.reapproval", "sources", rt["sources"], expected["sources"])
     _assert_eq(
         "reader.reapproval",
         "wrong_retry.correct_choice",
@@ -1878,6 +2075,22 @@ def compare_reapproval_snapshot(snap: dict[str, Any], expected: dict[str, Any]) 
         "wrong_retry.correct_reason",
         rt["wrong_retry_correct_reason"],
         expected["correct_reason"],
+    )
+    _assert_post_answer_clean(
+        "reader.reapproval",
+        rt["post_dom_correct"],
+        v1_marker=expected["v1_marker"],
+        other_marker=expected["other_marker"],
+        allowed_next_href=None,
+        feedback=rt["correct_feedback"],
+    )
+    _assert_post_answer_clean(
+        "reader.reapproval",
+        rt["post_dom_wrong"],
+        v1_marker=expected["v1_marker"],
+        other_marker=expected["other_marker"],
+        allowed_next_href=None,
+        feedback=rt["wrong_feedback"],
     )
 
 
@@ -1986,7 +2199,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
         if target_row.get_attribute("open") is None:
             target_row.locator("summary").first.click()
         expect(target_row).to_have_attribute("open", "")
-        target_row.get_by_label("判断の理由").fill("新版v2を承認")
+        target_row.get_by_label("判断の理由").fill("新版を承認")
         with page.expect_response(
             lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
         ) as after_t_info:
@@ -2042,6 +2255,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
         for card in news_api["items"]:
             assert re.fullmatch(r"[a-f0-9]{64}", card["entry_version"])
             assert card["source_names"] == ["arXiv"]
+        list_versions = {c["entry_id"]: c["entry_version"] for c in news_api["items"]}
         expect(page.locator(".story-card")).to_have_count(2)
         reader_list = _extract_reader_list_cards(page)
         list_text = page.locator("main").inner_text()
@@ -2057,23 +2271,14 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
             page.locator(f'a[id="link-{ID_TARGET}"]').click()
         det_t_api = det_t_info.value.json()
         assert det_t_api["kind"] == "exercise"
-        pre_api_dump = json.dumps(det_t_api, ensure_ascii=False)
-        for leak_label, leak_value in [
-            ("explanation", TARGET_V2_ARTICLE["explanation"]),
-            ("focus", TARGET_V2_ARTICLE["focus"]),
-            ("discussion", TARGET_V2_ARTICLE["discussion"]),
-            ("rationale", TARGET_V2_QUESTION["rationale"]),
-            ("v1_marker", V1_MARKER),
-            ("other_marker", OTHER_MARKER),
-            ("answer_key", '"answer"'),
-            ("solution_key", '"solution"'),
-            ("commentary_key", '"commentary"'),
-            ("conditions_key", '"conditions"'),
-            *[("condition", c) for c in TARGET_V2_QUESTION["conditions"]],
-        ]:
-            _assert_absent("reader.target.pre_answer_api", leak_label, pre_api_dump, leak_value)
+        assert det_t_api["article"]["entry_version"] == list_versions[ID_TARGET]
+        _assert_pre_answer_exercise_api(
+            "reader.target.pre_answer_api", det_t_api, harness.expected["target"]
+        )
 
-        reader_target = _extract_reader_target_exercise(page, harness.expected["target"])
+        reader_target = _extract_reader_target_exercise(
+            page, harness.expected["target"], screen="reader.target"
+        )
         assert (
             reader_target["correct_feedback"]["entry_version"]
             == det_t_api["article"]["entry_version"]
@@ -2105,6 +2310,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
             page.locator(f'a[id="link-{ID_OTHER}"]').click()
         det_o_api = det_o_info.value.json()
         assert det_o_api["kind"] == "article"
+        assert det_o_api["article"]["entry_version"] == list_versions[ID_OTHER]
         assert re.fullmatch(r"[a-f0-9]{64}", det_o_api["article"]["entry_version"])
         reader_other = _extract_reader_other_article(page)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
@@ -2240,7 +2446,9 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         rows = page.locator('details[name="active-draft"]:visible')
         expect(rows).to_have_count(1)
         row = rows.first
-        admin_target = _extract_admin_target(page, row, expect_previous=False)
+        admin_target = _extract_admin_target(
+            page, row, expect_previous=False, screen="admin.reapproval"
+        )
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
             f"{width}px reapproval admin horizontal overflow"
         )
@@ -2249,7 +2457,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         if row.get_attribute("open") is None:
             row.locator("summary").first.click()
         expect(row).to_have_attribute("open", "")
-        row.get_by_label("判断の理由").fill("手動編集後v2を記事と設問で再承認")
+        row.get_by_label("判断の理由").fill("手動編集後の記事と設問を再承認")
         decision_start = len(api_log)
         with page.expect_response(
             lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
@@ -2272,6 +2480,23 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
             2,
         )
         assert post_item["with_question"] is True
+        post_actions = [(e["action"], e.get("edition")) for e in post_item.get("history", [])]
+        assert post_actions == [("approve_both", 1), ("edit_article", 1), ("approve_both", 2)], (
+            f"unexpected post-reapproval API history: {post_actions}"
+        )
+
+        # Switch to 掲載 bucket and verify rendered post-reapproval history includes v2 approval.
+        page.get_by_role("group", name="原稿の状態").locator(
+            'button[data-tone="published"]'
+        ).click()
+        pub_rows = page.locator('details[name="active-draft"]:visible')
+        expect(pub_rows).to_have_count(1)
+        pub_row = pub_rows.first
+        pub_row.locator("summary").first.click()
+        pub_byline = _norm_ws(pub_row.locator("summary").first.inner_text())
+        _assert_present("admin.reapproval.post", "edition_label", pub_byline, "原稿 v2")
+        _assert_present("admin.reapproval.post", "state", pub_byline, "掲載待ち")
+        admin_post_history = _extract_admin_history(pub_row, "admin.reapproval.post")
 
         # Approved, BEFORE publish(): still hidden on Reader list and direct URLs.
         page.get_by_role("button", name="← 記事一覧へ").click()
@@ -2305,28 +2530,17 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
             page.locator(f'a[id="link-{ID_REAPP}"]').click()
         det_api = det_info.value.json()
         assert det_api["kind"] == "exercise", f"expected exercise detail, got {det_api['kind']}"
+        assert det_api["article"]["entry_version"] == news_api["items"][0]["entry_version"]
         assert isinstance(det_api.get("question"), dict) and bool(
             det_api["question"].get("question_id")
         ), "published re-approved article is missing question"
-        pre_api_dump = json.dumps(det_api, ensure_ascii=False)
-        for leak_label, leak_value in [
-            ("explanation", REAPP_V2_ARTICLE["explanation"]),
-            ("focus", REAPP_V2_ARTICLE["focus"]),
-            ("discussion", REAPP_V2_ARTICLE["discussion"]),
-            ("rationale", REAPP_QUESTION["rationale"]),
-            ("v1_marker", REAPP_V1_MARKER),
-            ("other_marker", OTHER_MARKER),
-            ("answer_key", '"answer"'),
-            ("solution_key", '"solution"'),
-            ("commentary_key", '"commentary"'),
-            ("conditions_key", '"conditions"'),
-            *[("condition", c) for c in REAPP_QUESTION["conditions"]],
-        ]:
-            _assert_absent(
-                "reader.reapproval.pre_answer_api", leak_label, pre_api_dump, leak_value
-            )
+        _assert_pre_answer_exercise_api(
+            "reader.reapproval.pre_answer_api", det_api, harness.expected
+        )
 
-        reader_target = _extract_reader_target_exercise(page, harness.expected)
+        reader_target = _extract_reader_target_exercise(
+            page, harness.expected, screen="reader.reapproval"
+        )
         assert (
             reader_target["correct_feedback"]["entry_version"]
             == det_api["article"]["entry_version"]
@@ -2337,8 +2551,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         )
         assert reader_target["correct_feedback"]["correct"] is True
         assert (
-            reader_target["wrong_feedback"]["entry_version"]
-            == det_api["article"]["entry_version"]
+            reader_target["wrong_feedback"]["entry_version"] == det_api["article"]["entry_version"]
         )
         assert (
             reader_target["wrong_feedback"]["question_version"]
@@ -2351,6 +2564,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
 
         snapshot = dict(
             admin_target=admin_target,
+            admin_post_history=admin_post_history,
             reader_list=reader_list,
             reader_target=reader_target,
         )
@@ -2413,7 +2627,7 @@ def verify_negative_self_checks(base_snapshot: dict[str, Any], expected: dict[st
         "tamper_reader_other_source_url",
         "reader.other",
         "sources",
-        lambda s: s["reader_other"]["source"].__setitem__(
+        lambda s: s["reader_other"]["sources"][0].__setitem__(
             "url", "https://arxiv.org/abs/2612.99999v1"
         ),
     )
@@ -2510,6 +2724,85 @@ def verify_negative_self_checks(base_snapshot: dict[str, Any], expected: dict[st
         lambda s: s["reader_list"][ID_OTHER].__setitem__("source", "偽出典"),
     )
 
+    # 8. History edition mismatch, pre-answer hidden DOM leak, extra source/evidence, reasons & choice count
+    inject(
+        "tamper_admin_target_history_edition",
+        "admin.target",
+        "history",
+        lambda s: s["admin_target"]["history"].__setitem__(0, (2, "却下")),
+    )
+    inject(
+        "leak_condition_into_pre_dom_expanded_text",
+        "reader.target.pre_answer_dom",
+        "condition",
+        lambda s: s["reader_target"]["pre_dom_expanded"].__setitem__(
+            "text_content",
+            s["reader_target"]["pre_dom_expanded"]["text_content"]
+            + TARGET_V2_QUESTION["conditions"][0],
+        ),
+    )
+    inject(
+        "leak_condition_into_pre_dom_expanded_html",
+        "reader.target.pre_answer_dom",
+        "condition",
+        lambda s: s["reader_target"]["pre_dom_expanded"].__setitem__(
+            "outer_html",
+            s["reader_target"]["pre_dom_expanded"]["outer_html"]
+            + f'<div data-cond="{TARGET_V2_QUESTION["conditions"][0]}"></div>',
+        ),
+    )
+    inject(
+        "pre_answer_outcome_present",
+        "reader.target.pre_answer_dom",
+        "outcome_count",
+        lambda s: s["reader_target"].__setitem__("pre_outcome_count", 1),
+    )
+    inject(
+        "append_extra_reader_target_source",
+        "reader.target",
+        "sources",
+        lambda s: s["reader_target"]["sources"].append(
+            dict(
+                issuer="別稿出典",
+                kind_label="研究論文",
+                published="2026-12-17",
+                url="https://arxiv.org/abs/2612.88888v1",
+            )
+        ),
+    )
+    inject(
+        "append_extra_admin_evidence_source",
+        "admin.target",
+        "evidence_sources",
+        lambda s: s["admin_target"]["evidence_sources"].append(
+            dict(issuer="別稿根拠", url="https://arxiv.org/abs/2612.88888v1")
+        ),
+    )
+    inject(
+        "tamper_reader_target_third_reason",
+        "reader.target",
+        "reasons",
+        lambda s: s["reader_target"]["reasons"].__setitem__(
+            s["reader_target"]["reasons"].index(TARGET_V2_QUESTION["reasons"][2]),
+            TARGET_V2_QUESTION["reasons"][2] + "（改変）",
+        ),
+    )
+    inject(
+        "tamper_admin_target_third_reason",
+        "admin.target",
+        "reasons",
+        lambda s: s["admin_target"]["reasons"].__setitem__(
+            s["admin_target"]["reasons"].index(TARGET_V2_QUESTION["reasons"][2]),
+            TARGET_V2_QUESTION["reasons"][2] + "（改変）",
+        ),
+    )
+    inject(
+        "append_extra_reader_target_choice",
+        "reader.target",
+        "choices.count",
+        lambda s: s["reader_target"]["choices"].append("余分な選択肢"),
+    )
+
 
 def verify_reapproval_negative_self_checks(
     base_snapshot: dict[str, Any], expected: dict[str, Any]
@@ -2554,6 +2847,60 @@ def verify_reapproval_negative_self_checks(
         "reader.reapproval",
         "choices_to_conditions",
         lambda s: swap_conditions(s["reader_target"]["choices_to_conditions"]),
+    )
+    inject(
+        "reapp_tamper_pre_history_edition",
+        "admin.reapproval",
+        "history",
+        lambda s: s["admin_target"]["history"].__setitem__(1, (2, "原稿修正")),
+    )
+    inject(
+        "reapp_tamper_post_history_edition",
+        "admin.reapproval.post",
+        "history",
+        lambda s: s["admin_post_history"].__setitem__(2, (1, "記事・設問承認")),
+    )
+    inject(
+        "reapp_leak_condition_into_pre_dom_expanded_text",
+        "reader.reapproval.pre_answer_dom",
+        "condition",
+        lambda s: s["reader_target"]["pre_dom_expanded"].__setitem__(
+            "text_content",
+            s["reader_target"]["pre_dom_expanded"]["text_content"]
+            + REAPP_QUESTION["conditions"][0],
+        ),
+    )
+    inject(
+        "reapp_leak_condition_into_pre_dom_expanded_html",
+        "reader.reapproval.pre_answer_dom",
+        "condition",
+        lambda s: s["reader_target"]["pre_dom_expanded"].__setitem__(
+            "outer_html",
+            s["reader_target"]["pre_dom_expanded"]["outer_html"]
+            + f'<div data-cond="{REAPP_QUESTION["conditions"][0]}"></div>',
+        ),
+    )
+    inject(
+        "reapp_append_extra_reader_source",
+        "reader.reapproval",
+        "sources",
+        lambda s: s["reader_target"]["sources"].append(
+            dict(
+                issuer="別稿出典",
+                kind_label="研究論文",
+                published="2026-12-17",
+                url="https://arxiv.org/abs/2612.77777v1",
+            )
+        ),
+    )
+    inject(
+        "reapp_tamper_third_reason",
+        "reader.reapproval",
+        "reasons",
+        lambda s: s["reader_target"]["reasons"].__setitem__(
+            s["reader_target"]["reasons"].index(REAPP_QUESTION["reasons"][2]),
+            REAPP_QUESTION["reasons"][2] + "（改変）",
+        ),
     )
 
 
@@ -2610,11 +2957,11 @@ def main() -> int:
     assert last_result is not None and last_reapp_result is not None
     # Step 3: Negative self-checks on copies of extracted snapshots
     verify_negative_self_checks(last_result["snapshot"], last_result["expected"])
-    print("negative_self_checks OK (14 injected defects caught at exact screen/field)")
+    print("negative_self_checks OK (23 injected defects caught at exact screen/field)")
     verify_reapproval_negative_self_checks(
         last_reapp_result["snapshot"], last_reapp_result["expected"]
     )
-    print("reapproval_negative_self_checks OK (3 injected defects caught at exact screen/field)")
+    print("reapproval_negative_self_checks OK (9 injected defects caught at exact screen/field)")
 
     assert not _PYTHON_NET_VIOLATIONS, (
         f"Python external network violations: {_PYTHON_NET_VIOLATIONS}"
