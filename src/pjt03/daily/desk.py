@@ -245,7 +245,7 @@ class Desk:
             and rights["review_until"] == row["review_until"]
             and release["version"] == row["evidence"]["source_version"]
             and (
-                not ("record_grant" in rights or "bulletin" in rights or "press" in rights)
+                not ("record_grant" in rights or "bulletin" in rights)
                 or rights["version"] == release["version"]
             )
             and rights["grant"] == self.permit.grant
