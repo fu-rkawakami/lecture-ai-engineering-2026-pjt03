@@ -13,7 +13,9 @@ import {
   shouldPollCorrection,
 } from "./correction-model";
 import { repairLabel, type CorrectionSendResult, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { reviewNow, reviewTimeLeft, type ReviewClock } from "./owner-review";
 import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { Performance, Quality, ReaderUsage, statusLabel } from "./insights";
@@ -63,6 +65,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 
 type LocalDeskFields = {
   snapshot: number;
+  reviewStart?: ReviewClock;
   articles: Draft[];
   discovery_enabled?: boolean;
   review_count?: number;
@@ -74,6 +77,17 @@ type LocalDeskFields = {
 };
 
 type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
+
+const clock = () => ({ wall: Date.now(), monotonic: performance.now() });
+
+function currentReviewTime(desk: Desk) {
+  return desk.reviewStart ? reviewNow(desk.server_now, desk.reviewStart, clock()) : NaN;
+}
+
+function removeExpired(desk: Desk, now: number) {
+  const articles = desk.articles.filter(item => reviewTimeLeft(item, now) > 0);
+  return articles.length === desk.articles.length ? desk : { ...desk, articles };
+}
 
 // Only a background poll may reuse the warning list checked in the open review.
 function polledDesk(current: Desk | undefined, latest: Desk): Desk {
@@ -282,7 +296,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
-    const snapshot = Date.now();
+    const started = clock();
+    const snapshot = started.wall;
     const data = await admin<Omit<Desk, "snapshot">>(endpoint);
     // Do not mix a previous session's review controls with a different desk.
     if ((data.shared_daily === true) !== sharedDaily) throw 403;
@@ -292,15 +307,43 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     }
     if (!sharedDaily) {
       const ref = resolveReferenceNowMs(data, snapshot);
-      return { ...data, snapshot: ref ?? snapshot };
+      return removeExpired({ ...data, snapshot: ref ?? snapshot, reviewStart: undefined }, NaN);
     }
     const virtual = Date.parse(data.manual_now ?? "");
     if (!data.manual_day || !Number.isFinite(virtual)) throw 403;
-    return { ...data, snapshot: virtual };
+    const latest = { ...data, snapshot: virtual, reviewStart: started };
+    return removeExpired(latest, currentReviewTime(latest));
   };
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
+  // Remain active during refreshes, failures, and while another section is open.
+  useLayoutEffect(() => {
+    if (!desk?.reviewStart || !desk.articles.some(a => a && Object.hasOwn(a, "owner_review_until"))) return;
+    let timer: number | undefined;
+    const check = () => {
+      window.clearTimeout(timer);
+      const now = currentReviewTime(desk);
+      const remaining = removeExpired(desk, now);
+      if (remaining !== desk) {
+        setDesk(current => current === desk ? remaining : current);
+        return;
+      }
+      const next = desk.articles.reduce((ms, item) => Math.min(ms, reviewTimeLeft(item, now)), Infinity);
+      timer = window.setTimeout(recheck, Math.min(next, 2_147_483_647));
+    };
+    const recheck = () => flushSync(check);
+    check();
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("pageshow", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("pageshow", recheck);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [desk]);
   const [costs, setCosts] = useState<ApiCosts>();
   const costPanel = useRef<HTMLDivElement>(null);
   const revealCosts = useRef(false);
@@ -399,6 +442,13 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       return;
     }
     if (locked.current || stale || (!skipNativeConfirm && !window.confirm(confirmText))) return;
+    if (desk?.reviewStart && "id" in payload) {
+      const item = desk.articles.find(a => a?.id === payload.id);
+      if (item && reviewTimeLeft(item, currentReviewTime(desk)) <= 0) {
+        setDesk(current => current && removeExpired(current, currentReviewTime(current)));
+        return;
+      }
+    }
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {

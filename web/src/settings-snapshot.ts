@@ -3,7 +3,7 @@ import type { AdminSettingsSnapshot } from "./insights-model";
 const JST_OFFSET_MS = 9 * 3600_000;
 const JST_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?\+09:00$/;
 
-const isValidJstDateTime = (value: string): boolean => {
+export const isValidJstDateTime = (value: string): boolean => {
   const match = JST_ISO_RE.exec(value);
   if (!match) return false;
   const [, year, month, day, hour, minute, second] = match;

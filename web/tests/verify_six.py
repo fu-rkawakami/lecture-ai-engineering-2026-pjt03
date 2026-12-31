@@ -1,6 +1,7 @@
 """Six fields in the real FE export, with fictional API responses and a simulated approval gate."""
 
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -452,8 +453,124 @@ def verify(browser, out, width):
     verify_warnings(page, rows, posts)
     manual = False
     verify_warning_poll(page, rows)
+    manual = True
+    verify_manual_paper(page, requests)
     assert not errors and not any(SECRET in req for req in requests), errors
     page.close()
+
+
+def verify_manual_paper(page, requests):
+    # The server chooses the visible papers. The virtual day stays in December.
+    start = len(requests)
+    paper = dict(
+        DRAFT | SIX,
+        date=DAY,
+        title="架空論文・検索精度の比較",
+        detail="架空の比較結果を記録した。",
+        facts=["Fictional paper evidence."],
+        discovery_source_ids=["arxiv"],
+        approval_closed=True,
+        editable=False,
+        returnable=False,
+        owner_review_until="2027-01-01T10:00:00+09:00",
+        question=None,
+    )
+    other = dict(
+        paper,
+        id=ID_A,
+        title="別の論文",
+        detail="別の本文",
+        facts=["Other evidence."],
+        owner_review_until="2027-01-01T10:01:00+09:00",
+    )
+    invalid = dict(
+        paper, id=ID_B, title="不正な期限", owner_review_until="2027-02-30T09:00:00+09:00"
+    )
+    desk = _make_desk([paper, other, invalid])
+    desk["server_now"] = "2027-01-01T09:59:45+09:00"
+    page.clock.set_system_time(datetime.fromisoformat(desk["server_now"]))
+    delayed = []
+    pause = False
+    endpoint = HOME + "api/admin/desk"
+
+    def load(route):
+        assert route.request.method == "GET"
+        if pause:
+            delayed.append(route)
+        else:
+            route.fulfill(json=desk)
+
+    page.route(endpoint, load)
+    queue = page.get_by_role("region", name="原稿の確認")
+    rows = queue.locator('details[name="active-draft"]')
+    row = rows.filter(has_text=paper["title"])
+    refresh = page.get_by_role("button", name="更新", exact=True)
+
+    def reopen(count):
+        page.reload()
+        page.get_by_role("button", name="ログイン →").click()
+        page.get_by_role("link", name="Confirm").click()
+        page.get_by_role("button", name="運営画面へ").click()
+        expect(_bucket_button(page, "すべて").locator("b")).to_have_text(str(count))
+
+    def inspect_paper(bucket):
+        expect(_bucket_button(page, "確認待ち")).to_have_attribute("aria-pressed", "true")
+        expect(_bucket_button(page, "確認待ち").locator("b")).to_have_text("0")
+        expect(_bucket_button(page, "非掲載").locator("b")).to_have_text("2")
+        expect(row).to_have_count(0)
+        _bucket_button(page, bucket).click()
+        queue.get_by_label("原稿の種類").select_option("paper")
+        expect(queue).not_to_contain_text(invalid["title"])
+        summary = row.locator("summary").first
+        expect(summary).to_contain_text("期限切れ")
+        expect(summary).to_contain_text("論文")
+        expect(summary).to_contain_text(paper["title"])
+        summary.click()
+        for text in (paper["detail"], paper["facts"][0]):
+            expect(row.get_by_text(text, exact=True)).to_be_visible()
+        expect(row.get_by_role("button", name="記事を承認")).to_have_count(0)
+        expect(row.get_by_role("button", name="差し戻し")).to_have_count(0)
+        expect(row.locator("summary", has_text="原稿を編集")).to_have_count(0)
+        reject = row.get_by_role("button", name="却下", exact=True)
+        expect(reject).to_be_disabled()
+        row.get_by_label("判断の理由").fill("架空の理由")
+        expect(reject).to_be_enabled()
+
+    reopen(2)
+    inspect_paper("非掲載")
+    reopen(2)
+    inspect_paper("すべて")
+
+    # Even a pending GET cannot keep the opened draft or bring it back.
+    pause = True
+    with page.expect_request(endpoint):
+        refresh.click()
+    page.clock.fast_forward(15000)
+    expect(row).to_have_count(0)
+    expect(rows).to_have_count(1)
+    expect(queue).not_to_contain_text(paper["detail"])
+    delayed.pop().fulfill(json=desk)
+    expect(refresh).to_be_enabled()
+    expect(_bucket_button(page, "すべて").locator("b")).to_have_text("1")
+    expect(row).to_have_count(0)
+    expect(rows).to_contain_text(other["title"])
+
+    # Simulate resuming after sleep without firing the scheduled timer.
+    rows.locator("summary").first.click()
+    with page.expect_request(endpoint):
+        refresh.click()
+    page.clock.set_system_time(datetime.fromisoformat("2027-01-01T10:01:10+09:00"))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(rows).to_have_count(0)
+    expect(_bucket_button(page, "すべて").locator("b")).to_have_text("0")
+    delayed.pop().fulfill(status=500)
+    expect(refresh).to_be_enabled()
+    expect(rows).to_have_count(0)
+    pause = False
+    desk.update(server_now=other["owner_review_until"], articles=[])
+    reopen(0)
+    expect(rows).to_have_count(0)
+    assert not any("/api/admin/" in req for req in requests[start:])
 
 
 def verify_warnings(page, rows, posts):
