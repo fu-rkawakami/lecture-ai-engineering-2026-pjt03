@@ -1180,3 +1180,64 @@ def test_s2_unread_expired_scheduled_replaced_and_live_conflicts(window_env, mon
         )["state"]
         == "DUPLICATE"
     )
+
+
+def test_owner_openai_requires_separate_live_grant(window_env):
+    from dataclasses import replace
+
+    from pjt03.operations.owner_window import SEND_KEY, authorize_owner_send
+
+    store, clock = window_env
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+    clock.at = OWNER_STOP
+    run = manual.current(store, clock, "owner")
+    scoped, sim, _ = shared_run.session(run)
+    calls = []
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        send_until=OWNER_EXTENSION_STOP,
+        send=lambda r, p: calls.append(r) or WireReply(200, {}),
+    )
+    io = shared_io.Transport(scoped, sim, inputs)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        io.send(SOL, {})
+    with pytest.raises(Hold, match="PERMISSION_DENIED"):
+        authorize_owner_send(run, until=OWNER_EXTENSION_STOP + timedelta(seconds=1))
+    authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    with pytest.raises(Conflict):
+        authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    assert store.get("SETUP", "OWNER_RUN") == run.marker
+    assert run.permit.until == millis(OWNER_STOP)
+    with pytest.raises(Hold):
+        replace(io, inputs=replace(inputs, send_until=None)).send(SOL, {})
+    for key in ("until", "send_until", "material_until", "retention_until"):
+        with pytest.raises(Hold):
+            replace(io, inputs=replace(inputs, **{key: OWNER_STOP})).send(SOL, {})
+    with pytest.raises(Hold, match="ROUTE_DENIED"):
+        io.send("google", {})
+    assert not calls
+    clock.at = OWNER_EXTENSION_STOP - timedelta(milliseconds=1)
+    assert io.send(SOL, {}).status == 200
+    clock.at = OWNER_EXTENSION_STOP
+    with pytest.raises((Hold, ApiError)):
+        io.send(SOL, {})
+    clock.at = OWNER_STOP + timedelta(seconds=1)
+    rec = store.get(*SEND_KEY)
+    for field, value in (
+        ("owner", "a" * 64),
+        ("run_id", "a" * 32),
+        ("session_seal", "wrong"),
+        ("scope", "daily"),
+        ("revision", 2),
+        ("revision", True),
+        ("expires_at", ext.expires_at + 1),
+    ):
+        store.client.put_item(
+            TableName=store.table,
+            Item=pack(dict(rec, pk=store.partition(SEND_KEY[0]), **{field: value})),
+        )
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            io.send(SOL, {})
+    assert calls == [SOL]

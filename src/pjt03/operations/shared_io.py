@@ -58,7 +58,20 @@ class Transport:
         limits = [self._session_deadline()]
         permit = getattr(getattr(self.store, "run", None), "permit", None)
         if permit is not None:
-            limits.append(EPOCH + timedelta(milliseconds=permit.until))
+            end = EPOCH + timedelta(milliseconds=permit.until)
+            if (
+                self.inputs is not None
+                and self.inputs.send_until is not None
+                and utc(self.store.run.clock.now()) >= end
+            ):
+                from pjt03.operations.owner_window import owner_send_deadline
+                from pjt03.operations.shared_run import Scoped
+
+                if not isinstance(self.store, Scoped):
+                    raise Hold("PERMISSION_CHANGED")
+                end = owner_send_deadline(self.store.run)
+                limits.extend((self.material_deadline(), self.retention_deadline()))
+            limits.append(end)
         if self.inputs is not None:
             limits.append(utc(self.inputs.until))
             if self.inputs.send_until is not None:
@@ -96,7 +109,8 @@ class Transport:
 
     def check_send(self):
         self.check()
-        if utc(self.store.run.clock.now()) >= self.send_deadline():
+        end = self.send_deadline()
+        if utc(self.store.run.clock.now()) >= end:
             raise Hold("PERMISSION_CHANGED")
 
     def feed(self, source):

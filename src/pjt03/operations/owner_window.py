@@ -12,6 +12,7 @@ from pjt03.daily.policy import OWNER_EXTENSION_POLICY, OWNER_EXTENSION_STOP, OWN
 from pjt03.editorial.selection import exact
 
 EXTENSION_KEY = ("CONTROL", "SESSION_EXTENSION")
+SEND_KEY = ("CONTROL", "OWNER_OPENAI_V1")
 _EXTENSION_SCOPE = "owner_window_session"
 _EXTENSION_SEAL_TAG = "owner-session-extension-v1"
 _EXTENSION_FIELDS = (
@@ -141,6 +142,11 @@ class Window(Store):
 
     def commit(self, *rows, extra_checks=(), **conditions):
         for row in rows:
+            if (row.get("pk"), row.get("sk")) == SEND_KEY:
+                ext = active_extension(self)
+                if ext is None or row != _send_record(ext):
+                    raise Hold("INVALID_PERMISSION")
+                continue
             if (row.get("pk"), row.get("sk")) == ("CONTROL", "PUBLISHED_VIEW_V1"):
                 raise Hold("PERMISSION_DENIED")
             if (row.get("pk"), row.get("sk")) == EXTENSION_KEY:
@@ -184,6 +190,30 @@ def extension_check(win: Window, ext: SessionExtension) -> dict:
             ConditionExpression="#rev = :one AND #seal = :seal",
             ExpressionAttributeNames={"#rev": "revision", "#seal": "seal"},
             ExpressionAttributeValues=pack({":one": 1, ":seal": ext.seal}),
+        )
+    )
+
+
+def _marker_check(store, marker, owner_hash, permit):
+    return dict(
+        ConditionCheck=dict(
+            TableName=store.table,
+            Key=pack(dict(pk=store.partition("SETUP"), sk="OWNER_RUN")),
+            ConditionExpression="#rev = :rev AND #owner = :owner AND #run = :run AND #grant = :grant",
+            ExpressionAttributeNames={
+                "#rev": "revision",
+                "#owner": "owner",
+                "#run": "run_id",
+                "#grant": "grant",
+            },
+            ExpressionAttributeValues=pack(
+                {
+                    ":rev": marker["revision"],
+                    ":owner": owner_hash,
+                    ":run": store.run_id,
+                    ":grant": permit.grant,
+                }
+            ),
         )
     )
 
@@ -275,27 +305,7 @@ def extend_session(store, clock, owner, *, extension_permit) -> SessionExtension
         seal=seal,
         expires_at=expires_at,
     )
-    marker_check = dict(
-        ConditionCheck=dict(
-            TableName=store.table,
-            Key=pack(dict(pk=store.partition("SETUP"), sk="OWNER_RUN")),
-            ConditionExpression="#rev = :rev AND #owner = :owner AND #run = :run AND #grant = :grant",
-            ExpressionAttributeNames={
-                "#rev": "revision",
-                "#owner": "owner",
-                "#run": "run_id",
-                "#grant": "grant",
-            },
-            ExpressionAttributeValues=pack(
-                {
-                    ":rev": marker["revision"],
-                    ":owner": owner_hash,
-                    ":run": store.run_id,
-                    ":grant": permit.grant,
-                }
-            ),
-        )
-    )
+    marker_check = _marker_check(store, marker, owner_hash, permit)
     if utc(clock.now()) >= base_stop:
         raise Hold("PERMISSION_CHANGED")
     store.commit(
@@ -413,6 +423,60 @@ def active_extension(store, *, owner=None, marker=None, setup=None) -> SessionEx
         )
     except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError, Hold:
         raise Hold("PERMISSION_CHANGED") from None
+
+
+def _send_record(ext: SessionExtension) -> dict:
+    return dict(
+        pk=SEND_KEY[0],
+        sk=SEND_KEY[1],
+        owner=ext.owner,
+        run_id=ext.run_id,
+        base_grant=ext.base_grant,
+        session_seal=ext.seal,
+        scope="owner_manual_openai_v1",
+        until_ms=ext.until_ms,
+        expires_at=ext.expires_at,
+    )
+
+
+def authorize_owner_send(run, *, until: datetime) -> None:
+    """Operator only. A separate, create-only grant for this exact extended session."""
+    from .shared_run import session
+
+    session(run)
+    ext = run.extension
+    owner = os.environ.get("OWNER_SUB")
+    if (
+        not isinstance(run.base, Window)
+        or ext is None
+        or not owner
+        or digest(encoded(owner)) != ext.owner
+        or utc(until) != ext.extended_until
+        or not utc(OWNER_STOP) <= utc(run.clock.now()) < ext.extended_until
+    ):
+        raise Hold("PERMISSION_DENIED")
+    run.base.commit(
+        _send_record(ext),
+        active_grant=ext.base_grant,
+        extra_checks=(
+            _marker_check(run.base, run.marker, ext.owner, run.permit),
+            extension_check(run.base, ext),
+        ),
+    )
+
+
+def owner_send_deadline(run) -> datetime:
+    """Called after Scoped.check(). Re-read the independent grant on each send."""
+    ext = run.extension
+    if (
+        not isinstance(run.base, Window)
+        or ext is None
+        or ext.base_grant != run.permit.grant
+        or ext.owner != digest(encoded(os.environ.get("OWNER_SUB", "")))
+        or encoded(run.base.get(*SEND_KEY)) != encoded(dict(_send_record(ext), revision=1))
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    return ext.extended_until
 
 
 def session_deadline_utc(store, *, owner=None, marker=None, setup=None) -> datetime | None:
