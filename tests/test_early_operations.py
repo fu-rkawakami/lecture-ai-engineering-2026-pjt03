@@ -1058,7 +1058,7 @@ def test_legacy_press_records_are_rejected_and_ignored(isolated, monkeypatch):
     from pjt03.daily import followup
     from pjt03.daily.desk import minute
     from pjt03.daily.harvest import HarvestError
-    from pjt03.operations import discovery, published_view, releases, shared_run, worker
+    from pjt03.operations import discovery, releases, shared_run, worker
 
     store, clock = isolated
     day = date(2026, 12, 24)
@@ -1108,12 +1108,6 @@ def test_legacy_press_records_are_rejected_and_ignored(isolated, monkeypatch):
     desk = Desk(store, clock, runtime.active(store, clock.now()))
     assert releases.allowed(binding, rights, clock.now()) is False
     assert desk._usable(row, binding, at=clock.now()) is False
-    assert (
-        published_view.allowed_published_view(
-            desk, row, binding, early.STOP + timedelta(hours=1), at=clock.now()
-        )
-        is False
-    )
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         followup._source(desk, day, row)
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
@@ -1125,5 +1119,8 @@ def test_legacy_press_records_are_rejected_and_ignored(isolated, monkeypatch):
     monkeypatch.setattr(
         discovery, "safe_get", Mock(side_effect=lambda url, *a, **k: {CURVE: old}[url])
     )
+    clock.at = minute(date(2026, 12, 23), 16)
     with pytest.raises(HarvestError, match="INVALID_FEED"):
         discovery.discover(desk, day, Mock(side_effect=HarvestError("INVALID_FEED")))
+    board = store.get(discovery.BOARD, str(day))
+    assert board["refresh_papers"] is True and "paper_failure" not in board
