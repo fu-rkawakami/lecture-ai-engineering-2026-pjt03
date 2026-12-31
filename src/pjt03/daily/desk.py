@@ -255,6 +255,10 @@ class Desk:
 
         release = row["release"]
         rights = release["rights"]
+        if real_now is None and ("document" in rights or "fulltext" in rights):
+            run = getattr(self.store, "run", None)
+            if run is not None:
+                real_now = utc(run.clock.now())
         if binding is None:
             binding = self.store.get("SETUP", "READY")
         if "record_grant" in rights:

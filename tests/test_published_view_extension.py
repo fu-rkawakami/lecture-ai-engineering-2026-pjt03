@@ -1094,6 +1094,44 @@ def test_s2_bulletin_record_grant_and_rights_until_checks(isolated, monkeypatch)
         clock.now(),
         at=sim_bul.now(),
     )
+    # A read-only extension must never revive an expired official page.
+    from pjt03.operations import fulltext
+
+    b_doc = copy.deepcopy(b_bul)
+    r_doc = copy.deepcopy(r_bul)
+    rights = r_doc["release"]["rights"]
+    url = "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/fixture"
+    fulltext.register(
+        b_doc,
+        "gcp",
+        rights["event"],
+        "b" * 64,
+        url,
+        minute(DUE_DAY - timedelta(days=1), 10),
+        basis="fixture",
+        checked=True,
+        owner_approved=True,
+        fetch_until=millis(OWNER_STOP),
+        ai_until=millis(OWNER_STOP),
+        store_until=millis(OWNER_STOP),
+        publish_until=millis(OWNER_STOP) - 1,
+    )
+    fulltext.bind(b_doc, rights)
+    rights["fulltext"] = dict(original="b" * 64, url=url, first=1)
+    base = fulltext.original(rights)
+    b_doc["release_grants"][fp] = digest(encoded(base))
+    b_doc["release_grants"][fulltext._key(base)] = digest(encoded(rights))
+    r_doc["seal"] = article_seal(r_doc)
+    issue_doc = _rebuild_issue(r_doc, issue)
+    _set_raw_issue(ctx, issue_doc)
+    _set_raw_news(ctx, r_doc)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_doc, issue_doc)]))
+    assert desk_bul._usable(r_doc, b_doc, at=sim_bul.now()) is False
+    assert fulltext.permitted(b_doc, rights, sim_bul.now())
+    assert not desk_bul._usable(r_doc, b_doc, at=sim_bul.now(), published_view=True)
+    _set_raw_issue(ctx, issue_bul)
+    _set_raw_news(ctx, r_bul)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_bul, issue_bul)]))
     # Shorten bulletin rule.until by 1ms -> rejected.
     b_bul_short = copy.deepcopy(b_bul)
     b_bul_short["bulletin_grants"]["gcp"]["rule"]["until"] = millis(OWNER_STOP) - 1

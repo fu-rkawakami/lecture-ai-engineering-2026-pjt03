@@ -498,3 +498,27 @@ def test_simulated_day_cannot_extend_document_deadlines(job, monkeypatch, scope)
         with pytest.raises(Hold):
             fulltext.prepare(sender, event)
     assert fetch.call_count == int(scope in ("save", "restore"))
+
+
+def test_shared_article_expires_even_when_edition_clock_is_stopped(job, monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    desk, _ = job
+    deadline = NOW + timedelta(hours=1)
+    event, sender = collect(desk, setup(desk, publish_until=millis(deadline)))
+    monkeypatch.setattr(discovery, "safe_get", Mock(return_value=page("<p>Example.</p>")))
+    story = fulltext.prepare(sender, event).lead
+    row = dict(
+        sk=event.event_id,
+        release=dict(rights=sender.rights, version=story.version),
+        due=str(DAY),
+        review_until=sender.rights["review_until"],
+        evidence=dict(source_version=story.version),
+    )
+    wall = Mock()
+    monkeypatch.setattr(desk.store, "run", SimpleNamespace(clock=wall), raising=False)
+    wall.now.return_value = deadline - timedelta(milliseconds=1)
+    assert desk._usable(row)
+    wall.now.return_value = deadline
+    assert not desk._usable(row)

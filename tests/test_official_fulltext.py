@@ -245,3 +245,10 @@ def test_conditions_in_fulltext_asides(name, selector, label):
     assert extract(name, DOC, b) == ("Before", "Paid beta only", "After")
     with pytest.raises(ValueError):
         extract(name, DOC, page("<p>Intro</p><aside>Unknown terms</aside>", selector))
+
+
+def test_google_notice_with_optional_paragraph_end():
+    body = '<aside class="note"><p>Paid beta only</aside><p>After</p>'
+    assert extract("gcp", DOC, page(body, "devsite-article-body")) == ("Paid beta only", "After")
+    with pytest.raises(ValueError):
+        extract("gcp", DOC, page(body.replace("<p>Paid", "<div>Paid"), "devsite-article-body"))

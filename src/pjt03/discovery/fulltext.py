@@ -184,6 +184,7 @@ class _Body(HTMLParser):
                     return
                 if self.stack[-1][0] == "p" and tag in (
                     "div",
+                    "aside",
                     "section",
                     "article",
                     "li",

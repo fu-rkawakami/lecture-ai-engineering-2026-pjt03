@@ -211,6 +211,9 @@ def allowed_published_view(desk, row, binding, real_now, *, at) -> bool:
                 return False
         release = row["release"]
         rights = release["rights"]
+        # The legacy viewing extension never extends a page-specific publication grant.
+        if "document" in rights or "fulltext" in rights:
+            return False
         if not (
             rights.get("event") == row["sk"]
             and rights.get("day") == row["due"]
