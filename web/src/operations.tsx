@@ -29,6 +29,7 @@ import {
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
+import dialogStyles from "./discovery.module.css";
 import { ExclusionCheck, type Inspection } from "./inspection";
 
 type Control = {
@@ -281,6 +282,15 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDai
 const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
+type PendingConfirmation = {
+  message: string;
+  target?: Draft;
+  start: ReviewClock;
+  section: Section;
+  epoch: number;
+  resolve: (accepted: boolean) => void;
+};
+
 const sectionIcons = {
   "原稿": FilesIcon, "運転実績": ChartNoAxesCombined, "AI評価": ClipboardCheck,
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
@@ -317,9 +327,10 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
+  const timedReview = !!desk?.reviewStart && desk.articles.some(a => a && Object.hasOwn(a, "owner_review_until"));
   // Remain active during refreshes, failures, and while another section is open.
   useLayoutEffect(() => {
-    if (!desk?.reviewStart || !desk.articles.some(a => a && Object.hasOwn(a, "owner_review_until"))) return;
+    if (!desk || !timedReview) return;
     let timer: number | undefined;
     const check = () => {
       window.clearTimeout(timer);
@@ -344,7 +355,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       window.removeEventListener("pageshow", recheck);
       window.removeEventListener("focus", recheck);
     };
-  }, [desk]);
+  }, [desk, timedReview]);
   const [costs, setCosts] = useState<ApiCosts>();
   const costPanel = useRef<HTMLDivElement>(null);
   const revealCosts = useRef(false);
@@ -362,6 +373,47 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const deskEpoch = useRef(0);
   const locked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState<PendingConfirmation>();
+
+  // A native confirmation suspends the expiry timer. Keep the exact revision
+  // being confirmed, not the whole list: unrelated rows may expire meanwhile.
+  function ask(message: string, payload?: object): Promise<boolean> {
+    if (!desk?.reviewStart || locked.current || stale || pending) return Promise.resolve(false);
+    const start = desk.reviewStart;
+    let target: Draft | undefined;
+    if (payload) {
+      if (!("id" in payload) || !("version" in payload)) return Promise.resolve(false);
+      target = desk.articles.find(a => a?.id === payload.id && a.version === payload.version);
+      if (!target || reviewTimeLeft(target, currentReviewTime(desk)) <= 0) return Promise.resolve(false);
+    }
+    return new Promise(resolve => {
+      setPending({ message, target, start, section, epoch: deskEpoch.current, resolve });
+    });
+  }
+
+  const active = pending && !busy && !stale && pending.section === section &&
+    desk?.reviewStart === pending.start && (!pending.target || desk.articles.includes(pending.target));
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const node = dialog.current;
+    if (!active || !node) {
+      pending.resolve(false);
+      setPending(undefined);
+      return;
+    }
+    node.showModal();
+    return () => {
+      node.close();
+      pending.resolve(false);
+    };
+  }, [pending, active]);
+
+  function answer(accepted: boolean) {
+    if (!pending) return;
+    pending.resolve(accepted && !!active && !locked.current && pending.epoch === deskEpoch.current);
+    setPending(undefined);
+  }
 
   async function perform(task: () => Promise<string>) {
     if (locked.current) return;
@@ -442,10 +494,17 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       setNotice("表示が最新ではありません。「更新」で最新の情報を取得してから登録してください。");
       return;
     }
-    if (locked.current || stale || (!skipNativeConfirm && !window.confirm(confirmText))) return;
-    if (desk?.reviewStart && "id" in payload) {
-      const item = desk.articles.find(a => a?.id === payload.id);
-      if (item && reviewTimeLeft(item, currentReviewTime(desk)) <= 0) {
+    if (locked.current || stale || pending) return;
+    if (!skipNativeConfirm) {
+      const confirmed = timedReview
+        ? await ask(confirmText, path === "inspection" ? undefined : payload)
+        : window.confirm(confirmText);
+      if (!confirmed || locked.current) return;
+    }
+    // Check again after the dialog resolves, even if the timer hasn't fired yet.
+    if (timedReview && path !== "inspection" && "id" in payload && "version" in payload) {
+      const item = desk.articles.find(a => a?.id === payload.id && a.version === payload.version);
+      if (!item || reviewTimeLeft(item, currentReviewTime(desk)) <= 0) {
         setDesk(current => current && removeExpired(current, currentReviewTime(current)));
         return;
       }
@@ -512,7 +571,9 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     dispatchSend(path, payload, confirmText, onSaved, false);
 
   const sendCorrection: SendCorrection = async (path, payload, confirmText) => {
-    if (locked.current || stale || !window.confirm(confirmText)) return { cancelled: true };
+    if (locked.current || stale || pending) return { cancelled: true };
+    const confirmed = timedReview ? await ask(confirmText, payload) : window.confirm(confirmText);
+    if (!confirmed || locked.current) return { cancelled: true };
     deskEpoch.current += 1;
     let outcome: CorrectionSendResult = { cancelled: true };
     locked.current = true;
@@ -678,6 +739,19 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   });
   return (
     <main className={"shell " + styles.page}>
+      {active && (
+        <dialog ref={dialog} className={dialogStyles.confirmDialog} aria-labelledby="action-title"
+          aria-describedby="action-message" onCancel={e => { e.preventDefault(); answer(false); }}>
+          <h2 id="action-title">操作の確認</h2>
+          <div className={dialogStyles.confirmBody}>
+            <p id="action-message" className="whitespace-pre-wrap">{pending.message}</p>
+          </div>
+          <div className={dialogStyles.confirmActions}>
+            <Button type="button" variant="outline" onClick={() => answer(false)}>キャンセル</Button>
+            <Button type="button" onClick={() => answer(true)}>確定</Button>
+          </div>
+        </dialog>
+      )}
       <div className={styles.mast}>
         <div className={styles.heading}>
           <h1 ref={heading} tabIndex={-1}>
@@ -880,6 +954,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                     <Discovery
                       load={loadDiscovery}
+                      confirmSelection={timedReview ? ask : undefined}
                       register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
                     />

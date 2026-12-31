@@ -288,7 +288,11 @@ function normalizeQuery(value: string) {
   return value.normalize("NFKC").toLowerCase().trim();
 }
 
-export function Candidates({ report, register }: { report: DiscoveryReport; register: PrimarySubmit }) {
+type ConfirmSelection = (message: string) => Promise<boolean>;
+
+export function Candidates({ report, register, confirmSelection }: {
+  report: DiscoveryReport; register: PrimarySubmit; confirmSelection?: ConfirmSelection;
+}) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [invalidationNotice, setInvalidationNotice] = useState("");
   const canRegister = report.can_register === true;
@@ -435,7 +439,7 @@ export function Candidates({ report, register }: { report: DiscoveryReport; regi
     candidatesHeadingRef.current?.focus();
   }, [activeIdsKey]);
 
-  const changeSelection = (
+  const changeSelection = async (
     targetId: string,
     checked: boolean,
     focusAfter: { kind: "remove"; id: string } | { kind: "heading" } | null,
@@ -447,7 +451,7 @@ export function Candidates({ report, register }: { report: DiscoveryReport; regi
         nextIds.length === 0
           ? "最後の候補を解除すると、入力中の内容・許可チェック・事前確認をすべて破棄してフォームを閉じます。解除しますか？"
           : "選択候補を変更すると、別発表への誤登録を防ぐため入力中の内容・許可チェック・事前確認をすべて初期化します。変更しますか？";
-      if (!window.confirm(message)) return;
+      if (!(confirmSelection ? await confirmSelection(message) : window.confirm(message))) return;
     }
     pendingFocusRef.current = focusAfter;
     setInvalidationNotice("");
@@ -638,7 +642,9 @@ export function Candidates({ report, register }: { report: DiscoveryReport; regi
   );
 }
 
-export function Discovery({ load, register, manage }: { load: () => Promise<DiscoveryReport>; register: PrimarySubmit; manage: Register }) {
+export function Discovery({ load, register, manage, confirmSelection }: {
+  load: () => Promise<DiscoveryReport>; register: PrimarySubmit; manage: Register; confirmSelection?: ConfirmSelection;
+}) {
   const [report, setReport] = useState<DiscoveryReport | null>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -663,7 +669,7 @@ export function Discovery({ load, register, manage }: { load: () => Promise<Disc
           <p role="alert">取得記録を読み込めませんでした。</p>
           <Button variant="outline" type="button" onClick={() => setRetry(retry + 1)}>再読み込み</Button>
         </>
-      ) : <Candidates report={report} register={register} />}
+      ) : <Candidates report={report} register={register} confirmSelection={confirmSelection} />}
     </section>
   );
 }

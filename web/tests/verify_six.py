@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 from shared_daily_reapproval_checks import AUTH, DAY, HOME, ID_A, ID_B, _bucket_button, _make_desk
-from verify_operations import DRAFT, expand_filters
+from verify_operations import CANDIDATES, DESK, DRAFT, expand_filters
 from verify_reader_commentary_40 import _open_direct_entry
 
 # Fictional library and fictional lecture 4 on search evaluation.
@@ -542,15 +542,21 @@ def verify_manual_paper(page, requests):
 
     reopen(2)
     inspect_paper("非掲載")
-    dialogs = []
+    native = []
 
     def cancel(dialog):
-        dialogs.append(dialog.message)
+        native.append(dialog.message)
         dialog.dismiss()
 
-    page.once("dialog", cancel)
+    page.on("dialog", cancel)
+    dialog = page.get_by_role("dialog", name="操作の確認")
+    confirm = dialog.get_by_role("button", name="確定", exact=True)
+    dismiss = dialog.get_by_role("button", name="キャンセル")
     row.get_by_role("button", name="却下", exact=True).click()
-    assert dialogs == ["この論文原稿を却下しますか？ 記事は掲載されません。"]
+    expect(dialog.locator("p")).to_have_text("この論文原稿を却下しますか？ 記事は掲載されません。")
+    expect(dismiss).to_be_focused()
+    dismiss.click()
+    expect(dialog).to_have_count(0)
     reopen(2)
     inspect_paper("すべて")
 
@@ -593,11 +599,15 @@ def verify_manual_paper(page, requests):
     _bucket_button(page, "非掲載").click()
     row.locator("summary").first.click()
     expect(row.get_by_text(paper["detail"], exact=True)).to_be_visible()
+    row.get_by_label("判断の理由").fill("架空の理由")
+    row.get_by_role("button", name="却下", exact=True).click()
+    expect(dialog).to_be_visible()
     before = page.evaluate("performance.now()")
     page.clock.set_system_time(datetime.fromisoformat(sleeping["owner_review_until"]))
     assert page.evaluate("performance.now()") == before
     assert row.count() == 1
     page.clock.fast_forward(1000)
+    expect(dialog).to_have_count(0)
     expect(rows).to_have_count(0)
     expect(queue).not_to_contain_text(paper["detail"])
     expect(_bucket_button(page, "すべて").locator("b")).to_have_text("0")
@@ -614,7 +624,146 @@ def verify_manual_paper(page, requests):
     assert rows.count() == 1
     page.clock.fast_forward(1)
     expect(rows).to_have_count(0)
+
+    # A wall clock jump just before confirmation must stop the POST, even before a timer.
+    def reject(target):
+        target.locator("summary").first.click()
+        target.get_by_label("判断の理由").fill("架空の理由")
+        target.get_by_role("button", name="却下", exact=True).click()
+        expect(dialog).to_be_visible()
+
+    desk.update(
+        server_now="2027-01-01T10:08:00+09:00",
+        articles=[dict(paper, owner_review_until="2027-01-01T10:09:00+09:00")],
+    )
+    refresh.click()
+    reject(row)
+    page.clock.set_system_time(datetime.fromisoformat("2027-01-01T10:09:10+09:00"))
+    confirm.click()
+    expect(dialog).to_have_count(0)
+    expect(rows).to_have_count(0)
+
+    # Confirm a different valid draft while the last time-limited row disappears.
+    posts = []
+
+    def decide(route):
+        body = route.request.post_data_json
+        posts.append(body)
+        desk.update(articles=[])
+        route.fulfill(json=dict(ok=True))
+
+    page.route(HOME + "api/admin/decision", decide)
+    regular = dict(DRAFT | SIX, id=ID_B, title="通常の論文", date=DAY, question=None)
+    limited = dict(paper, owner_review_until="2027-01-01T10:10:00+09:00")
+    desk.update(server_now="2027-01-01T10:09:50+09:00", articles=[regular, limited])
+    refresh.click()
+    _bucket_button(page, "すべて").click()
+    reject(rows.filter(has_text=regular["title"]))
+    expect(dialog).to_contain_text(regular["title"])
+    page.clock.fast_forward(10000)
+    expect(row).to_have_count(0)
+    expect(dialog).to_be_visible()
+    assert not posts
+    confirm.click()
+    expect(_bucket_button(page, "すべて").locator("b")).to_have_text("0")
+    assert len(posts) == 1 and posts[0]["id"] == ID_B and posts[0]["action"] == "reject"
+    assert posts[0]["version"] == regular["version"]
+
+    # Try other confirmations with a time-limited draft still in the desk.
+    limited = dict(paper, version=10, owner_review_until="2027-01-01T11:00:00+09:00")
+    verify_other_confirmations(page, desk, limited, regular, dialog)
+
+    # Force a refresh behind the modal to simulate invalidation during confirmation.
+    desk.update(server_now="2027-01-01T10:10:00+09:00", articles=[limited])
+    refresh.click()
+    reject(row)
+    limited["version"] += 1
+    refresh.evaluate("button => button.click()")
+    expect(dialog).to_have_count(0)
+    expect(row.locator("summary").first).to_contain_text("v11")
+    reject(row)
+    pause = True
+    with page.expect_request(endpoint):
+        refresh.evaluate("button => button.click()")
+    delayed.pop().fulfill(status=500)
+    expect(dialog).to_have_count(0)
+    expect(refresh).to_be_enabled()
+    expect(rows).to_have_count(0)
+    pause = False
+    refresh.click()
+    _bucket_button(page, "非掲載").click()
+    reject(row)
+    confirm.click()
+    expect(_bucket_button(page, "すべて").locator("b")).to_have_text("0")
+    assert len(posts) == 2 and posts[1]["id"] == limited["id"] and posts[1]["version"] == 11
+    assert posts[1]["action"] == "reject" and posts[1]["reason"] == "架空の理由"
+    desk.update(articles=[dict(limited, id=ID_A)])
+    refresh.click()
+    reject(row)
+    page.route(AUTH + "/logout?*", lambda r: r.fulfill(content_type="text/html", body="Signed out"))
+    page.clock.fast_forward(901000)
+    expect(page.get_by_text("Signed out", exact=True)).to_be_visible()
+    expect(dialog).to_have_count(0)
+    assert not native and len(posts) == 2
     assert not any("/api/admin/" in req for req in requests[start:])
+
+
+def verify_other_confirmations(page, desk, limited, regular, dialog):
+    hold = dict(
+        DRAFT,
+        id=ID_A,
+        state="HELD",
+        release_granted=True,
+        release_hold=True,
+        findings=[dict(field="summary", position=1, category="VALUE_UNMATCHED", reason="数値")],
+        correction=dict(
+            phase="IDLE",
+            blocked_reason=None,
+            retry_at=None,
+            proposal_set=None,
+            proposal_count=0,
+            manual_count=0,
+            edit_until="2027-01-02T06:30:00+09:00",
+            approval_until="2027-01-02T06:45:00+09:00",
+        ),
+    )
+    item = dict(id=ID_B, version=1, title="架空の点検", url=HOME, reason="架空", priority=False)
+    desk.update(
+        articles=[limited, regular, hold],
+        insights=DESK["insights"],
+        discovery_enabled=True,
+        inspection=dict(entries=[dict(day=DAY, item=item, result=None)]),
+    )
+    page.get_by_role("button", name="更新", exact=True).click()
+    page.locator("summary").filter(has_text=hold["title"]).first.click()
+    page.get_by_role("button", name="AIに修正案を作らせる").click()
+    expect(dialog).to_contain_text("推論費用")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    page.locator("summary").filter(has_text=regular["title"]).first.click()
+    page.locator("summary:visible").filter(has_text="原稿を編集").click()
+    page.locator('textarea[name="title"]:visible').fill("架空の変更")
+    page.get_by_label("変更理由").filter(visible=True).fill("架空の理由")
+    page.get_by_role("button", name="変更を保存").click()
+    expect(dialog).to_contain_text("再照合")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="AI評価", exact=True).click()
+    page.locator("summary").filter(has_text=item["title"]).click()
+    page.get_by_role("button", name="見送りでよい").click()
+    expect(dialog).to_contain_text("記録しますか")
+    page.keyboard.press("Escape")
+    page.route(HOME + "api/admin/discovery", lambda r: r.fulfill(json=CANDIDATES))
+    page.get_by_role("button", name="情報源", exact=True).click()
+    panel = page.get_by_role("region", name="ニュースの発見経路")
+    chosen = panel.get_by_role("checkbox", name="出典未確認のモデルを選択")
+    chosen.check()
+    panel.get_by_role("form").locator('input[name="product"]').fill("架空")
+    chosen.click()
+    expect(dialog).to_contain_text("解除しますか")
+    page.keyboard.press("Escape")
+    expect(chosen).to_be_checked()
+    page.get_by_role("button", name="原稿", exact=True).click()
+    _bucket_button(page, "すべて").click()
 
 
 def verify_warnings(page, rows, posts):
