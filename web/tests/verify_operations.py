@@ -1242,6 +1242,7 @@ def check_long_queue(page, inbox):
     nav.get_by_role("button", name="次へ").click()
     rows.first.locator("summary").first.click()
     expect(rows.first.get_by_label("判断の理由")).to_have_value("編集中")
+    rows.first.get_by_role("checkbox", name="議論の問いを確認しました").check()
     rows.first.get_by_role("button", name="記事を承認", exact=True).click()
     expect(rows).to_have_count(1)
     expect(rows.first.locator("summary").first).to_be_focused()
@@ -1736,6 +1737,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     row.get_by_role("button", name="記事と設問を承認").click()
     expect(page.get_by_text("確認待ちの原稿はありません")).to_be_visible()
     assert posts[-1][1]["action"] == "approve_both" and posts[-1][1]["reason"] == "照合済み"
+    assert posts[-1][1]["confirmed"] is True and posts[-1][1]["confirmed_article_format"] == "legacy"
     page.get_by_role("button", name="← 記事一覧へ").click()
     expect(page.locator(".story-card")).to_have_count(2)
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
@@ -1923,6 +1925,10 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
         if path.startswith("/api/"):
             assert req.headers["authorization"] == "Bearer synthetic"
             assert "sample-" not in req.url
+            if path.endswith("/interest"):
+                assert req.method == "GET" and (shared or role == "reader")
+                assert path == "/api/v1/news/" + (feature["id"] if shared else paper["entry_id"]) + "/interest"
+                return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
             if shared:
                 if path == "/api/v1/session":
                     return r.fulfill(json=dict(role="operator", **flags))
@@ -2600,7 +2606,9 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                     assert "記事の掲載日は変わりません" in confirmations[-1]
                     row.locator("summary").first.click()
                     expect(row.get_by_text("2026-12-18 朝7時の更新", exact=False)).to_be_visible()
-                    assert posts.pop()[1]["action"] == "approve_question"
+                    scheduled = posts.pop()[1]
+                    assert scheduled["action"] == "approve_question"
+                    assert "confirmed_article_format" not in scheduled
                 expect(schedule).to_have_count(0)
                 version = product["version"]
                 revoke = row.get_by_role("button", name="原稿作成・掲載の許可を撤回")
@@ -2666,7 +2674,12 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 and 0 <= review["seconds"] <= 7200
             )
             assert path == "/api/admin/decision" and data == dict(
-                id=DRAFT["id"], version=3, action="approve", confirmed=True, reason=""
+                id=DRAFT["id"],
+                version=3,
+                action="approve",
+                confirmed=True,
+                reason="",
+                confirmed_article_format="legacy",
             )
             if early:
                 expect(page.get_by_text("arXiv cs.IR", exact=True)).to_have_count(0)
@@ -3285,6 +3298,43 @@ def check_issue11_corrections(chrome, out, width):
     expect(gen_btn).to_be_visible()
     assert not posts
 
+    # A discussion-only finding cannot start paid generation. A stored mixed set
+    # remains readable and skippable, but cannot trigger any revision request.
+    initial = desk_state["articles"][0]
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    for v, fields in [(10, {}), (20, dict(article_format="six", detail="架空の詳細です。"))]:
+        finding = dict(base_article["findings"][0], field="discussion")
+        held = dict(initial, **fields, version=v, findings=[finding])
+        desk_state["articles"] = [held]
+        refresh.click()
+        expect(page.get_by_text(f"原稿 v{v}", exact=True)).to_be_visible()
+        ensure_open()
+        expect(gen_btn).to_be_disabled()
+        expect(page.get_by_text("問いはAI修正の対象外", exact=False)).to_be_visible()
+        mixed = dict(ready_set, items=[proposals[0], dict(proposals[1], field="discussion")])
+        held.update(version=v + 1, correction=dict(initial["correction"], proposal_set=mixed))
+        refresh.click()
+        expect(page.get_by_text(f"原稿 v{v + 1}", exact=True)).to_be_visible()
+        ensure_open()
+        expect(page.get_by_role("button", name="すべて採用")).to_be_disabled()
+        choices = page.get_by_role("radio", name="採用", exact=True)
+        expect(choices).to_have_count(2)
+        for choice in choices.all():
+            expect(choice).to_be_disabled()
+        page.get_by_role("button", name="すべて見送り").click()
+        expect(page.get_by_role("button", name="変更なしのため実行不可")).to_be_disabled()
+        expect(page.get_by_label("追加の修正指示（任意）")).to_be_disabled()
+        page.locator("summary", has_text="原稿を編集").click()
+        page.locator('textarea[name="discussion"]').fill("どこに注目しますか？")
+        page.get_by_label("変更理由").fill("問いを手動修正")
+        expect(page.get_by_role("button", name="修正して再照合を依頼")).to_be_enabled()
+        page.get_by_role("button", name="変更を戻す").click()
+        assert not posts
+    desk_state["articles"] = [initial]
+    refresh.click()
+    expect(page.get_by_text("原稿 v2", exact=True)).to_be_visible()
+    ensure_open()
+
     # 3. 500 retry reuses exact same idempotency_key, then 202 enters PROPOSING lock
     gen_btn.click()
     expect(page.get_by_text("二重受付を防げます")).to_be_visible()
@@ -3387,6 +3437,7 @@ def check_issue11_corrections(chrome, out, width):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
 
     # Final approval sends NEW news_id and version=1 to /api/admin/decision
+    page.get_by_role("checkbox", name="議論の問いを確認しました").check()
     page.get_by_role("button", name="記事を承認").click()
     expect(page.get_by_text("更新しました。")).to_be_visible()
     assert posts[-1][0] == "/api/admin/decision"

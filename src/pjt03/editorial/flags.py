@@ -52,9 +52,15 @@ _CAUSE = re.compile(
 def review_flags(claims, facts):
     """Use only cited evidence, never a different source or a later article version."""
     result = []
+    keys = [(claim.get("sentence", i), claim["text"]) for i, claim in enumerate(claims)]
     for i, claim in enumerate(claims):
+        # Rows for one sentence share its text. Flag its facts once, on all of their evidence.
+        rows = [c for c, key in zip(claims, keys, strict=True) if key == keys[i]]
+        rows = [c for c in rows if c.get("kind") == "fact"] or rows[:1]
+        if claim is not rows[0]:
+            continue
         text = "".join(fold(claim["text"]).split())
-        refs = claim.get("evidence", ())
+        refs = sorted({n for c in rows for n in c.get("evidence", ())})
         cited = "".join(fold(facts[n]) for n in refs if 0 <= n < len(facts))
         codes = []
         cited = "".join(cited.split())

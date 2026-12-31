@@ -6,7 +6,7 @@ from pjt03.common.attribution import publisher_name
 from pjt03.common.clock import JST
 from pjt03.common.config import digest, encoded
 from pjt03.delivery.edition import Listing
-from pjt03.editorial.checks import story_body
+from pjt03.editorial.checks import SixArticle, story_body
 from pjt03.learning.practice import Grade, present
 from pjt03.reader.contract import validate
 from pjt03.reader.daily import DailyEntry
@@ -108,6 +108,8 @@ def detail(
         report.selection.related
     ) == 1:
         data["related_note"] = note
+    if isinstance(report.article, SixArticle):
+        data["article_format"] = report.article.article_format
     if body := story_body(report.article):
         data["body"] = body
     validate("NewsDetail", data)

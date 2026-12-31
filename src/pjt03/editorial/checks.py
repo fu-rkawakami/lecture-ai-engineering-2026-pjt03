@@ -4,7 +4,7 @@ import html
 import re
 from dataclasses import asdict, dataclass
 
-from pjt03.editorial.calendar_dates import conflicting_dates, separate_dates
+from pjt03.editorial.calendar_dates import conflicting_dates, separate_dates, year_months
 from pjt03.editorial.numeric_notation import (
     interval_mismatches,
     measurement,
@@ -28,12 +28,12 @@ from pjt03.editorial.token_rates import (
 
 JP = re.compile(r"[ぁ-んァ-ヶ一-龯]")
 WORD = re.compile(r"[a-z0-9]+(?:['-][a-z0-9]+)*")
-# Match the longer unit first. The same span protects claim boundaries in claims.py.
+# Match the longer unit first.
 POINT_UNIT = re.compile(
     r"(?:%|パーセント)[ \t]*ポイント|(?:percent(?:age)?[ \t]+points?|%[ \t]*(?:pts?|points?))(?![a-z])"
 )
 NUMBER = re.compile(
-    # Keep a currency prefix in the same span as its amount, also for judge splits.
+    # Keep a currency prefix in the same span as its amount.
     # Treat short region codes next to $ as part of the symbol. Do not
     # consume linking words in "at $X in and $Y out".
     r"(?:(?<![a-z])(?P<prefix>[+-]?(?:[a-z]{1,3}\$|"
@@ -234,7 +234,7 @@ _COUNTED_ITEMS = re.compile(
 
 def evidence_quantities(text: str) -> set:
     values = {amount for amount in quantities(text) if amount[1] not in ("無効日付", "無効金額")}
-    values |= {(n, "ドル") for n, u in values if u == "米ドル"}
+    values |= {(n, "ドル") for n, u in values if u == "米ドル"} | year_months(fold(text))
     for count in _COUNTED_ITEMS.findall(fold(text)):
         if (count, "") in values:
             values.add((count, "件"))
@@ -550,6 +550,51 @@ def unmatched_facts(text: str, basis: str) -> set:
     return missing | swapped
 
 
+_LABELED = re.compile(  # A name, a label or a year. Common sentence openings do not count.
+    r"\b(?!(?:A(?:ll|cross|fter|mong|t)?|By|For|From|In|Of|On|Our|Run|The|These|Those|Us(?:e|ing)"
+    r"|With)\b)(\w*[A-Z][\w.-]*|version|phase|type|level|stage|step|table|top)"
+    rf" (?=[0-9]|(?:{'|'.join(_COUNT_WORDS[2:])})\b)|\b(?=(?:19|20)[0-9]{{2}} )"
+)
+_PLURAL_COUNT = re.compile(
+    r"((?:\w+ty|hundred|thousand|point|\w+ or|(?:[0-9]+|one|two|three|four|five) to|at least|at most"
+    rf"|about|nearly|up to|over|than) (?:and )?)?(?<![\w.,+/-])([0-9]+|{'|'.join(_COUNT_WORDS[2:])}) "
+    r"((?!(?:(?:\w*(?:second|byte)|(?:kilo|mega|giga)?bit|(?:kilo|centi|milli)?(?:met(?:er|re)|gram)"
+    r"|lit(?:er|re)|year|quarter|decade|mile|yard|pound|ounce|ton|tonne|degree|dollar|euro|cent"
+    r"|percentage|point|time|third|\w{3,5}th|dozen|hundred|thousand|\w+illion)s|centuries|inches|halves"
+    rf"|was|has|as|its)\b)[a-z]+(?<![sui])s)\b(?![-/]| (?:an?|each|every|hourly|daily)\b){_NO_RATE}"
+)
+_COUNTER = re.compile(
+    r"(?<![a-z0-9.,+/-])([0-9]+) *(?:件|個|種類?|台|基|つ|本|回|段階)(?!ずつ|ごと|毎|/|あたり|当たり"
+    rf"|以上|以下|未満|超|程度|前後|弱|強|目|のうち|の(?:{'|'.join((*_COUNT_NOUNS, *_OBJECTS))}))"
+)
+
+
+def same_numbers(missing: set, text: str, basis: str, story) -> set:
+    """Drop what the cited facts only write differently. The judge compares the nouns."""
+    product = getattr(getattr(story, "announcement", None), "product", "")
+    name = rf"(?<![A-Za-z0-9]){re.escape(product)}(?![A-Za-z0-9]|[.,-][0-9]|\s*[個台つ回])"
+
+    def version(match):
+        # "Sora 2秒" is a measurement. "Sora 2 日本語版" is not a number of days.
+        rest = fold(text[match.end() :]).replace("日本", "、")
+        return match[0] if NUMBER.match("1" + rest)["unit"] else " "
+
+    if product and re.search(name, story.title):
+        missing = missing - (quantities(text) - quantities(re.sub(name, version, text)))
+    claim, source, named = (_ungroup(fold(t)) for t in (text, basis, _LABELED.sub(r"\1-", basis)))
+    months = {p: year_months(p[0]) for p in missing if p[1] == "無効日付" and year_months(p[0])}
+    missing = missing - set(months) | set().union(*months.values()) - year_months(source)
+    counted, found = set(), set()
+    for qualified, word, noun in _PLURAL_COUNT.findall(named):
+        n = word if word.isdigit() else str(_COUNT_WORDS.index(word))
+        counted |= set() if qualified else quantities(f"{n} {noun}")
+    for m in _COUNTER.finditer(claim):
+        if (m[1], "") in counted and not _QUALIFIED_COUNT.search(claim[: m.start()]):
+            found |= {(m[1], unit) for unit in ("", "件") if _unique_count(claim, m[1])}
+    found |= {pair for pair in counted if pair[1]}
+    return missing - found | missing & _named_counts(claim, source)[1]
+
+
 @dataclass(frozen=True)
 class Article:
     title: str
@@ -557,6 +602,12 @@ class Article:
     explanation: str
     focus: str
     discussion: str
+
+
+@dataclass(frozen=True)
+class SixArticle(Article):
+    detail: str
+    article_format: str = "six"
 
 
 @dataclass(frozen=True)
@@ -581,7 +632,18 @@ BODY_FIELDS = ("detail", "significance", "example")
 ARTICLE_FIELDS = tuple(Article.__dataclass_fields__)
 
 
+SIX_FIELDS = ("title", "summary", "detail", "explanation", "focus", "discussion")
+
+
 def article_fields(row: dict) -> tuple[str, ...]:
+    if "article_format" in row:
+        if row["article_format"] != "six" or row.keys() & {
+            "significance",
+            "example",
+            "related_note",
+        }:
+            raise Hold("REVIEW_REQUIRED")
+        return (*SIX_FIELDS, "article_format")
     base = ARTICLE_FIELDS + BODY_FIELDS if any(k in row for k in BODY_FIELDS) else ARTICLE_FIELDS
     return (*base, "related_note") if "related_note" in row else base
 
@@ -590,14 +652,24 @@ def read_article(row: dict) -> Article:
     fields = article_fields(row)
     if not row.keys() >= set(fields):
         raise Hold("REVIEW_REQUIRED")
-    if "related_note" in fields:
+    if "article_format" in fields:
+        cls = SixArticle
+    elif "related_note" in fields:
         cls = LinkedDetailedArticle if "detail" in fields else LinkedArticle
     else:
         cls = DetailedArticle if "detail" in fields else Article
     return cls(**{name: row[name] for name in fields})
 
 
+def article_text(draft: Article) -> dict[str, str]:
+    fields = asdict(draft)
+    fields.pop("article_format", None)
+    return fields
+
+
 def story_body(draft: Article) -> dict[str, str]:
+    if isinstance(draft, SixArticle):
+        return {"detail": draft.detail}
     return {k: getattr(draft, k) for k in BODY_FIELDS} if isinstance(draft, DetailedArticle) else {}
 
 
@@ -615,8 +687,20 @@ def parse_article(output: object) -> Article:
         or len(d["related_note"]) > 100
     ):
         raise InvalidNoteFormat()
-    data = {k: plain(v) for k, v in d.items()}
-    if "detail" in data:
+    data = {
+        k: v if k == "article_format" else plain(v, mask_symbols="article_format" in d)
+        for k, v in d.items()
+    }
+    if "article_format" in data:
+        focus, prompt = (fold(data[k]) for k in ("focus", "discussion"))
+        if (
+            len(data["detail"]) > 300
+            or fold(data["summary"]) == fold(data["detail"])
+            or not 1 <= sum(bool(s.strip()) for s in re.split(r"[。!?]+", focus)) <= 2
+            or not re.fullmatch(r"[^。!?]+(?:\?|か。?)", prompt)
+        ):
+            raise Hold("ARTICLE_FIELDS_INVALID")
+    elif "detail" in data:
         sections = [fold(data[k]) for k in ("summary", *BODY_FIELDS)]
         if len(set(sections)) != len(sections) or any(len(data[k]) > 300 for k in BODY_FIELDS):
             raise Hold()
@@ -672,16 +756,26 @@ def article(output: object, selection: Selection, banned: tuple[str, ...]) -> Ar
         raise Hold("NOT_RELEVANT")
     draft = parse_article(output)
     if hasattr(draft, "related_note") and (
-        len(selection.related) != 1
+        not isinstance(selection, Selection)
+        or len(selection.related) != 1
         or selection.primary in selection.related
         or not any(selection.related[0] in topic["lectures"] for topic in TOPICS.values())
     ):
         raise Hold("INVALID_LECTURE")
-    check_texts(selection, list(asdict(draft).values()), banned)
+    check_texts(selection, list(article_text(draft).values()), banned)
     return draft
 
 
+def six_article(output, selection, banned):
+    # The model supplies content only. Only the server chooses the edition format.
+    return article(
+        dict(exact(output, " ".join(SIX_FIELDS)), article_format="six"), selection, banned
+    )
+
+
 def generated_article(output, selection, banned):
+    if isinstance(output, dict) and "article_format" in output:
+        raise Hold("INVALID_OUTPUT")
     try:
         return article(output, selection, banned)
     except InvalidNoteFormat:

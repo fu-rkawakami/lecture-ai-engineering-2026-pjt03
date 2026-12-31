@@ -28,11 +28,13 @@ import {
   shouldShowTrend,
   validDiscoveryStops,
   type AdminDay,
+  type AdminDesk,
   type AdminInsights,
   type AdminMetrics,
   type AdminPipeline,
 } from "./insights-model";
 import { Trend } from "./trend";
+import { lectures } from "./meta";
 import ui from "./insights.module.css";
 
 type Pipeline = AdminPipeline;
@@ -374,16 +376,45 @@ function CheckSummary({ days }: { days: Day[] }) {
   );
 }
 
+function InterestSummary({ data }: { data: NonNullable<AdminDesk["interests"]> }) {
+  const valid = (row: { primary: number; count: number }) =>
+    Number.isInteger(row?.primary) && !!lectures[row.primary] && Number.isSafeInteger(row.count) && row.count > 0;
+  if (!Array.isArray(data.articles) || !Array.isArray(data.lectures) ||
+      !data.articles.every(a => valid(a) && typeof a.title === "string" && a.title.trim()) ||
+      !data.lectures.every(valid) || !!data.articles.length !== !!data.lectures.length) return null;
+  const articles = [...data.articles].sort((a, b) => a.primary - b.primary || a.title.localeCompare(b.title, "ja"));
+  const byLecture = [...data.lectures].sort((a, b) => a.primary - b.primary);
+  return (
+    <section className={ui.group} aria-labelledby="interest-title">
+      <h3 id="interest-title">興味あり（{data.scope === "manual" ? "本人の手動運転" : "通常配信"}・掲載中の版）</h3>
+      {!articles.length ? <p>0 件</p> : <>
+        <h4>主講義別</h4>
+        <Pairs rows={byLecture.map(({ primary, count: n }) => [`第${primary}回　${lectures[primary]}`, count(n)])} />
+        <details>
+          <summary>記事別（主講義順）</summary>
+          <dl className={ui.pairs}>
+            {articles.map(a => <div key={a.entry_id}>
+              <dt>第{a.primary}回　{a.title}</dt><dd>{count(a.count)}</dd>
+            </div>)}
+          </dl>
+        </details>
+      </>}
+    </section>
+  );
+}
+
 export function ReaderUsage({
   views,
   answers,
   early,
   sharedDaily,
+  interests,
 }: {
   views: number;
   answers: number;
   early?: boolean;
   sharedDaily?: boolean;
+  interests?: AdminDesk["interests"];
 }) {
   const times = (n: number) => n.toLocaleString("ja-JP") + " 回";
   return (
@@ -402,6 +433,7 @@ export function ReaderUsage({
             ? "現在は本人限定です。管理者が記事を開いたり回答したりしても、回数は増えません。"
             : "読者の再閲覧も含みます。同じ回答の再送は1回と数え、管理者の操作は集計に含みません。"}
       </p>
+      {interests && <InterestSummary data={interests} />}
     </section>
   );
 }

@@ -139,3 +139,11 @@ footer.shell { border-top: 1px solid var(--line); margin-top: 42px; padding: 20p
 @media (max-width: 350px) {
   .filters label { grid-template-columns: 1fr; }
 }
+
+.decision { counter-reset: reviewed; }
+.warning { padding: 1rem; border: 1px solid #bf8642; border-radius: 10px; }
+.warning .comparison { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 16rem),1fr)); gap: 1rem; }
+.warning mark { background: #ffe2a6; color: #452700; }
+.warning:has(input:checked) { counter-increment: reviewed; }
+.checked::before { content: counter(reviewed); }
+.warning:not(:has(input[value=ok]:checked)) ~ .actions button[value=approve] { display: none; }

@@ -6,14 +6,14 @@ from datetime import date
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import policy_day
-from pjt03.daily import early, quality
-from pjt03.daily.approval import proof_binding
+from pjt03.daily import early, policy, quality, warnings
+from pjt03.daily.approval import bind_draft, proof_binding
 from pjt03.daily.calls import Calls, Pause
-from pjt03.daily.desk import NEWS, minute, occupied
+from pjt03.daily.desk import NEWS, check_news_version, minute, occupied
 from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import GROUNDED_EDITION, generate_selected
-from pjt03.editorial.selection import Selection, check_exclusions
+from pjt03.editorial.selection import Selection, check_exclusions, legacy_fields, saved_selection
 from pjt03.run_control.costs import (
     MAX_DRAFT_EVENTS,
     budgeted_supply,
@@ -129,13 +129,14 @@ def save_spares(desk, day, rows, eligible, calls):
 def _source(desk, day, row):
     if "release" not in row:
         return _context(desk, row), Calls(desk, day)
-    from pjt03.operations import cloud_updates, discovery
+    from pjt03.operations import cloud_updates, discovery, fulltext
     from pjt03.operations.releases import ReleaseCalls
 
     binding = desk.store.get("SETUP", "READY")
     if not desk._usable(row, binding):
         raise Hold("PERMISSION_CHANGED")
-    rights = row["release"]["rights"]
+    stored = row["release"]["rights"]
+    rights = fulltext.original(stored)
     eid = row["sk"]
     ev = row["evidence"]
     if "record_grant" in rights:
@@ -184,6 +185,8 @@ def _source(desk, day, row):
         )
         event = Event(eid, (story,), routes=tuple(rights["routes"]))
         sender = ReleaseCalls(desk, day, journal, approval, rights)
+    if "fulltext" in stored:
+        event = fulltext.prepare(sender, event, restore=stored)
     sender.validate(event, desk.now())
     if (
         event.lead.version != ev["source_version"]
@@ -192,12 +195,18 @@ def _source(desk, day, row):
         or event.lead.url != row["item"]["url"]
     ):
         raise Hold("EVIDENCE_CHANGED")
-    return Selection(event, **row["selection"]), sender
+    return saved_selection(event, row["selection"]), sender
 
 
 def _generate(desk, day, row, *, rewrite):
     desk.check(desk.now(), row["grant"])
     sel, sender = _source(desk, day, row)
+    if not rewrite and "document" in getattr(sender, "rights", {}):
+        from pjt03.operations.fulltext import prepare
+
+        event = prepare(sender, sel.event)
+        sel = saved_selection(event, row["selection"])
+        row["release"] = dict(rights=sender.rights, version=event.lead.version)
     sender.guard(sel.event)
     draft = dict(
         event_id=row["sk"], status="DEFERRED", reason="DRAFT_LIMIT", selection=row["selection"]
@@ -212,8 +221,20 @@ def _generate(desk, day, row, *, rewrite):
                     feedback=row["rewrite_note"],
                 )
         result = sender(event, stage, **fields)
-        if rewrite and stage == "article" and result == fields["revision_request"]["previous"]:
-            raise Hold("UNCHANGED")
+        if rewrite and stage == "article":
+            previous = fields["revision_request"]["previous"]
+            # The optional lecture angle may disappear, or be added for a selected lecture.
+            optional = (
+                {"related_note"}
+                if not six
+                and isinstance(sel, Selection)
+                and (len(sel.related) == 1 or "related_note" in previous)
+                else set()
+            )
+            if not isinstance(result, dict) or (result.keys() ^ previous.keys()) - optional:
+                raise Hold("INVALID_OUTPUT")
+            if result == previous:
+                raise Hold("UNCHANGED")
         return result
 
     def held(event, article, selection, reason):
@@ -230,6 +251,11 @@ def _generate(desk, day, row, *, rewrite):
                 repairable=can_repair(desk.store, day, event, sender),
             )
 
+    six = (
+        row["item"].get("article_format") == "six"
+        if rewrite
+        else policy.NEW_ARTICLE_FORMAT == "six"
+    )
     try:
         generate_selected(
             sel,
@@ -240,7 +266,9 @@ def _generate(desk, day, row, *, rewrite):
             on_hold=held,
             product_review=policy_day(day) >= GROUNDED_EDITION,
             detail_premises=getattr(sender, "detail_premises", False),
-            allow_brief=budgeted_supply(desk.store.settings, day),
+            six=six,
+            with_question=policy.NEW_ARTICLE_FORMAT != "six",
+            allow_brief=not six and not rewrite and budgeted_supply(desk.store.settings, day),
             auto_repair=not rewrite and can_repair(desk.store, day, sel.event, sender),
         )
     except Pause:
@@ -259,6 +287,13 @@ def _generate(desk, day, row, *, rewrite):
 
 
 def _rewrite(desk, day, row):
+    try:
+        check_news_version(desk.store, row)
+    except Hold:
+        row.update(state="HELD", issue="REVISION_MISMATCH")
+        desk._commit(row)
+        return dict(state="HELD")
+    bind_draft(row)
     try:
         result, _ = _generate(desk, day, row, rewrite=True)
     except Pause as exc:
@@ -279,12 +314,14 @@ def _rewrite(desk, day, row):
         return dict(state=prior)
     row.pop("proof_binding", None)
     row.update(state="HELD", issue=result["reason"], with_question=False)
-    row["evidence"].update(claims=[], reference="")
+    warnings.set_proof(row["evidence"])
     row.pop("judge_hold", None)
     item = row["item"]
     changed = [k for k, v in result["article"].items() if item.get(k) != v]
     quality.record(row, desk.now(), "ai_rewrite", None, fields=changed)
     row["previous"] = {k: item[k] for k in fields_for(item)}
+    if "article_format" in item:
+        row["previous"]["article_format"] = item["article_format"]
     for k in fields_for(item):
         item.pop(k, None)
     row.pop("question_issue", None)
@@ -292,8 +329,9 @@ def _rewrite(desk, day, row):
         row["question_issue"] = result["question_issue"]
     row["selection"] = result["selection"]
     item.update(
-        result["article"], question=result.get("question"), related=result["selection"]["related"]
+        result["article"], question=result.get("question"), **legacy_fields(result["selection"])
     )
+    bind_draft(row)
     row.update(
         judge_profile=quality.profile(
             release="release" in row,
@@ -304,9 +342,7 @@ def _rewrite(desk, day, row):
         judge_hold=result.get("check_origin") == "judge",
     )
     if result["status"] == "DRAFT":
-        row["evidence"].update(
-            claims=result["proof"]["claims"], reference=result["proof"]["reference"]
-        )
+        warnings.set_proof(row["evidence"], result["proof"])
         row.update(state="READY", ready_at=millis(desk.now()), issue="")
         row["proof_binding"] = proof_binding(row)
     desk._commit(row)
@@ -334,7 +370,8 @@ def _refill(desk, day, rows):
         eid = item["sk"]
         if store.get(NEWS, eid):
             continue
-        row = item
+        # A paused refill must retain its original, lightweight selection receipt.
+        row = dict(item)
         if "ref" in item:
             snapshot = store.get("CACHE", item["ref"])
             row = snapshot.get("entry", {})

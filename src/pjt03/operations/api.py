@@ -14,10 +14,10 @@ from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
-from pjt03.operations import console, trial
+from pjt03.operations import console, interests, trial
 from pjt03.operations.owner_window import Window, deadline_for, session_deadline_utc, window
 from pjt03.operations.runtime import active, client, deadline, ledger
-from pjt03.reader.contract import ApiError, validate
+from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Operation, Reader, Role
 
@@ -30,7 +30,8 @@ def identity(store, ctx):
     claims = ctx.get("authorizer", {}).get("jwt", {}).get("claims", {})
     sid = claims.get("sub")
     if not (
-        sid
+        isinstance(sid, str)
+        and sid.strip()
         and claims.get("token_use") == "access"
         and claims.get("client_id") == os.environ["CLIENT_ID"]
         and claims.get("iss") == os.environ["ISSUER"]
@@ -116,6 +117,21 @@ def reader_route(
         if role == "reader" and store.settings.purpose == "daily" and date in WEB_DAYS:
             count_metric(store, date, "LIST", "lists")
         return result
+    interest = re.fullmatch(r"news/([a-f0-9]{64})/interest", path)
+    if interest and method in ("GET", "POST"):
+        if role != "reader":
+            deny()
+        if method == "GET":
+            validate_query("/news/{entry_id}/interest", params)
+            if "entry_version" not in params:
+                raise ApiError(400, "INVALID_INPUT")
+            body = params
+        else:
+            if params:
+                raise ApiError(400, "INVALID_INPUT")
+            body = request_body(event, 1024)
+            validate("InterestRequest", body, request=True)
+        return interests.state(desk, clock, subject, interest[1], **body)
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
         key = detail[1]

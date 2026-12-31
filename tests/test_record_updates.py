@@ -142,6 +142,7 @@ def test_daily_update(isolated, monkeypatch, stop):
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="確認済み",
         ),
     )
@@ -344,6 +345,7 @@ def test_one_announcement(isolated, monkeypatch, case):
             version=item["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="一括確認済み",
         ),
     )

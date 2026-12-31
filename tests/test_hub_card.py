@@ -86,6 +86,7 @@ def test_direct_card_review_and_revocation(isolated, monkeypatch):
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="確認済み",
         ),
     )

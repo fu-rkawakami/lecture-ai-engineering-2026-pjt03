@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   CORRECTION_LIMIT,
-  EDITABLE_FIELD_LABELS,
+  correctionLabels,
   INSTRUCTION_MAX_CODE_POINTS,
   badRequestErrorMessage,
   blockedReasonMessage,
@@ -57,9 +57,11 @@ export function CorrectionPanel({
   onUnsentChange?: (dirty: boolean) => void;
 }) {
   const uid = useId();
+  const fields = correctionLabels(item);
   const c = item.correction;
   const pset = c.proposal_set;
   const activeItems = pset?.state === "READY_TO_REVIEW" ? pset.items : [];
+  const containsDiscussion = activeItems.some(p => p.field === "discussion");
   const psetKey = pset?.state === "READY_TO_REVIEW" ? pset.id : "";
 
   const [decisions, setDecisions] = useState<Record<string, DecisionChoice | undefined>>({});
@@ -100,7 +102,7 @@ export function CorrectionPanel({
   const allSkippedWithNote = evaluated.total > 0 && evaluated.undecided === 0 && evaluated.accepted === 0 && evaluated.trimmedInstruction.length > 0;
 
   async function handleGenerateProposals() {
-    if (!sendCorrection || !canRequestProposals(item)) return;
+    if (!sendCorrection || !canGenerate) return;
     if (!proposalKeyRef.current || proposalKeyRef.current.version !== item.version) {
       proposalKeyRef.current = { version: item.version, key: generateUuidV4() };
     }
@@ -135,7 +137,7 @@ export function CorrectionPanel({
   }
 
   async function handleSubmitRevisions() {
-    if (!sendCorrection || !pset || !canSubmitRevisions(item) || !evaluated.canSubmit || !evaluated.decisions) return;
+    if (!sendCorrection || !pset || !canSubmit || !evaluated.decisions) return;
     const sig = proposalSignature(
       activeItems.map((p) => p.proposal_id),
       decisions,
@@ -152,10 +154,10 @@ export function CorrectionPanel({
     const idempotencyKey = revisionKeyRef.current.key;
     const acceptedList = activeItems
       .filter((p) => decisions[p.proposal_id] === "accept")
-      .map((p) => `・${EDITABLE_FIELD_LABELS[p.field]}の第${p.position}文（${p.category}）`);
+      .map((p) => `・${fields[p.field]}の第${p.position}文（${p.category}）`);
     const skippedList = activeItems
       .filter((p) => decisions[p.proposal_id] === "skip")
-      .map((p) => `・${EDITABLE_FIELD_LABELS[p.field]}の第${p.position}文（${p.category}）`);
+      .map((p) => `・${fields[p.field]}の第${p.position}文（${p.category}）`);
     const confirmLines = [
       "選択した方針で改稿・再照合を依頼しますか？",
       "",
@@ -237,6 +239,14 @@ export function CorrectionPanel({
           : ""}
       </p>
 
+      {containsDiscussion ? (
+        <p className={styles.note} data-tone="action">
+          問いを含むため、この組の修正案は採用できません。見送りには費用がかかりません。変更は「原稿を編集」から直接入力してください。
+        </p>
+      ) : item.findings?.length && item.findings.every(f => f.field === "discussion") ? (
+        <p className={styles.note}>問いはAI修正の対象外です。「原稿を編集」から直接入力してください。</p>
+      ) : null}
+
       {editingDirect && (
         <p className={styles.note} data-tone="action" role="alert">
           直接編集に未保存の変更があります。AI修正案の操作を行うには、先に変更を保存するか元に戻してください。
@@ -271,7 +281,7 @@ export function CorrectionPanel({
         </p>
       )}
 
-      {c.proposal_count >= CORRECTION_LIMIT && c.manual_count < CORRECTION_LIMIT && c.phase === "IDLE" && c.blocked_reason === null && (
+      {!containsDiscussion && c.proposal_count >= CORRECTION_LIMIT && c.manual_count < CORRECTION_LIMIT && c.phase === "IDLE" && c.blocked_reason === null && (
         <p className={styles.note} data-tone="action">
           提案作成は上限（3 / 3回）に達しました。作成済みの修正案の採否選択と手動の直接編集は引き続き利用できます。
         </p>
@@ -315,7 +325,7 @@ export function CorrectionPanel({
               <Button
                 type="button"
                 variant="outline"
-                disabled={reloadRequired}
+                disabled={reloadRequired || containsDiscussion}
                 onClick={() => setDecisions(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "accept"])))}
               >
                 すべて採用
@@ -344,7 +354,7 @@ export function CorrectionPanel({
                 <div className={ui.proposalHead}>
                   <div className={ui.proposalTitle}>
                     <span className={ui.proposalIndex}>案 {idx + 1}</span>
-                    <b>{EDITABLE_FIELD_LABELS[p.field]}の第{p.position}文</b>
+                    <b>{fields[p.field]}の第{p.position}文</b>
                     <span className={ui.proposalCategory}><bdi>{p.category}</bdi></span>
                     <span className={ui.proposalState} data-choice={choice ?? "undecided"}>
                       {isAccept ? "採用" : isSkip ? "見送り（原文を維持）" : "未判断"}
@@ -357,6 +367,7 @@ export function CorrectionPanel({
                         type="radio"
                         name={`${uid}-proposal-${p.proposal_id}`}
                         value="accept"
+                        disabled={containsDiscussion}
                         checked={isAccept}
                         onChange={() => setDecisions((prev) => ({ ...prev, [p.proposal_id]: "accept" }))}
                       />
@@ -419,7 +430,7 @@ export function CorrectionPanel({
               id={`${uid}-instruction`}
               rows={2}
               value={instruction}
-              disabled={reloadRequired}
+              disabled={reloadRequired || containsDiscussion}
               aria-invalid={evaluated.instructionTooLong || undefined}
               aria-describedby={`${uid}-instruction-help${evaluated.instructionTooLong ? ` ${uid}-instruction-error` : ""}`}
               placeholder="例：要約の第1文の語尾を「〜と報告しています」に整えてください。"
@@ -446,12 +457,12 @@ export function CorrectionPanel({
                   全案見送り・追加指示なしのため、原稿は変更されず改稿・再照合は実行されません（回数・費用は消費しません）。
                 </p>
               )}
-              {allSkippedWithNote && !evaluated.instructionTooLong && (
+              {!containsDiscussion && allSkippedWithNote && !evaluated.instructionTooLong && (
                 <p className={ui.correctionHint}>
                   見送りした案の文面は使わず、追加指示で項目名と文番号を明示した文のみ改稿します。
                 </p>
               )}
-              {evaluated.undecided > 0 && (
+              {!containsDiscussion && evaluated.undecided > 0 && (
                 <p className={ui.proposalWarning}>
                   すべての修正案で「採用」または「見送り」を選択すると送信できます。
                 </p>
@@ -482,6 +493,7 @@ export function LastRevisionPanel({
   item: AdminCorrectionArticle;
   lastRevision: AdminLastRevision;
 }) {
+  const fields = correctionLabels(item);
   const isReady = item.state === "READY";
   const decisionMap = new Map(lastRevision.decisions.map((d) => [d.proposal_id, d.decision]));
   const diffRows = revisionDiffFields(lastRevision.prior_body, item);
@@ -528,7 +540,7 @@ export function LastRevisionPanel({
             const decision = decisionMap.get(p.proposal_id) ?? "skip";
             return (
               <li key={p.proposal_id}>
-                <b>{decisionSummaryLabel(decision)}</b>　{EDITABLE_FIELD_LABELS[p.field]}の第{p.position}文（{p.category}）
+                <b>{decisionSummaryLabel(decision)}</b>　{fields[p.field]}の第{p.position}文（{p.category}）
               </li>
             );
           })}

@@ -349,7 +349,10 @@ def test_openai_responses_request_and_decode(route, effort):
     schema = fmt["schema"]
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_bytes())[0]["responses"]
     stage = "select" if route == OPENAI_SELECT else "check"
-    assert set(schema["required"]) == set(sample[stage]) == set(schema["properties"])
+    expected = set(sample[stage])
+    if stage == "select":
+        expected -= {"topic", "related", "nearest_topic"}
+    assert set(schema["required"]) == expected == set(schema["properties"])
     assert schema["additionalProperties"] is False
     if stage == "check":
         claim = schema["properties"]["claims"]["items"]

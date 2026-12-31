@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
+from judge_reply import shift, untagged
 from test_cloud_notes import DAY, FEATURE, feed
 from test_early_operations import isolated as isolated
 from test_operations import env as env
@@ -376,10 +377,14 @@ def test_issue_with_heading_multiple_findings_and_one_repair(
         if stage == "check":
             assert ("理由を短くしても" in instruction) == (release_day == 23)
             if calls.count("check") == 1:
-                result["claims"][0].update(verdict="不足", reason="見出しの対象を確認")
-                result["claims"][3].update(verdict="不足", reason="国内向けの根拠なし")
+                result["claims"][0]["verdicts"][0].update(
+                    verdict="不足", reason="見出しの対象を確認"
+                )
+                result["claims"][3]["verdicts"][0].update(
+                    verdict="不足", reason="国内向けの根拠なし"
+                )
             elif held:
-                result["claims"][3].update(verdict="不足", reason="条件が不明")
+                result["claims"][3]["verdicts"][0].update(verdict="不足", reason="条件が不明")
         reply.body["text"] = json.dumps(result, ensure_ascii=False)
         return reply
 
@@ -390,7 +395,7 @@ def test_issue_with_heading_multiple_findings_and_one_repair(
     assert calls == ["select", "article", "check", "article", "check"] + (
         [] if held else ["question"]
     )
-    assert all(req["source_data"] == payloads[0]["source_data"] for req in payloads)
+    assert all(untagged(req) == untagged(payloads[0]) for req in payloads)
     assert len(payloads[3]["repair_request"]["other_findings"]) == 1
     night = desk.store.get("NIGHT", day.isoformat())
     assert night["repair_comparison"] == dict(
@@ -584,8 +589,6 @@ def test_only_an_explicit_speed_control_supplies_a_k11_comparison(job, monkeypat
     handler = handlers[event.event_id]
     excluded = dict(
         primary=None,
-        related=[],
-        topic=None,
         relation=None,
         strength="該当なし",
         reason="実際の性能差は分からない。",
@@ -593,14 +596,13 @@ def test_only_an_explicit_speed_control_supplies_a_k11_comparison(job, monkeypat
         condition=None,
         deadline=None,
         deadline_evidence=None,
-        nearest_topic="K11",
         proximity="低",
     )
     monkeypatch.setattr(Calls, "__call__", lambda *a, **kw: excluded)
     decision = handler(event, "select")
-    assert checked_selection(event, decision).included
-    assert (decision["topic"], decision["primary"], decision["strength"]) == ("K11", 10, "中")
-    assert handler.mode_review and excluded["strength"] == "該当なし"
+    assert checked_selection(event, decision, single=True).included
+    assert (decision["primary"], decision["strength"]) == (10, "中")
+    assert excluded["strength"] == "該当なし"
     plain = replace(event.lead, facts=("Available in Model Garden.",))
     assert updates.mode_selection(replace(event, stories=(plain,))) is None
     assert updates.mode_selection(replace(event, routes=("web_search",))) is None
@@ -624,11 +626,22 @@ def test_review_modes_reuses_evidence_and_never_repeats_selection(job, isolated,
     receipt = store.get("CLOUD_RECOVERY", str(due))
     receipt["supplement"] = original
     store.commit(receipt)
-    calls = mock_services(isolated, monkeypatch)
+    from test_six_articles import SIX, script
+
+    monkeypatch.setitem(SIX, "title", "高速モードの提供")
+    monkeypatch.setitem(SIX, "summary", "速度の設定を選べる。")
+    monkeypatch.setitem(SIX, "detail", "高速モードに対応した。")
+
+    calls = mock_services(isolated, monkeypatch, legacy=False)
+    script(monkeypatch, calls)
     request = {"action": "review_garden_modes"}
     result = execute(store, desk.clock, request, lane="job")
     assert result["state"] == "DONE"
     assert "article" in calls and "check" in calls and "select" not in calls
+    row = store.get("NEWS", event.event_id)
+    assert row, result
+    assert row["item"]["primary"] == 10 and "selection_rule" not in row["release"]
+    assert "K11" not in str(row)
     assert execute(store, desk.clock, request, lane="job") == dict(state="DUPLICATE")
     assert store.get("CLOUD_RECOVERY", str(due))["supplement"] == original
     assert journal.runs.get.call_count == 1
@@ -679,7 +692,7 @@ def test_offer_through_initial_desk_with_no_papers(job, isolated, monkeypatch, i
                 result.update(evidence=1, condition=2)
             elif calls[-1] == "check":
                 for claim in result["claims"]:
-                    claim["evidence"] = [index + 1 for index in claim["evidence"]]
+                    shift(claim["verdicts"][0])
             reply.body["text"] = json.dumps(result, ensure_ascii=False)
             return reply
 

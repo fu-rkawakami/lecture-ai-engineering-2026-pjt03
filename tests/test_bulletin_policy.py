@@ -5,9 +5,10 @@ from dataclasses import asdict, replace
 from datetime import date
 
 import pytest
+from judge_reply import tagged
 
 from pjt03.common.config import Hold
-from pjt03.editorial.bulletin_policy import Treatment, article_output, format_for, targets
+from pjt03.editorial.bulletin_policy import Treatment, article_output, format_for
 from pjt03.editorial.paper_pilot import inputs
 from scripts.editorial_controls import controls
 
@@ -45,7 +46,6 @@ def test_untraceable_basis(ref, quote):
             {"basis": [dict(ref=ref, quote=quote)], "draft": asdict(d)},
             Treatment(basis=True),
             s.event,
-            None,
         )
 
 
@@ -61,27 +61,24 @@ def test_other_routes_unchanged():
             treatment=Treatment(adaptive=True),
         )
     assert inputs(sel.event, "article") == inputs(sel.event, "article", treatment=None)
-    for reason, field in [("NUMBER_MISMATCH", "explanation"), ("CONTRADICTION", "summary")]:
-        assert not targets({"feedback": dict(reason=reason, field=field)})
 
 
-def reply(data, reject=False):
+def reply(data, reject=False, *, detail=False):
+    facts = [text for _, text in data["source_data"]["facts"]]
     claims = []
-    for part in data["sentences"]:
-        i = part["sentence"]
-        fact = part["field"] in {"title", "summary"}
+    for i, (_, field, _) in enumerate(data["sentences"]):
+        fact = field in {"title", "summary", "detail"}
         claims.append(
             dict(
                 sentence=i,
-                end=None,
                 kind="fact" if fact else "inference",
                 evidence=[1 if i == 2 else 0] if fact else [],
-                premise_ids=[] if fact else [1, 2],
+                premise_ids=[] if fact else [2] if detail else [1, 2],
                 verdict="一致" if fact else "飛躍" if reject and i == 3 else "妥当",
                 reason="固定応答による検査。",
             )
         )
-    return dict(reference=data["reference"], claims=claims)
+    return dict(reference=data["reference"], claims=tagged(claims, facts))
 
 
 @pytest.mark.parametrize("size", [259, 260, 900])
@@ -107,21 +104,20 @@ def test_replay_distinguishes_short_sources_and_single_paragraphs(size):
     "detail",
     ["略称。", "同じ文字数ですよ。", "短い。        ", "新機能を提供した。　新機能を提供した。"],
 )
-def test_replay_holds_short_or_duplicated_detail_even_after_repair(detail):
+def test_replay_holds_short_or_duplicated_detail(detail):
     sel, _ = example()
     lead = replace(sel.event.lead, facts=("発表", "A" * 300 + ". B."))
     event = replace(sel.event, stories=(lead,))
     policy = Treatment(adaptive=True, basis=True, split_detail=True)
     raw = dict(summary="新機能を提供した。", detail=detail)
     response = dict(basis=[dict(ref=1, quote="A" * 10)], draft=raw)
-    for repair in (None, {"previous": raw}):
-        with pytest.raises(Hold, match="DETAIL_NOT_DISTINCT"):
-            article_output(response, policy, event, repair)
-        assert article_output(response, replace(policy, split_detail=False), event, repair) == raw
+    with pytest.raises(Hold, match="DETAIL_NOT_DISTINCT"):
+        article_output(response, policy, event)
+    assert article_output(response, replace(policy, split_detail=False), event) == raw
     raw["detail"] = "設定画面で対象の期間を指定し、その期間の処理履歴を一覧で確認できる。"
-    assert article_output(response, policy, event, None) == raw
+    assert article_output(response, policy, event) == raw
     del raw["detail"]
-    assert article_output(response, policy, event, None) == raw
+    assert article_output(response, policy, event) == raw
 
 
 def test_replay_checks_claims_supported_by_detail_after_generation(monkeypatch):
@@ -148,15 +144,9 @@ def test_replay_checks_claims_supported_by_detail_after_generation(monkeypatch):
         if stage == "article":
             assert "200〜300字" in prompt and "summary または detail" in prompt
             return dict(basis=[dict(ref=1, quote=lead.facts[1])], draft=draft)
-        assert "detail のみ" in prompt
-        result = reply(data)
-        for part, claim in zip(data["sentences"], result["claims"], strict=True):
-            if part["field"] == "detail":
-                assert part["sentence"] == 2
-                claim.update(kind="fact", evidence=[1], premise_ids=[], verdict="一致")
-            elif claim["kind"] == "inference":
-                claim["premise_ids"] = [2]
-        return result
+        assert "本文からの提案" in prompt
+        assert data["sentences"][2][1] == "detail"
+        return reply(data, detail=True)
 
     status, body = replay_sample.draft_trial(event, {}, "trial", (), send, EDITION, None)
     assert status == "REVIEW_REQUIRED"

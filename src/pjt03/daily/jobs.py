@@ -13,6 +13,7 @@ from pjt03.daily import (
     early,
     funnel,
     pipeline,
+    policy,
     quality,
     route_outcomes,
     source_links,
@@ -202,9 +203,11 @@ def _night(desk, day):
         count = len(eligible)
         # Selection average is a planning signal. Reservations remain authoritative.
         limits_by_stage = daily_limits(store.settings, day)
+        six = policy.NEW_ARTICLE_FORMAT == "six"
         reservations = {
             stage: editorial_route(stage).micros(*limits)
             for stage, limits in limits_by_stage.items()
+            if not six or stage != "question"
         }
         # Include the largest eligible initial check and its possible recheck.
         check_cap = limits_by_stage["check"][1]
@@ -234,7 +237,29 @@ def _night(desk, day):
         budgeted = budgeted_supply(store.settings, day)
         capacity = count if budgeted else max(0, MAX_DRAFT_EVENTS - elsewhere)
         attempts = min(count, capacity) if saved < limit else 0
-        questions = min(attempts, max(0, limit - saved))
+        slots = min(attempts, max(0, limit - saved))
+        # A ceiling for planning only. Calls reserves each actual encoded input.
+        extra = 0
+        full = sum("document" in getattr(calls.get(e), "rights", {}) for e in eligible)
+        if full:
+            from pjt03.editorial.paper_pilot import FULLTEXT_INPUT
+
+            for stage, phase, output, prior in [
+                ("article", None, limits_by_stage["article"][1], reservations["article"]),
+                ("check", None, check_cap, reservations["check"]),
+                (
+                    "article",
+                    "repair",
+                    limits_by_stage["article"][1],
+                    repair_cost - reservations["check"],
+                ),
+                ("check", "repair", check_cap, reservations["check"]),
+            ]:
+                extra += (
+                    editorial_route(stage, repair_phase=phase).micros(FULLTEXT_INPUT, output)
+                    - prior
+                )
+
         # December pilot: 9 measured selections, 3 drafts and checks, 2 questions.
         select_cost = Fraction(2783, 9) * count
 
@@ -247,18 +272,19 @@ def _night(desk, day):
         article_cost = (
             estimate("article", 64641, 3, NEON)
             + estimate("check", 46094, 3, SOL)
-            + estimate("question", 52575, 2, NEON)
+            + (0 if six else estimate("question", 52575, 2, NEON))
         )
         if not run.get("started"):
             run.update(
                 received=len(events) + len(products),
                 skipped=len(events) + len(products) - count,
                 invalid=events.held,
-                forecast_micro_usd=round(select_cost + article_cost * questions),
+                forecast_micro_usd=round(select_cost + article_cost * slots),
                 max_micro_usd=(
                     reservations["select"] * count
+                    + min(full, attempts) * extra
                     + (reservations["article"] + reservations["check"] + repair_cost) * attempts
-                    + reservations["question"] * questions
+                    + reservations.get("question", 0) * slots
                 ),
             )
         if type(store.settings) is OperationsLedger and binding.get("discovery_plan"):
@@ -275,6 +301,15 @@ def _night(desk, day):
 
         arrived_sources = {r["sk"]: r.get("discovery_source_ids") for r in resumed}
 
+        def prepare(event):
+            sender = calls.get(event.event_id)
+            if sender and "document" in getattr(sender, "rights", {}):
+                from pjt03.operations.fulltext import prepare as expand
+
+                event = expand(sender, event)
+                eligible[event.event_id] = event
+            return event
+
         def checkpoint(row):
             if millis(desk.now()) >= run["until"]:
                 raise Pause("TIME_SLICE")
@@ -282,8 +317,6 @@ def _night(desk, day):
             if handler := calls.get(event.event_id):
                 handler.validate(event, desk.now())
                 release_info = dict(rights=handler.rights, version=event.lead.version)
-                if getattr(handler, "mode_review", False):
-                    release_info["selection_rule"] = "fast-mode-k11"
             else:
                 release_info = None
             ids = links.get(event.event_id)
@@ -329,7 +362,9 @@ def _night(desk, day):
                 release,
                 invoke,
                 refill=True,
+                six=six,
                 on_draft=checkpoint,
+                prepare=prepare,
                 prefer_tied=_product_preference(desk, day, run, calls),
                 on_hold=capture,
                 product_review=policy_day(day) >= GROUNDED_EDITION,

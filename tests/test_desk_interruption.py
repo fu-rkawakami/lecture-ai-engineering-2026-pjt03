@@ -20,7 +20,14 @@ def test_stop_before_cleanup(job, action):
     night(desk)
     queue(desk, "article")
     if action != "approve":
-        desk.decide("article", 1, "approve_both", "事前確認")
+        desk.decide(
+            "article",
+            1,
+            "approve_both",
+            "事前確認",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
         clock.at = MORNING
         assert desk.publish()["ids"] == ["article"]
         version = desk.detail("article")["version"]
@@ -30,7 +37,14 @@ def test_stop_before_cleanup(job, action):
     try:
         with pytest.raises(Hold):
             if action == "approve":
-                desk.decide("article", 1, "approve_both", "旧画面")
+                desk.decide(
+                    "article",
+                    1,
+                    "approve_both",
+                    "旧画面",
+                    confirmed=True,
+                    confirmed_article_format="legacy",
+                )
             elif action == "answer":
                 desk.answer("article", version, 0, 0)
             elif action == "detail":

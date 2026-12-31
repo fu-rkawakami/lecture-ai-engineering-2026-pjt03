@@ -540,3 +540,53 @@ def test_failed_direct_check_without_findings_allows_only_direct_edit(
     err(isolated, PROPOSALS, pbody(held), 409, "INVALID_STATE")
     edit(isolated, held, title=item["title"])
     assert article(isolated)["state"] == "RECHECK"
+
+
+@pytest.mark.parametrize("six", [False, True])
+def test_discussion_is_manual_only(isolated, monkeypatch, request, six):
+    from test_six_articles import held_release
+
+    from pjt03.daily.approval import bind_draft
+    from pjt03.operations.release_edit import PREFIX
+
+    store, clock = isolated
+    if six:
+        calls = held_release(isolated, monkeypatch)
+    else:
+        review = request.getfixturevalue("review")
+        calls = review[1]
+        mock_send(monkeypatch, review, review[0]["title"])
+    (entry,) = store.query("CACHE", PREFIX)
+    row = entry["draft"]
+
+    def persist():
+        bind_draft(row, entry["revision"])
+        store.commit(entry)
+
+    original = row["findings"]
+    row["findings"] = [dict(original[0], field="discussion", position=1)]
+    persist()
+    before = calls[:]
+    err(isolated, PROPOSALS, pbody(article(isolated)), 409, "INVALID_STATE")
+    assert calls == before
+    row["findings"].extend(original)
+    persist()
+    call(isolated, PROPOSALS, pbody(article(isolated)))
+    review_item = step(isolated)
+    assert all(
+        p["field"] != "discussion" for p in review_item["correction"]["proposal_set"]["items"]
+    )
+    (entry,) = store.query("CACHE", PREFIX)
+    row = entry["draft"]
+    row["proposal_set"]["items"][0].update(
+        field="discussion", before=row["item"]["discussion"], after="何を比べますか？"
+    )
+    persist()
+    old = article(isolated)
+    pset = old["correction"]["proposal_set"]
+    before = calls[:]
+    err(isolated, REVISIONS, rbody(old, pset), 409, "PROPOSAL_SET_INVALID")
+    assert call(isolated, REVISIONS, rbody(old, pset, "skip"))["outcome"] == "unchanged"
+    assert step(isolated)["version"] == old["version"] and calls == before
+    edit(isolated, old, discussion="どの条件を確かめたいですか？")
+    assert article(isolated)["state"] == "RECHECK" and calls == before

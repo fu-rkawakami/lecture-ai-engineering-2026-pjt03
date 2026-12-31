@@ -124,6 +124,7 @@ def _draft_and_approve(isolated, window_env, monkeypatch, *, approve: bool = Tru
                 version=draft["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="ok",
             ),
         )
@@ -769,6 +770,7 @@ def test_b1_pre_extension_draft_approved_after_extension_never_extends_ttl(
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="ok",
         ),
     )

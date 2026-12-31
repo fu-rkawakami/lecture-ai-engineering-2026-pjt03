@@ -24,7 +24,7 @@ def change_title(monkeypatch, *, fail=False):
         if "summary" in content:
             content["title"] += "の検討"
         if fail and "claims" in content:
-            content["claims"][0]["verdict"] = "不足"
+            content["claims"][0]["verdicts"][0]["verdict"] = "不足"
         return json.dumps(content, ensure_ascii=False), usage
 
     monkeypatch.setattr(models, "decode_reply", revised)
@@ -136,3 +136,69 @@ def test_unchanged_does_not_destroy_original_proof(isolated, monkeypatch):
     assert kept["edition"] == 1 and kept["state"] == "READY" and not kept["returnable"]
     assert kept["issue"] == "UNCHANGED" and kept["judge"] == "pass"
     save(isolated, kept, "approve_both")
+
+
+@pytest.mark.parametrize(
+    "mode", ["drop", "add", "unrelated", "missing", "extra", "six_note", "six_short"]
+)
+def test_rewrite_only_allows_optional_note_change(monkeypatch, mode):
+    from dataclasses import replace
+    from datetime import date
+    from unittest.mock import Mock
+
+    from test_editorial import unanimous
+    from test_paper_pilot import SAMPLE
+    from test_paper_repair_findings import paper
+    from test_six_articles import SIX
+
+    from pjt03.daily import followup
+    from pjt03.editorial.paper_pilot import checked_selection, inputs, selection_data
+
+    event = paper()
+    sel = checked_selection(event, SAMPLE["responses"]["select"], single=False)
+    if mode in ("unrelated", "six_note", "six_short"):
+        sel = replace(sel, related=())
+    old = dict(SAMPLE["responses"]["article"])
+    note = "検索の候補に必要な資料が入っているかも確かめよう。"
+    new = dict(old)
+    if mode == "drop":
+        old["related_note"] = note
+    elif mode == "missing":
+        del new["focus"]
+    elif mode == "six_short":
+        old = dict(SIX, article_format="six")
+    elif mode == "extra":
+        new.update(detail="試験の質問を変えた。", example="別の例。", significance="比較の条件。")
+    else:
+        if mode == "six_note":
+            old = dict(SIX, article_format="six")
+            new = dict(SIX)
+        new["related_note"] = note
+
+    def invoke(ev, stage, **fields):
+        if stage == "article":
+            prompt, data = inputs(ev, stage, daily=True, **fields)
+            assert ("related_angles" in json.loads(data)) == bool(sel.related)
+            assert "元と同じ形式" in prompt
+            return new
+        assert stage == "check"
+        return dict(unanimous(new, [0, 1]), reference=fields["reference"])
+
+    sender = Mock(side_effect=invoke, detail_premises=False)
+    monkeypatch.setattr(followup, "_source", lambda *_: (sel, sender))
+    desk = Mock()
+    desk.permit.banned = ()
+    row = dict(
+        item=old,
+        grant="fixture",
+        sk=event.event_id,
+        selection=selection_data(sel),
+        rewrite_version=2,
+        rewrite_note="関連講義との関係を見直す。",
+    )
+    result, _ = followup._generate(desk, date(2026, 12, 24), row, rewrite=True)
+    if mode in ("add", "drop"):
+        assert result["status"] == "DRAFT", result.get("reason")
+        assert result["article"] == new and bool(result["selection"]["related"]) == (mode == "add")
+    else:
+        assert result["status"] == "HELD" and sender.call_count == 1

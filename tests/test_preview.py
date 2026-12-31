@@ -1,13 +1,12 @@
 """Reproducible public-demo boundaries, independent of browser UI tooling."""
 
 import json
-from pathlib import Path
-from re import findall, search
+from re import search
 
 import pytest
 
 from pjt03.common.config import ConfigError
-from pjt03.editorial.selection import ROOT, TOPICS
+from pjt03.editorial.selection import LECTURES
 from pjt03.entrypoints.preview import build, preview_data, render
 
 
@@ -75,13 +74,35 @@ def test_refuse_non_dev_even_for_export(make_run, purpose):
         preview_data(r.store)
 
 
-def test_decision_definitions_follow_requirements():
-    content = (Path(ROOT) / "docs" / "requirements.md").read_text()
-    rows = findall(r"\| (K\d+) \| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \|", content)
-    assert len(rows) == 15
-    for topic, lectures, decision, question in rows:
-        assert TOPICS[topic] == {
-            "lectures": [int(n) for n in findall(r"\d+", lectures)],
-            "decision": decision,
-            "question": question,
-        }
+def test_daily_selection_uses_only_thirteen_lectures():
+    from test_paper_pilot import manifest, papers
+
+    from pjt03.editorial.paper_pilot import edit_events, inputs, load_batch
+
+    rows = papers()
+    event = load_batch(rows, manifest(rows))[0]
+    sent = []
+
+    def invoke(source, stage, **fields):
+        assert stage == "select"
+        prompt, data = inputs(source, stage, daily=True, **fields)
+        sent.append(json.loads(data))
+        assert "複数工程の判断の関係自体が主題" in prompt
+        return dict(
+            primary=None,
+            relation=None,
+            strength="該当なし",
+            reason="接点がない。",
+            evidence=None,
+            condition=None,
+            deadline=None,
+            deadline_evidence=None,
+            proximity="低",
+        )
+
+    (result,) = edit_events([event], "fixture", None, invoke, refill=False, six=True)
+    assert result["status"] == "EXCLUDED"
+    (payload,) = sent
+    assert set(payload) == {"source_data", "lectures"}
+    assert payload["lectures"] == LECTURES
+    assert set(LECTURES) == {str(n) for n in range(1, 14)}

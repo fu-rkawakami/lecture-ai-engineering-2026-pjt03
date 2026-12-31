@@ -215,6 +215,16 @@ def compare(desk, day, rows, excluded, uncertain):
 def references(rights, url):
     """The feed verifies one anchor per day, not a unique link per heading."""
     sections = rights.get("sections")
+    document = rights.get("fulltext", {}).get("url")
+    if document and document != url:
+        primary = references({k: v for k, v in rights.items() if k != "fulltext"}, url)
+        if not primary:
+            primary = [
+                dict(
+                    issuer="Google Cloud", url=url, kind="official", published=rights["source_date"]
+                )
+            ]
+        return [*primary, dict(issuer="Google Cloud（公式文書）", url=document, kind="official")]
     if rights.get("bulletin") != "gcp" or not sections or not url.startswith(GCP + "#"):
         return []
     return [

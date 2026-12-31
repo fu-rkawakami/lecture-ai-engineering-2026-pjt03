@@ -109,7 +109,13 @@ def test_profile_count_needs_cited_evidence_and_judge_agreement(mode):
 
     from test_detail_premises import GRANTS, example
 
-    from pjt03.editorial.claims import JudgeHold, NumberMismatch, reference, verify_claims
+    from pjt03.editorial.claims import (
+        JudgeHold,
+        NumberMismatch,
+        reference,
+        verify_claims,
+    )
+    from pjt03.editorial.units import split_source
 
     draft, sel, reply = example()
     lead = sel.event.lead
@@ -118,19 +124,22 @@ def test_profile_count_needs_cited_evidence_and_judge_agreement(mode):
     summary = "研究者は423人。" if mode == "wrong_subject" else "研究者プロフィールは423件。"
     draft = replace(draft, summary=summary)
     reply["reference"] = reference(sel, draft, GRANTS)
-    claim = reply["claims"][1]
+    claim = reply["claims"][1]["verdicts"][0]
     if mode != "other_evidence":
-        claim["evidence"] = [len(facts) - 1]
+        claim["evidence"] = [split_source(facts)[-1].tag]
     if mode == "insufficient":
         claim["verdict"] = "不足"
 
     def verify():
-        return verify_claims(draft, sel, GRANTS, reply, detail_premises=True)
+        return verify_claims(draft, sel, GRANTS, reply)
 
     if mode == "valid":
         assert verify().refs("summary") == (len(facts) - 1,)
     else:
-        with pytest.raises(JudgeHold if mode == "insufficient" else NumberMismatch):
+        expected = dict(
+            insufficient=JudgeHold, wrong_subject=NumberMismatch, other_evidence=NumberMismatch
+        )
+        with pytest.raises(expected[mode]):
             verify()
 
 

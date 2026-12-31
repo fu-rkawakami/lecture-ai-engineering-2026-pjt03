@@ -310,6 +310,8 @@ def run_for_width(browser, out: Path, width: int) -> None:
                     next_cursor=None,
                 )
             )
+        if path.endswith("/interest") and req.method == "GET":
+            return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
         if path.startswith("/api/v1/news/") and req.method == "GET":
             entry_id = path.rsplit("/", 1)[-1]
             if not state["published"] or entry_id == ID_UNAPP:

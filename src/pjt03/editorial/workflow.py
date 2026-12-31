@@ -30,6 +30,7 @@ from pjt03.editorial.selection import (
     priority,
     select,
 )
+from pjt03.editorial.units import check_input, split_source, tag_sentences
 from pjt03.run_control.costs import MAX_DRAFT_EVENTS, ROUTES, Budget, Route, Usage
 
 
@@ -154,6 +155,9 @@ class _Work:
         path = f"prompts/{stage}.txt"
         prompt = (ROOT / path).read_bytes()
         source_data = {"version": lead.version, "title": lead.title, "facts": lead.facts}
+        if stage == "check":
+            tagged = check_input(split_source(lead.facts), tag_sentences(payload["sentences"]))
+            source_data["facts"], payload["sentences"] = tagged.values()
         data = encoded({"source_data": source_data, **payload})
         route = ROUTES[stage]
         ctx.permitted_now(self.event, self.grants)

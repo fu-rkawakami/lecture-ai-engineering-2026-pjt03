@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from unittest.mock import Mock
 
 import pytest
+from judge_reply import shift, tagged
 from test_cloud_notes import feed
 from test_discovery_pipeline import CURVE, DATA, RELEASE
 from test_early_operations import isolated as isolated
@@ -328,7 +329,7 @@ def test_independent_end_to_end_without_papers(job, isolated, monkeypatch, outco
             assert "照合順序を固定する" not in args[1]
             assert "basis" not in json.loads(args[2])
             for claim in result["claims"]:
-                claim["evidence"] = [index + 1 for index in claim["evidence"]]
+                shift(claim["verdicts"][0])
         reply.body["text"] = json.dumps(result, ensure_ascii=False)
         return reply
 
@@ -368,6 +369,7 @@ def test_independent_end_to_end_without_papers(job, isolated, monkeypatch, outco
                 version=draft["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="架空資料を確認済み",
             ),
         )
@@ -645,16 +647,15 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
             result = dict(basis=[dict(ref=1, quote=FACTS[0])], draft=result)
         elif calls[-1] == "check":
             prompts.append(prompt)
-            assert "detail だけでもよい" in prompt
+            assert "本文からの提案" in prompt
             hold = len(prompts) == 1 or (mode == "edit" and len(prompts) == 2)
             claims = []
             for part in payload["sentences"]:
-                field = part["field"]
+                index, field = int(part[0][1:]) - 1, part[1]
                 fact = field in ("title", "summary", "detail")
                 claims.append(
                     dict(
-                        sentence=part["sentence"],
-                        end=None,
+                        sentence=index,
                         kind="fact" if fact else "inference",
                         evidence=[2 if field == "detail" else 1] if fact else [],
                         premise_ids=[] if fact else [2],
@@ -666,7 +667,7 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
                         reason="架空資料による照合。",
                     )
                 )
-            result["claims"] = claims
+            result["claims"] = tagged(claims, ("架空の見出し", *FACTS))
         reply.body["text"] = json.dumps(result, ensure_ascii=False)
         return reply
 

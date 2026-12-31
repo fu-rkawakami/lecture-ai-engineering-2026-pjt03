@@ -32,12 +32,13 @@ def submit(env, view, **fields):
 
 def exclude(env, monkeypatch):
     calls = mock_services(
-        env, monkeypatch, lambda at, **kw: ir(at=at, categories=("cs.IR", "cs.AI"), **kw)
+        env,
+        monkeypatch,
+        lambda at, **kw: ir(at=at, categories=("cs.IR", "cs.AI"), **kw),
+        legacy=False,
     )
     result = dict(
         primary=None,
-        related=[],
-        topic=None,
         relation=None,
         strength="該当なし",
         reason="講義との接点が弱い",
@@ -45,7 +46,6 @@ def exclude(env, monkeypatch):
         condition=None,
         deadline=None,
         deadline_evidence=None,
-        nearest_topic=None,
         proximity="低",
     )
 

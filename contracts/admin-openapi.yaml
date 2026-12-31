@@ -34,6 +34,7 @@ paths:
       description: >-
         運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。
         同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。
+        考える問いは人が直接編集する。問いだけの指摘では提案を開始しない。
         進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
       security:
         - Operator: []
@@ -69,7 +70,8 @@ paths:
         全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。
         指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。
         全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。
-        本文全体を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。
+        考える問いを含む保存済みの提案セットは改稿に使えない。過去の履歴は閲覧できる。
+        考える問いを除く本文を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。
         受付は配信日06:30 JST未満、直接編集との合計3回まで。再送判定は提案作成と同じ。
         通過後は新しい確認待ち原稿の最新idとversionで既存の /decision を別途実行する。
         approve は記事のみ、approve_both は設問付き、reject は却下。初版の改稿では設問を引き継がない。
@@ -137,6 +139,7 @@ components:
       required: [metrics, server_now, control, articles]
       properties:
         metrics: { $ref: '#/components/schemas/Metrics' }
+        interests: { $ref: '#/components/schemas/InterestSummary' }
         insights: { $ref: '#/components/schemas/Insights' }
         server_now:
           description: サーバーの実現在時刻（JST・ISO 8601）。手動運転（shared_daily）を含む全応答で必須。
@@ -211,6 +214,34 @@ components:
         live:
           description: 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。
           type: boolean
+    InterestSummary:
+      description: 現在閲覧・操作できる掲載版の有効件数。1件以上のみ。手動は現在の専用集計。旧応答・対象外では省略。
+      type: object
+      additionalProperties: false
+      required: [scope, articles, lectures]
+      properties:
+        scope: { type: string, enum: [daily, manual] }
+        articles:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [entry_id, entry_version, title, primary, count]
+            properties:
+              entry_id: { $ref: '#/components/schemas/LowerHex64' }
+              entry_version: { $ref: '#/components/schemas/LowerHex64' }
+              title: { type: string, minLength: 1 }
+              primary: { type: integer, minimum: 1, maximum: 13 }
+              count: { type: integer, minimum: 1 }
+        lectures:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [primary, count]
+            properties:
+              primary: { type: integer, minimum: 1, maximum: 13 }
+              count: { type: integer, minimum: 1 }
     Metrics:
       type: object
       additionalProperties: false
@@ -364,14 +395,153 @@ components:
         reason_code:
           description: サーバーが許可した定型理由コード。自由文や生のエラーは返さない。該当なし・未記録なら null。
           type: [string, 'null']
+    LegacyApproval:
+      description: POST /decision で問いのある旧稿を承認する場合に使用。表示した版の問いと注意を人が確認する。legacy は承認時だけの確認値で旧稿の応答には付かない。設問だけの追加承認や他の操作には形式確認値を送らない。
+      type: object
+      additionalProperties: false
+      required: [id, version, action, reason, confirmed, confirmed_article_format]
+      properties:
+        id: { $ref: '#/components/schemas/LowerHex64' }
+        version: { $ref: '#/components/schemas/Version' }
+        action: { type: string, enum: [approve, approve_both] }
+        reason: { type: string, maxLength: 2000 }
+        confirmed: { type: boolean, const: true }
+        confirmed_article_format: { type: string, const: legacy }
+        review: { $ref: '#/components/schemas/SixApproval/properties/review' }
+    SixApproval:
+      description: POST /decision で6欄の記事を単独承認する場合に使用。表示した版の問いと注意を人が確認し、形式を照合する。
+      type: object
+      additionalProperties: false
+      required: [id, version, action, reason, confirmed, confirmed_article_format]
+      properties:
+        id: { $ref: '#/components/schemas/LowerHex64' }
+        version: { $ref: '#/components/schemas/Version' }
+        action: { type: string, const: approve }
+        reason: { type: string, maxLength: 2000 }
+        confirmed: { type: boolean, const: true }
+        confirmed_article_format: { type: string, const: six }
+        warning_reviews:
+          description: 表示版の全警告に各1回の確認が必要。未確認・要修正・異なる版は承認不可。警告がない場合は省略。
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, decision]
+            properties:
+              id: { $ref: '#/components/schemas/LowerHex64' }
+              decision: { type: string, enum: [ok, fix] }
+        review:
+          type: object
+          additionalProperties: false
+          required: [seconds, human]
+          properties:
+            seconds: { type: integer, minimum: 0, maximum: 7200 }
+            human: { enum: [unknown, correct, error] }
+    WarningSource:
+      type: object
+      additionalProperties: false
+      required: [tag, fact, text]
+      properties:
+        tag: { type: string, pattern: '^S[0-9]{3,}$' }
+        fact: { $ref: '#/components/schemas/Count' }
+        text: { type: string }
+        highlights:
+          description: 比較用に強調する原文中の数値表現。原文の誤りを示すものではない。省略時は強調なし。
+          type: array
+          items: { type: string, minLength: 1 }
+    Warning:
+      description: 同じ文でも警告ごとに別のidで確認する。文番号・facts添字は0始まり。強調は生成文中の文字列。citations が空のときは引用なし。references は参考のみ。
+      type: object
+      additionalProperties: false
+      required: [id, code, field, sentence, text, highlights, reason, citations, references]
+      properties:
+        id: { $ref: '#/components/schemas/LowerHex64' }
+        code:
+          description: FACT_SHORTAGE・PREMISE_SHORTAGE は照合AIの指摘。NUMBER_MISMATCH と旧稿の COUNT_UNIT・BARE_NUMBER は機械検査の指摘。
+          type: string
+          enum: [PREMISE_SHORTAGE, FACT_SHORTAGE, NUMBER_MISMATCH, COUNT_UNIT, BARE_NUMBER]
+        field: { type: string, enum: [title, summary, detail, explanation, focus] }
+        sentence: { $ref: '#/components/schemas/Count' }
+        text: { type: string }
+        highlights:
+          type: array
+          minItems: 1
+          items: { type: string, minLength: 1 }
+        reason: { type: string, description: この警告に対応する照合AIの判定理由。 }
+        verdict:
+          description: この警告に対応する照合AIの判定。旧応答で省略された場合は推定しない。
+          type: string
+          enum: [一致, 不足, 妥当, 前提不足]
+        machine_reason:
+          description: 機械検査が数値の確認を求める理由。照合AIの判定とは独立。
+          type: string
+        citations:
+          type: array
+          items: { $ref: '#/components/schemas/WarningSource' }
+        references:
+          type: array
+          items: { $ref: '#/components/schemas/WarningSource' }
+    SixFields:
+      description: 編集時の changes はこの6欄のみ。講義回は primary。着目ポイントは1〜2文、問いは1つ。問いに照合の判定行は付けない。
+      type: object
+      required: [title, summary, detail, explanation, focus, discussion]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 2000 }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+        detail: { type: string, minLength: 1, maxLength: 300 }
+        explanation: { type: string, minLength: 1, maxLength: 2000 }
+        focus: { type: string, minLength: 1, maxLength: 2000 }
+        discussion: { type: string, minLength: 1, maxLength: 2000 }
+    ArticleFormatRules:
+      if: { required: [article_format] }
+      then:
+        allOf:
+          - $ref: '#/components/schemas/SixFields'
+        properties:
+          article_format: { const: six }
+          primary: { type: integer, minimum: 1, maximum: 13 }
+          significance: false
+          example: false
+          related_note: false
+          question: { type: 'null' }
+          question_issue: false
+          with_question: { const: false }
+          previous: { required: [article_format] }
+          correction:
+            properties:
+              last_revision:
+                properties:
+                  prior_body: { required: [article_format] }
+      else:
+        dependentRequired:
+          detail: [example, significance]
+          example: [detail, significance]
+          significance: [detail, example]
+        properties:
+          previous: { not: { required: [article_format] } }
+          correction:
+            properties:
+              last_revision:
+                properties:
+                  prior_body: { not: { required: [article_format] } }
     DeskArticle:
       description: 既存の原稿項目を許容し、出典と任意の修正情報を定義する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。
       type: object
       additionalProperties: true
       required: [discovery_source_ids, evidence_sources]
+      allOf:
+        - $ref: '#/components/schemas/ArticleFormatRules'
+        - if: { required: [article_format] }
+          then: { required: [primary, with_question] }
       if: { required: [correction] }
       then: { $ref: '#/components/schemas/CorrectionArticle' }
       properties:
+        article_format: { type: string, const: six }
+        warnings:
+          description: 6項目の承認待ち稿のみ。既存の注意と独立し、改稿・版更新のたびに確認し直す。
+          type: array
+          items: { $ref: '#/components/schemas/Warning' }
+        previous: { $ref: '#/components/schemas/EditableArticleBody' }
         correction: { $ref: '#/components/schemas/Correction' }
         discovery_source_ids:
           description: 発見経路の source_id 一覧（複数可）。旧記録で追跡できない場合は null。
@@ -396,6 +566,7 @@ components:
         version: { $ref: '#/components/schemas/Version' }
         state: { type: string, enum: [HELD, RECHECK, READY] }
         release_hold: { type: boolean }
+        article_format: { type: string, const: six }
         title: { type: string }
         summary: { type: string }
         explanation: { type: string }
@@ -433,6 +604,7 @@ components:
           release_hold: { const: true }
           correction: { not: { required: [previous_hold_id] } }
       allOf:
+        - $ref: '#/components/schemas/ArticleFormatRules'
         - if: { properties: { state: { const: RECHECK } } }
           then: { properties: { correction: { properties: { phase: { enum: [RECHECK, PAUSED] } } } } }
           else: { properties: { correction: { properties: { phase: { enum: [IDLE, PROPOSING] } } } } }
@@ -467,8 +639,9 @@ components:
       type: object
       additionalProperties: false
       required: [title, summary, explanation, focus, discussion]
-      description: 改稿直前に存在した全項目。詳しい内容、活用例、注目する理由と注意点は詳細版でまとめて返す。
+      description: 改稿直前の本文。6欄の記事は形式を含み、旧詳細版は詳細3欄をまとめて返す。
       properties:
+        article_format: { type: string, const: six }
         title: { type: string }
         summary: { type: string }
         explanation: { type: string }
@@ -478,10 +651,8 @@ components:
         example: { type: string }
         significance: { type: string }
         related_note: { type: string }
-      dependentRequired:
-        detail: [example, significance]
-        example: [detail, significance]
-        significance: [detail, example]
+      allOf:
+        - $ref: '#/components/schemas/ArticleFormatRules'
     ProposalRequest:
       type: object
       additionalProperties: false

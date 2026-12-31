@@ -1,13 +1,13 @@
 """Recheck archived paper-pilot drafts for local inspection only. Never grants publication."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, fields
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial import paper_pilot as pilot
 from pjt03.editorial.checks import Article, Question, article, check_hints, question
-from pjt03.editorial.claims import reference, reference_for_catalog, verify_claims
+from pjt03.editorial.claims import Claim, recheck_claims, reference_for_catalog
 from pjt03.editorial.events import Event
-from pjt03.editorial.selection import TOPIC_BYTES, TOPIC_HASH, Hold, Selection, select
+from pjt03.editorial.selection import TOPIC_BYTES, TOPIC_HASH, Hold, Selection, exact, select
 
 
 @dataclass(frozen=True)
@@ -35,15 +35,13 @@ def checked_rows(papers, report):
     return pairs
 
 
-def proof_claims(proof):
-    """Restore the judge wire format, including offsets inside split sentences."""
-    claims = []
-    for claim in proof["claims"]:
-        end = len(claim["text"])
-        if claims and claims[-1]["sentence"] == claim["sentence"]:
-            end += claims[-1]["end"]
-        claims.append(dict({k: v for k, v in claim.items() if k not in ("field", "text")}, end=end))
-    return claims
+def proof_claims(proof) -> tuple[Claim, ...]:
+    lists = ("evidence", "premise_ids")
+    types = {f.name: list if f.name in lists else f.type for f in fields(Claim)}
+    for row in proof["claims"]:
+        if any(type(exact(row, " ".join(types))[k]) is not t for k, t in types.items()):
+            raise Hold()
+    return tuple(Claim(**row | {k: tuple(row[k]) for k in lists}) for row in proof["claims"])
 
 
 def check_draft(event, row, policy) -> Paper:
@@ -58,12 +56,15 @@ def check_draft(event, row, policy) -> Paper:
     archived = reference_for_catalog(selected, draft, grants, policy["topic_hash"])
     if archived != proof["reference"]:
         raise Hold("REVISION_MISMATCH")
-    claims = proof_claims(proof)
-    checked = verify_claims(
-        draft, selected, grants, dict(reference=reference(selected, draft, grants), claims=claims)
-    )
-    if encoded(asdict(checked) | {"reference": archived}) != encoded(proof):
+    if (proof["source_id"], proof["version"]) != (event.lead.source.source_id, event.lead.version):
         raise Hold("REVISION_MISMATCH")
+    try:
+        recheck_claims(draft, selected, proof_claims(proof))
+    except Hold as exc:
+        # The stored rows no longer spell out the stored draft.
+        if exc.reason == "UNCHECKED_TEXT":
+            raise Hold("REVISION_MISMATCH") from None
+        raise
     quiz = None
     if "question" in row:
         quiz = question(row["question"], selected, ())

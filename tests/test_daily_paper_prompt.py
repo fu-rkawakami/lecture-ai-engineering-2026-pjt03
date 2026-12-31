@@ -126,11 +126,33 @@ def test_focused_verification_is_owner_only_and_fits_old_budget(release, seconda
     assert before == check(24, early=False)
     assert len(after.encode()) < len(before.encode())
     assert "理由を短くしても主張や参照を省かない" in after
-    assert "summary の事実" in after and "premise_ids" in after
+    assert "札はそのまま書き写し" in after
+    for prompt in (before, after):
+        assert "一致と判定した事実の文のAの札に限る" in prompt and "一致にしない" in prompt
     if release:
         assert "節見出し" in after and "提供" in after
     if secondary:
         assert "提供元と媒体を区別" in after
+
+
+@pytest.mark.parametrize("detail_premises", [True, False])
+def test_daily_release_check_requires_a_fact_tag_for_valid_inferences(detail_premises):
+    from datetime import date
+
+    prompt = pilot.instruction(
+        "check",
+        daily=True,
+        release=True,
+        early=True,
+        edition=date(2026, 12, 25),
+        detail_premises=detail_premises,
+    )
+    assert ("本文からの提案" if detail_premises else "要約からの提案") in prompt
+    assert "一致と判定した事実の文のAの札に限る" in prompt
+    assert "妥当とし、根拠の札を必ず1つ以上挙げる" in prompt
+    assert "札がないか未確認の事実に依存すれば前提不足" in prompt
+    assert "無関係な前提で補わない" in prompt
+    assert len(prompt.encode()) <= 2774  # Preserve the space available for the full draft.
 
 
 def test_check_preserves_original_evidence_and_complete_long_draft():
@@ -157,13 +179,15 @@ def test_check_preserves_original_evidence_and_complete_long_draft():
     old, payload = check(23)
     new, same = check(24)
     assert same == payload and "related_noteは考察" in new
-    assert json.loads(same)["source_data"]["facts"] == list(event.lead.facts)
+    assert json.loads(same)["source_data"]["facts"] == [
+        [f"S{i:03}", fact] for i, fact in enumerate(event.lead.facts, 1)
+    ]
     fmt = len(pilot.encoded(pilot.response_format(pilot.ROUTES["check"])))
     extra = 12288 - 512 - fmt - len(new.encode()) - len(same)
     sentences[0]["text"] += "A" * extra
     with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
         check(23)
-    assert json.loads(check(24)[1])["sentences"] == sentences
+    assert json.loads(check(24)[1])["sentences"][0] == ["A01", "summary", sentences[0]["text"]]
     sentences[0]["text"] += "B"
     with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
         check(24)

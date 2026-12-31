@@ -2,28 +2,33 @@
 
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass, replace
-from itertools import groupby
+from dataclasses import asdict, dataclass
+from itertools import groupby, pairwise
 
 from pjt03.common.config import digest, encoded
-from pjt03.editorial.calendar_dates import DATE
 from pjt03.editorial.checks import (
-    NUMBER,
     Article,
-    _ungroup,
+    SixArticle,
     conflicting_prices,
     evidence_quantities,
     quantities,
+    same_numbers,
     unmatched_facts,
 )
-from pjt03.editorial.numeric_notation import INTERVAL_SPAN, SIGNED_AMOUNT, interval_mismatches
-from pjt03.editorial.selection import TOPIC_HASH, TOPICS, Hold, Selection, exact, fold, index, plain
-from pjt03.editorial.token_rates import (
-    complete_rate,
-    local_price,
-    token_price,
-    unsupported_word_amount,
+from pjt03.editorial.numeric_notation import interval_mismatches
+from pjt03.editorial.selection import (
+    LECTURE_HASH,
+    TOPIC_HASH,
+    TOPICS,
+    Hold,
+    LectureSelection,
+    Selection,
+    exact,
+    fold,
+    index,
+    plain,
 )
+from pjt03.editorial.units import find, split_source, tag_sentences
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,7 @@ class Proof:
     source_id: str
     version: str
     claims: tuple[Claim, ...]
+    warnings = ()  # Keep the persisted shape of ordinary proofs unchanged.
 
     def refs(self, *fields: str) -> tuple[int, ...]:
         numbers = set()
@@ -55,12 +61,18 @@ class Proof:
         return tuple(sorted(numbers))
 
 
+@dataclass(frozen=True)
+class WarnedProof(Proof):
+    warnings: tuple[dict, ...]
+
+
 def selection_data(value: Selection) -> dict:
     return {k: v for k, v in vars(value).items() if k != "event"}
 
 
 def reference(selection: Selection, draft: Article, grants: tuple[str, ...]) -> str:
-    return reference_for_catalog(selection, draft, grants, TOPIC_HASH)
+    catalog = LECTURE_HASH if isinstance(selection, LectureSelection) else TOPIC_HASH
+    return reference_for_catalog(selection, draft, grants, catalog)
 
 
 def reference_for_catalog(
@@ -102,7 +114,8 @@ def criteria(selection: Selection, draft: Article | None = None) -> list[dict]:
     return primary
 
 
-def sentences(draft: Article) -> list[dict]:
+def sentences(draft: Article, *, include_discussion=False) -> list[dict]:
+    """Only editing and pre-existing proofs need the discussion prompt as a sentence."""
     result = []
     fields = asdict(draft)
     for field in (
@@ -116,7 +129,7 @@ def sentences(draft: Article) -> list[dict]:
         "discussion",
         "related_note",
     ):
-        if field not in fields:
+        if field not in fields or (field == "discussion" and not include_discussion):
             continue
         value = fields[field]
         for text in re.findall(r"[^。！？!?]*[。！？!?]+|[^。！？!?]+$", value):
@@ -124,21 +137,13 @@ def sentences(draft: Article) -> list[dict]:
     return result
 
 
-def _links(value, length: int) -> tuple[int, ...]:
-    if type(value) is not list:
-        raise Hold()
-    values = tuple(index(i, length) for i in value)
-    if len(values) != len(set(values)):
-        raise Hold("BAD_REFERENCE")
-    return values
-
-
 class EvidenceGap(Hold):
     """A machine-rejected match, distinct from an explicit judge verdict."""
 
-    def __init__(self, category):
+    def __init__(self, category, detail=None):
         super().__init__("EVIDENCE_REQUIRED")
         self.category = category
+        self.detail = detail
 
 
 class JudgeHold(Hold):
@@ -205,7 +210,7 @@ def _stage_statement(name: str, availability: tuple[str, ...], text: str) -> boo
         subject = rf"{re.escape(service)}(?:で|上で|にて){subject}"
 
     # Do not strip verbs or qualifiers from the claim. A bare predicate is also
-    # possible when the judge splits the subject into a separate claim.
+    # possible when a stored row holds only part of a sentence.
     if "一般提供" in availability:
         launch = "一般提供"
     else:
@@ -250,7 +255,7 @@ def heading_supports(title: str, text: str, *, sentence: str | None = None) -> b
     if stage_fact:
         return stage_fact[1] in availability
     if _stage_statement(name, availability, value):
-        # A split must not turn "始まったわけではない" into a positive claim.
+        # A stored partial row must not turn "始まったわけではない" into a positive claim.
         return (
             sentence is None
             or sentence == text
@@ -273,10 +278,10 @@ def validated_claims(
     grants: tuple[str, ...],
     reply: dict,
     *,
-    detail_premises=False,
     lesson_trial=False,
-):
-    """Validate the response in order. Exhaust it before counting any evaluation verdict."""
+    _sources=None,
+) -> tuple[Claim, ...]:
+    """Resolve every tag and check the whole reply before counting any evaluation verdict."""
     d = exact(reply, "reference claims")
     expected = reference(selection, draft, grants)
     if lesson_trial:
@@ -286,104 +291,97 @@ def validated_claims(
             expected = mechanisms.bind(expected, entry)
     if expected != d["reference"]:
         raise Hold("REVISION_MISMATCH")
-    parts = sentences(draft)
-    lead = selection.event.lead
-    if type(d["claims"]) is not list or not d["claims"]:
+    if type(d["claims"]) is not list:
         raise Hold("UNCHECKED_TEXT")
-    checked: list[Claim] = []
-    pos = offset = 0
+    lines = tag_sentences(sentences(draft))
+    units = split_source(selection.event.lead.facts)
+    answers = {line.tag: [] for line in lines}
     for item in d["claims"]:
-        c = exact(item, "sentence end kind evidence premise_ids verdict reason")
-        if index(c["sentence"], len(parts)) != pos:
+        c = exact(item, "tag verdicts")
+        if type(c["verdicts"]) is not list or not c["verdicts"]:
             raise Hold("UNCHECKED_TEXT")
-        part = parts[pos]
-        whole = part["text"]
-        end = len(whole) if c["end"] is None else index(c["end"], len(whole) + 1)
-        # A split inside an amount (including decimal and unit) could hide a mismatch.
-        if end < len(whole):
-            # In a fully parsed price sentence allow a split only at a clause
-            # separator. Check the whole quote against the same evidence below.
-            normalized = fold(whole)
-            if (
-                token_price(normalized)
-                or unsupported_word_amount(normalized)
-                or local_price(normalized)
-            ) and not (end and whole[end - 1] == "、" and complete_rate(_ungroup(normalized))):
-                raise Hold("UNCHECKED_TEXT")
-            boundary = len(fold(whole[:end]))
-            if any(
-                m.start() < boundary < m.end()
-                for pattern in (DATE, NUMBER, SIGNED_AMOUNT, INTERVAL_SPAN)
-                for m in pattern.finditer(fold(whole))
-            ):
-                raise Hold("UNCHECKED_TEXT")
-        text = whole[offset:end]
-        if not text.strip() or (
-            offset
-            and whole[offset - 1].isascii()
-            and whole[offset - 1].isalnum()
-            and whole[offset].isascii()
-            and whole[offset].isalnum()
-        ):
-            raise Hold("UNCHECKED_TEXT")
-        refs = _links(c["evidence"], len(lead.facts))
-        premises = _links(c["premise_ids"], len(checked))
-        if offset and token_price(fold(whole)):
-            prev = checked[-1]
-            if (
-                c["kind"] != "fact"
-                or prev.kind != "fact"
-                or (c["verdict"] == prev.verdict == "一致" and refs != prev.evidence)
-            ):
-                raise Hold("UNCHECKED_TEXT")
-        verdict = c["verdict"]
-        if c["kind"] == "fact":
-            if premises or verdict not in ("一致", "不足", "矛盾"):
+        for v in c["verdicts"]:
+            v = exact(v, "kind verdict evidence reason")
+            if v["kind"] not in ("fact", "inference") or type(v["evidence"]) is not list:
                 raise Hold()
-            if verdict == "一致" and not refs:
+            cited = [find(units if v["kind"] == "fact" else lines, tag) for tag in v["evidence"]]
+            if None in cited or not find(lines, c["tag"]):
+                raise Hold("BAD_REFERENCE")
+            answers[c["tag"]].append((v, cited))
+    rows = [(x, *a) for x in lines for a in sorted(answers[x.tag], key=lambda a: a[0]["kind"])]
+    # Keep a sentence without facts as an invalid premise instead of dropping it.
+    premises = {
+        line: [i for i, (x, v, _) in enumerate(rows) if x == line and v["kind"] == "fact"]
+        or [i for i, (x, _, _) in enumerate(rows) if x == line][:1]
+        for line in lines
+    }
+    claims = []
+    for line, v, cited in rows:
+        fact = v["kind"] == "fact"
+        if _sources is not None:
+            _sources.append(tuple(cited) if fact else ())
+        links = [x.fact for x in cited] if fact else [i for x in cited for i in premises[x]]
+        links = tuple(dict.fromkeys(links))
+        refs = (links, ()) if fact else ((), links)
+        reason = plain(v["reason"], mask_symbols=True)
+        claims.append(
+            Claim(line.sentence, line.field, line.text, v["kind"], *refs, v["verdict"], reason)
+        )
+    return check_claims(draft, selection, tuple(claims))
+
+
+def check_claims(draft: Article, selection: Selection, claims: tuple[Claim, ...]):
+    """Check the stored form too. Archived rows can hold consecutive parts of one sentence."""
+    lead = selection.event.lead
+    # Only archived proofs can contain discussion rows. Preserve their original indices.
+    archived = any(c.field == "discussion" for c in claims)
+    parts = {p["sentence"]: p for p in sentences(draft, include_discussion=archived)}
+    if any(a.sentence > b.sentence for a, b in pairwise(claims)):
+        raise Hold("UNCHECKED_TEXT")
+    groups = {n: list(rows) for n, rows in groupby(claims, key=lambda c: c.sentence)}
+    if list(groups) != list(parts) or any(
+        not part["text"].strip()
+        or _joined(groups[n]) != part["text"]
+        or any(c.field != part["field"] for c in groups[n])
+        for n, part in parts.items()
+    ):
+        raise Hold("UNCHECKED_TEXT")
+    for c in claims:
+        for i in c.evidence:
+            index(i, len(lead.facts))
+        for i in c.premise_ids:
+            index(i, len(claims))
+        if c.kind == "fact":
+            if c.premise_ids or c.verdict not in ("一致", "不足", "矛盾"):
+                raise Hold()
+            if c.verdict == "一致" and not c.evidence:
                 raise EvidenceGap("MISSING_EVIDENCE_REF")
+            # Matching verdicts on one sentence share their evidence, as in a single verdict.
+            same = [x for x in groups[c.sentence] if x.kind == "fact" and x.text == c.text]
+            same = same if all(x.verdict == "一致" for x in same) else [c]
             if (
-                verdict == "一致"
+                c.verdict == "一致"
                 and selection.event.routes == ("cloud_notes",)
-                and refs == (len(lead.facts) - 1,)
+                and {i for x in same for i in x.evidence} == {len(lead.facts) - 1}
                 and lead.facts[-1] == lead.title
-                and not heading_supports(lead.title, text, sentence=whole)
+                and not heading_supports(lead.title, c.text, sentence=parts[c.sentence]["text"])
             ):
                 raise EvidenceGap("HEADING_ONLY")
-        elif c["kind"] == "inference":
-            if (
-                refs
-                or part["field"] in ("title", "summary", "detail")
-                or verdict not in ("妥当", "前提不足", "飛躍")
-            ):
-                raise Hold()
-            if verdict == "妥当":
-                if not premises:
-                    raise PremiseGap(part["field"], "MISSING_PREMISE")
-                if any(checked[i].kind != "fact" for i in premises):
-                    raise PremiseGap(part["field"], "INFERENCE_REFERENCE")
-                # Only an evidenced fact in the article body can anchor an inference.
-                # The complete response still goes through _issues, including every premise.
-                anchors = ("summary", "detail") if detail_premises else ("summary",)
-                if not any(checked[i].field in anchors for i in premises):
-                    code = "NO_BODY_REFERENCE" if detail_premises else "NO_SUMMARY_REFERENCE"
-                    raise PremiseGap(part["field"], code)
-        else:
+        elif (
+            c.kind != "inference"
+            or c.evidence
+            or c.field in ("title", "summary", "detail")
+            or c.verdict not in ("妥当", "前提不足", "飛躍")
+        ):
             raise Hold()
-        if part["field"] == "related_note" and c["kind"] != "inference":
-            raise PremiseGap(part["field"], "NOTE_AS_FACT")
-        claim = Claim(
-            pos, part["field"], text, c["kind"], refs, premises, verdict, plain(c["reason"])
-        )
-        checked.append(claim)
-        yield claim
-        if end == len(whole):
-            pos += 1
-            offset = 0
-        else:
-            offset = end
-    if pos != len(parts):
-        raise Hold("UNCHECKED_TEXT")
+        elif c.verdict == "妥当" or (isinstance(draft, SixArticle) and c.verdict == "前提不足"):
+            if c.verdict == "妥当" and not c.premise_ids:
+                raise PremiseGap(c.field, "MISSING_PREMISE")
+            if any(claims[i].kind != "fact" for i in c.premise_ids):
+                raise PremiseGap(c.field, "INFERENCE_REFERENCE")
+        if c.field == "related_note" and c.kind != "inference":
+            raise PremiseGap(c.field, "NOTE_AS_FACT")
+    return claims
 
 
 _REJECTIONS = {
@@ -394,79 +392,113 @@ _REJECTIONS = {
 }
 
 
-def _numeric_statements(claims):
-    """Keep original claim text for verdicts, findings and premise indices."""
-    for _, rows in groupby(claims, key=lambda c: c.sentence):
-        group = list(rows)
-        text = "".join(c.text for c in group)
-        if len(group) == 1 or not token_price(fold(text)):
-            for c in group:
-                yield c, c.text
-            continue
-        # A rejected part makes the sentence ineligible for joint matching.
-        # Keep the judge's reasons attached only to the rejected parts.
-        rejected = [c for c in group if c.verdict in _REJECTIONS]
-        if rejected:
-            for c in rejected:
-                yield c, c.text
-        else:
-            yield replace(group[0], text=text), text
+def _joined(claims) -> str:
+    """Two verdicts repeat the sentence. Archived parts follow one another."""
+    return "".join(dict.fromkeys(c.text for c in claims))
 
 
-def _premise_text(claims, indices):
-    """Restore a split token rate only when every part was explicitly cited."""
-    selected = set(indices)
-    for _, items in groupby(enumerate(claims), key=lambda pair: pair[1].sentence):
-        group = list(items)
-        cited = [c.text for i, c in group if i in selected]
-        if len(cited) > 1 and len(cited) == len(group) and token_price(fold("".join(cited))):
-            yield "".join(cited)
-        else:
-            yield from cited
+def _missing_numbers(claim, text, basis, values, lead):
+    if claim.kind == "fact" and claim.field in ("title", "summary", "detail"):
+        missing = unmatched_facts(text, basis)
+    else:
+        missing = quantities(text, measured_only=True) - values
+        missing |= conflicting_prices(text, basis)
+        missing |= interval_mismatches(fold(text), fold(basis))
+    return same_numbers(missing, text, basis, lead) if claim.kind == "fact" else missing
 
 
-def _issues(lead, claims):
-    """Call only after validating all spans, evidence indices and premises."""
-    for claim, text in _numeric_statements(claims):
+def _checks(lead, claims, six, sources=None):
+    """Call only after validating all sentences, evidence indices and premises."""
+    for i, claim in enumerate(claims):
         part = dict(field=claim.field, sentence=claim.sentence)
         if reason := _REJECTIONS.get(claim.verdict):
-            yield claim, JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict))
-            continue
+            yield i, JudgeHold(reason, part, dict(kind=claim.kind, verdict=claim.verdict)), set()
+            if not six or claim.verdict not in ("不足", "前提不足"):
+                continue
+            # A reviewable shortage must still pass its independent numeric checks.
+        # One sentence is one numeric statement: its facts must support every number in it.
+        facts = [c for c in claims if c.sentence == claim.sentence and c.kind == "fact"]
         if claim.kind == "fact":
-            basis = "\n".join(lead.facts[i] for i in claim.evidence)
+            if any(c.verdict in _REJECTIONS for c in facts):
+                if not six:
+                    continue
+                # Never borrow evidence from another verdict to clear a shortage.
+                facts = [claim]
+            if claim is not facts[0]:
+                continue
+            text = _joined(facts)
+            cited = dict.fromkeys(n for c in facts for n in c.evidence)
+            basis = "\n".join(lead.facts[n] for n in cited)
             basis_values = evidence_quantities(basis)
         else:
-            basis = "\n".join(_premise_text(claims, claim.premise_ids))
+            if any(c.text == claim.text for c in facts):
+                continue
+            text = claim.text
+            cited = [claims[i] for i in sorted(claim.premise_ids)]
+            basis = "\n".join(_joined(rows) for _, rows in groupby(cited, lambda c: c.sentence))
             basis_values = quantities(basis)
-        if claim.kind == "fact" and claim.field in ("title", "summary", "detail"):
-            missing = unmatched_facts(text, basis)
-        else:
-            missing = quantities(text, measured_only=True) - basis_values
-            missing |= conflicting_prices(text, basis)
-            missing |= interval_mismatches(fold(text), fold(basis))
+        missing = _missing_numbers(claim, text, basis, basis_values, lead)
+        if sources is not None and claim.kind == "fact":
+            # Keep paragraph-level role conflicts, but don't let an uncited sentence
+            # in the same paragraph supply a number the cited text never mentions.
+            units = dict.fromkeys(u for j, c in enumerate(claims) if c in facts for u in sources[j])
+            excerpt = "\n".join(u.text for u in units)
+            if excerpt != basis:
+                values = evidence_quantities(excerpt)
+                extra = _missing_numbers(claim, text, excerpt, values, lead) - missing
+                basis_values -= extra - values
+                missing |= extra
         for unit in ("日付", "ドル", "米ドル", "円", "ユーロ"):
             roles = {pair for pair in missing & basis_values if pair[1] == unit}
             if roles:
-                yield claim, NumberMismatch(part, claim.kind, roles, basis_values, lead.facts)
+                yield i, NumberMismatch(part, claim.kind, roles, basis_values, lead.facts), roles
                 missing -= roles
         if missing:
-            yield claim, NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
+            issue = NumberMismatch(part, claim.kind, missing, basis_values, lead.facts)
+            if claim.kind == "fact" and not missing & basis_values:
+                # Use the same notation rules for alternative references as for citations.
+                # This changes the diagnostic only. Uncited quantities still require review.
+                tags, remaining = [], missing.copy()
+                for unit in split_source(lead.facts):
+                    direct = evidence_quantities(unit.text) & missing
+                    matches = direct | (missing - same_numbers(missing, text, unit.text, lead))
+                    if matches:
+                        tags.append(unit.tag)
+                        remaining -= matches
+                if not remaining or issue.detail["category"] == "OUTSIDE_EVIDENCE":
+                    detail = dict(issue.detail, category="OUTSIDE_EVIDENCE")
+                    issue = EvidenceGap(":".join(("OUTSIDE_EVIDENCE", *tags)), detail)
+            yield i, issue, missing
 
 
-def findings(
-    draft, selection, grants, reply, *, anchors=False, detail_premises=False, lesson_trial=False
-):
-    """Private diagnostic data. Never put free text into feedback or durable metrics."""
-    claims = tuple(
-        validated_claims(
-            draft,
-            selection,
-            grants,
-            reply,
-            detail_premises=detail_premises,
-            lesson_trial=lesson_trial,
-        )
+def _issues(lead, claims):
+    for i, issue, _ in _checks(lead, claims, False):
+        yield claims[i], issue
+
+
+def _evaluate(draft, selection, grants, reply, lesson_trial):
+    sources = []
+    claims = validated_claims(
+        draft, selection, grants, reply, lesson_trial=lesson_trial, _sources=sources
     )
+    lead = selection.event.lead
+    if not isinstance(draft, SixArticle):
+        return claims, (), list(_issues(lead, claims))
+    from pjt03.editorial.warnings import warning
+
+    warnings, holds = [], []
+    for i, issue, missing in _checks(lead, claims, True, sources):
+        review = warning(i, issue, missing, claims, sources)
+        if review:
+            warnings.append(review)
+        else:
+            holds.append((claims[i], issue))
+    return claims, tuple(warnings), holds
+
+
+def findings(draft, selection, grants, reply, *, anchors=False, lesson_trial=False):
+    """Private diagnostic data. Never put free text into feedback or durable metrics."""
+    claims, _, holds = _evaluate(draft, selection, grants, reply, lesson_trial)
     first = {}
     for claim in claims:
         first.setdefault(claim.field, claim.sentence)
@@ -479,7 +511,7 @@ def findings(
             reason=claim.reason if isinstance(issue, JudgeHold) else "",
             **({"anchor": digest(fold(claim.text).strip().encode())} if anchors else {}),
         )
-        for claim, issue in _issues(selection.event.lead, claims)
+        for claim, issue in holds
     ]
 
 
@@ -497,27 +529,27 @@ def compare_findings(before, after):
     )
 
 
+def recheck_claims(draft: Article, selection: Selection, claims: tuple[Claim, ...]) -> None:
+    """Apply today's checks to stored rows, in the current form or split by position."""
+    for _, issue in _issues(selection.event.lead, check_claims(draft, selection, claims)):
+        raise issue
+
+
 def verify_claims(
     draft: Article,
     selection: Selection,
     grants: tuple[str, ...],
     reply: dict,
     *,
-    detail_premises=False,
     lesson_trial=False,
 ) -> Proof:
-    lead = selection.event.lead
     # A negative cannot be credited or trigger a rewrite until the entire reply is valid.
-    claims = tuple(
-        validated_claims(
-            draft,
-            selection,
-            grants,
-            reply,
-            detail_premises=detail_premises,
-            lesson_trial=lesson_trial,
+    claims, warnings, holds = _evaluate(draft, selection, grants, reply, lesson_trial)
+    if holds:
+        raise holds[0][1]
+    lead = selection.event.lead
+    if warnings:
+        return WarnedProof(
+            reply["reference"], lead.source.source_id, lead.version, claims, warnings
         )
-    )
-    for _, issue in _issues(lead, claims):
-        raise issue
     return Proof(reply["reference"], lead.source.source_id, lead.version, claims)

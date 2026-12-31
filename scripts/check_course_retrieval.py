@@ -11,14 +11,14 @@ from course_catalog import assigned_catalog
 
 from pjt03.common.config import digest, encoded
 from pjt03.editorial.course_index import _load, query_for, rank
-from pjt03.editorial.paper_pilot import TOPICS, Hold, inputs, load_batch
+from pjt03.editorial.paper_pilot import Hold, inputs, load_batch
 from pjt03.evaluation import integer, ratio, require
 from pjt03.evaluation.__main__ import reject, unique
 
 
 def candidates_for(event, catalog, corpus):
     # A baseline that does not fit invalidates the comparison.
-    fields = dict(lectures=catalog, topics=TOPICS)
+    fields = dict(lectures=catalog)
     prompt, data = inputs(event, "select", daily=True, **fields)
     matches = rank(*corpus, query_for(event))
     candidates = [m["lecture"] for m in matches]

@@ -1,7 +1,8 @@
 import { clearPending, discardOnFailure, operationFor, rememberOperation } from "./pending-answer";
 import { StorySections } from "./story-sections";
 import type { StoryBody } from "./api";
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { isSix, sixFields } from "./article-format";
 import { ArrowLeft, BookOpen, ChevronDown, PencilLine } from "lucide-react";
 import { SourceFooter } from "./source-footer";
 import {
@@ -13,7 +14,7 @@ import { Lecture, lectures, Save, type Saved } from "./meta";
 
 type Props = {
   daily: boolean;
-  next?: ReactNode;
+  afterSources?: ReactNode;
   item: Detail;
   saved: Saved;
   back: () => void;
@@ -110,7 +111,50 @@ function Reflection({ notes }: { notes: Pick<Result["commentary"], "focus" | "di
   );
 }
 
-export function Article({ item, saved, back, reload, unavailable, daily, next }: Props) {
+function PrivateMemo() {
+  const hint = useId();
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    // Keep the value only in this DOM node. Clear before a page can enter the back/forward cache.
+    const clear = () => { if (input.current) input.current.value = ""; };
+    window.addEventListener("pagehide", clear);
+    return () => window.removeEventListener("pagehide", clear);
+  }, []);
+  return (
+    <details className="practice memo">
+      <summary>
+        <PencilLine aria-hidden size={19} />考えをメモする（任意）<ChevronDown aria-hidden size={19} />
+      </summary>
+      <p id={hint}>送信・保存されません。記事を離れると消えます</p>
+      <textarea ref={input} rows={4} aria-label="考えをメモする（任意）" aria-describedby={hint}
+        autoComplete="off" spellCheck={false} autoCorrect="off" />
+    </details>
+  );
+}
+
+export function Article({ item, saved, back, reload, unavailable, daily, afterSources }: Props) {
+  if (isSix(item)) {
+    if (item.kind !== "article" || !item.body) return null;
+    const { article, commentary } = item;
+    return (
+      <ArticleLayout hasPerspective={false} announcement={article.announced} card={article}
+        sources={item.sources} saved={saved} back={back} afterSources={afterSources} canJump daily={daily}>
+        <div className="story-body">
+          <section><h2>{sixFields.detail}</h2><p>{item.body.detail}</p></section>
+          <section>
+            <h2 id="lesson-connection" tabIndex={-1}><BookOpen aria-hidden />{sixFields.explanation}</h2>
+            <p><strong>第{article.primary}回　</strong>{commentary.explanation}</p>
+          </section>
+          <section><h2>{sixFields.focus}</h2><p>{commentary.focus}</p></section>
+          <section>
+            <h2>{sixFields.discussion}</h2>
+            <p>{commentary.discussion}</p>
+            <PrivateMemo key={JSON.stringify([article.entry_id, article.entry_version])} />
+          </section>
+        </div>
+      </ArticleLayout>
+    );
+  }
   const lecture = item.article.related[0];
   const perspective = item.related_note && item.article.related.length === 1 ? (
     <aside className="other-perspective">
@@ -120,7 +164,7 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
   ) : null;
   return (
     <ArticleLayout hasPerspective={!!perspective} announcement={item.article.announced} card={item.article} sources={item.sources} saved={saved} back={back}
-      next={next} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily}>
+      afterSources={afterSources} canJump={item.kind !== "pending" && item.kind !== "read_only"} body={item.body} daily={daily}>
       {item.kind === "exercise" && (
         <Learning card={item.article} perspective={perspective}>
           <PaperQuiz key={item.question.question_version} item={item} reload={reload} unavailable={unavailable} />
@@ -137,10 +181,10 @@ export function Article({ item, saved, back, reload, unavailable, daily, next }:
   );
 }
 
-function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, announcement, body, children, next, canJump = false }: {
+function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, announcement, body, children, afterSources, canJump = false }: {
   hasPerspective: boolean;
   canJump?: boolean;
-  next?: ReactNode;
+  afterSources?: ReactNode;
   card: Card; sources: Detail["sources"]; saved: Saved;
   back: () => void; daily: boolean; announcement?: string; body?: StoryBody; children: ReactNode;
 }) {
@@ -192,7 +236,7 @@ function ArticleLayout({ hasPerspective, card: c, sources, saved, back, daily, a
         <StorySections body={body} />
         {children}
         <SourceFooter sources={sources} daily={daily} />
-        {next}
+        {afterSources}
       </div>
       <button className="back" onClick={back}>
         <ArrowLeft size={18} />

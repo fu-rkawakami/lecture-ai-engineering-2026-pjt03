@@ -148,7 +148,7 @@ def _error_code(provider: str, body: dict[str, Any]) -> str:
     return _code(err.get("code")) or _code(err.get("status"))
 
 
-def response_format(route: Route, *, stage: str | None = None) -> dict:
+def response_format(route: Route, *, stage: str | None = None, legacy_selection=False) -> dict:
     """Constrain OpenAI wire formats by route or explicit rehearsal stage. Semantic checks remain mandatory."""
     checked = _check_route(route)
     if stage is None:
@@ -179,8 +179,11 @@ def response_format(route: Route, *, stage: str | None = None) -> dict:
         name = "selection"
         schema = obj(
             primary=optional_num,
-            related={**numbers, "maxItems": 1},
-            topic=optional_text,
+            **(
+                dict(related={**numbers, "maxItems": 1}, topic=optional_text)
+                if legacy_selection
+                else {}
+            ),
             relation=optional_text,
             strength=string,
             reason=string,
@@ -188,20 +191,14 @@ def response_format(route: Route, *, stage: str | None = None) -> dict:
             condition=optional_num,
             deadline=optional_text,
             deadline_evidence=optional_num,
-            nearest_topic=optional_text,
+            **({"nearest_topic": optional_text} if legacy_selection else {}),
             proximity=optional_text,
         )
     else:
         name = "verification"
-        claim = obj(
-            sentence=integer,
-            end=optional_num,
-            kind=string,
-            evidence=numbers,
-            premise_ids=numbers,
-            verdict=string,
-            reason=string,
-        )
+        tags = {"type": "array", "items": string}
+        verdict = obj(kind=string, verdict=string, evidence=tags, reason=string)
+        claim = obj(tag=string, verdicts={"type": "array", "items": verdict})
         schema = obj(reference=string, claims={"type": "array", "items": claim})
     return dict(type="json_schema", name=name, strict=True, schema=schema)
 
@@ -214,6 +211,7 @@ def _http_request(
     api_key: str,
     *,
     stage: str | None = None,
+    legacy_selection=False,
 ):
     if stage is not None and route.provider != "openai":
         raise ConfigError("ROUTE_DENIED")
@@ -224,7 +222,7 @@ def _http_request(
         "User-Agent": "PJT03-Model/0.1",
     }
     if route.provider == "openai":
-        fmt = response_format(route, stage=stage)
+        fmt = response_format(route, stage=stage, legacy_selection=legacy_selection)
         dev_prompt = instruction
         if fmt["type"] == "json_object" and "json" not in dev_prompt.lower():
             dev_prompt = f"{dev_prompt}\nReturn JSON."
@@ -255,6 +253,14 @@ def _http_request(
         }
     body = json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     return headers, body
+
+
+def request_bytes(route, instruction, data, max_outputs, *, stage):
+    """Size the exact editorial HTTP body without credentials or transport."""
+    _, payload = _http_request(
+        route, instruction, data.decode("utf-8"), max_outputs, "", stage=stage
+    )
+    return len(payload)
 
 
 def _close_sock(sock: Any) -> None:
@@ -374,6 +380,7 @@ def send_once(
     bedrock_client: Any = None,
     connection_factory: Any = None,
     stage: str | None = None,
+    legacy_selection=False,
 ) -> WireReply:
     """Send one opt-in model request with explicit credentials and no retries."""
     checked = _check_route(route)
@@ -420,7 +427,13 @@ def send_once(
     ):
         raise ConfigError("CONFIG_INVALID")
     headers, payload = _http_request(
-        checked, instruction, user_text, max_outputs, api_key, stage=stage
+        checked,
+        instruction,
+        user_text,
+        max_outputs,
+        api_key,
+        stage=stage,
+        legacy_selection=legacy_selection,
     )
     return _send_http(checked, headers, payload, connection_factory)
 

@@ -66,6 +66,7 @@ def test_reuse_without_new_search_and_revoke_after_publication(isolated, monkeyp
                 version=draft["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="確認済み",
             ),
         )

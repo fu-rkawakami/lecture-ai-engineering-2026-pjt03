@@ -1,14 +1,9 @@
 """Keep selection, evidence, prompts and auditing identical between arms."""
 
-import json
 from dataclasses import asdict
 
-from bulletin_trial import _trial
-from test_bulletin_policy import EDITION, example, reply
-
 from pjt03.run_control.costs import HELIUM, ROUTES
-from scripts.bulletin_accuracy import compare
-from scripts.bulletin_roles import ARMS, request_plan
+from scripts.bulletin_roles import request_plan
 
 
 def test_budget_and_roles():
@@ -25,31 +20,6 @@ def test_budget_and_roles():
     assert all(plan[k] == v for k, v in checks.items() if k.endswith("check"))
     assert all(route == ROUTES["select"] for k, (route, _) in plan.items() if k.endswith("audit"))
     assert 12 * sum(r.micros(*lim) for p in (plan, checks) for r, lim in p.values()) == 14981544
-
-
-def test_same_policy_without_response_sharing():
-    sel, draft = example()
-    calls = {}
-
-    def send(label, request):
-        assert label not in calls
-        calls[label] = request
-        data = json.loads(request[1])
-        if label.endswith("article"):
-            return dict(basis=[dict(ref=1, quote=sel.event.lead.facts[1])], draft=asdict(draft))
-        if label.endswith("check"):
-            return reply(data)
-        assert set(data) == {"source", "sentences"}
-        return dict(
-            verdicts=[dict(sentence=s["sentence"], label="supported") for s in data["sentences"]]
-        )
-
-    result = compare(sel, "test", (), EDITION, send, _trial, compare_roles=True)
-    assert set(result) == set(ARMS)
-    for step in ("article", "check", "initial_audit"):
-        assert calls["current_" + step] == calls["swapped_" + step]
-    assert result["current"]["final"] == result["swapped"]["final"] == "REVIEW_REQUIRED"
-    assert draft.title not in str(result)
 
 
 def test_role_metrics_separate_billing_audit_and_missing_drafts():

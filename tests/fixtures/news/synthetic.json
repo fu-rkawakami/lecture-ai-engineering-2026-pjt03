@@ -58,95 +58,100 @@
         "reference": "@draft",
         "claims": [
           {
-            "sentence": 0,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A01",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 1,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A02",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S002",
+                  "S003"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 2,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A03",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 3,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A04",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S002",
+                  "S003"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 4,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A05",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S002",
+                  "S003"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 5,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+            "tag": "A06",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A03",
+                  "A04"
+                ],
+                "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+              }
+            ]
           },
           {
-            "sentence": 6,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
-          },
-          {
-            "sentence": 7,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+            "tag": "A07",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A03",
+                  "A04"
+                ],
+                "reason": "質問の構成も変わり、並べ方だけの効果を特定できない。"
+              }
+            ]
           }
         ]
       },
@@ -240,71 +245,70 @@
         "reference": "@draft",
         "claims": [
           {
-            "sentence": 0,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A01",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 1,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0,
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A02",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001",
+                  "S002"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 2,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+            "tag": "A03",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02"
+                ],
+                "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+              }
+            ]
           },
           {
-            "sentence": 3,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+            "tag": "A04",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02"
+                ],
+                "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+              }
+            ]
           },
           {
-            "sentence": 4,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
-          },
-          {
-            "sentence": 5,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+            "tag": "A05",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02"
+                ],
+                "reason": "引用の粒度だけでは回答全体の妥当性まで決まらない。"
+              }
+            ]
           }
         ]
       }
@@ -356,74 +360,72 @@
         "reference": "@draft",
         "claims": [
           {
-            "sentence": 0,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A01",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 1,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A02",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 2,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              1,
-              2
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A03",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S002",
+                  "S003"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 3,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1,
-              2
-            ],
-            "verdict": "妥当",
-            "reason": "作業ごとに必要な権限を分ける判断につながる。"
+            "tag": "A04",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02",
+                  "A03"
+                ],
+                "reason": "作業ごとに必要な権限を分ける判断につながる。"
+              }
+            ]
           },
           {
-            "sentence": 4,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1,
-              2
-            ],
-            "verdict": "妥当",
-            "reason": "作業ごとに必要な権限を分ける判断につながる。"
-          },
-          {
-            "sentence": 5,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1,
-              2
-            ],
-            "verdict": "妥当",
-            "reason": "作業ごとに必要な権限を分ける判断につながる。"
+            "tag": "A05",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02",
+                  "A03"
+                ],
+                "reason": "作業ごとに必要な権限を分ける判断につながる。"
+              }
+            ]
           }
         ]
       }
@@ -540,60 +542,57 @@
         "reference": "@draft",
         "claims": [
           {
-            "sentence": 0,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A01",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 1,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0,
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A02",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001",
+                  "S002"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 2,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "導入前に比較の条件を確認する提案。"
+            "tag": "A03",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02"
+                ],
+                "reason": "導入前に比較の条件を確認する提案。"
+              }
+            ]
           },
           {
-            "sentence": 3,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "導入前に比較の条件を確認する提案。"
-          },
-          {
-            "sentence": 4,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              1
-            ],
-            "verdict": "妥当",
-            "reason": "導入前に比較の条件を確認する提案。"
+            "tag": "A04",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A02"
+                ],
+                "reason": "導入前に比較の条件を確認する提案。"
+              }
+            ]
           }
         ]
       }
@@ -659,97 +658,101 @@
         "reference": "@draft",
         "claims": [
           {
-            "sentence": 0,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A01",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 1,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0,
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A02",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001",
+                  "S002",
+                  "S003"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 2,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              0
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A03",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S001"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 3,
-            "end": null,
-            "kind": "fact",
-            "evidence": [
-              1
-            ],
-            "premise_ids": [],
-            "verdict": "一致",
-            "reason": "発表内容と対応する。"
+            "tag": "A04",
+            "verdicts": [
+              {
+                "kind": "fact",
+                "verdict": "一致",
+                "evidence": [
+                  "S002",
+                  "S003"
+                ],
+                "reason": "発表内容と対応する。"
+              }
+            ]
           },
           {
-            "sentence": 4,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+            "tag": "A05",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A03",
+                  "A04"
+                ],
+                "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+              }
+            ]
           },
           {
-            "sentence": 5,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+            "tag": "A06",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A03",
+                  "A04"
+                ],
+                "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+              }
+            ]
           },
           {
-            "sentence": 6,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
-          },
-          {
-            "sentence": 7,
-            "end": null,
-            "kind": "inference",
-            "evidence": [],
-            "premise_ids": [
-              2,
-              3
-            ],
-            "verdict": "妥当",
-            "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+            "tag": "A07",
+            "verdicts": [
+              {
+                "kind": "inference",
+                "verdict": "妥当",
+                "evidence": [
+                  "A03",
+                  "A04"
+                ],
+                "reason": "要求の送り方が異なるため、比較条件の確認が必要。"
+              }
+            ]
           }
         ]
       },

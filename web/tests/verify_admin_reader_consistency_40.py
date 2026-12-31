@@ -767,38 +767,25 @@ def _build_deterministic_check_reply(route, payload: bytes) -> WireReply:
     assert route.provider == "openai", f"unexpected provider for check: {route}"
     req_obj = json.loads(payload.decode("utf-8"))
     user_data = json.loads(req_obj["input"][1]["content"])
-    sentences_list = user_data["sentences"]
-    joined = "\n".join(part["text"] for part in sentences_list)
+    sentences = user_data["sentences"]
+    assert all(field != "discussion" for _, field, _ in sentences), "discussion sent for recheck"
+    joined = "\n".join(text for _, _, text in sentences)
     assert REAPP_V2_MARKER in joined, "recheck payload did not contain edited v2 content"
     assert REAPP_V1_MARKER not in joined, "recheck payload leaked v1 content"
-    summary_idx = next(i for i, part in enumerate(sentences_list) if part["field"] == "summary")
+    fact_tags = [tag for tag, _ in user_data["source_data"]["facts"]]
+    summary_tags = [tag for tag, field, _ in sentences if field == "summary"]
+    assert fact_tags and summary_tags, "recheck requires source facts and a summary"
     claims_out = []
-    for i, part in enumerate(sentences_list):
-        if part["field"] in ("title", "summary", "detail"):
-            claims_out.append(
-                dict(
-                    sentence=part["sentence"],
-                    end=None,
-                    kind="fact",
-                    evidence=[0],
-                    premise_ids=[],
-                    verdict="一致",
-                    reason="架空出典で確認済み",
-                )
-            )
-        else:
-            claims_out.append(
-                dict(
-                    sentence=part["sentence"],
-                    end=None,
-                    kind="inference",
-                    evidence=[],
-                    premise_ids=[summary_idx],
-                    verdict="妥当",
-                    reason="要約の事実に基づく架空考察",
-                )
-            )
-        assert i == part["sentence"]
+    for i, (tag, field, _) in enumerate(sentences, 1):
+        assert tag == f"A{i:02}", f"unexpected sentence tag: {tag}"
+        fact = field in ("title", "summary", "detail")
+        verdict = dict(
+            kind="fact" if fact else "inference",
+            evidence=fact_tags if fact else summary_tags,
+            verdict="一致" if fact else "妥当",
+            reason="架空出典で確認済み" if fact else "要約の事実に基づく架空考察",
+        )
+        claims_out.append(dict(tag=tag, verdicts=[verdict]))
     reply_text = json.dumps(
         dict(reference=user_data["reference"], claims=claims_out), ensure_ascii=False
     )
@@ -918,6 +905,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
                 action="approve_both",
                 reason="初回承認（未掲載）",
                 confirmed=True,
+                confirmed_article_format="legacy",
             ),
         )
         assert st == 200, f"approve_v1 failed: status={st} body={resp}"
@@ -1030,14 +1018,26 @@ def verify_preflight_smoke() -> None:
             "POST",
             "/api/admin/decision",
             body=dict(
-                id=ID_TARGET, version=3, action="approve_both", reason="疎通承認", confirmed=True
+                id=ID_TARGET,
+                version=3,
+                action="approve_both",
+                reason="疎通承認",
+                confirmed=True,
+                confirmed_article_format="legacy",
             ),
         )
-        assert st == 200
+        assert st == 200, f"legacy approve_both preflight status={st}"
         st, _ = h.api(
             "POST",
             "/api/admin/decision",
-            body=dict(id=ID_OTHER, version=1, action="approve", reason="疎通承認", confirmed=True),
+            body=dict(
+                id=ID_OTHER,
+                version=1,
+                action="approve",
+                reason="疎通承認",
+                confirmed=True,
+                confirmed_article_format="legacy",
+            ),
         )
         assert st == 200
 
@@ -1102,6 +1102,7 @@ def verify_reapproval_preflight() -> None:
                 action="approve_both",
                 reason="設問込み再承認",
                 confirmed=True,
+                confirmed_article_format="legacy",
             ),
         )
         assert st == 200
@@ -2200,6 +2201,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
             target_row.locator("summary").first.click()
         expect(target_row).to_have_attribute("open", "")
         target_row.get_by_label("判断の理由").fill("新版を承認")
+        target_row.get_by_role("checkbox", name="議論の問いを確認しました").check()
         with page.expect_response(
             lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
         ) as after_t_info:
@@ -2216,6 +2218,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
             other_row.locator("summary").first.click()
         expect(other_row).to_have_attribute("open", "")
         other_row.get_by_label("判断の理由").fill("対照別稿を承認")
+        other_row.get_by_role("checkbox", name="議論の問いを確認しました").check()
         with page.expect_response(
             lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
         ) as after_o_info:
@@ -2458,6 +2461,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
             row.locator("summary").first.click()
         expect(row).to_have_attribute("open", "")
         row.get_by_label("判断の理由").fill("手動編集後の記事と設問を再承認")
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
         decision_start = len(api_log)
         with page.expect_response(
             lambda res: urlsplit(res.url).path == "/api/admin/desk" and res.status == 200
@@ -2473,6 +2477,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         assert decision_posts[0]["body"]["id"] == ID_REAPP
         assert decision_posts[0]["body"]["version"] == 4
         assert decision_posts[0]["body"]["action"] == "approve_both"
+        assert decision_posts[0]["body"]["confirmed_article_format"] == "legacy"
         post_item = next(a for a in after_info.value.json()["articles"] if a["id"] == ID_REAPP)
         assert (post_item["state"], post_item["version"], post_item["edition"]) == (
             "APPROVED",

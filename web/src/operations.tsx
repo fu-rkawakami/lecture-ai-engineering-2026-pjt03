@@ -1,6 +1,7 @@
 "use client";
 
 import { ReviewList } from "./review-list";
+import { sixKeys } from "./article-format";
 import { reviewRows, type FeatureBatch } from "./review-queue";
 import { Explanation, FeatureReview } from "./review-panel";
 import { DailyReview } from "./daily-review";
@@ -74,9 +75,23 @@ type LocalDeskFields = {
 
 type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
 
+// Only a background poll may reuse the warning list checked in the open review.
+function polledDesk(current: Desk | undefined, latest: Desk): Desk {
+  if (!current) return latest;
+  const prior = new Map(current.articles.filter(row => row?.warnings).map(row => [row.id, row]));
+  if (!prior.size) return latest;
+  const articles = latest.articles.map(row => {
+    const old = row?.warnings && prior.get(row.id);
+    if (!old || old.version !== row.version || !sixKeys.every(field => old[field] === row[field]) ||
+        JSON.stringify(old.warnings) !== JSON.stringify(row.warnings)) return row;
+    return { ...row, warnings: old.warnings };
+  });
+  return { ...latest, articles };
+}
+
 // Paused deliveries can still have reader totals without a daily report.
 const hasPerformance = (desk?: Desk) =>
-  !!desk && (!!desk.manual_day || !!desk.insights || desk.metrics.views > 0 || desk.metrics.answers > 0);
+  !!desk && (!!desk.manual_day || !!desk.insights || !!desk.interests || desk.metrics.views > 0 || desk.metrics.answers > 0);
 
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
@@ -243,7 +258,7 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDai
       <ReviewList rows={rows} send={send} partial={partial}>
         {(row, submit) => row.kind === "feature"
           ? <FeatureReview row={row} send={submit} />
-          : <DailyReview sharedDaily={sharedDaily ?? desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
+          : <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
       </ReviewList>
     </section>
   );
@@ -271,6 +286,10 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     const data = await admin<Omit<Desk, "snapshot">>(endpoint);
     // Do not mix a previous session's review controls with a different desk.
     if ((data.shared_daily === true) !== sharedDaily) throw 403;
+    if (pilot || data.preview || (!sharedDaily && data.manual_day) ||
+        data.interests?.scope !== (sharedDaily ? "manual" : "daily")) {
+      delete data.interests;
+    }
     if (!sharedDaily) {
       const ref = resolveReferenceNowMs(data, snapshot);
       return { ...data, snapshot: ref ?? snapshot };
@@ -532,7 +551,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
           const epoch = deskEpoch.current;
           try {
             const latest = await loadDesk();
-            if (!disposed && epoch === deskEpoch.current) setDesk(latest);
+            if (!disposed && epoch === deskEpoch.current) setDesk(current => polledDesk(current, latest));
           } catch (error) {
             if (disposed) return;
             if (epoch === deskEpoch.current) {
@@ -770,7 +789,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                       heading.current?.focus();
                       window.scrollTo(0, 0);
                     }} />}
-                  <ReaderUsage sharedDaily={sharedDaily} views={desk.metrics.views} answers={desk.metrics.answers} early={desk.early} />
+                  <ReaderUsage sharedDaily={sharedDaily} views={desk.metrics.views} answers={desk.metrics.answers}
+                    early={desk.early} interests={desk.interests} />
                 </>
               )}
               {section === "AI評価" && desk.insights && (

@@ -134,8 +134,11 @@ def test_admin_needs_both_authentication_and_form_token(app):
         "version": "3",
         "reason": " 確認済 ",
         "action": "approve_both",
+        "confirmed": "yes",
+        "confirmed_article_format": "legacy",
         "token": token,
     }
+    assert 'name="confirmed_article_format" value="legacy"' in html and 'autocomplete="off"' in html
     assert req("/admin", decision)[0] == 401
     assert req("/admin", decision | {"token": "invalid"}, auth=True)[0] == 403
     assert req("/admin", decision | {"action": "publish"}, auth=True)[0] == 400
@@ -143,7 +146,9 @@ def test_admin_needs_both_authentication_and_form_token(app):
     desk.decide.assert_not_called()
     status, headers, _ = req("/admin", decision, auth=True)
     assert status == 303 and headers["Location"] == "/admin"
-    desk.decide.assert_called_once_with("abc", 3, "approve_both", "確認済")
+    desk.decide.assert_called_once_with(
+        "abc", 3, "approve_both", "確認済", confirmed=True, confirmed_article_format="legacy"
+    )
 
 
 def test_failed_requests_do_not_disclose_errors_or_appear_in_logs(app, capsys):
@@ -178,3 +183,30 @@ def test_edit_is_strictly_scoped_and_requires_token(app, monkeypatch):
     assert req("/admin", form, auth=True)[0] == 303
     edit.assert_called_once_with(desk, "abc", 3, "article", values, "修正")
     desk.decide.assert_not_called()
+
+
+def test_six_confirmation_is_required_only_to_approve(app):
+    desk, req = app
+    desk.admin.return_value = [
+        sample(version=3, state="READY", article_format="six", question=None, detail="詳しい内容。")
+    ]
+    status, _, html = req("/admin", auth=True)
+    assert status == 200 and "自動照合の対象外" in html
+    assert 'name="confirmed_article_format" value="six"' in html
+    token = re.search(r'name="token" value="([^"]+)"', html).group(1)
+    form = dict(
+        id="abc",
+        version=3,
+        reason="確認済",
+        action="approve",
+        token=token,
+        confirmed_article_format="six",
+    )
+    assert req("/admin", form, auth=True)[0] == 400
+    desk.decide.assert_not_called()
+    assert req("/admin", dict(form, confirmed="yes"), auth=True)[0] == 303
+    desk.decide.assert_called_once_with(
+        "abc", 3, "approve", "確認済", confirmed=True, confirmed_article_format="six"
+    )
+    assert req("/admin", dict(form, action="reject"), auth=True)[0] == 303
+    desk.decide.assert_called_with("abc", 3, "reject", "確認済")

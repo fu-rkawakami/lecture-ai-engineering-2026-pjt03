@@ -235,6 +235,7 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
                 # Match backend api.handle(): Hold/Conflict maps to 409 CHECK_REQUIRED.
                 return r.fulfill(status=409, json=dict(code="CHECK_REQUIRED"))
             if body["action"] in ("approve", "approve_both"):
+                assert body["confirmed"] is True and body["confirmed_article_format"] == "legacy"
                 # Real backend Store.commit increments revision (`version`) on every
                 # successful decision, while `edition` stays revision-count based.
                 target["state"] = "APPROVED"
@@ -464,13 +465,15 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     expect(rows.nth(0)).to_have_attribute("open", "")
     expect(rows.nth(0)).to_contain_text("再承認テストB（新版）")
 
+    expect(rows.nth(0).get_by_role("button", name="記事を承認")).to_be_disabled()
+    rows.nth(0).get_by_role("checkbox", name="議論の問いを確認しました").check()
     rows.nth(0).get_by_role("button", name="記事を承認").click()
     expect(page.get_by_text("確認待ちの原稿はありません")).to_be_visible()
     expect(page.get_by_role("button", name="掲載の2件を見る")).to_be_visible()
     assert {
         k: state["decision_posts"][-1][k] for k in ("id", "version", "action", "reason", "confirmed")
     } == dict(
-        id=ID_B, version=3, action="approve", reason="", confirmed=False
+        id=ID_B, version=3, action="approve", reason="", confirmed=True
     )
     assert state["articles"][1]["version"] == 4 and state["articles"][1]["edition"] == 2
     assert _bucket_counts(page) == {

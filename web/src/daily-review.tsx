@@ -1,13 +1,15 @@
 import { draftStatus, reserveLabel, slotStatus } from "./review-queue";
 import { useId, useState } from "react";
+import { canHideDamagedDraft, isSix, sixFields, sixKeys, validDraftRow, validSixText } from "./article-format";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
 import {
   canDirectEditHold, hasMalformedCorrection, isCorrectionArticle,
 } from "./correction-model";
 import { CorrectionPanel, LastRevisionPanel } from "./correction-panel";
+import { WarningPanel } from "./warning-review";
 import {
-  articleFields, editableFields, questionFields, repairLabel, type Draft, type Send, type SendCorrection,
+  articleFields, editableFields, questionFields, repairLabel, type Draft, type Send, type SendCorrection, type WarningReview,
 } from "./review-model";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceKinds } from "./source-footer";
@@ -55,7 +57,11 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
           const form = new FormData(event.currentTarget);
           const changes: FieldValues = {};
           for (const k of Object.keys(labels)) {
-            const text = String(form.get(k)).trim();
+            const text = String(form.get(k) ?? "").trim();
+            if (isSix(item) && !validSixText(k, text)) {
+              setInvalid(`${sixFields[k as keyof typeof sixFields]}は前後の空白を除き1〜${k === "detail" ? 300 : 2000}字で入力してください。`);
+              return;
+            }
             const lines = text.split(/\r?\n/).map((s) => s.trim());
             if (
               !text || (k === "related_note" && Array.from(text).length > 100) ||
@@ -139,6 +145,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
 
 function HoldFindings({ item, hasCorrection = false }: { item: Draft; hasCorrection?: boolean }) {
   const counts = item.repair_comparison;
+  const fields: Record<string, string> = isSix(item) ? sixFields : articleFields;
   const labels = new Map([
     ["OUTSIDE_PREMISES", "前提にない数値"],
     ["OUTSIDE_EVIDENCE", "参照先にない数値"],
@@ -154,7 +161,7 @@ function HoldFindings({ item, hasCorrection = false }: { item: Draft; hasCorrect
       )}
       {item.findings?.map((finding, i) => (
         <p key={i}>
-          <b>{articleFields[finding.field as keyof typeof articleFields]}の第{finding.position}文　{labels.get(finding.category) ?? finding.category}</b>
+          <b>{fields[finding.field]}の第{finding.position}文　{labels.get(finding.category) ?? finding.category}</b>
           {finding.reason && <><br /><bdi>{finding.reason}</bdi></>}
         </p>
       ))}
@@ -167,8 +174,9 @@ function HoldFindings({ item, hasCorrection = false }: { item: Draft; hasCorrect
   );
 }
 
-export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh, daily, sharedDaily, sourceDisplayNames }: {
+type ReviewProps = {
   item: Draft;
+  duplicateId: boolean;
   send: Send;
   sendCorrection?: SendCorrection;
   pollStopped?: boolean;
@@ -176,12 +184,70 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
   daily: boolean;
   sharedDaily?: boolean;
   sourceDisplayNames?: ReadonlyMap<string, string>;
-}) {
+};
+
+export function DailyReview(props: ReviewProps) {
+  const { item, duplicateId } = props;
+  if (duplicateId || !validDraftRow(item) ||
+      ((item.state === "APPROVED" || item.state === "PUBLISHED") && hasMalformedCorrection(item))) {
+    return <DamagedReview {...props} />;
+  }
+  return <ReviewForm {...props} />;
+}
+
+function DamagedReview({ item, duplicateId, send }: ReviewProps) {
+  const [reason, setReason] = useState("");
+  const canHide = canHideDamagedDraft(item, duplicateId);
+  const timed = canHide && !!item.judge;
+  const timer = useReviewClock(timed, false);
+  const title = typeof item.title === "string" ? item.title.trim() : "";
+  function hide() {
+    if (!canHide || !reason.trim()) return;
+    void send("decision", {
+      id: item.id, version: item.version, action: "hide", reason: reason.trim(), confirmed: false,
+      ...(timed ? { review: { seconds: timer.read(), human: "unknown" } } : {}),
+    }, `「${title || item.id}」を取り下げますか？\n記事ID ${item.id}\n版 ${item.version}`);
+  }
+  return (
+    <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
+      <summary>{title || "原稿"}　形式を確認できません</summary>
+      <p className={styles.note} data-tone="stop" role="alert">
+        {duplicateId ? "記事IDが重複しています。" : "記事の項目や版を確認できません。"}
+        {canHide ? "取り下げのみ可能です。" : "操作を停止しています。"}「更新」で再取得してください。
+      </p>
+      {canHide && (
+        <div className={styles.decision}>
+          <p className="wrap-anywhere">{item.state === "PUBLISHED" ? "掲載中" : "掲載待ち"}　記事ID {item.id}　版 {item.version}</p>
+          <label>
+            判断の理由
+            <textarea autoComplete="off" maxLength={2000} required value={reason} onChange={e => setReason(e.target.value)} />
+          </label>
+          <Button variant="outline" disabled={!reason.trim()} onClick={hide}>取り下げ</Button>
+        </div>
+      )}
+    </details>
+  );
+}
+
+function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily, sharedDaily, sourceDisplayNames }: ReviewProps) {
   const uid = useId();
   const q = item.question;
-  const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
-  const needsCheck = Boolean(item.flags?.length);
+  const six = isSix(item);
+  const fields: Record<string, string> = six ? sixFields : articleFields;
+  const discussion = item.state === "READY" && Boolean(item.discussion?.trim());
+  const needsCheck = discussion || Boolean(item.flags.length);
+  // Same-version refreshes can also replace a question or warning. Do not revive
+  // a previous check if the original projection later returns.
+  const flags = item.flags.map(f => [f.claim, f.code, item.claims[f.claim - 1]?.text]);
+  const key = JSON.stringify([item.id, item.version, item.state, six, item.discussion, flags]);
+  // Only unchanged warnings from a background poll keep their identity.
+  const initial = { key, warnings: item.warnings, checked: false,
+    decisions: {} as Partial<Record<string, WarningReview["decision"]>> };
+  const [confirmation, setConfirmation] = useState(initial);
+  if (confirmation.key !== key || confirmation.warnings !== item.warnings) setConfirmation(initial);
+  const { checked, decisions } = confirmation;
+  const blocked = item.warnings?.some(w => decisions[w.id] !== "ok");
   const [editingArticle, setEditingArticle] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(false);
   const [unsentProposal, setUnsentProposal] = useState(false);
@@ -400,7 +466,7 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
         item={item}
         active={selected}
         select={setSelected}
-        fields={articleFields}
+        fields={fields}
         idPrefix={uid}
         open={claimsOpen}
         onOpenChange={(nextOpen) => {
@@ -408,18 +474,24 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
           if (!nextOpen) setSelected(null);
         }}
       />
+      {item.warnings && (
+        <WarningPanel warnings={item.warnings} decisions={decisions}
+          choose={({ id, decision }) => setConfirmation(prev => ({
+            ...prev, decisions: { ...prev.decisions, [id]: decision },
+          }))} />
+      )}
       {item.auto_repair && (
-        <p>初稿で{repairLabel(item.auto_repair)}を検出し、AIが修正しました。第2版は再照合を通過しています。</p>
+        <p>初稿で{repairLabel(item.auto_repair, fields)}を検出し、AIが修正しました。第2版は再照合を通過しています。</p>
       )}
       {item.previous && (
         <details>
           <summary>改稿前の原稿と比較</summary>
-          {Object.entries(item.previous).map(([key, value]) => (
-            <p key={key}><b>{articleFields[key as keyof typeof articleFields] ?? key}　</b>{value}</p>
+          {(six ? sixKeys : Object.keys(item.previous)).map(key => (
+            <p key={key}><b>{fields[key] ?? key}　</b>{item.previous?.[key as keyof typeof articleFields]}</p>
           ))}
         </details>
       )}
-      <History item={item} fields={{ ...articleFields, ...questionFields, answer: "正解" }} />
+      <History item={item} fields={six ? sixFields : { ...articleFields, ...questionFields, answer: "正解" }} />
       {evaluate && (!item.release_hold || canEdit) && (
         <div className={ui.human}>
           <label>
@@ -454,10 +526,12 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
         <div className={styles.decision}>
           {(item.state === "PREVIEW" || (needsCheck && item.state === "READY")) && (
             <label>
-              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+              <input type="checkbox" checked={checked} onChange={(e) => setConfirmation({ ...confirmation, checked: e.target.checked })} />
               {item.state === "PREVIEW"
                 ? "主張と設問を出典に照らして確認しました"
-                : "指摘された主張を出典と照合しました"}
+                : discussion
+                  ? `${item.flags.length ? "指摘された主張を出典と照合し、" : ""}${six ? "考える問い" : "議論の問い"}を確認しました`
+                  : "指摘された主張を出典と照合しました"}
             </label>
           )}
           <label>
@@ -493,17 +567,25 @@ export function DailyReview({ item, send, sendCorrection, pollStopped, onRefresh
                   (action === "rewrite" && rewriteTooLong) ||
                   (action === "verify" && !checked) ||
                   (audit && human === "unknown") ||
-                  (action.startsWith("approve") && needsCheck && item.state === "READY" && !checked)
+                  (action.startsWith("approve") && item.state === "READY" && (blocked || (needsCheck && !checked)))
                 }
                 onClick={() =>
                   void submit(
                     action === "verify" || action === "remove" ? "pilot/decision" : "decision",
-                    { id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked },
+                    {
+                      id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked,
+                      ...(action === "approve" && item.warnings && !blocked
+                        ? { warning_reviews: item.warnings.map(({ id }) => ({ id, decision: "ok" } satisfies WarningReview)) } : {}),
+                      ...(discussion && checked && (action === "approve" || action === "approve_both")
+                        ? { confirmed_article_format: six ? "six" : "legacy" } : {}),
+                    },
                     action === "approve_question" && scheduleQuestion
                       ? "「" + item.title + "」の設問を承認しますか？ 翌朝7時の更新で追加されます。記事の掲載日は変わりません。"
                       : action === "rewrite"
                       ? "原稿を差し戻しますか？\n\n修正指示　" + reason.trim() +
                         "\n\nこの指示・原稿・出典をGeminiに送り、改稿をOpenAIで再照合します。出典は追加されません。改稿後に承認が必要です。"
+                      : action === "reject" && six
+                      ? "「" + item.title + "」を却下しますか？ 記事は掲載されません。"
                       : action === "reject" && item.fact_replay
                       ? "補完稿「" + item.title + "」を却下しますか？ 記事と設問は掲載されません。"
                       : action === "reject" && item.returnable !== undefined

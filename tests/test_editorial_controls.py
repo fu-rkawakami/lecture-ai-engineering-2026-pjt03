@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import asdict
 
 import pytest
+from judge_reply import tagged
 
 from pjt03.common.config import Hold, fixture_url
 from pjt03.editorial.checks import article
@@ -51,7 +52,6 @@ def _reply(sel, draft):
         claims.append(
             dict(
                 sentence=i,
-                end=None,
                 kind="fact" if fact else "inference",
                 evidence=[1 if i == 2 else 0] if fact else [],
                 premise_ids=[] if fact else [1, 2],
@@ -59,7 +59,9 @@ def _reply(sel, draft):
                 reason="開発用の固定応答。",
             )
         )
-    return dict(reference=reference(sel, draft, _GRANTS), claims=claims)
+    return dict(
+        reference=reference(sel, draft, _GRANTS), claims=tagged(claims, sel.event.lead.facts)
+    )
 
 
 def test_draft_specific_release_checks_accept_and_hold_complete_replies():
@@ -73,10 +75,10 @@ def test_draft_specific_release_checks_accept_and_hold_complete_replies():
 
         rejected = _reply(sel, bad)
         if product == "風待案内":
-            rejected["claims"][3]["verdict"] = "飛躍"
+            rejected["claims"][3]["verdicts"][0]["verdict"] = "飛躍"
             expected = "INVALID_INFERENCE"
         else:
-            rejected["claims"][2]["verdict"] = "矛盾"
+            rejected["claims"][2]["verdicts"][0]["verdict"] = "矛盾"
             expected = "CONTRADICTION"
         with pytest.raises(JudgeHold, match=expected):
             verify_claims(bad, sel, _GRANTS, rejected)

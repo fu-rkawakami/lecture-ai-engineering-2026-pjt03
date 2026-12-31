@@ -28,6 +28,11 @@ def save(env, item, action, human="correct", seconds=12):
             version=item["version"],
             action=action,
             confirmed=True,
+            **(
+                {"confirmed_article_format": "legacy"}
+                if action in ("approve", "approve_both")
+                else {}
+            ),
             reason="内容を確認",
             review=dict(seconds=seconds, human=human),
         ),
@@ -44,7 +49,7 @@ def test_hold_evidence_is_private_and_temporary(isolated, monkeypatch, score):
         reply = send(route, instruction, data, *args, **kwargs)
         if "reference" in json.loads(data):
             result = json.loads(reply.body["text"])
-            result["claims"][0]["verdict"] = "矛盾"
+            result["claims"][0]["verdicts"][0]["verdict"] = "矛盾"
             reply.body["text"] = json.dumps(result)
         return reply
 
@@ -103,6 +108,42 @@ def test_measure_and_publish(isolated, monkeypatch):
         assert k not in json.dumps(detail)
 
 
+def test_discussion_edit_revokes_approval_and_requires_fresh_review(isolated, monkeypatch):
+    store, clock = isolated
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert wake(isolated) == "DONE"
+    (item,) = desk(isolated)["articles"]
+    save(isolated, item, "approve_both")
+    (approved,) = desk(isolated)["articles"]
+    changes = {k: approved[k] for k in FIELDS}
+    changes["discussion"] = "別の999件を使うなら何を確かめますか？"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=item["id"],
+            version=approved["version"],
+            kind="article",
+            changes=changes,
+            reason="問いを変更",
+            review={"seconds": 5, "human": "unknown"},
+        ),
+    )
+    pending = store.get("NEWS", item["id"])
+    assert pending["state"] == "RECHECK" and not pending["with_question"]
+    assert not {"approved_at", "seal", "proof_binding"} & pending.keys()
+    clock.advance(900)
+    before = calls[:]
+    assert wake(isolated) == "READY"
+    assert calls == before + ["check"]
+    (revised,) = desk(isolated)["articles"]
+    assert revised["discussion"] == changes["discussion"]
+    assert revised["reference"] != item["reference"] and revised["state"] == "READY"
+    with pytest.raises(Hold):
+        save(isolated, approved, "approve")
+    save(isolated, revised, "approve")
+
+
 def test_edit_records_only_field_names(isolated, monkeypatch):
     mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
     assert wake(isolated) == "DONE"
@@ -148,7 +189,7 @@ def test_missing_reference_is_not_by_itself_a_negative_verdict(isolated, monkeyp
         reply = send(route, instruction, data, *args, **kwargs)
         if "reference" in json.loads(data):
             result = json.loads(reply.body["text"])
-            result["claims"][0].update(verdict=verdict, evidence=[])
+            result["claims"][0]["verdicts"][0].update(verdict=verdict, evidence=[])
             reply.body["text"] = json.dumps(result)
         return reply
 

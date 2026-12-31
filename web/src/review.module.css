@@ -101,6 +101,8 @@
 .proposalBox[data-kind=accepted] strong { color:#1f5e39; }
 .proposalBox p { margin:0; font-size:14px; line-height:1.65; white-space:pre-wrap; }
 .proposalBox del { color:var(--muted); }
+.proposalBox mark { background:#ffe598; color:#422700; font-weight:650; }
+.proposalBox p + strong { margin-top:12px; border-top:1px solid var(--color-line); padding-top:8px; }
 .proposalFacts {
   margin:0; padding:6px 10px; border-left:3px solid var(--color-accent);
   background:var(--pale); font-size:13px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere;

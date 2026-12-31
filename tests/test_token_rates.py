@@ -9,6 +9,7 @@ from lecture_cases import CASES
 from pjt03.common.config import Hold
 from pjt03.editorial import claims
 from pjt03.editorial.checks import unmatched_facts
+from pjt03.editorial.units import check_input, split_source, tag_sentences
 
 GOLD = "黄プランは入力100万トークン当たり2ドル、出力100万トークン当たり8ドル。"
 BLUE = "青プランは入力100万トークン当たり3ドル、出力100万トークン当たり2ドル。"
@@ -101,22 +102,6 @@ def test_only_the_cited_price_row_or_validated_premise_counts():
         assert issue.detail["category"] == "PRICE_ROLE_MISMATCH"
 
 
-def test_splitting_off_a_plan_or_unit_cannot_hide_a_reversed_price():
-    c = replace(CASES[-2], facts=(GOLD, BLUE))
-    sel = c.selection()
-    draft = replace(c.sample("仮定を確認する。"), title=GOLD.replace("2ドル", "3ドル"))
-    ref = claims.reference(sel, draft, ("test",))
-    row = dict(
-        sentence=0, kind="fact", evidence=[1], premise_ids=[], verdict="一致", reason="架空の検査。"
-    )
-    for i in range(1, len(draft.title)):
-        if draft.title[i - 1] == "、":
-            continue
-        reply = dict(reference=ref, claims=[dict(row, end=i), dict(row, end=None)])
-        with pytest.raises(Hold, match="UNCHECKED_TEXT"):
-            next(claims.validated_claims(draft, sel, ("test",), reply))
-
-
 @pytest.mark.parametrize("currency", ["ドル", "米ドル", "円", "ユーロ"])
 def test_directions_for_different_currencies_and_particles(currency):
     source = GOLD.replace("ドル", currency).replace("入力", "入力は").replace("黄", "スタンダード")
@@ -159,17 +144,19 @@ def test_whole_plan_with_two_rates_is_verified_as_one_claim():
         "利用量はどれだけか。",
         "どのように比較しますか？",
     )
+    wire = check_input(split_source(sel.event.lead.facts), tag_sentences(claims.sentences(draft)))
     payload = dict(
-        sentences=claims.sentences(draft),
+        sentences=wire["sentences"],
         reference=claims.reference(sel, draft, ("test",)),
-        source_data=dict(facts=sel.event.lead.facts),
+        source_data=dict(facts=wire["facts"]),
     )
     reply = judge_reply(payload, "妥当")
     proof = claims.verify_claims(draft, sel, ("test",), reply)
     assert proof.claims[1].text == GOLD
-    reply["claims"][1]["evidence"] = [1]
-    with pytest.raises(claims.NumberMismatch):
+    reply["claims"][1]["verdicts"][0]["evidence"] = ["S002"]
+    with pytest.raises(claims.EvidenceGap, match="EVIDENCE_REQUIRED") as gap:
         claims.verify_claims(draft, sel, ("test",), reply)
+    assert gap.value.category == "OUTSIDE_EVIDENCE:S001"
 
 
 PUBLICATION = "架空誌によると Palm の通常処理の料金は入力百万トークン当たり三ドル、出力百万トークン当たり六ドル。"
@@ -201,7 +188,7 @@ def test_reject_changed_attribution_or_rate(change):
 
 
 @pytest.mark.parametrize("mode", ["valid", "switch", "wrong", "reject", "wrong_tail"])
-def test_separated_clauses_keep_their_scope_and_evidence(mode):
+def test_two_verdicts_on_one_price_keep_their_scope_and_evidence(mode):
     from test_lecture_mechanisms import judge_reply
 
     from pjt03.editorial.checks import Article
@@ -214,25 +201,25 @@ def test_separated_clauses_keep_their_scope_and_evidence(mode):
         text = text.replace("8ドル", "2ドル")
     draft = Article("料金の確認", text, "条件を確認する。", "何を変えるか。", "どんな条件ですか？")
     ref = claims.reference(sel, draft, ("test",))
+    wire = check_input(split_source(sel.event.lead.facts), tag_sentences(claims.sentences(draft)))
     payload = dict(
-        sentences=claims.sentences(draft),
+        sentences=wire["sentences"],
         reference=ref,
-        source_data=dict(facts=sel.event.lead.facts),
+        source_data=dict(facts=wire["facts"]),
     )
     r = judge_reply(payload, "妥当")
-    q = r["claims"][1]
-    r["claims"][1:2] = [dict(q, end=text.index("、") + 1), dict(q)]
+    verdicts = r["claims"][1]["verdicts"]
+    verdicts.append(dict(verdicts[0]))
     if mode == "reject":
-        r["claims"][2]["verdict"] = "不足"
+        verdicts[1]["verdict"] = "不足"
     if mode == "switch":
-        r["claims"][2]["evidence"] = [1]
+        for verdict in verdicts:
+            verdict["evidence"] = ["S002"]
     if mode == "valid":
         proof = claims.verify_claims(draft, sel, ("test",), r)
-        assert "".join(c.text for c in proof.claims if c.field == "summary") == GOLD
+        assert [c.text for c in proof.claims if c.field == "summary"] == [GOLD, GOLD]
     else:
-        reason = {"switch": "UNCHECKED_TEXT", "reject": "EVIDENCE_REQUIRED"}.get(
-            mode, "NUMBER_MISMATCH"
-        )
+        reason = "EVIDENCE_REQUIRED" if mode in ("reject", "switch") else "NUMBER_MISMATCH"
         with pytest.raises(Hold, match=reason):
             claims.verify_claims(draft, sel, ("test",), r)
 
@@ -254,32 +241,6 @@ def test_separated_clauses_keep_their_scope_and_evidence(mode):
 )
 def test_unsupported_rate_syntax_must_not_fall_through_to_amount_checks(claim, basis):
     assert unmatched_facts(claim, basis)
-
-
-def test_publication_intro_may_be_separated_with_the_same_evidence():
-    from test_lecture_mechanisms import judge_reply
-
-    from pjt03.editorial.checks import Article
-
-    sel = replace(CASES[-2], facts=(PUBLICATION, "料金は通常処理のみ。")).selection()
-    draft = Article(
-        "公表された単価", REPORTED, "出力も考慮する。", "比較条件は何か。", "何を確かめますか？"
-    )
-    ref = claims.reference(sel, draft, ("test",))
-    r = judge_reply(
-        dict(
-            sentences=claims.sentences(draft),
-            reference=ref,
-            source_data=dict(facts=sel.event.lead.facts),
-        ),
-        "妥当",
-    )
-    q = r["claims"][1]
-    q["evidence"] = [0]
-    r["claims"][1:2] = [dict(q, end=REPORTED.index("、") + 1), dict(q)]
-    proof = claims.verify_claims(draft, sel, ("test",), r)
-    assert proof.claims[1].text == "架空誌の公開記録には、"
-    assert proof.claims[2].evidence == (0,)
 
 
 @pytest.mark.parametrize(
@@ -364,8 +325,8 @@ def test_split_rate_can_only_be_reassembled_from_all_cited_parts():
 
 
 @pytest.mark.parametrize("verdict", ["不足", "矛盾"])
-@pytest.mark.parametrize("evidence", [[0], [], [1]])
-def test_rejected_tail_never_marks_the_correct_head(verdict, evidence):
+@pytest.mark.parametrize("evidence", [["S001"], [], ["S002"]])
+def test_rejected_verdict_is_reported_once_despite_a_matching_one(verdict, evidence):
     from test_lecture_mechanisms import judge_reply
 
     from pjt03.editorial.checks import Article
@@ -373,26 +334,24 @@ def test_rejected_tail_never_marks_the_correct_head(verdict, evidence):
     sel = replace(CASES[-2], facts=(GOLD, BLUE)).selection()
     text = GOLD.replace("8ドル", "9ドル")
     draft = Article("料金の確認", text, "条件を確認する。", "何を変えるか。", "どんな条件ですか？")
+    wire = check_input(split_source(sel.event.lead.facts), tag_sentences(claims.sentences(draft)))
     r = judge_reply(
         dict(
-            sentences=claims.sentences(draft),
+            sentences=wire["sentences"],
             reference=claims.reference(sel, draft, ("test",)),
-            source_data=dict(facts=sel.event.lead.facts),
+            source_data=dict(facts=wire["facts"]),
         ),
         "妥当",
     )
-    q = r["claims"][1]
-    r["claims"][1:2] = [
-        dict(q, end=text.index("、") + 1),
-        dict(q, verdict=verdict, evidence=evidence),
-    ]
+    verdicts = r["claims"][1]["verdicts"]
+    verdicts.append(dict(verdicts[0], verdict=verdict, evidence=evidence))
     args = draft, sel, ("test",), r
     with pytest.raises(claims.JudgeHold) as error:
         claims.verify_claims(*args)
     assert error.value.detail["category"] == verdict
     (finding,) = claims.findings(*args, anchors=True)
     assert finding["category"] == verdict
-    assert finding["anchor"] == claims.digest(claims.fold(text.split("、")[1]).encode())
+    assert finding["anchor"] == claims.digest(claims.fold(text).encode())
 
 
 @pytest.mark.parametrize(
@@ -422,7 +381,7 @@ def test_group_mismatch_does_not_anchor_the_first_clause():
     b = replace(a, text=tail.replace("8ドル", "9ドル"))
     lead = SimpleNamespace(facts=[GOLD])
     ((anchor, issue),) = claims._issues(lead, [a, b])
-    assert anchor.text == a.text + b.text
+    assert anchor is a
     assert issue.detail["category"] == "VALUE_UNMATCHED"
 
 

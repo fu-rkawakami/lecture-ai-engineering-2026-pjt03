@@ -67,6 +67,7 @@ def test_two_vendors_one_get_attribution_and_revoke(isolated, monkeypatch):
                 version=a["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="架空の報道を確認",
             ),
         )

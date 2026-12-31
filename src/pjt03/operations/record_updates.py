@@ -33,7 +33,7 @@ from pjt03.discovery.pipeline import reference
 from pjt03.discovery.publisher_links import collision_names, official_hit
 from pjt03.discovery.publishers import publication_key, recognized_issuer
 from pjt03.discovery.record_replay import Group, resolve_group
-from pjt03.editorial.checks import ARTICLE_FIELDS
+from pjt03.editorial.checks import ARTICLE_FIELDS, SIX_FIELDS
 
 from .release_identity import covered
 from .releases import allowed
@@ -408,11 +408,11 @@ class RecordCalls(Calls):
     def __call__(self, event, stage, **fields):
         reply = super().__call__(event, stage, **fields)
         if stage == "article" and "correction_version" not in fields:
-            self.validate_article(reply)
+            self.validate_article(reply, six=fields.get("six", False))
         return reply
 
-    def validate_article(self, reply):
-        if type(reply) is not dict or set(reply) != set(ARTICLE_FIELDS):
+    def validate_article(self, reply, *, six=False):
+        if type(reply) is not dict or set(reply) != set(SIX_FIELDS if six else ARTICLE_FIELDS):
             raise Hold("INVALID_OUTPUT")
         if len(self.models) > 1:
             names = "|".join(re.escape(name) for name in sorted(self.models, key=len, reverse=True))

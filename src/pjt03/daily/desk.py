@@ -7,17 +7,19 @@ from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, millis, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
-from pjt03.daily import early, quality
+from pjt03.daily import early, quality, warnings
 from pjt03.daily.approval import (
     approved_attachment,
     article_seal,
+    bind_draft,
+    check_draft_version,
     is_approved,
     proof_binding,
     question_approval,
 )
 from pjt03.daily.publication import ISSUE, prepare_issue
 from pjt03.editorial.flags import review_flags
-from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, plain
+from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, legacy_fields, plain
 from pjt03.learning.scoring import feedback
 
 NEWS = "NEWS"
@@ -43,6 +45,28 @@ def decision_key(store, key, version):
     return dict(pk="DECISION#" + key, sk=f"V#{version}")
 
 
+def check_news_version(store, row):
+    six = check_draft_version(row)
+    # Only the matching manual edit describes this item. Later rewrites and quiz edits
+    # legitimately change the item digest. A retry may advance revision, not review_version.
+    version = row.get("review_version")
+    if version and "release" not in row:
+        last = next(
+            (
+                e["action"]
+                for e in reversed(row.get("operator_log", ()))
+                if e["action"] in ("edit_article", "edit_question", "ai_rewrite")
+            ),
+            None,
+        )
+        if last == "edit_article" or row["state"] == "RECHECK":
+            key = decision_key(store, row["sk"], version - 1)
+            log = store.get(key["pk"], key["sk"])
+            if "after" in log and log["after"] != digest(encoded(row["item"])):
+                raise Hold("REVISION_MISMATCH")
+    return six
+
+
 def minute(day, hour, minute=0):
     return datetime.combine(day, time(hour, minute), JST)
 
@@ -60,10 +84,11 @@ def _view(row, private=False):
         item["source_kind"] = rights.get("source_kind", "official")
         if rights.get("source_date"):
             item["source_date"] = rights["source_date"]
-        if not private and "sections" in rights:
+        if not private and ("sections" in rights or "fulltext" in rights):
             from pjt03.operations.bulletin_overlap import references
 
-            item["sources"] = references(rights, item["url"])
+            if refs := references(rights, item["url"]):
+                item["sources"] = refs
     elif item.get("url", "").startswith("https://arxiv.org/abs/"):
         item["source_kind"] = "research"
     if "source_date" not in item and row.get("published_at"):
@@ -78,7 +103,7 @@ def _view(row, private=False):
             with_question=row["with_question"] or bool(activated),
             flags=_flags(row),
             issue=row.get("issue") or row.get("rewrite_issue", ""),
-            **row["evidence"],
+            **{k: v for k, v in row["evidence"].items() if k != "warning_refs"},
         )
     item.pop("why", None)
     item["news_kind"] = "product" if row.get("release") else "paper"
@@ -139,15 +164,20 @@ def _evidence_sources(row, view):
     ):
         return None
     rights = row.get("release", {}).get("rights", {})
-    if "sections" in rights:
+    if "sections" in rights or rights.get("fulltext", {}).get("url", url) != url:
         from pjt03.operations.bulletin_overlap import references
 
-        # The related section is a cross-reference, not evidence for a lead claim.
+        # Secondary release headings have no independent facts. The document does.
+        split = rights.get("fulltext", {}).get("first", len(facts))
         return [
             dict(
                 display_name=ref["issuer"],
                 url=_safe_https_url(ref["url"]),
-                fact_indices=[] if i else list(range(len(facts))),
+                fact_indices=list(range(split, len(facts)))
+                if ref["url"] != url
+                else []
+                if i
+                else list(range(split)),
             )
             for i, ref in enumerate(references(rights, url))
         ]
@@ -245,7 +275,7 @@ class Desk:
             and rights["review_until"] == row["review_until"]
             and release["version"] == row["evidence"]["source_version"]
             and (
-                not ("record_grant" in rights or "bulletin" in rights)
+                not ("record_grant" in rights or "bulletin" in rights or "fulltext" in rights)
                 or rights["version"] == release["version"]
             )
             and rights["grant"] == self.permit.grant
@@ -263,6 +293,11 @@ class Desk:
             if "release" in r and r["state"] in ("READY", "APPROVED", "PUBLISHED", "REWRITE")
         ]
         if protected:
+            if any(
+                "fulltext" in r["release"]["rights"] and len(encoded(r)) >= 340_000
+                for r in protected
+            ):
+                raise Hold("INPUT_TOO_LARGE")
             binding = self.store.get("SETUP", "READY")
             now = self.now()
             if not all(self._usable(r, binding, at=now) for r in protected):
@@ -335,6 +370,8 @@ class Desk:
             story.source.source_id in PRODUCT_KINDS
         ):
             raise Hold("PURPOSE_DENIED")
+        if release and "document" in release["rights"] and "fulltext" not in release["rights"]:
+            raise Hold("EVIDENCE_REQUIRED")
         if eid in self.permit.excluded or record["status"] != "DRAFT" or record["event_id"] != eid:
             raise Hold("PURPOSE_DENIED")
         if self.store.get(NEWS, eid):
@@ -346,8 +383,7 @@ class Desk:
             url=story.url,
             source=publisher_name(story.announcement),
             primary=s["primary"],
-            related=s["related"],
-            topic=s["topic"],
+            **legacy_fields(s),
             relation=s["relation"],
             strength=s["strength"],
             why=s["reason"],
@@ -358,10 +394,9 @@ class Desk:
         evidence = dict(
             facts=list(story.facts),
             original_title=story.title,
-            claims=record["proof"]["claims"],
-            reference=record["proof"]["reference"],
             source_version=story.version,
         )
+        warnings.set_proof(evidence, record["proof"])
         row = dict(
             pk=NEWS,
             sk=eid,
@@ -428,6 +463,9 @@ class Desk:
                 evidence["source_version"],
                 evidence["original_title"],
             )
+        if item.get("article_format") == "six":
+            row["draft_format"] = "six"
+        bind_draft(row)
         row["proof_binding"] = proof_binding(row)
         self._commit(row, *related)
         return True
@@ -625,6 +663,7 @@ class Desk:
 
                 view["discovery_source_ids"] = valid_ids(row.get("discovery_source_ids"))
                 view["evidence_sources"] = _evidence_sources(row, view)
+                warnings.attach(row, view)
             return view
 
         items = [
@@ -650,12 +689,41 @@ class Desk:
         self.check(self.now())
         return rows
 
-    def decide(self, id, version, action, reason, *, confirmed=False, review=None):
+    def decide(
+        self,
+        id,
+        version,
+        action,
+        reason,
+        *,
+        confirmed=False,
+        confirmed_article_format=None,
+        warning_reviews=None,
+        review=None,
+    ):
         row = self.store.get(NEWS, id)
         if not row or "archived_at" in row or row["revision"] != version:
             raise Hold("REVISION_MISMATCH")
         now = self.now()
         self.check(now, row["grant"])
+        if action in ("approve", "approve_both", "approve_question", "rewrite"):
+            six = check_news_version(self.store, row)
+            if six and action in ("approve_both", "approve_question"):
+                raise Hold("REVIEW_REQUIRED")
+            if action in ("approve", "approve_both") and (six or "discussion" in row["item"]):
+                if (
+                    confirmed_article_format != ("six" if six else "legacy")
+                    or confirmed is not True
+                ):
+                    raise Hold("REVIEW_REQUIRED")
+            elif confirmed_article_format is not None:
+                raise Hold("REVISION_MISMATCH")
+        elif confirmed_article_format is not None:
+            raise Hold("INVALID_ACTION")
+        if warning_reviews is not None and (
+            action != "approve" or confirmed_article_format != "six"
+        ):
+            raise Hold("INVALID_ACTION")
         schedule = action == "approve_question" and row["state"] == "PUBLISHED"
         if "release" in row and action.startswith("approve"):
             if not schedule and now > approval_cutoff(row):
@@ -710,6 +778,7 @@ class Desk:
                 raise Hold("WINDOW_CLOSED")
             if row.get("proof_binding") != proof_binding(row):
                 raise Hold("REVISION_MISMATCH")
+            warnings.require_reviews(row, warning_reviews)
             if _flags(row) and confirmed is not True:
                 raise Hold("REVIEW_REQUIRED")
             if action == "approve_both" and not row["item"]["question"]:
@@ -739,8 +808,14 @@ class Desk:
             grant=row["grant"],
             seal=row.get("seal"),
         )
+        if warning_reviews:
+            log["warning_reviews"] = warning_reviews
         if schedule:
             log["question_approval"] = row["question_approval"]
+        if action in ("approve", "rewrite", "reject"):
+            if action == "reject":
+                check_news_version(self.store, row)
+            bind_draft(row)
         self._commit(row, log, *related)
 
     def publish(self):
@@ -791,6 +866,10 @@ class Desk:
         )
 
     def detail(self, id, *, allow_published_view=True):
+        return self.publication(id, allow_published_view=allow_published_view)[0]
+
+    def publication(self, id, *, allow_published_view):
+        """Return the public projection and its exact backing row for conditional writes."""
         row = self.store.get(NEWS, id)
         if (
             not row
@@ -801,7 +880,7 @@ class Desk:
         ):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
-        return _view(row)
+        return _view(row), row
 
     def answer(self, id, version, choice, reason):
         item = self.detail(id, allow_published_view=False)
@@ -837,7 +916,11 @@ class Desk:
             visible += int(item["date"] == today)
             if (
                 start <= date.fromisoformat(item["date"]) <= end
-                and (not number or number in (item["primary"], *item["related"]))
+                and (
+                    not number
+                    or number == item["primary"]
+                    or ("related" in item and number in item["related"])
+                )
                 and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
             ):
                 matches.append((row["rank"], item))

@@ -42,6 +42,7 @@ def signed(isolated, monkeypatch):
             version=1,
             action="approve",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="架空の出典",
         ),
     )
@@ -124,6 +125,7 @@ def test_week_carry_after_the_first_purge(isolated, monkeypatch):
             version=draft["version"],
             action="approve",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="確認",
         ),
     )
@@ -164,3 +166,54 @@ def test_date_only_record_is_not_an_exact_timestamp():
     _fresh("2026-12-18", None, at, at)
     with pytest.raises(Hold, match="OUTSIDE_WINDOW"):
         _fresh("2026-12-18", None, millis(MORNING + timedelta(days=1)), at)
+
+
+@pytest.mark.parametrize("repaired", [False, True])
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_six_decision_after_carry_cleanup(isolated, monkeypatch, repaired, action):
+    from test_six_articles import approval, paper
+
+    store, clock = isolated
+    clock.at = minute(FIRST - timedelta(days=1), 16)
+    paper(isolated, monkeypatch, fail=int(repaired))
+    (row,) = store.query("NEWS", "")
+    assert ("previous" in row) == repaired
+    clock.at = minute(FIRST, 7)
+    wake(isolated)
+    clock.advance(900)
+    wake(isolated)
+    clock.at = minute(FIRST + timedelta(days=1), 6, 40)
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["carried"] and "previous" not in store.get("NEWS", row["sk"])
+    request = (
+        approval(draft)
+        if action == "approve"
+        else dict(
+            id=draft["id"], version=draft["version"], action=action, confirmed=False, reason="確認"
+        )
+    )
+    call(isolated, "admin/decision", request)
+    assert store.get("NEWS", row["sk"])["state"] == (
+        "APPROVED" if action == "approve" else "REJECTED"
+    )
+
+
+def test_carry_cleanup_does_not_rebind_invalid_draft(isolated, monkeypatch):
+    from test_six_articles import paper
+
+    from pjt03.common.config import Hold
+    from pjt03.daily.approval import check_draft_version
+    from pjt03.daily.retention import _clear_news
+
+    store, clock = isolated
+    clock.at = minute(FIRST - timedelta(days=1), 16)
+    paper(isolated, monkeypatch, fail=1)
+    (row,) = store.query("NEWS", "")
+    assert "previous" in row
+    row["draft_binding"] = "invalid"
+    store.commit(row)
+    _clear_news(store, row["review_until"])
+    saved = store.get("NEWS", row["sk"])
+    assert "previous" not in saved
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        check_draft_version(saved)

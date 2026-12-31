@@ -172,6 +172,10 @@ def _replay(receipt, fingerprint, now):
 def _prepare(desk, day, entry, path, data):
     row = entry["draft"]
     version = entry["revision"]
+    try:
+        held.check_draft_version(row, entry)
+    except Hold:
+        raise ApiError(409, "REVISION_MISMATCH") from None
     if version != data["version"]:
         raise ApiError(409, "REVISION_MISMATCH")
     blocked = _blocked(desk, day, row, held._open(desk, day))
@@ -181,7 +185,7 @@ def _prepare(desk, day, entry, path, data):
     if path == PROPOSE:
         if row.get("proposal_count", 0) >= LIMIT:
             raise ApiError(409, "PROPOSAL_LIMIT")
-        if not row.get("findings"):
+        if not any(f["field"] != "discussion" for f in row.get("findings", ())):
             raise ApiError(409, "INVALID_STATE")
         expires = min(entry["expires_at"] * 1000, millis(minute(day, 6, 30)))
         row["proposal_count"] = row.get("proposal_count", 0) + 1
@@ -216,6 +220,8 @@ def _prepare(desk, day, entry, path, data):
                 raise ApiError(400, "INVALID_INSTRUCTION") from None
         if not instruction and all(d["decision"] == "skip" for d in decisions):
             return dict(id=data["id"], version=version, outcome="unchanged")
+        if any(p["field"] == "discussion" for p in proposals["items"]):
+            raise ApiError(409, "PROPOSAL_SET_INVALID")
         row["pending_revision"] = dict(
             proposal_set_id=proposals["id"],
             base_version=proposals["base_version"],
@@ -273,6 +279,8 @@ def request(store, clock, path, data):
         if not held._active(desk, day, entry):
             raise ApiError(409, "PERMISSION_CHANGED")
         changes = [entry] if result["outcome"] == "queued" else []
+        if changes:
+            held.bind_draft(entry["draft"], entry["revision"])
         store.commit(
             receipt, *changes, active_grant=desk.permit.grant, setup_revision=binding["revision"]
         )

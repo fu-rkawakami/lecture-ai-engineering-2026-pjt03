@@ -1,11 +1,10 @@
-"""Independent article, revision and judge treatments for licensed official updates."""
+"""Independent article treatments for licensed official updates."""
 
 import re
 from dataclasses import dataclass
 
 from pjt03.common.config import Hold
-from pjt03.editorial.checks import BODY_FIELDS, read_article
-from pjt03.editorial.field_repair import fields_for, merge_fields
+from pjt03.editorial.checks import BODY_FIELDS
 from pjt03.editorial.selection import ROOT, fold
 
 PROMPTS = ROOT / "prompts"
@@ -21,8 +20,6 @@ def uses_detail(rights):
 class Treatment:
     adaptive: bool = False
     basis: bool = False
-    partial: bool = False
-    judge: bool = False
     split_detail: bool = False
 
 
@@ -53,32 +50,14 @@ def check_detail(output):
         raise Hold("DETAIL_NOT_DISTINCT")
 
 
-def targets(repair):
-    if not repair:
-        return ()
-    feedback = repair["feedback"]
-    if feedback["reason"] not in {
-        "PREMISE_REQUIRED",
-        "EVIDENCE_REQUIRED",
-        "INVALID_INFERENCE",
-        "CONTRADICTION",
-    }:
-        return ()
-    names = fields_for(feedback["field"], repair.get("other_findings", []))
-    # Rewriting the summary may invalidate the premises of every inference.
-    return () if "summary" in names else names
-
-
-def apply_policy(prompt, stage, treatment, event, fields, *, detail_premises=False):
+def apply_policy(prompt, stage, treatment, event, fields, *, detail_premises=False, six=False):
     if event.routes != ("bulletin",):
         raise Hold("PURPOSE_DENIED")
     if treatment.split_detail and not (detail_premises and treatment.adaptive):
         raise Hold("PURPOSE_DENIED")
-    if stage == "check" and treatment.judge:
-        return prompt + "\n" + (PROMPTS / "bulletin-judge.txt").read_text(encoding="utf-8")
     if stage != "article":
         return prompt
-    if treatment.adaptive:
+    if treatment.adaptive and not six:
         style = format_for(event.lead.facts)
         prompt = (PROMPTS / "bulletin-article.txt").read_text(encoding="utf-8")
         brief = _brief(event.lead.facts, treatment)
@@ -101,7 +80,7 @@ def apply_policy(prompt, stage, treatment, event, fields, *, detail_premises=Fal
     return prompt
 
 
-def article_output(output, treatment, event, repair):
+def article_output(output, treatment, event, *, six=False):
     if event.routes != ("bulletin",) or type(output) is not dict:
         raise Hold("INVALID_OUTPUT")
     if treatment.basis:
@@ -124,19 +103,13 @@ def article_output(output, treatment, event, repair):
             ):
                 raise Hold("INVALID_BASIS")
         output = output["draft"]
-    if treatment.partial and targets(repair):
-        output = merge_fields(
-            read_article(repair["previous"]),
-            output,
-            repair["feedback"]["field"],
-            repair.get("other_findings", []),
-        )
     if (
-        treatment.adaptive
+        not six
+        and treatment.adaptive
         and _brief(event.lead.facts, treatment)
         and set(output).intersection(BODY_FIELDS)
     ):
         raise Hold("INVALID_OUTPUT")
-    if treatment.split_detail:
+    if treatment.split_detail and not six:
         check_detail(output)
     return output

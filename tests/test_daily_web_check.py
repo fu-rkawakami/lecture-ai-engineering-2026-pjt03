@@ -25,7 +25,9 @@ def morning(job, local_reader):
     desk.store.commit(dict(pk="SETUP", sk="READY", purpose="daily", grant=desk.permit.grant))
     queue(desk, "accepted")
     night(desk)
-    desk.decide("accepted", 1, "approve_both", "確認済み")
+    desk.decide(
+        "accepted", 1, "approve_both", "確認済み", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     yield desk, local_reader(desk)
     assert not calls

@@ -71,6 +71,7 @@ def test_new_rss_lead_to_review_and_publication(isolated, monkeypatch):
             version=article["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="架空例の照合",
         ),
     )
@@ -235,6 +236,7 @@ def test_five_distinct_direct_editions_in_owner_window(isolated, monkeypatch):
                 version=r["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="架空例",
             ),
         )

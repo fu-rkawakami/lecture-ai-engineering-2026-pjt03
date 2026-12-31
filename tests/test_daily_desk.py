@@ -155,11 +155,15 @@ def test_cutoff_with_delayed_recovery_and_question_approval(desk):
     night(desk)
     for key in ("before", "exact", "late"):
         queue(desk, key)
-    desk.decide("before", 1, "approve", "記事のみ")
+    desk.decide(
+        "before", 1, "approve", "記事のみ", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = CUTOFF
-    desk.decide("exact", 1, "approve_both", "設問も確認")
+    desk.decide(
+        "exact", 1, "approve_both", "設問も確認", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.advance(1)
-    desk.decide("late", 1, "approve", "締切後")
+    desk.decide("late", 1, "approve", "締切後", confirmed=True, confirmed_article_format="legacy")
     with pytest.raises(Hold, match="TOO_EARLY"):
         desk.publish()
     desk.clock.at = MORNING + timedelta(minutes=5)
@@ -180,7 +184,9 @@ def test_rank_three_slots_and_carry_to_next_issue(desk):
     night(desk)
     for key, age in (("middle", 20), ("old", 24), ("new", 15), ("weak", 14)):
         queue(desk, key, age=age, strength="中" if key == "weak" else "強")
-        desk.decide(key, 1, "approve", "確認済み")
+        desk.decide(
+            key, 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy"
+        )
     desk.clock.at = MORNING
     issue = desk.publish()
     assert issue["ids"] == ["new", "middle", "old"] and issue["carry"] == 1
@@ -194,7 +200,9 @@ def test_freshness_at_publication_and_seal_before_and_after(desk):
     night(desk)
     for key, age in (("edge", 72), ("stale", 72 + 1 / 3600), ("changed", 17)):
         queue(desk, key, age=age)
-        desk.decide(key, 1, "approve_both", "確認済み")
+        desk.decide(
+            key, 1, "approve_both", "確認済み", confirmed=True, confirmed_article_format="legacy"
+        )
     row = desk.store.get("NEWS", "changed")
     row["item"]["title"] = "承認後に書き換え"
     desk.store.commit(row)
@@ -212,7 +220,9 @@ def test_freshness_at_publication_and_seal_before_and_after(desk):
 def test_changed_grant_and_expiration_block_publication_and_reading(desk):
     night(desk)
     queue(desk, "article")
-    desk.decide("article", 1, "approve_both", "確認済み")
+    desk.decide(
+        "article", 1, "approve_both", "確認済み", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     desk.publish()
     version = desk.detail("article")["version"]
@@ -245,14 +255,16 @@ def test_no_news_is_distinct_from_pending_and_failed_even_without_visible_record
 def test_partial_failure_and_pending_review_preserve_previous_issue(desk):
     night(desk)
     queue(desk, "past", age=16)
-    desk.decide("past", 1, "approve", "確認済み")
+    desk.decide("past", 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy")
     desk.clock.at = MORNING
     assert desk.publish()["ids"] == ["past"]
     queue(desk, "pending", age=15)
     queue(desk, "rejected")
     desk.decide("rejected", 1, "reject", "根拠不足")
     with pytest.raises(Hold):
-        desk.decide("rejected", 2, "approve", "却下済み")
+        desk.decide(
+            "rejected", 2, "approve", "却下済み", confirmed=True, confirmed_article_format="legacy"
+        )
     night(desk, DAY + timedelta(days=1), "FAILED")
     desk.clock.advance(86400)
     issue = desk.publish()
@@ -269,7 +281,14 @@ def test_flagged_claim_needs_operator_acknowledgement(desk):
     assert "比較条件" in admin([view], "token")
     with pytest.raises(Hold):
         desk.decide("flag", view["version"], "approve", "未確認")
-    desk.decide("flag", view["version"], "approve", "出典と比較条件を確認", confirmed=True)
+    desk.decide(
+        "flag",
+        view["version"],
+        "approve",
+        "出典と比較条件を確認",
+        confirmed=True,
+        confirmed_article_format="legacy",
+    )
     assert desk.admin()[0]["state"] == "APPROVED"
 
 
@@ -280,7 +299,9 @@ def test_rank_uses_scheduled_morning_on_first_success(desk, delay, offset, first
     for key, age in zip("abcd", [15, 16, 17, 18], strict=True):
         due = MORNING + timedelta(days=7, minutes=offset) if key == "d" else None
         queue(desk, key, age=age, deadline=due)
-        desk.decide(key, 1, "approve", "確認済み")
+        desk.decide(
+            key, 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy"
+        )
     desk.clock.at = MORNING + timedelta(minutes=delay)
     expected = ["d", "a", "b"] if first else ["a", "b", "c"]
     assert desk.publish()["ids"] == expected
@@ -292,7 +313,9 @@ def test_rank_uses_scheduled_morning_on_first_success(desk, delay, offset, first
 def test_late_wake_rechecks_actual_expiry(desk):
     night(desk)
     queue(desk, "expired", deadline=MORNING + timedelta(minutes=5))
-    desk.decide("expired", 1, "approve", "確認済み")
+    desk.decide(
+        "expired", 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING + timedelta(minutes=5)
     issue = desk.publish()
     assert issue["ids"] == [] and issue["stale"] == 1
@@ -308,7 +331,9 @@ def test_expiry_during_publication_reselects_without_leaking_stale_writes(
     for key, age in [("soon", 12), ("old", 72), ("a", 15), ("b", 16), ("c", 17)]:
         deadline = MORNING + timedelta(seconds=1) if key == "soon" else None
         queue(desk, key, age=age, deadline=deadline)
-        desk.decide(key, 1, "approve", "確認済み")
+        desk.decide(
+            key, 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy"
+        )
     desk.clock.at = MORNING
     original_query = desk.store.query
     prepare = module.prepare_issue
@@ -348,14 +373,18 @@ def test_unselected_and_pending_expire_before_issue_commit(
     night(desk)
     for key in "abc":
         queue(desk, key)
-        desk.decide(key, 1, "approve", "確認済み")
+        desk.decide(
+            key, 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy"
+        )
     queue(
         desk,
         "fourth",
         strength="中",
         deadline=MORNING + timedelta(seconds=1) if expire_fourth else None,
     )
-    desk.decide("fourth", 1, "approve", "確認済み")
+    desk.decide(
+        "fourth", 1, "approve", "確認済み", confirmed=True, confirmed_article_format="legacy"
+    )
     queue(desk, "pending", age=72 if expire_pending else 24)
     desk.clock.at = MORNING
     prepare = module.prepare_issue
@@ -403,7 +432,14 @@ def test_archived_pending_item_cannot_be_approved_or_edited(desk):
     desk.store.commit(row)
     assert not desk.admin()
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
-        desk.decide("archived", row["revision"], "approve", "退避済み")
+        desk.decide(
+            "archived",
+            row["revision"],
+            "approve",
+            "退避済み",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
     with pytest.raises(Hold, match="PURPOSE_DENIED"):
         edit(desk, "archived", row["revision"], "replace", {}, "退避済み")
 
@@ -441,7 +477,14 @@ def test_admin_article_provenance_fields_and_reader_no_leak(desk):
         }
     ]
 
-    desk.decide("new_item", new_view["version"], "approve", "確認済み")
+    desk.decide(
+        "new_item",
+        new_view["version"],
+        "approve",
+        "確認済み",
+        confirmed=True,
+        confirmed_article_format="legacy",
+    )
     desk.clock.at = MORNING
     desk.publish()
     for reader_view in (desk.detail("new_item"), *desk.listing()[0]):

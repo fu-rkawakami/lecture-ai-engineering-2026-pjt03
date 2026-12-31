@@ -4,12 +4,12 @@ from dataclasses import asdict, replace
 from datetime import date
 
 import pytest
+from judge_reply import tagged
 
 from pjt03.common.config import Hold
 from pjt03.editorial.bulletin_policy import Treatment
 from pjt03.editorial.checks import read_article
 from pjt03.editorial.claims import (
-    PremiseGap,
     findings,
     reference,
     sentences,
@@ -45,7 +45,6 @@ def example(*, brief=False):
         claims.append(
             dict(
                 sentence=i,
-                end=None,
                 kind="fact" if fact else "inference",
                 evidence=[int(i == 2)] if fact else [],
                 premise_ids=[] if fact else [2],
@@ -53,47 +52,47 @@ def example(*, brief=False):
                 reason="架空例",
             )
         )
+    claims = tagged(claims, sel.event.lead.facts)
     return draft, sel, dict(reference=reference(sel, draft, GRANTS), claims=claims)
 
 
 def test_detail_alone_supports_an_inference_and_preserves_the_source_number():
     draft, sel, reply = example()
-    with pytest.raises(PremiseGap) as caught:
-        verify_claims(draft, sel, GRANTS, reply)
-    assert caught.value.detail["category"] == "NO_SUMMARY_REFERENCE"
-    proof = verify_claims(draft, sel, GRANTS, reply, detail_premises=True)
+    proof = verify_claims(draft, sel, GRANTS, reply)
     assert proof.refs("explanation") == (1,)
-    assert findings(draft, sel, GRANTS, reply, detail_premises=True) == []
+    assert findings(draft, sel, GRANTS, reply) == []
     assert proof.reference == reply["reference"]
 
 
 @pytest.mark.parametrize("brief", [False, True])
-@pytest.mark.parametrize("refs", [[1], [1, 2]])
-def test_summary_and_mixed_premises_still_pass(brief, refs):
+@pytest.mark.parametrize("refs", [["A01"], ["A02"], ["A02", "A03"], ["A02", "A02"]])
+def test_any_article_fact_supports_an_inference(brief, refs):
     draft, sel, reply = example(brief=brief)
     for c in reply["claims"][3:]:
-        c["premise_ids"] = refs
-    assert verify_claims(draft, sel, GRANTS, reply) == verify_claims(
-        draft, sel, GRANTS, reply, detail_premises=True
-    )
+        c["verdicts"][0]["evidence"] = refs
+    proof = verify_claims(draft, sel, GRANTS, reply)
+    assert proof.claims[-1].premise_ids == tuple(sorted({int(tag[1:]) - 1 for tag in refs}))
 
 
-def test_brief_requires_summary_even_in_detail_mode():
-    draft, sel, reply = example(brief=True)
-    reply["claims"][-1]["premise_ids"] = [0]
-    with pytest.raises(Hold) as caught:
-        verify_claims(draft, sel, GRANTS, reply, detail_premises=True)
-    assert caught.value.detail["category"] == "NO_BODY_REFERENCE"
-
-
-@pytest.mark.parametrize("refs", [[], [0], [2, 2], [2, 3], [4], [5], [-1], [True]])
-def test_invalid_or_title_only_premises_do_not_pass(refs):
+@pytest.mark.parametrize(
+    ("refs", "reason", "category"),
+    [
+        ([], "PREMISE_REQUIRED", "MISSING_PREMISE"),
+        (["A03", "A04"], "PREMISE_REQUIRED", "INFERENCE_REFERENCE"),
+        (["A05"], "PREMISE_REQUIRED", "INFERENCE_REFERENCE"),
+        (["A06"], "PREMISE_REQUIRED", "INFERENCE_REFERENCE"),
+        (["A99"], "BAD_REFERENCE", None),
+        (["S001"], "BAD_REFERENCE", None),
+        ([True], "BAD_REFERENCE", None),
+    ],
+)
+def test_invalid_premises_do_not_pass(refs, reason, category):
     draft, sel, reply = example()
-    reply["claims"][4]["premise_ids"] = refs
-    with pytest.raises(Hold) as caught:
-        verify_claims(draft, sel, GRANTS, reply, detail_premises=True)
-    if refs == [0]:
-        assert caught.value.detail["category"] == "NO_BODY_REFERENCE"
+    reply["claims"][4]["verdicts"][0]["evidence"] = refs
+    with pytest.raises(Hold, match=reason) as caught:
+        verify_claims(draft, sel, GRANTS, reply)
+    if category:
+        assert caught.value.detail["category"] == category
 
 
 @pytest.mark.parametrize(
@@ -106,9 +105,9 @@ def test_invalid_or_title_only_premises_do_not_pass(refs):
 )
 def test_detail_must_be_verified(patch, reason):
     draft, sel, reply = example()
-    reply["claims"][2].update(patch)
+    reply["claims"][2]["verdicts"][0].update(patch)
     with pytest.raises(Hold, match=reason):
-        verify_claims(draft, sel, GRANTS, reply, detail_premises=True)
+        verify_claims(draft, sel, GRANTS, reply)
 
 
 def test_detail_cannot_introduce_a_number_or_validate_a_changed_revision():
@@ -116,10 +115,10 @@ def test_detail_cannot_introduce_a_number_or_validate_a_changed_revision():
     for field in ("detail", "significance"):
         changed = replace(draft, **{field: "利用には月額100ドルを要する。"})
         with pytest.raises(Hold, match="REVISION_MISMATCH"):
-            verify_claims(changed, sel, GRANTS, reply, detail_premises=True)
+            verify_claims(changed, sel, GRANTS, reply)
         revised = dict(reply, reference=reference(sel, changed, GRANTS))
         with pytest.raises(Hold, match="NUMBER_MISMATCH"):
-            verify_claims(changed, sel, GRANTS, revised, detail_premises=True)
+            verify_claims(changed, sel, GRANTS, revised)
 
 
 @pytest.mark.parametrize("route", ["arxiv", "bulletin"])
@@ -130,11 +129,8 @@ def test_only_the_instruction_changes_for_the_same_check(route):
     old, source = inputs(event, "check", **CONTEXT, **fields)
     new, same = inputs(event, "check", detail_premises=True, **CONTEXT, **fields)
     assert source == same
-    assert "summary の事実を必ず含める" in old
-    assert "detail だけでもよい" in new
-    assert "summary の事実を必ず含める" not in new
-    if route == "bulletin":
-        assert "summary の指定は不要" in new
+    assert "要約からの提案" in old and "本文からの提案" in new
+    assert "summary の事実" not in old + new
     with pytest.raises(Hold, match="PURPOSE_DENIED"):
         inputs(event, "select", detail_premises=True, **CONTEXT)
     with pytest.raises(Hold, match="PURPOSE_DENIED"):

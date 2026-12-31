@@ -108,6 +108,7 @@ def test_secondary_to_publication(isolated, monkeypatch, kind, recurring):
             version=article["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="資料の照合済み",
         ),
     )

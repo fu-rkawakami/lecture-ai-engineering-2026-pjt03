@@ -128,7 +128,7 @@ def save_hold(desk, day, event, draft, selection, reason, *, repairable=False):
                 source_version=story.version,
                 url=story.url,
                 primary=selection.primary,
-                topic=selection.topic,
+                **({"topic": selection.topic} if hasattr(selection, "topic") else {}),
                 why=selection.reason,
                 strength=selection.strength,
             ),

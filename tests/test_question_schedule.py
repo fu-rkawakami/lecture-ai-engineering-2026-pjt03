@@ -29,7 +29,7 @@ NEXT = MORNING + timedelta(days=1)
 def article(desk):
     night(desk)
     queue(desk, "a")
-    desk.decide("a", 1, "approve", "記事だけ")
+    desk.decide("a", 1, "approve", "記事だけ", confirmed=True, confirmed_article_format="legacy")
     desk.clock.at = MORNING
     desk.publish()
     return desk.store.get("NEWS", "a")
@@ -168,7 +168,14 @@ def test_final_day_rejects_new_schedule_even_with_evidence(isolated, monkeypatch
     assert wake(isolated) == "DONE"
     current = Desk(store, clock, runtime.active(store, clock.at))
     (draft,) = current.admin()
-    current.decide(draft["id"], draft["version"], "approve", "記事だけ", confirmed=True)
+    current.decide(
+        draft["id"],
+        draft["version"],
+        "approve",
+        "記事だけ",
+        confirmed=True,
+        confirmed_article_format="legacy",
+    )
     clock.at = early.LAST.replace(hour=7)
     assert wake(isolated) == "PUBLISHED"
     (row,) = current.admin()
@@ -201,6 +208,11 @@ def test_product_release_and_paper_against_live_permissions(isolated, monkeypatc
                     version=draft["version"],
                     action=action,
                     confirmed=True,
+                    **(
+                        {"confirmed_article_format": "legacy"}
+                        if action in ("approve", "approve_both")
+                        else {}
+                    ),
                     reason="確認",
                 ),
             )

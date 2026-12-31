@@ -92,6 +92,7 @@ const makeArticle = (overrides = {}) => ({
   id: ID_1,
   version: 2,
   state: "HELD",
+  findings: [{field: "summary"}],
   release_hold: true,
   editable: true,
   title: "見出し",
@@ -475,4 +476,39 @@ test("helpers cover empty reason fallback, UUID v4, diffs, and all error message
     code: "PAUSED",
     retry_at: undefined,
   });
+});
+
+test("discussion cannot trigger proposals or authorize a mixed set, but remains editable and readable", () => {
+  const question = makeProposal({ field: "discussion" });
+  const mixed = makeProposalSet({items: [question, makeProposal({proposal_id: PROP_2})]});
+  for (const format of [{}, {article_format: "six", detail: "詳細"}]) {
+    const article = makeArticle({ ...format, findings: [{field: "discussion"}] });
+    assert.equal(canRequestProposals(article), false);
+    assert.equal(canRequestProposals({...article, findings: [...article.findings, {field: "focus"}]}), true);
+    const revision = makeLastRevision({proposals: [question], prior_body: {...makeLastRevision().prior_body, ...format}});
+    const saved = {...article, correction: makeCorrection({proposal_set: mixed, last_revision: revision})};
+    assert.ok(isCorrectionArticle(saved));
+    assert.equal(canSubmitRevisions(saved), false);
+    assert.ok(canDirectEditHold(saved));
+  }
+});
+
+test("six-field corrections require a matching complete prior body and use the new labels", () => {
+  const prior = { ...makeLastRevision().prior_body, article_format: "six", detail: "詳細" };
+  const current = { ...prior, detail: "修正済み", explanation: "講義", focus: "着目", discussion: "問い？" };
+  const row = (before, patch = {}) => makeArticle({
+    ...current, correction: makeCorrection({ last_revision: makeLastRevision({ prior_body: before }) }), ...patch,
+  });
+  assert.ok(isCorrectionArticle(row(prior)));
+  assert.deepEqual(revisionDiffFields(prior, current).map(x => x.label),
+    ["詳しい内容", "講義とのつながり", "着目ポイント", "考える問い"]);
+  for (const invalid of [makeLastRevision().prior_body, { ...prior, example: "旧" }, { ...prior, focus: " " }]) {
+    assert.ok(hasMalformedCorrection(row(invalid)));
+  }
+  assert.ok(hasMalformedCorrection(row(prior, { significance: "旧" })));
+  assert.ok(hasMalformedCorrection(makeArticle({ correction: row(prior).correction })));
+  for (const field of ["example", "related_note", "significance"]) {
+    const proposal_set = makeProposalSet({ items: [makeProposal({ field })] });
+    assert.ok(hasMalformedCorrection(row(prior, { correction: makeCorrection({ proposal_set }) })));
+  }
 });

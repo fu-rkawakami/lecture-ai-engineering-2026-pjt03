@@ -73,8 +73,8 @@ def test_priority_preserves_higher_groups_and_keeps_failed_checks_held(
     labels = [e.event_id for e in events]
     check = pilot.checked_selection
 
-    def selected(event, output):
-        sel = check(event, output)
+    def selected(event, output, *, single):
+        sel = check(event, output, single=single)
         if override == "strength" and event.event_id in products:
             return replace(sel, strength="中")
         if override == "deadline" and event == events[0]:

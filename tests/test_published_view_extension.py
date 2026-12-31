@@ -821,12 +821,26 @@ def test_writes_approvals_republish_and_answers_refused_after_old_stop(isolated,
     op = det_before["operation"]
     question = det_before["question"]
 
+    interest = f"v1/news/{row['sk']}/interest"
+    version = det_before["article"]["entry_version"]
+    assert call(isolated, interest, dict(entry_version=version, interested=True))["interested"]
+    assert call(isolated, "admin/desk")["interests"]["articles"][0]["count"] == 1
+    for pk in ("OP", "STATS"):
+        (saved,) = ctx["base"].query(store.prefix + pk, "INTEREST#")
+        assert saved["expires_at"] == int(OWNER_STOP.timestamp())
+
     # After OWNER_STOP with PUBLISHED_VIEW_V1: GET returns read_only with NO operation issued.
     _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(row, issue)]))
     clock.at = OWNER_STOP + timedelta(seconds=5)
     det_after = call(isolated, f"v1/news/{row['sk']}")
     assert det_after["kind"] == "read_only"
     assert "operation" not in det_after
+
+    assert not call(isolated, "admin/desk")["interests"]["articles"]
+    for body in (None, dict(entry_version=version, interested=True)):
+        with pytest.raises(ApiError) as denied:
+            call(isolated, interest, body, query="" if body else "entry_version=" + version)
+        assert denied.value.status == 404
 
     # Answering via Desk.answer or POST /api/v1/practice/{id}/answers MUST be refused.
     scoped, sim, permit = shared_run.session(manual.current(store, clock, "owner"))
@@ -856,7 +870,14 @@ def test_writes_approvals_republish_and_answers_refused_after_old_stop(isolated,
     with pytest.raises(Hold, match="INVALID_ACTION|PERMISSION_CHANGED"):
         desk.decide(row["sk"], row["revision"], "rewrite", "note", confirmed=True)
     with pytest.raises(Hold, match="WINDOW_CLOSED|PERMISSION_CHANGED"):
-        desk.decide(row["sk"], row["revision"], "approve", "ok", confirmed=True)
+        desk.decide(
+            row["sk"],
+            row["revision"],
+            "approve",
+            "ok",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
     with pytest.raises(Hold, match="WINDOW_CLOSED|PERMISSION_CHANGED"):
         desk.decide(row["sk"], row["revision"], "approve_question", "ok", confirmed=True)
 

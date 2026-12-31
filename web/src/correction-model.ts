@@ -1,7 +1,8 @@
 import type { components } from "./generated/admin-api";
+import { isSix, sixFields, sixKeys, validSixBody } from "./article-format.ts";
 
 export type AdminCorrection = components["schemas"]["Correction"];
-export type AdminCorrectionArticle = components["schemas"]["CorrectionArticle"];
+export type AdminCorrectionArticle = components["schemas"]["CorrectionArticle"] & { findings?: { field: string }[] };
 export type AdminProposal = components["schemas"]["Proposal"];
 export type AdminProposalSet = components["schemas"]["ProposalSet"];
 export type AdminLastRevision = components["schemas"]["LastRevision"];
@@ -69,6 +70,10 @@ export const EDITABLE_FIELD_LABELS: Record<AdminEditableField, string> = {
   significance: "注目する理由と注意点",
   related_note: "関連講義の視点",
 };
+
+export function correctionLabels(item: object): Partial<Record<AdminEditableField, string>> {
+  return isSix(item) ? sixFields : EDITABLE_FIELD_LABELS;
+}
 
 const LOWER_HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -157,8 +162,9 @@ function isOptionalRetryAt(value: unknown): value is string | null {
   return value === null || isJstTime(value);
 }
 
-function isValidEditableBody(value: unknown): value is AdminEditableArticleBody {
+function isValidEditableBody(value: unknown): boolean {
   if (!isRecord(value)) return false;
+  if ("article_format" in value) return validSixBody(value);
   for (const key of ["title", "summary", "explanation", "focus", "discussion"]) {
     if (typeof value[key] !== "string") return false;
   }
@@ -296,12 +302,9 @@ export function isCorrectionArticle(item: unknown): item is AdminCorrectionArtic
   if (!isRecord(item) || item.correction === undefined) return false;
   if (!isLowerHex64(item.id) || !isVersion(item.version)) return false;
   if (!hasKey(ARTICLE_STATE_MAP, item.state)) return false;
-  for (const key of ["title", "summary", "explanation", "focus", "discussion"]) {
-    if (typeof item[key] !== "string") return false;
-  }
-  for (const key of ["detail", "example", "significance", "related_note"]) {
-    if (item[key] !== undefined && typeof item[key] !== "string") return false;
-  }
+  if (!isValidEditableBody(item)) return false;
+  if (item.findings !== undefined && (!Array.isArray(item.findings) ||
+      !item.findings.every(f => isRecord(f) && typeof f.field === "string"))) return false;
   if (!Array.isArray(item.facts) || !item.facts.every((f) => typeof f === "string")) return false;
   if (!Array.isArray(item.claims)) return false;
   for (const claim of item.claims) {
@@ -318,6 +321,11 @@ export function isCorrectionArticle(item: unknown): item is AdminCorrectionArtic
   }
   if (!isValidCorrection(item.correction, item.facts.length)) return false;
   const c = item.correction;
+  if (c.last_revision && isSix(item) !== isSix(c.last_revision.prior_body)) return false;
+  if (item.article_format === "six") {
+    const proposals = [...(c.proposal_set?.items ?? []), ...(c.last_revision?.proposals ?? [])];
+    if (proposals.some(p => !Object.hasOwn(sixFields, p.field))) return false;
+  }
   if (item.state === "READY") {
     if (
       item.release_hold !== false ||
@@ -361,6 +369,7 @@ export function canRequestProposals(article: AdminCorrectionArticle): boolean {
     article.state === "HELD" &&
     c.phase === "IDLE" &&
     c.blocked_reason === null &&
+    !!article.findings?.some(f => f.field !== "discussion" && EDITABLE_FIELD_SET.has(f.field)) &&
     c.proposal_count < CORRECTION_LIMIT &&
     c.manual_count < CORRECTION_LIMIT
   );
@@ -374,7 +383,7 @@ export function canSubmitRevisions(article: AdminCorrectionArticle): boolean {
     c.blocked_reason === null &&
     c.manual_count < CORRECTION_LIMIT &&
     c.proposal_set?.state === "READY_TO_REVIEW" &&
-    c.proposal_set.items.length > 0
+    c.proposal_set.items.length > 0 && !c.proposal_set.items.some(p => p.field === "discussion")
   );
 }
 
@@ -483,7 +492,8 @@ export function revisionDiffFields(
   current: Partial<Record<AdminEditableField, string>>,
 ): DiffRow[] {
   const rows: DiffRow[] = [];
-  for (const field of EDITABLE_FIELD_ORDER) {
+  const labels = correctionLabels(priorBody);
+  for (const field of isSix(priorBody) ? sixKeys : EDITABLE_FIELD_ORDER) {
     const before = priorBody[field];
     const after = current[field];
     if (before === undefined && after === undefined) continue;
@@ -492,7 +502,7 @@ export function revisionDiffFields(
     if (beforeText === afterText) continue;
     rows.push({
       field,
-      label: EDITABLE_FIELD_LABELS[field],
+      label: labels[field] ?? field,
       before: beforeText,
       after: afterText,
     });

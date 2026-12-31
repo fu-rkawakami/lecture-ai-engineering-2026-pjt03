@@ -237,9 +237,16 @@ def test_draft_proposal_validation(env, monkeypatch):
     sent = []
     orig_send = models.send_once
 
-    def spy_send(route, instruction, data, max_outputs, *, api_key):
+    def spy_send(route, instruction, data, max_outputs, *, api_key, legacy_selection=False):
         sent.append(data)
-        return orig_send(route, instruction, data, max_outputs, api_key=api_key)
+        return orig_send(
+            route,
+            instruction,
+            data,
+            max_outputs,
+            api_key=api_key,
+            legacy_selection=legacy_selection,
+        )
 
     monkeypatch.setattr(models, "send_once", spy_send)
     assert run(env) == "WAITING"
@@ -273,9 +280,16 @@ def test_preapproved_draft_blocked_when_primary_approvals_removed(env, monkeypat
     sent = []
     orig_send = models.send_once
 
-    def spy_send(route, instruction, data, max_outputs, *, api_key):
+    def spy_send(route, instruction, data, max_outputs, *, api_key, legacy_selection=False):
         sent.append(data)
-        return orig_send(route, instruction, data, max_outputs, api_key=api_key)
+        return orig_send(
+            route,
+            instruction,
+            data,
+            max_outputs,
+            api_key=api_key,
+            legacy_selection=legacy_selection,
+        )
 
     monkeypatch.setattr(models, "send_once", spy_send)
     assert run(env) == "WAITING"
@@ -333,6 +347,7 @@ def prepare_release(env, monkeypatch):
         version=draft["version"],
         action="approve_both",
         confirmed=True,
+        confirmed_article_format="legacy",
         reason="照合済み",
     )
 
