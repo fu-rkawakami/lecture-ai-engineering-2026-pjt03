@@ -1,0 +1,236 @@
+"""Safety history predates the owner extension. Synthetic inputs and transports only."""
+
+from datetime import date, timedelta
+
+import pytest
+from test_early_operations import isolated as isolated
+from test_operations import env as env
+from test_owner_window_extension import (
+    _confirm_continuity,
+    _make_extension_permit,
+    _migrate_five_rows,
+)
+from test_window_shared_supply import VIRTUAL_DUE, _n_papers, _setup_window_shared
+
+from pjt03.adapters.dynamo import Conflict, pack
+from pjt03.common.config import Hold
+from pjt03.daily.policy import OWNER_EXTENSION_STOP, OWNER_STOP
+from pjt03.operations import manual, owner_window, shared_io, shared_run
+from pjt03.run_control.costs import SOL, Budget, Usage, owner_window_supply
+
+DAY = OWNER_STOP.date().isoformat()
+HISTORY = [
+    dict(pk="PROBE_STOP", sk="openai", stopped=True),
+    dict(pk="PROBE_PENDING", sk="PENDING#old", active="unresolved"),
+    dict(pk="PROBE#" + VIRTUAL_DUE, sk="DEV_DRAFTS", events=["old"]),
+    dict(pk="PROBE_DAY#" + DAY, sk="TOTAL", spent_micro_usd=100),
+]
+
+
+def setup(isolated, monkeypatch, *, history=(), deleted=False):
+    _, clock, win, run = _setup_window_shared(
+        isolated, monkeypatch, real_at=OWNER_STOP - timedelta(days=2)
+    )
+    before, _, _ = shared_run.session(run)
+    if history:
+        before.commit(*(dict(r) for r in history))
+    ext = owner_window.extend_session(
+        win, clock, "owner", extension_permit=_make_extension_permit(win)
+    )
+    _migrate_five_rows(win, ext)
+    clock.at = OWNER_STOP
+    if deleted:
+        for r in history:
+            win.client.delete_item(
+                TableName=win.table, Key=pack(dict(pk=before.partition(r["pk"]), sk=r["sk"]))
+            )
+    run = manual.current(win, clock, "owner")
+    owner_window.authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    store, sim, _ = shared_run.session(run)
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        send_until=OWNER_EXTENSION_STOP,
+        material_until=OWNER_EXTENSION_STOP,
+        retention_until=OWNER_EXTENSION_STOP,
+        newly_authorized=True,
+        send=lambda *a: pytest.fail("unexpected transport"),
+    )
+    calls = _n_papers((store, sim), monkeypatch, 8)
+    return run, store, sim, inputs, calls
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_before_extension_history_cannot_be_forgotten(isolated, monkeypatch, deleted):
+    run, store, _, inputs, calls = setup(isolated, monkeypatch, history=HISTORY, deleted=deleted)
+    assert all(not store.get(r["pk"], r["sk"]) for r in HISTORY)
+    shared_run.execute(run, inputs=inputs)
+    attempts = list(store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+    assert (len(attempts), calls.count("select"), calls.count("article")) == (0, 0, 0)
+    assert not calls
+    assert not store.get("PROBE_DAY#" + DAY, "TOTAL")
+    assert not list(store.query("PROBE_PENDING", ""))
+
+
+def reserve(store, sim, event="e" * 64):
+    return Budget(store, store.run.permit.limit, 8192, 16384).reserve(
+        date.fromisoformat(VIRTUAL_DUE),
+        sim.now(),
+        event,
+        "article",
+        "f" * 64,
+        route=SOL,
+        simulated=False,
+        repair_phase="initial",
+    )
+
+
+def test_attestation_must_match_and_expire(isolated, monkeypatch):
+    run, store, sim, inputs, _ = setup(isolated, monkeypatch)
+    args = dict(cost_day=DAY, costs=True, stops=True, pending=True, replay=True, drafts=True)
+    for field in args:
+        with pytest.raises(Hold, match="PERMISSION_DENIED"):
+            owner_window.confirm_owner_continuity(
+                run, **(args | {field: "2027-01-02" if field == "cost_day" else 1})
+            )
+    with shared_io.isolated(store, sim, inputs):
+        io = shared_io.rehearsal.get()
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            reserve(store, sim)
+        _confirm_continuity(run)
+        with pytest.raises(Conflict):
+            _confirm_continuity(run)
+        win = run.base
+        (rec,) = win.query("CONTROL", owner_window._CONTINUITY)
+        for key, bad in (
+            ("owner", "a" * 64),
+            ("run_id", "a" * 32),
+            ("session_seal", "other"),
+            ("extension_grant", "b" * 64),
+            ("base_grant", "different"),
+            ("cost_day", "2027-01-02"),
+            ("manual_day", "2026-12-21"),
+            ("revision", True),
+            ("expires_at", rec["expires_at"] + 1),
+            ("scope", "wrong"),
+            ("extra", True),
+        ):
+            win.client.put_item(
+                TableName=win.table, Item=pack(dict(rec, pk=win.partition("CONTROL"), **{key: bad}))
+            )
+            with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+                io.send(SOL, {})
+            with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+                reserve(store, sim)
+        win.client.put_item(TableName=win.table, Item=pack(dict(rec, pk=win.partition("CONTROL"))))
+        run.clock.at = OWNER_STOP + timedelta(days=1) - timedelta(milliseconds=1)
+        io.check_send()
+        run.clock.at += timedelta(milliseconds=1)
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            io.send(SOL, {})
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            reserve(store, sim)
+        assert not list(store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+        assert not store.get("PROBE_DAY#" + DAY, "TOTAL")
+
+
+def test_existing_safety_rows_never_replaced(isolated, monkeypatch):
+    run, store, sim, inputs, _ = setup(isolated, monkeypatch, history=HISTORY)
+    _confirm_continuity(run)
+    for row in HISTORY:
+        pk, sk = row["pk"], row["sk"]
+        assert not store.get(pk, sk)
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            store.commit(dict(pk=pk, sk=sk))
+        fresh, _, _ = shared_run.session(run)
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            fresh.commit(dict(pk=pk, sk=sk, revision=1))
+        item = run.base.client.get_item(
+            TableName=store.table, Key=pack(dict(pk=store.partition(pk), sk=sk))
+        )["Item"]
+        assert item == pack(
+            dict(row, pk=store.partition(pk), revision=1, expires_at=int(OWNER_STOP.timestamp()))
+        )
+    with shared_io.isolated(store, sim, inputs):
+        io = shared_io.rehearsal.get()
+        with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+            io.send(SOL, {})
+        with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+            reserve(store, sim)
+
+
+@pytest.mark.parametrize("scope", ["openai", "dev_openai"])
+def test_live_stop_still_blocks_after_confirmation(isolated, monkeypatch, scope):
+    run, store, sim, inputs, calls = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    store.commit(dict(pk="PROBE_STOP", sk=scope, stopped=True))
+    shared_run.execute(run, inputs=inputs)
+    assert not calls and not list(store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+    with shared_io.isolated(store, sim, inputs):
+        io = shared_io.rehearsal.get()
+        with pytest.raises(Hold, match="ROUTE_BLOCKED"):
+            io.send(SOL, {})
+
+
+def test_confirmation_lost_after_reserving_cancels_before_send(isolated, monkeypatch):
+    run, store, _, inputs, calls = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    win = run.base
+    (rec,) = win.query("CONTROL", owner_window._CONTINUITY)
+    original = Budget.reserve
+
+    def revoke(self, *args, **kwargs):
+        ticket = original(self, *args, **kwargs)
+        win.client.delete_item(
+            TableName=win.table, Key=pack(dict(pk=win.partition("CONTROL"), sk=rec["sk"]))
+        )
+        return ticket
+
+    monkeypatch.setattr(Budget, "reserve", revoke)
+    shared_run.execute(run, inputs=inputs)
+    (attempt,) = store.query("PROBE#" + VIRTUAL_DUE, "TRY#")
+    assert not calls and attempt["outcome"] == "CANCELLED"
+    total = store.get("PROBE_DAY#" + DAY, "TOTAL")
+    assert total["reserved_micro_usd"] == total["spent_micro_usd"] == 0
+
+
+def test_confirmed_supply_preserves_pending_and_no_resend(isolated, monkeypatch):
+    run, store, sim, inputs, calls = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    shared_run.execute(run, inputs=inputs)
+    assert calls.count("select") == calls.count("article") == 8
+    assert len(list(store.query("NEWS", ""))) == 8
+    with (
+        shared_io.isolated(store, sim, inputs),
+        owner_window_supply(store, date.fromisoformat(VIRTUAL_DUE), phase="initial"),
+    ):
+        ticket = reserve(store, sim)
+        with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
+            reserve(store, sim)
+        budget = Budget(store, run.permit.limit, 8192, 16384)
+        budget.settle(
+            ticket, sim.now(), "DONE", usage=Usage(300, 150, 5, 0, 0), output_hash="o" * 64
+        )
+        with pytest.raises(Hold, match="ALREADY_SETTLED"):
+            reserve(store, sim)
+
+
+def test_extension_does_not_extend_earlier_safety_ttl(isolated, monkeypatch):
+    _, clock, win, run = _setup_window_shared(
+        isolated, monkeypatch, real_at=OWNER_STOP - timedelta(days=2)
+    )
+    before, _, _ = shared_run.session(run)
+    before.commit(dict(HISTORY[0]))
+    ext = owner_window.extend_session(
+        win, clock, "owner", extension_permit=_make_extension_permit(win)
+    )
+    _migrate_five_rows(win, ext)
+    store, _, _ = shared_run.session(manual.current(win, clock, "owner"))
+    key = ("PROBE_STOP", "openai")
+    old = store.get(*key)
+    store.commit(old)
+    assert store.get(*key)["stopped"]
+    clock.at = OWNER_STOP
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        store.commit(old)
+    assert not store.get(*key)

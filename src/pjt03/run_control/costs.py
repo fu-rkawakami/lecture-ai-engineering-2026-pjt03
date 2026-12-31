@@ -1043,6 +1043,15 @@ class Budget:
                     raise Hold("DRAFT_LIMIT")
                 slots["events"].append(event_id)
                 changes.append(slots)
+        if window_shared:
+            from pjt03.daily.policy import OWNER_STOP
+
+            wall = self.store.run.clock.now().astimezone(JST)
+            if wall >= OWNER_STOP:
+                io = rehearsal.get()
+                if io is None or io.store is not self.store or wall.date().isoformat() != cost_day:
+                    raise Hold("PERMISSION_CHANGED")
+                io.check_send()
         self._commit(*changes)
         return ticket
 

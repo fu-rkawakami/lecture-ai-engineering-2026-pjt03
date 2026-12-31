@@ -3,16 +3,17 @@
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store, pack
-from pjt03.common.clock import millis, utc
+from pjt03.common.clock import JST, millis, utc
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily.policy import OWNER_EXTENSION_POLICY, OWNER_EXTENSION_STOP, OWNER_STOP
 from pjt03.editorial.selection import exact
 
 EXTENSION_KEY = ("CONTROL", "SESSION_EXTENSION")
 SEND_KEY = ("CONTROL", "OWNER_OPENAI_V1")
+_CONTINUITY = "OWNER_CONTINUITY_V1#"
 _EXTENSION_SCOPE = "owner_window_session"
 _EXTENSION_SEAL_TAG = "owner-session-extension-v1"
 _EXTENSION_FIELDS = (
@@ -142,6 +143,13 @@ class Window(Store):
 
     def commit(self, *rows, extra_checks=(), **conditions):
         for row in rows:
+            if row.get("pk") == "CONTROL" and row["sk"].startswith(_CONTINUITY):
+                ext = active_extension(self)
+                if ext is None or row != _continuity_record(
+                    ext, row["cost_day"], self.get("SETUP", "OWNER_RUN")["day"]
+                ):
+                    raise Hold("INVALID_PERMISSION")
+                continue
             if (row.get("pk"), row.get("sk")) == SEND_KEY:
                 ext = active_extension(self)
                 if ext is None or row != _send_record(ext):
@@ -423,6 +431,64 @@ def active_extension(store, *, owner=None, marker=None, setup=None) -> SessionEx
         )
     except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError, Hold:
         raise Hold("PERMISSION_CHANGED") from None
+
+
+def _continuity_record(ext, cost_day, manual_day):
+    day = date.fromisoformat(cost_day)
+    midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), JST)
+    return dict(
+        pk="CONTROL",
+        sk=_CONTINUITY + cost_day + "#" + manual_day,
+        scope="costs-stops-pending-replay-drafts-v1",
+        owner=ext.owner,
+        run_id=ext.run_id,
+        base_grant=ext.base_grant,
+        extension_grant=ext.extension_grant,
+        session_seal=ext.seal,
+        cost_day=cost_day,
+        manual_day=manual_day,
+        expires_at=min(int(midnight.timestamp()), ext.expires_at),
+    )
+
+
+def confirm_owner_continuity(run, *, cost_day, costs, stops, pending, replay, drafts):
+    """Operator only. Verify all five histories independently, including physically lost rows.
+
+    Absence from this store cannot establish continuity. Do not confirm if any
+    restriction, unresolved attempt or charge is missing from the active controls.
+    """
+    from .shared_run import session
+
+    session(run)
+    until = owner_send_deadline(run)
+    now = utc(run.clock.now())
+    if (
+        not utc(OWNER_STOP) <= now < until
+        or cost_day != now.astimezone(JST).date().isoformat()
+        or any(v is not True for v in (costs, stops, pending, replay, drafts))
+    ):
+        raise Hold("PERMISSION_DENIED")
+    run.base.commit(
+        _continuity_record(run.extension, cost_day, run.day.isoformat()),
+        active_grant=run.permit.grant,
+        extra_checks=(
+            _marker_check(run.base, run.marker, run.extension.owner, run.permit),
+            extension_check(run.base, run.extension),
+        ),
+    )
+
+
+def check_owner_continuity(store, now):
+    """After the normal send grant check, require today's independent attestation."""
+    run = store.run
+    day = now.astimezone(JST).date().isoformat()
+    expected = _continuity_record(run.extension, day, run.day.isoformat())
+    record = run.base.get("CONTROL", expected["sk"])
+    if (
+        encoded(record) != encoded(dict(expected, revision=1))
+        or run.clock.now().timestamp() >= expected["expires_at"]
+    ):
+        raise Hold("PERMISSION_CHANGED")
 
 
 def _send_record(ext: SessionExtension) -> dict:

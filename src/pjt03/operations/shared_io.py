@@ -118,10 +118,19 @@ class Transport:
             raise Hold("PERMISSION_CHANGED")
 
     def check_send(self):
+        from pjt03.daily.policy import OWNER_STOP
+        from pjt03.operations.owner_window import check_owner_continuity, window
+
         self.check()
         end = self.send_deadline()
-        if utc(self.store.run.clock.now()) >= end:
+        now = utc(self.store.run.clock.now())
+        if now >= end:
             raise Hold("PERMISSION_CHANGED")
+        if now >= utc(OWNER_STOP) and window(self.store) is not None:
+            self.store.check_openai_stops(self.clock.now())
+            check_owner_continuity(self.store, now)
+            if utc(self.store.run.clock.now()) >= end:
+                raise Hold("PERMISSION_CHANGED")
 
     def feed(self, source):
         self.check_material()

@@ -1182,6 +1182,20 @@ def test_s2_unread_expired_scheduled_replaced_and_live_conflicts(window_env, mon
     )
 
 
+def _confirm_continuity(run):
+    from pjt03.operations.owner_window import confirm_owner_continuity
+
+    confirm_owner_continuity(
+        run,
+        cost_day=run.clock.now().astimezone(JST).date().isoformat(),
+        costs=True,
+        stops=True,
+        pending=True,
+        replay=True,
+        drafts=True,
+    )
+
+
 def test_owner_openai_requires_separate_live_grant(window_env):
     from dataclasses import replace
 
@@ -1211,6 +1225,9 @@ def test_owner_openai_requires_separate_live_grant(window_env):
     authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
     with pytest.raises(Conflict):
         authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        io.send(SOL, {})
+    _confirm_continuity(run)
     assert store.get("SETUP", "OWNER_RUN") == run.marker
     assert run.permit.until == millis(OWNER_STOP)
     for key in ("material_until", "retention_until", "newly_authorized"):
@@ -1225,6 +1242,9 @@ def test_owner_openai_requires_separate_live_grant(window_env):
         io.send("google", {})
     assert not calls
     clock.at = OWNER_EXTENSION_STOP - timedelta(milliseconds=1)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        io.send(SOL, {})
+    _confirm_continuity(run)
     assert io.send(SOL, {}).status == 200
     clock.at = OWNER_EXTENSION_STOP
     with pytest.raises((Hold, ApiError)):
@@ -1264,6 +1284,7 @@ def test_new_owner_material_only_with_explicit_limits(window_env, monkeypatch):
     clock.at = OWNER_STOP + timedelta(days=1)
     run = manual.current(store, clock, "owner")
     authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    _confirm_continuity(run)
     scoped, sim, _ = shared_run.session(run)
     end = clock.at + timedelta(hours=2)
     inputs = shared_io.Inputs(
@@ -1332,6 +1353,7 @@ def test_owner_bulletin_expired_on_wall_clock_cannot_reserve(window_env, monkeyp
     sender = senders[event.event_id]
     clock.at = OWNER_STOP + timedelta(days=1)
     authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    _confirm_continuity(run)
     inputs = shared_io.Inputs(
         as_of=sim.now(),
         until=OWNER_EXTENSION_STOP,
@@ -1370,6 +1392,7 @@ def test_owner_search_requires_current_plan_and_cannot_resend_old_paper(
     )
     clock.at = OWNER_STOP + timedelta(days=1)
     authorize_owner_send(manual.current(store, clock, "owner"), until=OWNER_EXTENSION_STOP)
+    _confirm_continuity(manual.current(store, clock, "owner"))
     shared_run.move(manual.current(store, clock, "owner"), minute(manual.START, 18, 33))
     run = manual.current(store, clock, "owner")
     scoped, sim, permit = shared_run.session(run)
