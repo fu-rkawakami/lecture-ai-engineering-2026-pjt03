@@ -49,10 +49,10 @@
 | 4 | 時刻付きだが地域不明 | 日付保留 |
 | 5 | 2026年11月30日15時00分 UTC | 日本では12月1日。今回の範囲外 |
 
-5枠から期間内の発表2件、重複1枠、保留1枠、範囲外1枠となる。既存の関連処理はリポジトリ直下で次のように検査できる。これは引用抽出、検索制御、発表一覧の解析などを検査する。上表全体や対話型検索を通して実行するものではない。
+5枠から期間内の発表2件、重複1枠、保留1枠、範囲外1枠となる。既存の関連処理はリポジトリ直下で次のように検査できる。これは引用抽出や検索制御などを検査する。上表全体や対話型検索を通して実行するものではない。
 
 ```sh
-PYTHONPATH=src .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_discovery_search.py tests/test_discovery_replay.py tests/test_discovery_inputs.py tests/test_press.py
+PYTHONPATH=src .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_discovery_search.py tests/test_discovery_replay.py tests/test_discovery_inputs.py
 ```
 
 **新たに検索する場合**　元の結果を上書きせず、新しい調査IDを付ける。両方で確認できた発表、今回だけの発表、前回だけの発表、照合不能を分ける。取得失敗と該当なしを分け、発信元の偏り、日付確認率、根拠を確保できた件数を比較する。未調査の発表全体に対する再現率は算出できない。

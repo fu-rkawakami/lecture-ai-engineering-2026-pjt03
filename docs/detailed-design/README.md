@@ -8,7 +8,7 @@
 
 [記事生成の開発用入力](08-trial-evaluation.md#development-input)は発表単位で4組に分ける。従来の[改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
 
-[日別合算と繰越の試算](08-trial-evaluation.md#combined-supply)・[文字列検査の診断](05-editorial.md#text-hold)・[6媒体のリンク取得試験](04-collection.md#media-probe)・[個別確認した発表の原稿化](04-collection.md#press-intake)・[翌日への繰越候補](09-web-admin.md#reserve-suggestion)
+[日別合算と繰越の試算](08-trial-evaluation.md#combined-supply)・[文字列検査の診断](05-editorial.md#text-hold)・[翌日への繰越候補](09-web-admin.md#reserve-suggestion)
 
 [教材検索](05-editorial.md#course-index)は既定で無効。実教材と開発用論文で[候補検索と入力サイズ](../evaluation/requirements-audit.md#retrieval-check)を検証した。[選定AIの比較](../evaluation/requirements-audit.md#course-pairs)では参考判定との一致は両条件とも7/10件。[受講生限定の試読](08-trial-evaluation.md#trial-ui)の集計は架空データで確認した。
 

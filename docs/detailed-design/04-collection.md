@@ -410,45 +410,6 @@ T01の模擬取得元を有効にし、空のローカルDBで `candidate` の20
 - **未取得の前後**　6時が未取得で0時と12時の正常な200に0時の最新記事を含む重なりがあれば未取得1枠、新規の疑い0件。重なりがなければ疑いを記録。12時の要求には条件を付けない。そこで304なら6時の区間は未確認のまま。
 - **停止と復帰**　無効な取得元は送信0回。部分保存は[02の試験](02-database.md#commit)、一時失敗と実行権切れは[03の試験](03-run-control.md#states)に従う。
 
-<a name="media-probe"></a>
-
-## 追加媒体のリンク取得試験（M-1・N01）
-
-[単発の取得処理](../../scripts/probe_media_links.py)は、指定した一覧だけを1回取得する。[接続先と記事URLの検査](../../src/pjt03/discovery/press.py)は媒体ごとに固定する。転送・圧縮なし、応答上限4 MiB。国内2媒体は解析前に1 MiBも検査する。XMLはDTD禁止。記事のリンクはたどらない。見出しや本文の保存、AI送信、日次処理への登録を行わない。
-
-| 引数 | 一覧 | 公開日の取り方 |
-| --- | --- | --- |
-| `openai` | [OpenAI News](https://openai.com/news/rss.xml) | RSSのlinkとpubDate。自社の `/index/` のみ。同じURLの日時が食い違う場合は、そのURLを全件除外する。 |
-| `anthropic` | [Anthropicのニュース一覧](https://www.anthropic.com/news) | 同じまとまりに見出しリンクと日付が1つずつある場合だけ採用。時刻は補わない。 |
-| `deepmind` | [Google DeepMind](https://deepmind.google/blog/rss.xml) | RSSのlinkとpubDate |
-| `github` | [GitHub Changelog](https://blog.github.com/changelog/feed/) | RSSのlinkとpubDate |
-| `codezine` | [CodeZine](https://codezine.jp/rss/new/20/index.xml) | RSSのlinkとpubDate |
-| `publickey` | [Publickey](https://www.publickey1.jp/atom.xml) | Atomのalternateリンクとpublished |
-
-```sh
-PYTHONPATH=src python scripts/probe_media_links.py openai --product-only --counts 2026-12-01 2026-12-23
-```
-
-通常の出力は公開日時（UTC、日付のみの場合は現地の記載日）とURL。`--product-only` はOpenAIでカテゴリが一意に Product または Release のURLだけを残す。`--counts` は一覧の項目数、期間指定前の採用URL数、期間内の公開日別件数と配信日別件数だけを返す。公開日の両端を含む。日本時間18時03分までの公開は翌朝、それを過ぎたら翌々朝とし、最終日の翌朝までを集計する。公開時刻のないリンクは配信日を付けない。過去の試算用の区切りで、実際の検出時刻は保証しない。
-
-[日別照合](../../scripts/replay_coverage.py)では `compare` の `base` が0の配信日に対し、`gap_matches` で正のリンク数がある日のみを取り出す。`tested` で既存の製品に試行対象があったかを区別する。収録期間外や未確認の日を新着0件にしない。照合結果は[検証記録](../evaluation/release-replay.md#media-gaps)に残す。
-
-[CodeZineの利用案内](https://codezine.jp/help/aboutlink)と[Publickeyの配信案内](https://www.publickey1.jp/)を参照する。フィードを取得できても、要約や再配信の許可は推定しない。報道日と製品の発表日、記事URLの重複と出来事の重複も別に扱う。
-
-<a name="press-intake"></a>
-
-### 公開一覧から確認待ちまで（本人限定）
-
-[登録と実行](../../src/pjt03/operations/press_intake.py)の単位は配信日ごとに1媒体、1〜4件をまとめた1回。12月26日取得分まで。媒体全体に利用許可を付けない。
-
-1. 運営者は利用条件と記事ごとの許可を確認し、発表のURL、製品名、自作の見出し、出典にある事実を自分の言葉で2〜8項目用意する。報道の場合は発表主体も指定する。認証済みの作業環境で `install(desk, day, name, None, notes, checked=True, owner_approved=True)` を呼ぶ。公開APIからの登録は受け付けない。
-2. 固定の一覧でURLと日時を検証する。OpenAIは Product / Release のみ。日時不明、未来、翌朝7時に鮮度を外れるもの、既出や選定履歴のあるURLを含む一括登録は拒否する。日付しかない場合は公開し得る時間帯全体で判定する。RSSの説明文や本文を根拠に含めない。
-3. 事実・版・許可を結び付け、`SETUP/READY`、`PRESS/配信日`、`CACHE/PRESS#配信日` を同時に書き込む。根拠の再利用は翌朝の審査期限まで。キャッシュは7時15分に失効し、撤回時は該当メモを除く。発表元の資料と報道で出典を区別する。
-4. 前日15時50分より前は本人用ジョブに `{"action":"prepare_press","edition":"YYYY-MM-DD"}` を渡して翌日分を起動できる。16時の収集を消費しない。前倒ししなかった場合は定時の編集段階で処理する。`PENDING` から一度だけ開始し、`PRESS_TRIED` で別日の再送も防ぐ。中断・結果不明は再送しない。
-5. 選定・生成・照合を経た合格稿を共通の確認待ちに入れ、日次初回の自動供給数から除く。掲載時には許可と承認済みの版を再確認する。[統合試験](../../tests/test_press_intake.py)で前倒し後の定時実行、重複防止、原文の混入防止、撤回、改稿、承認前の非掲載を確認する。
-
-**要約の一致で止まった場合**　前倒しの結果が `COPY_REVIEW` で、照合未実行・原稿未登録のものに限り、運営者が書き直した要約を `stage_summaries` で一度だけ受け付ける。初回と同じ講義設定・指示・原稿版の有効なキャッシュが必要。選定と初稿生成を再送せず、元の保留理由を再現し、要約を替えた原稿全体に同じ検査を適用する。補正候補は16時までの期限付きとし、手動起動時に版を再確認して消去する。定期処理では補正を起動しない。初回結果は保持し、初めて照合した結果と分ける。承認の条件は変わらない。
-
 <a name="media-intake"></a>
 
 ## 運営者が確認した報道RSSからの直接収集
