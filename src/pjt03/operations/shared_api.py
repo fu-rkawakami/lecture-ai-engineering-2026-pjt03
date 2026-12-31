@@ -1,5 +1,7 @@
 """Owner rehearsal of the daily desk and reader, using only the current run's ledger."""
 
+from datetime import datetime
+
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import JST
 from pjt03.daily.desk import Desk
@@ -87,4 +89,13 @@ def _route(run, store, clock, permit, subject, operator, method, path, query, ev
     else:
         api.deny()
     store.check()
+    if operator and method == "GET" and path == "/api/admin/desk":
+        # A row can expire while the rest of the dashboard is assembled.
+        now = run.clock.now()
+        result["articles"] = [
+            item
+            for item in result["articles"]
+            if "owner_review_until" not in item
+            or now < datetime.fromisoformat(item["owner_review_until"])
+        ]
     return result

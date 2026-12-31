@@ -13,7 +13,9 @@ import {
   shouldPollCorrection,
 } from "./correction-model";
 import { repairLabel, type CorrectionSendResult, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { reviewNow, reviewTimeLeft, type ReviewClock } from "./owner-review";
 import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { Performance, Quality, ReaderUsage, statusLabel } from "./insights";
@@ -27,6 +29,7 @@ import {
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
+import dialogStyles from "./discovery.module.css";
 import { ExclusionCheck, type Inspection } from "./inspection";
 
 type Control = {
@@ -63,6 +66,7 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 
 type LocalDeskFields = {
   snapshot: number;
+  reviewStart?: ReviewClock;
   articles: Draft[];
   discovery_enabled?: boolean;
   review_count?: number;
@@ -74,6 +78,17 @@ type LocalDeskFields = {
 };
 
 type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
+
+const clock = () => ({ wall: Date.now(), monotonic: performance.now() });
+
+function currentReviewTime(desk: Desk) {
+  return desk.reviewStart ? reviewNow(desk.server_now, desk.reviewStart, clock()) : NaN;
+}
+
+function removeExpired(desk: Desk, now: number) {
+  const articles = desk.articles.filter(item => reviewTimeLeft(item, now) > 0);
+  return articles.length === desk.articles.length ? desk : { ...desk, articles };
+}
 
 // Only a background poll may reuse the warning list checked in the open review.
 function polledDesk(current: Desk | undefined, latest: Desk): Desk {
@@ -267,6 +282,15 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDai
 const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
+type PendingConfirmation = {
+  message: string;
+  target?: Draft;
+  start: ReviewClock;
+  section: Section;
+  epoch: number;
+  resolve: (accepted: boolean) => void;
+};
+
 const sectionIcons = {
   "原稿": FilesIcon, "運転実績": ChartNoAxesCombined, "AI評価": ClipboardCheck,
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
@@ -282,7 +306,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
-    const snapshot = Date.now();
+    const started = clock();
+    const snapshot = started.wall;
     const data = await admin<Omit<Desk, "snapshot">>(endpoint);
     // Do not mix a previous session's review controls with a different desk.
     if ((data.shared_daily === true) !== sharedDaily) throw 403;
@@ -292,15 +317,45 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     }
     if (!sharedDaily) {
       const ref = resolveReferenceNowMs(data, snapshot);
-      return { ...data, snapshot: ref ?? snapshot };
+      return removeExpired({ ...data, snapshot: ref ?? snapshot, reviewStart: undefined }, NaN);
     }
     const virtual = Date.parse(data.manual_now ?? "");
     if (!data.manual_day || !Number.isFinite(virtual)) throw 403;
-    return { ...data, snapshot: virtual };
+    const latest = { ...data, snapshot: virtual, reviewStart: started };
+    return removeExpired(latest, currentReviewTime(latest));
   };
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
+  const timedReview = !!desk?.reviewStart && desk.articles.some(a => a && Object.hasOwn(a, "owner_review_until"));
+  // Remain active during refreshes, failures, and while another section is open.
+  useLayoutEffect(() => {
+    if (!desk || !timedReview) return;
+    let timer: number | undefined;
+    const check = () => {
+      window.clearTimeout(timer);
+      const now = currentReviewTime(desk);
+      const remaining = removeExpired(desk, now);
+      if (remaining !== desk) {
+        setDesk(current => current === desk ? remaining : current);
+        return;
+      }
+      const next = desk.articles.reduce((ms, item) => Math.min(ms, reviewTimeLeft(item, now)), Infinity);
+      // Sleep can pause timers without a focus or visibility event on resume.
+      timer = window.setTimeout(recheck, Math.min(next, 1000));
+    };
+    const recheck = () => flushSync(check);
+    check();
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("pageshow", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("pageshow", recheck);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [desk, timedReview]);
   const [costs, setCosts] = useState<ApiCosts>();
   const costPanel = useRef<HTMLDivElement>(null);
   const revealCosts = useRef(false);
@@ -318,6 +373,47 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   const deskEpoch = useRef(0);
   const locked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState<PendingConfirmation>();
+
+  // A native confirmation suspends the expiry timer. Keep the exact revision
+  // being confirmed, not the whole list: unrelated rows may expire meanwhile.
+  function ask(message: string, payload?: object): Promise<boolean> {
+    if (!desk?.reviewStart || locked.current || stale || pending) return Promise.resolve(false);
+    const start = desk.reviewStart;
+    let target: Draft | undefined;
+    if (payload) {
+      if (!("id" in payload) || !("version" in payload)) return Promise.resolve(false);
+      target = desk.articles.find(a => a?.id === payload.id && a.version === payload.version);
+      if (!target || reviewTimeLeft(target, currentReviewTime(desk)) <= 0) return Promise.resolve(false);
+    }
+    return new Promise(resolve => {
+      setPending({ message, target, start, section, epoch: deskEpoch.current, resolve });
+    });
+  }
+
+  const active = pending && !busy && !stale && pending.section === section &&
+    desk?.reviewStart === pending.start && (!pending.target || desk.articles.includes(pending.target));
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const node = dialog.current;
+    if (!active || !node) {
+      pending.resolve(false);
+      setPending(undefined);
+      return;
+    }
+    node.showModal();
+    return () => {
+      node.close();
+      pending.resolve(false);
+    };
+  }, [pending, active]);
+
+  function answer(accepted: boolean) {
+    if (!pending) return;
+    pending.resolve(accepted && !!active && !locked.current && pending.epoch === deskEpoch.current);
+    setPending(undefined);
+  }
 
   async function perform(task: () => Promise<string>) {
     if (locked.current) return;
@@ -398,7 +494,21 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
       setNotice("表示が最新ではありません。「更新」で最新の情報を取得してから登録してください。");
       return;
     }
-    if (locked.current || stale || (!skipNativeConfirm && !window.confirm(confirmText))) return;
+    if (locked.current || stale || pending) return;
+    if (!skipNativeConfirm) {
+      const confirmed = timedReview
+        ? await ask(confirmText, path === "inspection" ? undefined : payload)
+        : window.confirm(confirmText);
+      if (!confirmed || locked.current) return;
+    }
+    // Check again after the dialog resolves, even if the timer hasn't fired yet.
+    if (timedReview && path !== "inspection" && "id" in payload && "version" in payload) {
+      const item = desk.articles.find(a => a?.id === payload.id && a.version === payload.version);
+      if (!item || reviewTimeLeft(item, currentReviewTime(desk)) <= 0) {
+        setDesk(current => current && removeExpired(current, currentReviewTime(current)));
+        return;
+      }
+    }
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {
@@ -461,7 +571,9 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
     dispatchSend(path, payload, confirmText, onSaved, false);
 
   const sendCorrection: SendCorrection = async (path, payload, confirmText) => {
-    if (locked.current || stale || !window.confirm(confirmText)) return { cancelled: true };
+    if (locked.current || stale || pending) return { cancelled: true };
+    const confirmed = timedReview ? await ask(confirmText, payload) : window.confirm(confirmText);
+    if (!confirmed || locked.current) return { cancelled: true };
     deskEpoch.current += 1;
     let outcome: CorrectionSendResult = { cancelled: true };
     locked.current = true;
@@ -627,6 +739,19 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
   });
   return (
     <main className={"shell " + styles.page}>
+      {active && (
+        <dialog ref={dialog} className={dialogStyles.confirmDialog} aria-labelledby="action-title"
+          aria-describedby="action-message" onCancel={e => { e.preventDefault(); answer(false); }}>
+          <h2 id="action-title">操作の確認</h2>
+          <div className={dialogStyles.confirmBody}>
+            <p id="action-message" className="whitespace-pre-wrap">{pending.message}</p>
+          </div>
+          <div className={dialogStyles.confirmActions}>
+            <Button type="button" variant="outline" onClick={() => answer(false)}>キャンセル</Button>
+            <Button type="button" onClick={() => answer(true)}>確定</Button>
+          </div>
+        </dialog>
+      )}
       <div className={styles.mast}>
         <div className={styles.heading}>
           <h1 ref={heading} tabIndex={-1}>
@@ -829,6 +954,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                     <Discovery
                       load={loadDiscovery}
+                      confirmSelection={timedReview ? ask : undefined}
                       register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
                     />

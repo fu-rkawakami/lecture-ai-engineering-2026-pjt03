@@ -53,6 +53,10 @@ def _is_temp_material(pk: str) -> bool:
     return pk in _TEMP_MATERIAL_PKS or pk.startswith("INBOX#")
 
 
+def _safety_history(pk):
+    return pk in ("PROBE_STOP", "PROBE_PENDING") or pk.startswith(("PROBE#", "PROBE_DAY#"))
+
+
 class BusinessClock(Clock):
     def __init__(self, at):
         self.at = at
@@ -232,6 +236,8 @@ class Scoped(Store):
                         self._hidden_revisions[(pk, sk)] = rev
                     return {}
                 raise ApiError(409, "UNAVAILABLE")
+            if _safety_history(pk):
+                self._observed_expiry[(pk, sk)] = phys_exp
         else:
             ret = row.get("retention_until")
             expired_ret = "retention_until" in row and (
@@ -260,16 +266,47 @@ class Scoped(Store):
             if logical:
                 yield logical
 
+    def check_openai_stops(self, at):
+        for scope in ("openai", "dev_openai"):
+            key = ("PROBE_STOP", scope)
+            stop = self.get(*key)
+            if key in self._hidden_revisions or stop.get("stopped"):
+                raise Hold("ROUTE_BLOCKED")
+            if stop.get("retry_at", 0) > millis(at):
+                raise Hold("RETRY_BLOCKED")
+
     def _commit_cap(self, row, now_utc: datetime, io_ret_dt: datetime | None) -> tuple[int, bool]:
         pk, sk = row["pk"], row["sk"]
         cat = _row_category(pk)
         if cat == "management":
             return self.expires, False
         if cat == "session":
+            if self.extension is not None and _safety_history(pk):
+                # Never reuse an expired revision, even from a cached, pre-extension row.
+                key = (pk, sk)
+                if key in self._hidden_revisions:
+                    raise Hold("PERMISSION_CHANGED")
+                if row.get("revision", 0):
+                    if key not in self._observed_expiry:
+                        self.get(pk, sk)
+                    prior = self._observed_expiry.get(key, 0)
+                    if now_utc.timestamp() >= prior:
+                        raise Hold("PERMISSION_CHANGED")
+                    return min(self.expires, prior), False
             if _expires_individually(pk, sk) and "expires_at" in row:
                 return min(self.expires, row["expires_at"]), False
             return self.expires, False
         limit = min(self.expires, self.base_expires) if _is_temp_material(pk) else self.expires
+        if (
+            pk in ("INBOX#cs.IR", "CACHE", "DISCOVERY_BOARD", "QA_HOLD")
+            and isinstance(self.run.base, Window)
+            and self.extension is not None
+            and now_utc >= utc(OWNER_STOP)
+            and io_ret_dt is not None
+        ):
+            io = rehearsal.get()
+            if io is not None and io.store is self:
+                limit = min(self.expires, int(io.new_material_deadline().timestamp()))
         bounded = _is_temp_material(pk) and limit < self.expires
         if row.get("revision", 0) > 0:
             prior = self._observed_expiry.get((pk, sk))
@@ -346,7 +383,7 @@ class Scoped(Store):
             row["revision"] = saved["revision"]
             key = (row["pk"], row["sk"])
             self._hidden_revisions.pop(key, None)
-            if _row_category(row["pk"]) == "material":
+            if _row_category(row["pk"]) == "material" or _safety_history(row["pk"]):
                 self._observed_expiry[key] = saved["expires_at"]
 
 

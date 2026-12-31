@@ -240,6 +240,8 @@ class Desk:
     def _usable(self, row, binding=None, *, at=None, published_view=False):
         from pjt03.operations.owner_window import window
 
+        if "owner_review" in row:
+            return False
         real_now = None
         if window(self.store) is not None:
             real_now = utc(self.store.run.clock.now())
@@ -471,6 +473,10 @@ class Desk:
             row["draft_format"] = "six"
         bind_draft(row)
         row["proof_binding"] = proof_binding(row)
+        if not release and self.permit.purpose == "early":
+            from pjt03.operations.owner_window import bind_paper_review
+
+            bind_paper_review(self, day, event, row)
         self._commit(row, *related)
         return True
 
@@ -576,6 +582,8 @@ class Desk:
                 item["slots"] = slots
 
     def admin(self):
+        from pjt03.operations.owner_window import paper_review_until
+
         rows = self.rows()
 
         def current(row):
@@ -670,12 +678,23 @@ class Desk:
                 warnings.attach(row, view)
             return view
 
-        items = [
-            current(r)
-            for r in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"]))
-            if self._usable(r, published_view=r["state"] == "PUBLISHED")
-            and ("supplement" not in r or self._reader_approved(r))
-        ]
+        items = []
+        for row in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"])):
+            if "owner_review" in row:
+                if until := paper_review_until(self, row):
+                    items.append(
+                        dict(
+                            current(row),
+                            owner_review_until=until,
+                            approval_closed=True,
+                            editable=False,
+                            returnable=False,
+                        )
+                    )
+            elif self._usable(row, published_view=row["state"] == "PUBLISHED") and (
+                "supplement" not in row or self._reader_approved(row)
+            ):
+                items.append(current(row))
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
 
@@ -710,6 +729,11 @@ class Desk:
             raise Hold("REVISION_MISMATCH")
         now = self.now()
         self.check(now, row["grant"])
+        if "release" not in row and not self._usable(row):
+            from pjt03.operations.owner_window import paper_review_until
+
+            if action != "reject" or not paper_review_until(self, row):
+                raise Hold("PERMISSION_CHANGED")
         if action in ("approve", "approve_both", "approve_question", "rewrite"):
             six = check_news_version(self.store, row)
             if six and action in ("approve_both", "approve_question"):

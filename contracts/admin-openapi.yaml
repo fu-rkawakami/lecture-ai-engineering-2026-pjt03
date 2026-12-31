@@ -536,6 +536,11 @@ components:
       if: { required: [correction] }
       then: { $ref: '#/components/schemas/CorrectionArticle' }
       properties:
+        owner_review_until:
+          description: 本人限定の手動運転で新たに許可した論文の審査表示に限り返す実時刻の期限（JST・秒単位）。server_now と同じ基準で、期限到来時から一覧・詳細とも表示しない。他の原稿では省略する。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$'
         article_format: { type: string, const: six }
         warnings:
           description: 6項目の承認待ち稿のみ。既存の注意と独立し、改稿・版更新のたびに確認し直す。

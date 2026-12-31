@@ -188,7 +188,71 @@ class Calls:
             raise Pause("TIME_SLICE")
         self.desk.check(now)
         self.validate(event, now)
+        self._check_owner_input(event)
         return now
+
+    def _check_owner_input(self, event):
+        from pjt03.operations.owner_window import Window
+
+        store = self.desk.store
+        if not isinstance(getattr(getattr(store, "run", None), "base", None), Window):
+            return
+        from pjt03.common.clock import utc
+        from pjt03.common.rehearsal import rehearsal
+        from pjt03.daily.policy import OWNER_STOP
+        from pjt03.operations.releases import allowed
+
+        wall = utc(store.run.clock.now())
+        if wall < utc(OWNER_STOP):
+            return
+        rights = getattr(self, "rights", None)
+        if rights is not None and not allowed(store.get("SETUP", "READY"), rights, wall):
+            raise Hold("PERMISSION_CHANGED")
+        if any(
+            story.source.expires_at is not None and millis(wall) >= story.source.expires_at
+            for story in event.stories
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        io = rehearsal.get()
+        if io is None or io.store is not store:
+            raise Hold("PERMISSION_CHANGED")
+        if rights is None:
+            self._check_owner_paper(event, io.retention_deadline())
+        io.check_send()
+        store._commit_cap(dict(pk="CACHE", sk=""), wall, io.retention_deadline())
+
+    def _check_owner_paper(self, event, retention):
+        # Pre-extension inbox pages expired at OWNER_STOP. Only the exact facts
+        # of a committed, still-live snapshot can authorize a new paper.
+        from pjt03.daily.harvest import HarvestError
+        from pjt03.daily.inbox import _snapshot
+
+        store = self.desk.store
+        slot = (self.day - timedelta(days=1)).isoformat()
+        run = store.get("INBOX#cs.IR", "RUN#" + slot)
+        if (
+            not run
+            or run.get("day") != slot
+            or run.get("purpose") != "early"
+            or run.get("retention_until", store.expires) < int(retention.timestamp())
+            or store.get("NEWS", event.event_id)
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        try:
+            rows = _snapshot(store, run, self.desk.permit.grant)
+        except HarvestError, KeyError, TypeError:
+            raise Hold("PERMISSION_CHANGED") from None
+        for story in event.stories:
+            if not any(
+                row["event_id"] == event.event_id
+                and row["version"] == story.version
+                and row["title"] == story.title
+                and row["url"] == story.url
+                and row["published_at"] == story.published_at
+                and tuple(row["facts"]) == story.facts
+                for row in rows
+            ):
+                raise Hold("PERMISSION_CHANGED")
 
     def fingerprint(
         self,

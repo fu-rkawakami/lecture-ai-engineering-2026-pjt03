@@ -323,6 +323,12 @@ class Search:
             raise Hold("PERMISSION_DENIED")
         now = self.clock.now().astimezone(JST)
         binding = check_access(self.store, self.day, now, self.grant, denied="PERMISSION_DENIED")
+        from pjt03.operations.owner_window import window
+
+        if window(self.store) is not None:
+            wall_ms = millis(self.store.run.clock.now())
+            if wall_ms >= min(binding["until"], binding["discovery_plan"]["until"]):
+                raise Hold("PERMISSION_CHANGED")
         is_early = binding["purpose"] == "early"
         # The early ledger also funds Gemini. OpenAI still has its own lower cap.
         if (

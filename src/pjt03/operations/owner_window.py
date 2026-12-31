@@ -3,15 +3,17 @@
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store, pack
-from pjt03.common.clock import millis, utc
+from pjt03.common.clock import JST, millis, utc
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily.policy import OWNER_EXTENSION_POLICY, OWNER_EXTENSION_STOP, OWNER_STOP
 from pjt03.editorial.selection import exact
 
 EXTENSION_KEY = ("CONTROL", "SESSION_EXTENSION")
+SEND_KEY = ("CONTROL", "OWNER_OPENAI_V1")
+_CONTINUITY = "OWNER_CONTINUITY_V1#"
 _EXTENSION_SCOPE = "owner_window_session"
 _EXTENSION_SEAL_TAG = "owner-session-extension-v1"
 _EXTENSION_FIELDS = (
@@ -141,6 +143,18 @@ class Window(Store):
 
     def commit(self, *rows, extra_checks=(), **conditions):
         for row in rows:
+            if row.get("pk") == "CONTROL" and row["sk"].startswith(_CONTINUITY):
+                ext = active_extension(self)
+                if ext is None or row != _continuity_record(
+                    ext, row["cost_day"], self.get("SETUP", "OWNER_RUN")["day"]
+                ):
+                    raise Hold("INVALID_PERMISSION")
+                continue
+            if (row.get("pk"), row.get("sk")) == SEND_KEY:
+                ext = active_extension(self)
+                if ext is None or row != _send_record(ext):
+                    raise Hold("INVALID_PERMISSION")
+                continue
             if (row.get("pk"), row.get("sk")) == ("CONTROL", "PUBLISHED_VIEW_V1"):
                 raise Hold("PERMISSION_DENIED")
             if (row.get("pk"), row.get("sk")) == EXTENSION_KEY:
@@ -184,6 +198,30 @@ def extension_check(win: Window, ext: SessionExtension) -> dict:
             ConditionExpression="#rev = :one AND #seal = :seal",
             ExpressionAttributeNames={"#rev": "revision", "#seal": "seal"},
             ExpressionAttributeValues=pack({":one": 1, ":seal": ext.seal}),
+        )
+    )
+
+
+def _marker_check(store, marker, owner_hash, permit):
+    return dict(
+        ConditionCheck=dict(
+            TableName=store.table,
+            Key=pack(dict(pk=store.partition("SETUP"), sk="OWNER_RUN")),
+            ConditionExpression="#rev = :rev AND #owner = :owner AND #run = :run AND #grant = :grant",
+            ExpressionAttributeNames={
+                "#rev": "revision",
+                "#owner": "owner",
+                "#run": "run_id",
+                "#grant": "grant",
+            },
+            ExpressionAttributeValues=pack(
+                {
+                    ":rev": marker["revision"],
+                    ":owner": owner_hash,
+                    ":run": store.run_id,
+                    ":grant": permit.grant,
+                }
+            ),
         )
     )
 
@@ -275,27 +313,7 @@ def extend_session(store, clock, owner, *, extension_permit) -> SessionExtension
         seal=seal,
         expires_at=expires_at,
     )
-    marker_check = dict(
-        ConditionCheck=dict(
-            TableName=store.table,
-            Key=pack(dict(pk=store.partition("SETUP"), sk="OWNER_RUN")),
-            ConditionExpression="#rev = :rev AND #owner = :owner AND #run = :run AND #grant = :grant",
-            ExpressionAttributeNames={
-                "#rev": "revision",
-                "#owner": "owner",
-                "#run": "run_id",
-                "#grant": "grant",
-            },
-            ExpressionAttributeValues=pack(
-                {
-                    ":rev": marker["revision"],
-                    ":owner": owner_hash,
-                    ":run": store.run_id,
-                    ":grant": permit.grant,
-                }
-            ),
-        )
-    )
+    marker_check = _marker_check(store, marker, owner_hash, permit)
     if utc(clock.now()) >= base_stop:
         raise Hold("PERMISSION_CHANGED")
     store.commit(
@@ -413,6 +431,183 @@ def active_extension(store, *, owner=None, marker=None, setup=None) -> SessionEx
         )
     except OSError, TypeError, ValueError, OverflowError, RecursionError, RuntimeError, Hold:
         raise Hold("PERMISSION_CHANGED") from None
+
+
+def _continuity_record(ext, cost_day, manual_day):
+    day = date.fromisoformat(cost_day)
+    midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), JST)
+    return dict(
+        pk="CONTROL",
+        sk=_CONTINUITY + cost_day + "#" + manual_day,
+        scope="costs-stops-pending-replay-drafts-v1",
+        owner=ext.owner,
+        run_id=ext.run_id,
+        base_grant=ext.base_grant,
+        extension_grant=ext.extension_grant,
+        session_seal=ext.seal,
+        cost_day=cost_day,
+        manual_day=manual_day,
+        expires_at=min(int(midnight.timestamp()), ext.expires_at),
+    )
+
+
+def confirm_owner_continuity(run, *, cost_day, costs, stops, pending, replay, drafts):
+    """Operator only. Verify all five histories independently, including physically lost rows.
+
+    Absence from this store cannot establish continuity. Do not confirm if any
+    restriction, unresolved attempt or charge is missing from the active controls.
+    """
+    from .shared_run import session
+
+    session(run)
+    until = owner_send_deadline(run)
+    now = utc(run.clock.now())
+    if (
+        not utc(OWNER_STOP) <= now < until
+        or cost_day != now.astimezone(JST).date().isoformat()
+        or any(v is not True for v in (costs, stops, pending, replay, drafts))
+    ):
+        raise Hold("PERMISSION_DENIED")
+    run.base.commit(
+        _continuity_record(run.extension, cost_day, run.day.isoformat()),
+        active_grant=run.permit.grant,
+        extra_checks=(
+            _marker_check(run.base, run.marker, run.extension.owner, run.permit),
+            extension_check(run.base, run.extension),
+        ),
+    )
+
+
+def check_owner_continuity(store, now):
+    """After the normal send grant check, require today's independent attestation."""
+    run = store.run
+    day = now.astimezone(JST).date().isoformat()
+    expected = _continuity_record(run.extension, day, run.day.isoformat())
+    record = run.base.get("CONTROL", expected["sk"])
+    if (
+        encoded(record) != encoded(dict(expected, revision=1))
+        or run.clock.now().timestamp() >= expected["expires_at"]
+    ):
+        raise Hold("PERMISSION_CHANGED")
+
+
+def _send_record(ext: SessionExtension) -> dict:
+    return dict(
+        pk=SEND_KEY[0],
+        sk=SEND_KEY[1],
+        owner=ext.owner,
+        run_id=ext.run_id,
+        base_grant=ext.base_grant,
+        session_seal=ext.seal,
+        scope="owner_manual_openai_v1",
+        until_ms=ext.until_ms,
+        expires_at=ext.expires_at,
+    )
+
+
+def authorize_owner_send(run, *, until: datetime) -> None:
+    """Operator only. A separate, create-only grant for this exact extended session."""
+    from .shared_run import session
+
+    session(run)
+    ext = run.extension
+    owner = os.environ.get("OWNER_SUB")
+    if (
+        not isinstance(run.base, Window)
+        or ext is None
+        or not owner
+        or digest(encoded(owner)) != ext.owner
+        or utc(until) != ext.extended_until
+        or not utc(OWNER_STOP) <= utc(run.clock.now()) < ext.extended_until
+    ):
+        raise Hold("PERMISSION_DENIED")
+    run.base.commit(
+        _send_record(ext),
+        active_grant=ext.base_grant,
+        extra_checks=(
+            _marker_check(run.base, run.marker, ext.owner, run.permit),
+            extension_check(run.base, ext),
+        ),
+    )
+
+
+def owner_send_deadline(run) -> datetime:
+    """Called after Scoped.check(). Re-read the independent grant on each send."""
+    ext = run.extension
+    if (
+        not isinstance(run.base, Window)
+        or ext is None
+        or ext.base_grant != run.permit.grant
+        or ext.owner != digest(encoded(os.environ.get("OWNER_SUB", "")))
+        or encoded(run.base.get(*SEND_KEY)) != encoded(dict(_send_record(ext), revision=1))
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    return ext.extended_until
+
+
+def _review_seal(run, row):
+    # The session seal binds the owner, run and base grant. The send grant is create-only.
+    draft = {
+        k: v
+        for k, v in row.items()
+        if v is not None and k not in ("revision", "expires_at", "owner_review")
+    }
+    return digest(encoded(["owner-paper-review-v1", _send_record(run.extension), draft]))
+
+
+def bind_paper_review(desk, day, event, row):
+    """Only an initial NEWS write from the new, verified inbox can receive a review receipt."""
+    from pjt03.common.rehearsal import rehearsal
+    from pjt03.daily.calls import Calls
+
+    store = desk.store
+    if window(store) is None or utc(store.run.clock.now()) < utc(OWNER_STOP):
+        return
+    io = rehearsal.get()
+    if not io or io.store is not store or not io.inputs or io.inputs.send_until is None:
+        raise Hold("PERMISSION_CHANGED")
+    sender = Calls(desk, day)
+    sender.validate(event, desk.now())
+    # The completed check already required a live send window. Saving and
+    # reading the checked draft use the material and retention deadlines.
+    end = io.new_material_deadline()
+    sender._check_owner_paper(event, end)
+    row["retention_until"] = int(end.timestamp())
+    row["owner_review"] = _review_seal(store.run, row)
+
+
+def paper_review_until(desk, row):
+    """An admin projection only. Never confer publication, approval or model access."""
+    from pjt03.common.clock import JST
+    from pjt03.daily import early
+    from pjt03.operations.shared_run import Scoped
+
+    store = desk.store
+    end = row.get("retention_until")
+    if (
+        not isinstance(store, Scoped)
+        or window(store) is None
+        or store.extension is None
+        or desk.permit.purpose != "early"
+        or row.get("grant") != store.extension.base_grant
+        or row.get("state") != "READY"
+        or "release" in row
+        or type(row.get("revision")) is not int
+        or row["revision"] != 1
+        or type(end) is not int
+        or not int(OWNER_STOP.timestamp()) < end <= store.extension.expires_at
+        or row.get("owner_review") != _review_seal(store.run, row)
+        or millis(desk.now()) // 1000 >= early.evidence_end(row)
+    ):
+        return None
+    try:
+        allowed_until = owner_send_deadline(store.run)
+    except Hold:
+        return None
+    until = datetime.fromtimestamp(end, JST)
+    if utc(OWNER_STOP) <= utc(store.run.clock.now()) < until <= allowed_until:
+        return until.isoformat()
+    return None
 
 
 def session_deadline_utc(store, *, owner=None, marker=None, setup=None) -> datetime | None:

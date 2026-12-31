@@ -306,6 +306,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
     <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
       <ReviewSummary
         status={draftStatus(item)} title={item.title} primary={item.primary}
+        ownerReviewUntil={item.owner_review_until}
         origin={origin} position={position} reserve={reserve} flagCount={item.flags?.length ?? 0}
         date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={item.edition ?? item.version}
       />
@@ -584,6 +585,8 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
                       : action === "rewrite"
                       ? "原稿を差し戻しますか？\n\n修正指示　" + reason.trim() +
                         "\n\nこの指示・原稿・出典をGeminiに送り、改稿をOpenAIで再照合します。出典は追加されません。改稿後に承認が必要です。"
+                      : action === "reject" && item.owner_review_until
+                      ? "この論文原稿を却下しますか？ 記事は掲載されません。"
                       : action === "reject" && six
                       ? "「" + item.title + "」を却下しますか？ 記事は掲載されません。"
                       : action === "reject" && item.fact_replay

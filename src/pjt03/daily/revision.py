@@ -96,7 +96,7 @@ def _validate(desk, row, sel):
 
 def edit(desk, ident, version, kind, values, reason, *, review=None):
     row = desk.store.get(NEWS, ident)
-    if "archived_at" in row or "release" in row:
+    if "archived_at" in row or "release" in row or (row and not desk._usable(row)):
         raise Hold("PURPOSE_DENIED")
     if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
         raise Hold("REVISION_MISMATCH")
