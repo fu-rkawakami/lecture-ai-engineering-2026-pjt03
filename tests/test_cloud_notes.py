@@ -81,6 +81,7 @@ def test_age_at_publication_and_time_of_read():
         feed(FEATURE.replace("one", "<script>one</script>")),
         feed(FEATURE.replace("one", "a" * 3201)),
         feed(FEATURE.replace("</strong>", "")),
+        feed(FEATURE + "<h3>Feature</h3>"),
         feed().replace(b"2026-12-18T00", b"2026-12-19T01"),
         feed().replace(cn.FEED.encode(), b"https://example.invalid/feed"),
         feed().replace(cn.PAGE.encode(), b"https://example.invalid/release"),

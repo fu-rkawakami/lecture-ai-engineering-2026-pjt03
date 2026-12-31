@@ -9,7 +9,6 @@ import pytest
 from pjt03.common.config import Hold
 from pjt03.editorial.bulletin_policy import Treatment, article_output, format_for, targets
 from pjt03.editorial.paper_pilot import inputs
-from scripts.compare_bulletins import compare_selected, judge_once
 from scripts.editorial_controls import controls
 
 EDITION = date(2026, 12, 24)
@@ -83,88 +82,6 @@ def reply(data, reject=False):
             )
         )
     return dict(reference=data["reference"], claims=claims)
-
-
-def test_paired_initial_independent_judge_and_full_recheck():
-    s, d = example()
-    seen = {}
-
-    def send(label, request):
-        assert label not in seen
-        seen[label] = request
-        prompt, wire = request
-        data = json.loads(wire)
-        if label.endswith("_article"):
-            draft = asdict(d)
-            if "repair" in label:
-                draft["explanation"] = "人員を増やした影響も考えられる。"
-                draft["discussion"] = "どの記録を比べますか？"
-            if label.startswith(("basis", "partial")):
-                return dict(basis=[dict(ref=1, quote=s.event.lead.facts[1])], draft=draft)
-            return draft
-        assert "basis" not in data and "draft" not in data
-        return reply(data, reject=label == "basis_check")
-
-    stats = compare_selected(s, "fictional", (), EDITION, send)
-    assert stats["basis"]["initial"] == "INVALID_INFERENCE"
-    assert stats["basis"]["outside_edits"] == 1
-    assert stats["partial"]["outside_edits"] == 0
-    assert stats["partial"]["final"] == "REVIEW_REQUIRED"
-    assert stats["judge"]["reason"] == "REVIEW_REQUIRED"
-    assert "partial_article" not in seen and "partial_check" not in seen
-    assert "同じ形式で全文" not in seen["partial_repair_article"][0]
-    assert seen["partial_repair_check"][1] == seen["judge_check"][1]
-    assert seen["partial_repair_check"][0] != seen["judge_check"][0]
-    assert len(json.loads(seen["judge_check"][1])["sentences"]) == 6
-    assert d.summary not in str(stats)
-
-
-def test_invalid_judge_is_not_a_detected_error():
-    s, d = example()
-    res = judge_once(s, d, "grant", EDITION, lambda *_: {}, "control", True)
-    assert res["invalid"]
-
-
-def test_synthetic_revision_blinds_the_judge_and_reuses_the_finding():
-    from scripts.compare_bulletins import compare_revision
-    from scripts.editorial_controls import revision_examples
-
-    rows = list(revision_examples())
-    assert len(rows) == 6
-    _, original, _ = next(
-        (k, d, s)
-        for k, wrong, s, d in controls()
-        if not wrong and s.event.lead.announcement.product == "風待案内"
-    )
-    s, d = next(x for x in rows if x[0].event.lead.announcement.product == "風待案内")
-    seen = []
-
-    def send(name, pair):
-        seen.append(name)
-        data = json.loads(pair[1])
-        if name == "basis_check":
-            assert original.explanation not in str(data)
-            assert d.explanation in str(data)
-            return reply(data, reject=True)
-        if name.endswith("_article"):
-            fields = (
-                asdict(original)
-                if name.startswith("basis")
-                else {"explanation": original.explanation}
-            )
-            return dict(basis=[dict(ref=1, quote=s.event.lead.facts[1])], draft=fields)
-        return reply(data)
-
-    result = compare_revision(s, d, "fictional", (), EDITION, send)
-    assert seen == [
-        "basis_check",
-        "basis_repair_article",
-        "basis_repair_check",
-        "partial_repair_article",
-        "partial_repair_check",
-    ]
-    assert all(m["final"] == "REVIEW_REQUIRED" for m in result.values())
-    assert result["partial"]["outside_edits"] == 0
 
 
 @pytest.mark.parametrize("size", [259, 260, 900])

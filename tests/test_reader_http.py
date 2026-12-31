@@ -48,6 +48,14 @@ def test_archive_version_must_match_both_catalog_and_each_proof(files):
             )
     report.write_bytes(encoded(result))
     assert len(DraftShelf(*files).entries) == 3
+    head = next(r for r in result["rows"] if r["status"] == "DRAFT")["proof"]["claims"][0]
+    saved_text = head["text"]
+    head["text"] = "改" * len(saved_text)
+    report.write_bytes(encoded(result))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        DraftShelf(*files)
+    head["text"] = saved_text
+    report.write_bytes(encoded(result))
     policy["topic_hash"] = "0" * 64
     report.write_bytes(encoded(result))
     with pytest.raises(Hold, match="PERMISSION_DENIED"):
@@ -190,34 +198,3 @@ def test_submit_both_indices_via_http(http):
             assert result["commentary"]["explanation"] and result["solution"]["rationale"]
             verdicts.append(result["correct"])
     assert sum(verdicts) == 1
-
-
-def test_development_premise_audit_is_read_only(files):
-    from scripts.audit_paper_premises import audit
-
-    before = [p.read_bytes() for p in files]
-    result = audit(*files)
-    assert before == [p.read_bytes() for p in files]
-    assert result["original"]["verified_papers"] == 3
-    n = result["original"]["inferences"]
-    assert n > 3 and result["injected_only"] == {
-        "MISSING_PREMISE": n,
-        "NO_SUMMARY_REFERENCE": n,
-        "INFERENCE_REFERENCE": n - 3,
-    }
-    data = json.loads(before[1])
-    row = next(r for r in data["rows"] if r["status"] == "DRAFT")
-    head = row["proof"]["claims"][0]
-    head["text"] = "改" * len(head["text"])
-    files[1].write_bytes(encoded(data))
-    with pytest.raises(Hold, match="REVISION_MISMATCH"):
-        audit(*files)
-
-
-def test_premise_audit_requires_exercised_cases(files, monkeypatch):
-    from scripts import audit_paper_premises as replay
-
-    # The real archive checks still run. Simulate a replay without eligible targets.
-    monkeypatch.setattr(replay, "proof_claims", lambda proof: [])
-    with pytest.raises(Hold, match="INSUFFICIENT_COVERAGE"):
-        replay.audit(*files)

@@ -4,10 +4,10 @@ import json
 from dataclasses import asdict
 
 import pytest
+from bulletin_trial import _trial
 from test_bulletin_policy import EDITION, example, reply
 
 from scripts.bulletin_accuracy import AUDIT, audit, compare
-from scripts.compare_bulletins import _trial
 
 
 def test_blind_comparison_includes_first_rejected_draft():
