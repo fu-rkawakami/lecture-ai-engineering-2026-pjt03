@@ -1441,6 +1441,7 @@ def fresh_review(window_env, monkeypatch):
     clock.at = OWNER_STOP
     run = manual.current(win, clock, "owner")
     authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    _confirm_continuity(run)
     scoped, sim, permit = shared_run.session(run)
     end = clock.at + timedelta(hours=2)
     inputs = shared_io.Inputs(

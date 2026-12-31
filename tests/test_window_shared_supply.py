@@ -1446,7 +1446,11 @@ def test_window_pre_send_corrupt_cost_day_fails_closed(isolated, monkeypatch, mu
 @pytest.mark.parametrize("mode", ["initial", "refill", "budget", "old", "no_send"])
 def test_extended_owner_supply_with_new_papers(isolated, monkeypatch, mode):
     from test_operations import call
-    from test_owner_window_extension import _make_extension_permit, _migrate_five_rows
+    from test_owner_window_extension import (
+        _confirm_continuity,
+        _make_extension_permit,
+        _migrate_five_rows,
+    )
     from test_six_articles import script
 
     from pjt03.daily.policy import OWNER_EXTENSION_STOP
@@ -1464,6 +1468,7 @@ def test_extended_owner_supply_with_new_papers(isolated, monkeypatch, mode):
     run = manual.current(win, clock, "owner")
     if mode != "no_send":
         authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+        _confirm_continuity(run)
     store, sim, _ = shared_run.session(run)
     inputs = shared_io.Inputs(
         as_of=sim.now(),
