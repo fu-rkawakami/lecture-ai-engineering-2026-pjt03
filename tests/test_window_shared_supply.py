@@ -1441,3 +1441,107 @@ def test_window_pre_send_corrupt_cost_day_fails_closed(isolated, monkeypatch, mu
         assert store.get("PROBE_DAY#" + REAL_DAY, "TOTAL")["reserved_micro_usd"] > 0
         assert not list(store.query("PROBE#" + VIRTUAL_DUE, "ROLLOVER_CANCEL#"))
     assert send_calls == 0
+
+
+@pytest.mark.parametrize("mode", ["initial", "refill", "budget", "old", "no_send"])
+def test_extended_owner_supply_with_new_papers(isolated, monkeypatch, mode):
+    from test_operations import call
+    from test_owner_window_extension import _make_extension_permit, _migrate_five_rows
+    from test_six_articles import script
+
+    from pjt03.daily.policy import OWNER_EXTENSION_STOP
+    from pjt03.operations.owner_window import authorize_owner_send, extend_session
+
+    base, clock, win, _ = _setup_window_shared(
+        isolated,
+        monkeypatch,
+        real_at=OWNER_STOP - timedelta(days=2),
+        policy_override="2026-12-24" if mode == "old" else "2026-12-25",
+    )
+    ext = extend_session(win, clock, "owner", extension_permit=_make_extension_permit(win))
+    _migrate_five_rows(win, ext)
+    clock.at = OWNER_STOP + timedelta(hours=2)
+    run = manual.current(win, clock, "owner")
+    if mode != "no_send":
+        authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    store, sim, _ = shared_run.session(run)
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        send_until=OWNER_EXTENSION_STOP,
+        material_until=OWNER_EXTENSION_STOP,
+        retention_until=OWNER_EXTENSION_STOP,
+        newly_authorized=True,
+        send=lambda *a: pytest.fail("unexpected transport"),
+    )
+    calls = _n_papers((store, sim), monkeypatch, 22 if mode == "refill" else 8)
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "six")
+    script(monkeypatch, calls)
+    day = clock.at.date().isoformat()
+    pk = "PROBE_DAY#" + day
+    reserved = 0
+    cap = breakdown({}, 3_500_000, day=day)["openai"]["development_limit"]
+    if mode == "budget":
+        select = LUNA.micros(300, 155)
+        cycle = SOL.micros(300, 155) + select
+        reserved = cap - 8 * select - 6 * cycle - SOL.micros(8192, 16384) + 1
+        store.commit(
+            dict(
+                pk=pk,
+                sk="TOTAL",
+                limit_micro_usd=3_500_000,
+                spent_micro_usd=0,
+                reserved_micro_usd=reserved,
+                providers={"openai": dict(spent=0, reserved=reserved)},
+                allocation={"development": {"openai": dict(spent=0, reserved=reserved)}},
+            )
+        )
+    if mode == "no_send":
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            shared_run.execute(run, inputs=inputs)
+        assert not calls and not store.get(pk, "TOTAL") and not list(store.query("NEWS", ""))
+        return
+    res = shared_run.execute(run, inputs=inputs)
+    count = {"initial": 8, "refill": 20, "budget": 6, "old": 6}[mode]
+    assert calls.count("article") == calls.count("check") == count
+    assert "question" not in calls
+    news = call(isolated, "admin/desk")["articles"]
+    assert len(news) == count and all(
+        i["owner_review_until"] == OWNER_EXTENSION_STOP.isoformat() for i in news
+    )
+    assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == count
+    assert not store.get("PROBE#" + VIRTUAL_DUE, "DRAFTS")
+    total = store.get(pk, "TOTAL")
+    assert total["reserved_micro_usd"] == reserved
+    assert total["spent_micro_usd"] + reserved <= cap
+    assert not base.get(pk, "TOTAL")
+    if mode == "budget":
+        assert (
+            res["state"] == "WAITING"
+            and store.get("NIGHT", VIRTUAL_DUE)["reason"] == "BUDGET_BLOCKED"
+        )
+    if mode == "old":
+        assert not store.get("CACHE", "SPARES#" + VIRTUAL_DUE)
+    if mode == "refill":
+        assert len(store.get("CACHE", "SPARES#" + VIRTUAL_DUE)["entries"]) == 2
+        item = news[0]
+        call(
+            isolated,
+            "admin/decision",
+            dict(
+                id=item["id"],
+                version=item["version"],
+                action="reject",
+                reason="確認",
+                confirmed=True,
+            ),
+        )
+        shared_run.move(run, minute(run.day, 18, 33))
+        calls.clear()
+        run = manual.current(win, clock, "owner")
+        assert shared_run.execute(run, inputs=inputs)["state"] == "DONE"
+        assert calls == ["article", "check"]
+        latest = call(isolated, "admin/desk")["articles"]
+        assert len(latest) == 20 and not any(i["id"] == item["id"] for i in latest)
+        assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == 21
+        assert len(store.get("CACHE", "SPARES#" + VIRTUAL_DUE)["entries"]) == 1
