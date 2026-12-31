@@ -67,6 +67,8 @@ make reader PAPERS=/path/to/input.json REPORT=/path/to/completed-report.json
 | `make daily-test` | 収集・掲載・費用管理を含む[日次処理の結合試験](detailed-design/11-testing.md#daily-test)。 |
 | `make verify-preview verify-sources verify-login` | Chromeで画面と模擬認証を検査します。初回はPlaywrightを取得します。 |
 
+<a name="ci"></a>
+
 [GitHub ActionsのCI](../.github/workflows/ci.yml) では、すべてのpush・プルリクエスト・手動実行で `Verify Submission` が全履歴を取得し、`python3 scripts/check_submission.py` で提出物を検査します。`main` へのpushと手動実行では、以下の3種類の検査もすべて実行します。作業ブランチへのpushでは提出検査だけを行います。
 
 プルリクエストでは[変更ファイルの判定](../scripts/ci_checks.py)に従い、該当する検査をすべて実行します。移動したファイルは移動元と移動先の両方で判定します。ベースブランチの変更時にも再実行するため `pull_request` の `edited` イベントを有効にしており、タイトルや本文を編集したときも再実行されます。
@@ -104,7 +106,7 @@ UV_PROJECT_ENVIRONMENT="$HOME/.cache/pjt03/venv" PYTHONPATH=src uv run --locked 
 
 実際の運転では外部通信が発生し、AWSやAIの利用料がかかる場合があります。手元のデモとはデータと認証情報を分けてください。
 
-- **先行運転**　[運転手順](../infra/operations/README.md#early)に従い、Terraformで `early=true`、`keep_early=true`、`enabled=true` を設定します。適用後は起動時刻・権限・停止期限を確認します。
-- **比較用の観測**　記事作成とは別に、[観測用の環境](../infra/terraform/README.md)でarXivの言語処理分野（cs.CL）の新着情報を取得します。`enable_schedule=false`、`fetch_enabled=false` で配置し、権限と動作を確認後に両方を有効化します。12月14〜27日は15分ごとに起動し、毎日18時の未完了分だけを取得します。このデータはAIに送信せず、掲載にも使いません。同じ情報源を手元で並行取得しないでください。
+- **本人限定の先行運転**　2026年12月16〜26日収集分、17〜27日掲載分の設定です。[当時の運転と停止・切替の手順](../infra/operations/README.md#early)に、起動時刻・権限・停止期限の確認項目があります。期間は自動延長されません。
+- **比較用の観測**　[観測用の環境](../infra/terraform/README.md)では12月14〜27日に15分ごとに起動し、arXivの言語処理分野（cs.CL）の18時枠が未完了のときだけ取得する設定でした。[停止と書き込み終了の確認](../infra/terraform/README.md#稼働判定と終了)を参照してください。観測データはAIに送信せず、掲載にも使いません。同じ情報源を手元で並行取得しないでください。
 - **端末内での再現試験・代替運転**　[Next.jsをビルド](../README.md#local-reader)してから、[日次運転の手順](detailed-design/10-infrastructure.md#daily-local)に沿って専用のDynamoDB Localとリポジトリ外の許可・除外記録を用意します。手順にある `init daily` コマンドで初期化し、同じ許可ファイルを指定して `schedule daily` と `serve daily` を別々のターミナルで起動します。18時に選定を始め、翌朝6時45分までに承認した記事を7時に最大3件掲載します。ブラウザを閉じても両プロセスは起動したままにします。`status daily` でWebの表示確認と7時15分の再確認を点検します。終了は各端末でCtrl+C。
 - **端末内の情報源設定**　日次Webを終了してから `make sources` で[管理画面](http://127.0.0.1:8765/)を開きます。`config/sources.local.json` はGit管理外だが同期され得るため、秘密情報は入れません。「接続テスト」は外部へ1回アクセスします。設定はAWSに自動反映されません。[代替観測の条件](detailed-design/10-infrastructure.md#observation)を満たした場合は `make observe-once` で手元の取得枠を1回処理できます。

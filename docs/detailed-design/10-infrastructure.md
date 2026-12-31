@@ -21,13 +21,9 @@
 
 **12月14日の確認結果**　講座AWSに [Terraform](../../infra/terraform/README.md) の `managed` 方式で観測専用の表・収集関数・ロール・ログ・定期起動を配置。A04の待機期限後に `cs.CL` の18時枠が18時45分に完了した。HTTP 200、受信・新規とも149件、未解消の欠落0件。初回は要旨を保存していない。日別の継続性・比較用の集合は[12月27日の判断](../requirements.md#checkpoints)で別途確認する。
 
-| 確認した権限と環境 | 採用する方式 |
-| --- | --- |
-| 必要なロールを講座から指定され、対象サービスに渡せる | `role_mode=existing`。指定済みの2ロールを参照し、信頼関係・許可範囲を確認する。権限は変更しない。 |
-| 専用ロールの作成・ポリシー設定・引き渡しが許可される | `role_mode=managed`。下記の2ロールをTerraformで作成する。講座指定の制限を引き継ぐ。 |
-| どちらも確認できない、または必要サービスが使用不可 | AWSへの適用を保留。[代替観測](#observation)の条件を満たす場合はローカルで収集する。満たさなければ架空RSSで試験し、実観測は未確認とする。いずれもO-5の実績に含めない。 |
+先行観測の [`role_mode`](../../infra/terraform/variables.tf) は必須で、指定できるのは `managed` だけである。講座の制限を引き継ぎ、Terraformで収集関数とSchedulerの専用ロールを作成する。ロールの作成・ポリシー設定・引き渡しの許可を確認できない場合や必要なサービスを使えない場合は、AWSへの適用を保留する。[代替観測](#observation)の条件を満たす場合のみローカルで収集し、それ以外は架空RSSで試験して実観測は未確認とする。いずれもO-5の実績に含めない。
 
-先行観測では `role_mode` は必須、`enable_schedule=false` を初期値とする。講座指定のアカウントとリージョンを公開ファイルの外で指定し、実行先が一致しない場合は停止する。Terraformは[S3の状態ロックが正式提供された1.11](https://github.com/hashicorp/terraform/releases/tag/v1.11.0)を下限とし、`>= 1.11, < 2.0` を指定する。プロバイダーの選択を[依存ロックファイル](https://developer.hashicorp.com/terraform/language/files/dependency-lock)に記録する。
+`enable_schedule=false` を初期値とする。講座指定のアカウントとリージョンを公開ファイルの外で指定し、実行先が一致しない場合は停止する。Terraformは[S3の状態ロックが正式提供された1.11](https://github.com/hashicorp/terraform/releases/tag/v1.11.0)を下限とし、`>= 1.11, < 2.0` を指定する。プロバイダーの選択を[依存ロックファイル](https://developer.hashicorp.com/terraform/language/files/dependency-lock)に記録する。
 
 [Terraformの状態と計画](https://developer.hashicorp.com/terraform/language/state/sensitive-data)は非公開で管理する。専用の非公開S3保存先を利用できる場合は[状態のロック](https://developer.hashicorp.com/terraform/language/backend/s3)を `use_lockfile=true` で有効にし、講義演習とは別のキーを使う。利用できない場合は[ローカルの保存先](https://developer.hashicorp.com/terraform/language/backend/local)を同期対象外に明示し、適用者を1人に限る。どちらも認証情報、状態、計画、実環境の変数、ZIP、作業キャッシュはGitに追加しない。
 
@@ -240,7 +236,7 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 | 項目 | 設計値 |
 | --- | --- |
 | 観測用の起動 | `cron(0,15,30,45 * 14-27 12 ? 2026)`。12月14日0時から27日23時45分まで。 |
-| 新規取得 | 有効な取得元の `hours_jst` で指定する。初期案は日本語ブログが0・6・12・18時、英語ブログとOpenAI Newsが18時。 |
+| 新規取得 | 有効な取得元の `hours_jst` で指定する。12月の比較用の観測では `cs.CL` の18時枠を対象とした。 |
 | その他の起動 | 元の枠の未起動・中断・一時失敗を確認。対象がなければ `NO_DUE_SLOT` で終了する。 |
 | 再試行設定 | [Schedulerの配送](https://docs.aws.amazon.com/scheduler/latest/APIReference/API_RetryPolicy.html)と[Lambdaの非同期呼び出し](https://docs.aws.amazon.com/lambda/latest/api/API_PutFunctionEventInvokeConfig.html)は各 `MaximumRetryAttempts=0`、`MaximumEventAgeInSeconds=60`。HTTPクライアントの自動再送も無効。 |
 
@@ -255,7 +251,7 @@ DynamoDBの権限は[トランザクション内の各操作](https://docs.aws.a
 3. 例として6時15分の起動で6時の記録がなければ、6時枠で一度だけ開始する。すでに完了していれば送信しない。中断した場合は[03の手順](03-run-control.md#states)で引き継ぐ。次の取得枠に進むときは未解決の前枠を記録し、取得間隔を守る。
 4. 18時は1回の取得結果を使う。観測用の関数は保存までで終了する。最初の新規枠は14日0時以降、最後は27日18時以前の設定時刻とする。残りは最後の枠の完了確認に使う。例えば10・18・21時を指定しても27日21時に新規枠を作らない。28日0時以降は旧枠で新たに取得しない。28日以降の評価候補は別の用途・権限・テーブルで扱う。
 
-初期案の3件を14日間すべて有効にした場合の予定起動は1日96回、計1,344回。日本語ブログの新規取得枠は56回、他の2取得元は各14回。起動回数、実際のHTTP要求数、再試行数を別々に記録して費用を試算する。朝の公開処理はこのスケジュールに含めない。
+起動回数、実際のHTTP要求数、再試行数を別々に記録して費用を試算する。朝の公開処理はこのスケジュールに含めない。
 
 ## 配置・検証・停止
 
