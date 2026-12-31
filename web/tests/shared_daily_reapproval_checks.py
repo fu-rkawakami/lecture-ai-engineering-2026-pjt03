@@ -334,10 +334,9 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     expect(page.get_by_text("更新しました。")).to_have_count(0)
     assert len(state["decision_posts"]) == before_posts + 1
     assert {
-        k: state["decision_posts"][-1][k] for k in ("id", "version", "action", "reason", "confirmed")
-    } == dict(
-        id=ID_A, version=2, action="hide", reason="旧版取り下げ試行", confirmed=False
-    )
+        k: state["decision_posts"][-1][k]
+        for k in ("id", "version", "action", "reason", "confirmed")
+    } == dict(id=ID_A, version=2, action="hide", reason="旧版取り下げ試行", confirmed=False)
     assert _bucket_counts(page) == {
         "確認待ち": 0,
         "要修正": 0,
@@ -406,10 +405,9 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     expect(page.get_by_text("更新しました。")).to_have_count(0)
     assert len(state["decision_posts"]) == before_posts + 1
     assert {
-        k: state["decision_posts"][-1][k] for k in ("id", "version", "action", "reason", "confirmed")
-    } == dict(
-        id=ID_A, version=3, action="approve", reason="旧versionへの承認メモ", confirmed=True
-    )
+        k: state["decision_posts"][-1][k]
+        for k in ("id", "version", "action", "reason", "confirmed")
+    } == dict(id=ID_A, version=3, action="approve", reason="旧versionへの承認メモ", confirmed=True)
     assert _bucket_counts(page) == {
         "確認待ち": 2,
         "要修正": 0,
@@ -450,10 +448,9 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     row_a.get_by_role("button", name="記事を承認").click()
     expect(page.get_by_text("更新しました。")).to_be_visible()
     assert {
-        k: state["decision_posts"][-1][k] for k in ("id", "version", "action", "reason", "confirmed")
-    } == dict(
-        id=ID_A, version=4, action="approve", reason="新版v2を確認して再承認", confirmed=True
-    )
+        k: state["decision_posts"][-1][k]
+        for k in ("id", "version", "action", "reason", "confirmed")
+    } == dict(id=ID_A, version=4, action="approve", reason="新版v2を確認して再承認", confirmed=True)
     assert state["articles"][0]["version"] == 5 and state["articles"][0]["edition"] == 2
     assert _bucket_counts(page) == {
         "確認待ち": 1,
@@ -471,10 +468,9 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     expect(page.get_by_text("確認待ちの原稿はありません")).to_be_visible()
     expect(page.get_by_role("button", name="掲載の2件を見る")).to_be_visible()
     assert {
-        k: state["decision_posts"][-1][k] for k in ("id", "version", "action", "reason", "confirmed")
-    } == dict(
-        id=ID_B, version=3, action="approve", reason="", confirmed=True
-    )
+        k: state["decision_posts"][-1][k]
+        for k in ("id", "version", "action", "reason", "confirmed")
+    } == dict(id=ID_B, version=3, action="approve", reason="", confirmed=True)
     assert state["articles"][1]["version"] == 4 and state["articles"][1]["edition"] == 2
     assert _bucket_counts(page) == {
         "確認待ち": 0,
@@ -494,13 +490,17 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     page.close()
     assert not errors, f"{width}px page errors: {errors}"
     assert not unexpected, f"{width}px unexpected requests: {unexpected}"
-    assert len(state["decision_posts"]) == 4, f"{width}px unexpected retries: {state['decision_posts']}"
+    assert len(state["decision_posts"]) == 4, (
+        f"{width}px unexpected retries: {state['decision_posts']}"
+    )
     assert len(confirmations) == 4, f"{width}px unexpected confirmations: {confirmations}"
 
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print("Usage: python web/tests/shared_daily_reapproval_checks.py <web/out>", file=sys.stderr)
+        print(
+            "Usage: python web/tests/shared_daily_reapproval_checks.py <web/out>", file=sys.stderr
+        )
         return 2
     out = Path(sys.argv[1]).resolve()
     with sync_playwright() as pw:

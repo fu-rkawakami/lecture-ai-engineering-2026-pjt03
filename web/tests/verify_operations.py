@@ -521,7 +521,9 @@ def check_registration(panel, posts):
     expect(form.locator('input[name="product"]')).to_have_value(expected["product"])
     form.get_by_role("button", name="出典を登録する").click()
     expect(dialog).to_be_visible()
-    dialog.get_by_role("button", name="登録を確定する").evaluate("el => { el.click(); el.click(); }")
+    dialog.get_by_role("button", name="登録を確定する").evaluate(
+        "el => { el.click(); el.click(); }"
+    )
     expect(panel).to_contain_text("照合待ち")
     assert len(posts) == before_posts + 1
     assert posts[-1] == (
@@ -1096,9 +1098,7 @@ def check_menu(page):
     queue = page.get_by_role("region", name="原稿の確認")
     expect(queue.get_by_role("heading", name="原稿管理")).to_be_visible()
     labels = queue.get_by_role("group", name="原稿の状態").locator("button span")
-    expect(labels).to_have_text(
-        ["確認待ち", "要修正", "掲載", "非掲載", "すべて"]
-    )
+    expect(labels).to_have_text(["確認待ち", "要修正", "掲載", "非掲載", "すべて"])
     expect(queue).not_to_contain_text("日次原稿は6時45分まで")
     expect(queue).not_to_contain_text("出典と照合して承認してください。")
     expect(queue.locator(":scope > h2 + p")).to_have_count(0)
@@ -1235,7 +1235,9 @@ def check_long_queue(page, inbox):
     expect(rows.first.locator("summary span").first).to_have_attribute("data-tone", "approved")
     nav.get_by_role("button", name="次へ").click()
     nav.get_by_role("button", name="次へ").click()
-    badges = [b.get_attribute("data-tone") for b in rows.locator("summary > span:first-child").all()]
+    badges = [
+        b.get_attribute("data-tone") for b in rows.locator("summary > span:first-child").all()
+    ]
     assert "approved" in badges and "published" in badges
     assert badges.index("approved") < badges.index("published")
     state_button(inbox, "ready").click()
@@ -1514,7 +1516,9 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         refresh.click()
         expect(result).to_have_attribute("data-tone", "warn")
         expect(result).to_contain_text("朝の掲載結果を確認できません")
-        expect(result).to_contain_text("朝の記録が揃っていません。上部の「更新」で確認してください。")
+        expect(result).to_contain_text(
+            "朝の記録が揃っていません。上部の「更新」で確認してください。"
+        )
         expect(result).not_to_contain_text("初日の実績はまだありません")
         expect(result.get_by_role("button")).to_have_count(0)
         expect(page.get_by_role("region", name="掲載と監視")).to_contain_text("記録なし")
@@ -1584,7 +1588,9 @@ def check_shared_daily_insights(page, early_desk, posts=None):
                 **orig_insights,
                 "visible_total": 0,
                 "days": [
-                    empty_shared_day(f"2026-12-{18 + i:02d}", state="DONE", monitor="OK", received=3)
+                    empty_shared_day(
+                        f"2026-12-{18 + i:02d}", state="DONE", monitor="OK", received=3
+                    )
                     for i in range(7)
                 ],
             },
@@ -1594,7 +1600,9 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         trend = page.get_by_role("region", name="7日推移")
         expect(trend).to_be_visible()
         expect(page.get_by_role("region", name="配信日の推移")).to_have_count(0)
-        expect(trend.get_by_role("list", name="選定前の素材の7日推移").locator("li")).to_have_count(7)
+        expect(trend.get_by_role("list", name="選定前の素材の7日推移").locator("li")).to_have_count(
+            7
+        )
         trend.get_by_role("button", name="現在公開中", exact=True).click()
         expect(trend.locator("ol")).to_have_count(0)
         expect(trend.locator('[aria-live="polite"]')).to_contain_text(
@@ -1626,7 +1634,9 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     page.get_by_role("button", name="運営画面へ").click()
     expect(page.get_by_text("手動運転　仮想日 2026-12-19 18:03", exact=False)).to_be_visible()
     menu = page.get_by_role("group", name="運営メニュー")
-    expect(menu.get_by_role("button")).to_have_text(["原稿", "運転実績", "AI評価", "情報源", "設定"])
+    expect(menu.get_by_role("button")).to_have_text(
+        ["原稿", "運転実績", "AI評価", "情報源", "設定"]
+    )
     expect(page.get_by_role("button", name="試読", exact=True)).to_have_count(0)
     expect(page.locator("#metrics dt").filter(has_text="定期実行")).to_have_count(0)
     posts_before_settings = len(posts)
@@ -1674,7 +1684,9 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     if shared_state is not None:
         shared_state["desk_status"] = 409
         page.get_by_role("button", name="更新", exact=True).click()
-        expect(page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")).to_have_count(0)
+        expect(
+            page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
+        ).to_have_count(0)
         expect(page.get_by_text("$3.500000")).to_have_count(0)
         shared_state["desk_status"] = 200
         page.get_by_role("button", name="更新", exact=True).click()
@@ -1713,7 +1725,9 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     # 409 conflict on article edit preserves unsaved inputs without clearing the desk
     page.route("**/api/admin/edit", lambda r: r.fulfill(status=409), times=1)
     row.get_by_role("button", name="変更を保存").click()
-    expect(page.get_by_text("状態が変わりました。最新の情報に更新してから操作してください。")).to_be_visible()
+    expect(
+        page.get_by_text("状態が変わりました。最新の情報に更新してから操作してください。")
+    ).to_be_visible()
     expect(row.locator('textarea[name="rationale"]')).to_have_value("出典に照らした解説")
     expect(row.get_by_label("変更理由").last).to_have_value("根拠を追記")
     row.get_by_role("button", name="変更を保存").click()
@@ -1737,7 +1751,9 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     row.get_by_role("button", name="記事と設問を承認").click()
     expect(page.get_by_text("確認待ちの原稿はありません")).to_be_visible()
     assert posts[-1][1]["action"] == "approve_both" and posts[-1][1]["reason"] == "照合済み"
-    assert posts[-1][1]["confirmed"] is True and posts[-1][1]["confirmed_article_format"] == "legacy"
+    assert (
+        posts[-1][1]["confirmed"] is True and posts[-1][1]["confirmed_article_format"] == "legacy"
+    )
     page.get_by_role("button", name="← 記事一覧へ").click()
     expect(page.locator(".story-card")).to_have_count(2)
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
@@ -1872,7 +1888,9 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
 
     if shared:
         # A published quiz and tomorrow's review queue are independent.
-        feature.update(listed="2026-12-19", article=dict(title="手動運転の掲載記事", summary="説明"))
+        feature.update(
+            listed="2026-12-19", article=dict(title="手動運転の掲載記事", summary="説明")
+        )
         published.append(feature)
         flags = dict(manual_day=feature["listed"], shared_daily=True, private_features=True)
         tomorrow = dict(DRAFT, date="2026-12-20", question={**feature["q"], **marks}, judge="pass")
@@ -1927,7 +1945,12 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
             assert "sample-" not in req.url
             if path.endswith("/interest"):
                 assert req.method == "GET" and (shared or role == "reader")
-                assert path == "/api/v1/news/" + (feature["id"] if shared else paper["entry_id"]) + "/interest"
+                assert (
+                    path
+                    == "/api/v1/news/"
+                    + (feature["id"] if shared else paper["entry_id"])
+                    + "/interest"
+                )
                 return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
             if shared:
                 if path == "/api/v1/session":
@@ -1939,10 +1962,16 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 if path == "/api/admin/costs":
                     return r.fulfill(json=dict(COSTS, day="2026-12-19"))
                 if path == DISCOVERY:
-                    return r.fulfill(json=dict(
-                        CANDIDATES, can_register=False, can_draft=False,
-                        draft_until=None, rules_until=None, next_at=None,
-                    ))
+                    return r.fulfill(
+                        json=dict(
+                            CANDIDATES,
+                            can_register=False,
+                            can_draft=False,
+                            draft_until=None,
+                            rules_until=None,
+                            next_at=None,
+                        )
+                    )
                 if path in ("/api/admin/edit", "/api/admin/decision"):
                     posts.append((path, req.post_data_json))
                     rows = early_desk["articles"]
@@ -1953,7 +1982,8 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                         rows.pop(0)
                     return r.fulfill(json=dict(ok=True))
                 assert path in {
-                    "/api/v1/news", "/api/v1/news/" + feature["id"],
+                    "/api/v1/news",
+                    "/api/v1/news/" + feature["id"],
                     "/api/v1/practice/" + "b" * 64 + "/answers",
                 }
                 if path.endswith("/answers"):
@@ -2188,7 +2218,11 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                             challenge=dict(
                                 situation="漏えい検知-状況",
                                 choices=["漏えい検知-案A", "漏えい検知-案B", "漏えい検知-案C"],
-                                reasons=["漏えい検知-理由1", "漏えい検知-理由2", "漏えい検知-理由3"],
+                                reasons=[
+                                    "漏えい検知-理由1",
+                                    "漏えい検知-理由2",
+                                    "漏えい検知-理由3",
+                                ],
                             ),
                         ),
                         sources=[dict(issuer="研究所", url=HOME)],
@@ -2688,7 +2722,9 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 if discovery_enabled:
                     tab.click()
                     expect(page.get_by_text("ニュース候補", exact=False).first).to_be_visible()
-                    expect(page.get_by_text("論文と一緒に選定するニュース候補は、", exact=False)).to_be_visible()
+                    expect(
+                        page.get_by_text("論文と一緒に選定するニュース候補は、", exact=False)
+                    ).to_be_visible()
                     expect(page.get_by_text("情報源を追加")).to_have_count(0)
                     page.get_by_role("button", name="原稿", exact=True).click()
                 else:
@@ -2946,9 +2982,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
             )
             expect(footer.locator("li").nth(1)).to_contain_text("併記テスト発行元")
             expect(footer.locator("li").nth(1)).to_contain_text("公開記録")
-            expect(footer.locator("time")).to_have_text(
-                ["2026-12-16 公開", "2026-12-16 公開"]
-            )
+            expect(footer.locator("time")).to_have_text(["2026-12-16 公開", "2026-12-16 公開"])
             expect(footer.locator("li").last).to_contain_text("種別未確認")
             check_attribution(footer, product["url"])
             link = page.locator(f'.source a:not([href="{LICENSE}"])')
@@ -3062,7 +3096,9 @@ def check_issue11_corrections(chrome, out, width):
         state="READY",
         release_hold=False,
         summary="社内テストでは中央値レイテンシを最大35%短縮したと報告しています。2026年12月20日にプレビュー公開。",
-        claims=[dict(kind="fact", text="主張1", verdict="一致", reason="出典2で確認", evidence=[1])],
+        claims=[
+            dict(kind="fact", text="主張1", verdict="一致", reason="出典2で確認", evidence=[1])
+        ],
         findings=[],
         correction=dict(
             phase="IDLE",
@@ -3341,7 +3377,9 @@ def check_issue11_corrections(chrome, out, width):
     gen_btn.click()
     expect(page.get_by_text("AI修正案の作成を受け付けました。")).to_be_visible()
     ensure_open()
-    expect(page.get_by_text("AI処理が進行中のため、修正案の操作と直接編集をロックしています。")).to_be_visible()
+    expect(
+        page.get_by_text("AI処理が進行中のため、修正案の操作と直接編集をロックしています。")
+    ).to_be_visible()
     assert posts[0][0] == "/api/admin/release/proposals"
     assert posts[1][0] == "/api/admin/release/proposals"
     assert posts[0][1]["idempotency_key"] == posts[1][1]["idempotency_key"]
@@ -3368,8 +3406,12 @@ def check_issue11_corrections(chrome, out, width):
     page.get_by_role("button", name="更新", exact=True).click()
     ensure_open()
     expect(page.get_by_text("提案作成 3 / 3回")).to_be_visible()
-    expect(page.get_by_text("理由を表示できません。該当箇所と出典の事実を確認してください。")).to_be_visible()
-    expect(page.get_by_text("出典 2「社内テストでは中央値レイテンシを最大35%短縮した。」")).to_be_visible()
+    expect(
+        page.get_by_text("理由を表示できません。該当箇所と出典の事実を確認してください。")
+    ).to_be_visible()
+    expect(
+        page.get_by_text("出典 2「社内テストでは中央値レイテンシを最大35%短縮した。」")
+    ).to_be_visible()
     expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
     expect(page.get_by_role("button", name="未判断が 2件あります")).to_be_disabled()
 
@@ -3389,7 +3431,9 @@ def check_issue11_corrections(chrome, out, width):
     page.locator(f'input[name$="{prop_1}"][value="accept"]').check()
     expect(page.locator("summary").filter(has_text="原稿を編集")).to_be_visible()
     page.locator("summary").filter(has_text="原稿を編集").click()
-    expect(page.get_by_text("入力中のAI修正案の採否選択・追加指示は無効になり破棄されます。")).to_be_visible()
+    expect(
+        page.get_by_text("入力中のAI修正案の採否選択・追加指示は無効になり破棄されます。")
+    ).to_be_visible()
     summary_input = page.locator('textarea[name="summary"]')
     orig_summary = summary_input.input_value()
     summary_input.fill(orig_summary + "一時編集")
