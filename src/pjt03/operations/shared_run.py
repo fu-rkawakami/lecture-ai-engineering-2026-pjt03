@@ -271,7 +271,7 @@ class Scoped(Store):
             return self.expires, False
         limit = min(self.expires, self.base_expires) if _is_temp_material(pk) else self.expires
         if (
-            pk in ("INBOX#cs.IR", "CACHE")
+            pk in ("INBOX#cs.IR", "CACHE", "DISCOVERY_BOARD", "QA_HOLD")
             and isinstance(self.run.base, Window)
             and self.extension is not None
             and now_utc >= utc(OWNER_STOP)

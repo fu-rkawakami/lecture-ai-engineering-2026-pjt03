@@ -216,8 +216,43 @@ class Calls:
         io = rehearsal.get()
         if io is None or io.store is not store:
             raise Hold("PERMISSION_CHANGED")
+        if rights is None:
+            self._check_owner_paper(event, io.retention_deadline())
         io.check_send()
         store._commit_cap(dict(pk="CACHE", sk=""), wall, io.retention_deadline())
+
+    def _check_owner_paper(self, event, retention):
+        # Pre-extension inbox pages expired at OWNER_STOP. Only the exact facts
+        # of a committed, still-live snapshot can authorize a new paper.
+        from pjt03.daily.harvest import HarvestError
+        from pjt03.daily.inbox import _snapshot
+
+        store = self.desk.store
+        slot = (self.day - timedelta(days=1)).isoformat()
+        run = store.get("INBOX#cs.IR", "RUN#" + slot)
+        if (
+            not run
+            or run.get("day") != slot
+            or run.get("purpose") != "early"
+            or run.get("retention_until", store.expires) < int(retention.timestamp())
+            or store.get("NEWS", event.event_id)
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        try:
+            rows = _snapshot(store, run, self.desk.permit.grant)
+        except HarvestError, KeyError, TypeError:
+            raise Hold("PERMISSION_CHANGED") from None
+        for story in event.stories:
+            if not any(
+                row["event_id"] == event.event_id
+                and row["version"] == story.version
+                and row["title"] == story.title
+                and row["url"] == story.url
+                and row["published_at"] == story.published_at
+                and tuple(row["facts"]) == story.facts
+                for row in rows
+            ):
+                raise Hold("PERMISSION_CHANGED")
 
     def fingerprint(
         self,

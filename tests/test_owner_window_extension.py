@@ -1283,19 +1283,13 @@ def test_new_owner_material_only_with_explicit_limits(window_env, monkeypatch):
         with pytest.raises(Hold):
             scoped.commit(old)
         with pytest.raises(Hold):
-            scoped.commit(dict(pk="QA_HOLD", sk="unrelated"))
-    monkeypatch.setattr(discovery, "discover", lambda d, day_, papers: papers())
-    monkeypatch.setattr(
-        discovery,
-        "collect_releases",
-        lambda d, day_, events: ([], {}, {e.event_id: ["arxiv"] for e in events}),
-    )
-    monkeypatch.setattr(discovery, "finish_batch", lambda *a, **kw: 0)
-    monkeypatch.setattr(discovery, "verify_pending", lambda *a, **kw: None)
+            scoped.commit(dict(pk="EARLY_RECOVERY", sk="unrelated"))
     calls = mock_services((scoped, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
     assert shared_run.execute(run, inputs=inputs)["state"] in ("DONE", "PARTIAL")
     assert "article" in calls
-    for pk in ("INBOX#cs.IR", "CACHE", "NEWS"):
+    with shared_io.isolated(scoped, sim, inputs):
+        scoped.commit(dict(pk="QA_HOLD", sk="new-hold"))
+    for pk in ("INBOX#cs.IR", "CACHE", "NEWS", "DISCOVERY_BOARD", "QA_HOLD"):
         rows = list(scoped.query(pk, ""))
         assert rows, pk
         for row in rows:
@@ -1306,7 +1300,7 @@ def test_new_owner_material_only_with_explicit_limits(window_env, monkeypatch):
             )["Item"]
             assert int(phys["expires_at"]["N"]) <= int(end.timestamp())
     clock.at = end
-    for pk in ("INBOX#cs.IR", "CACHE", "NEWS"):
+    for pk in ("INBOX#cs.IR", "CACHE", "NEWS", "DISCOVERY_BOARD", "QA_HOLD"):
         assert not list(scoped.query(pk, ""))
 
 
@@ -1354,3 +1348,58 @@ def test_owner_bulletin_expired_on_wall_clock_cannot_reserve(window_env, monkeyp
         assert not releases.allowed(binding, sender.rights, clock.now())
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             sender(event, "select")
+
+
+def test_owner_search_requires_current_plan_and_cannot_resend_old_paper(
+    isolated, window_env, monkeypatch
+):
+    from pjt03.discovery import search
+    from pjt03.operations.owner_window import authorize_owner_send
+
+    store, clock = window_env
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+    identifier = _draft_and_approve(isolated, window_env, monkeypatch, approve=False)
+    (draft,) = call(isolated, "admin/desk")["articles"]
+    call(
+        isolated,
+        "admin/decision",
+        dict(
+            id=identifier, version=draft["version"], action="rewrite", confirmed=True, reason="短く"
+        ),
+    )
+    clock.at = OWNER_STOP + timedelta(days=1)
+    authorize_owner_send(manual.current(store, clock, "owner"), until=OWNER_EXTENSION_STOP)
+    shared_run.move(manual.current(store, clock, "owner"), minute(manual.START, 18, 33))
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    inp = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        send_until=OWNER_EXTENSION_STOP,
+        material_until=OWNER_EXTENSION_STOP,
+        retention_until=OWNER_EXTENSION_STOP,
+        newly_authorized=True,
+        send=lambda r, p: pytest.fail("no live request"),
+    )
+    monkeypatch.setattr(Budget, "reserve", lambda *a, **k: pytest.fail("no cost reservation"))
+    shared_run.execute(run, inputs=inp)
+    assert scoped.get("NEWS", identifier)["rewrite_issue"] == "PERMISSION_CHANGED"
+    binding = scoped.get("SETUP", "READY")
+    plan = binding["discovery_plan"]
+    policy = search.SearchPolicy(131072, plan["until"], True)
+    plan.update(routes=["web_search"], search_bounds_verified=True)
+    binding["web_search"] = policy.fingerprint
+    scoped.commit(binding)
+    with shared_io.isolated(scoped, sim, inp):
+        client = search.Search(
+            scoped,
+            sim,
+            manual.START + timedelta(days=1),
+            permit.grant,
+            permit.limit,
+            lambda: pytest.fail("no credentials"),
+            policy=policy,
+        )
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            client._check()
