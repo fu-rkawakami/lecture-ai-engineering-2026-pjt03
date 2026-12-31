@@ -89,7 +89,7 @@ locals {
     StringEquals = { "secretsmanager:VersionStage" = "AWSCURRENT" }
   }
   # Search slots cover 14 overnight batches. Never outlive the deployment.
-  search_stop = timecmp(local.stop, "2027-02-20T21:45:00Z") < 0 ? local.stop : "2027-02-20T21:45:00Z"
+  search_stop = timecmp(local.stop, local.search_end) < 0 ? local.stop : local.search_end
   # The cleanup invocation only reads setup, redacts decisions and removes expired material.
   # Only the early ledger needs a scan (legacy DECISION#<id> partitions).
   purge_keys = concat(
@@ -144,7 +144,7 @@ locals {
     for e in entries : {
       Effect = "Allow", Action = e.actions, Resource = local.database
       Condition = {
-        DateLessThan              = { "aws:CurrentTime" = var.extended_owner_window_id != "" ? "2027-01-10T15:00:00Z" : "2026-12-31T15:00:00Z" }
+        DateLessThan              = { "aws:CurrentTime" = var.extended_owner_window_id != "" ? local.owner_extension_stop : local.owner_stop }
         Null                      = { "dynamodb:LeadingKeys" = "false" }
         "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [for k in e.keys : "${local.owner_prefix}${k}"] }
       }
@@ -172,7 +172,7 @@ locals {
       local.search_active ? [{
         Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [var.search_secret_arn]
         Condition = merge(local.current_secret, {
-          DateGreaterThanEquals = { "aws:CurrentTime" = local.december ? local.early_start : "2027-02-07T09:00:00Z" }
+          DateGreaterThanEquals = { "aws:CurrentTime" = local.december ? local.early_start : local.daily_start }
           DateLessThan          = { "aws:CurrentTime" = local.search_stop }
         })
       }] : [],

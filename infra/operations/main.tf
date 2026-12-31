@@ -55,8 +55,8 @@ variable "until" {
   type        = string
   nullable    = false
   validation {
-    condition     = try(endswith(var.until, "Z") && timecmp(var.until, "2027-03-01T03:00:00Z") <= 0, false)
-    error_message = "Set an explicit UTC end date no later than 2027-03-01T03:00:00Z."
+    condition     = try(endswith(var.until, "Z") && timecmp(var.until, local.course_deadline) <= 0, false)
+    error_message = "Set an explicit UTC end date no later than ${local.course_deadline}."
   }
 }
 
@@ -134,6 +134,17 @@ variable "search_secret_arn" {
     condition     = var.search_secret_arn == "" || can(regex("^arn:aws:secretsmanager:us-east-1:${var.account_id}:secret:pjt03-course-editorial/search-api-key-[A-Za-z0-9]{6}$", var.search_secret_arn))
     error_message = "Only the same-account search secret ARN is accepted."
   }
+}
+
+# UTC mirrors of the Python boundaries, checked by tests/test_operations.py.
+# The course deadline limits var.until only. It grants no access by itself.
+locals {
+  owner_stop           = "2026-12-31T15:00:00Z"
+  owner_extension_stop = "2027-01-10T15:00:00Z"
+  daily_start          = "2027-02-07T09:00:00Z"
+  search_end           = "2027-02-20T21:45:00Z"
+  daily_watch_end      = "2027-02-20T22:21:00Z"
+  course_deadline      = "2027-03-01T03:00:00Z"
 }
 
 locals {
