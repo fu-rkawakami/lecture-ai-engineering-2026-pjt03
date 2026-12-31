@@ -6,7 +6,7 @@
 
 [報道RSSの直接収集](04-collection.md#media-intake)・[掲載時の鮮度](06-delivery.md#age-policy)・[GitHubの発表日と提供状況の突合（検証限定）](04-collection.md#copilot-pair)・[モデルカードの照合](04-collection.md#hub-card)・[定期運転と検証の予算](03-run-control.md#allocation)・[配信ごとの進捗](09-web-admin.md#funnel)
 
-[記事生成の開発用入力](08-trial-evaluation.md#development-input)は発表単位で4組に分ける。従来の[改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
+[記事生成の開発用入力](08-trial-evaluation.md#development-input)は論文10件とニュース40件を1組とし、3組を用意する。従来の[改修前後の比較](08-trial-evaluation.md#regression)は、開発用候補の固定、重複の点検、同じ原稿での照合集計をオフラインで行う。
 
 [日別合算と繰越の試算](08-trial-evaluation.md#combined-supply)・[文字列検査の診断](05-editorial.md#text-hold)・[翌日への繰越候補](09-web-admin.md#reserve-suggestion)
 
