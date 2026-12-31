@@ -1198,6 +1198,9 @@ def test_owner_openai_requires_separate_live_grant(window_env):
         as_of=sim.now(),
         until=OWNER_EXTENSION_STOP,
         send_until=OWNER_EXTENSION_STOP,
+        material_until=OWNER_EXTENSION_STOP,
+        retention_until=OWNER_EXTENSION_STOP,
+        newly_authorized=True,
         send=lambda r, p: calls.append(r) or WireReply(200, {}),
     )
     io = shared_io.Transport(scoped, sim, inputs)
@@ -1210,6 +1213,9 @@ def test_owner_openai_requires_separate_live_grant(window_env):
         authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
     assert store.get("SETUP", "OWNER_RUN") == run.marker
     assert run.permit.until == millis(OWNER_STOP)
+    for key in ("material_until", "retention_until", "newly_authorized"):
+        with pytest.raises(Hold):
+            replace(io, inputs=replace(inputs, **{key: None})).send(SOL, {})
     with pytest.raises(Hold):
         replace(io, inputs=replace(inputs, send_until=None)).send(SOL, {})
     for key in ("until", "send_until", "material_until", "retention_until"):
@@ -1241,3 +1247,110 @@ def test_owner_openai_requires_separate_live_grant(window_env):
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             io.send(SOL, {})
     assert calls == [SOL]
+
+
+def test_new_owner_material_only_with_explicit_limits(window_env, monkeypatch):
+    from dataclasses import replace
+
+    from pjt03.operations.owner_window import authorize_owner_send
+
+    store, clock = window_env
+    shared_run.move(manual.current(store, clock, "owner"), minute(manual.START, 18, 3))
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+    prior, _, _ = shared_run.session(manual.current(store, clock, "owner"))
+    prior.commit(dict(pk="CACHE", sk="old"))
+    old = prior.get("CACHE", "old")
+    clock.at = OWNER_STOP + timedelta(days=1)
+    run = manual.current(store, clock, "owner")
+    authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    scoped, sim, _ = shared_run.session(run)
+    end = clock.at + timedelta(hours=2)
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        send_until=OWNER_EXTENSION_STOP,
+        material_until=end,
+        retention_until=end + timedelta(hours=1),
+        newly_authorized=True,
+        send=lambda r, p: pytest.fail("no live request"),
+    )
+    with shared_io.isolated(scoped, sim, replace(inputs, newly_authorized=False)):
+        with pytest.raises(Hold):
+            scoped.commit(dict(pk="CACHE", sk="unauthorized"))
+    with shared_io.isolated(scoped, sim, inputs):
+        assert not scoped.get("CACHE", "old")
+        with pytest.raises(Hold):
+            scoped.commit(old)
+        with pytest.raises(Hold):
+            scoped.commit(dict(pk="QA_HOLD", sk="unrelated"))
+    monkeypatch.setattr(discovery, "discover", lambda d, day_, papers: papers())
+    monkeypatch.setattr(
+        discovery,
+        "collect_releases",
+        lambda d, day_, events: ([], {}, {e.event_id: ["arxiv"] for e in events}),
+    )
+    monkeypatch.setattr(discovery, "finish_batch", lambda *a, **kw: 0)
+    monkeypatch.setattr(discovery, "verify_pending", lambda *a, **kw: None)
+    calls = mock_services((scoped, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert shared_run.execute(run, inputs=inputs)["state"] in ("DONE", "PARTIAL")
+    assert "article" in calls
+    for pk in ("INBOX#cs.IR", "CACHE", "NEWS"):
+        rows = list(scoped.query(pk, ""))
+        assert rows, pk
+        for row in rows:
+            phys = store.client.get_item(
+                TableName=store.table,
+                Key=pack(dict(pk=scoped.partition(pk), sk=row["sk"])),
+                ConsistentRead=True,
+            )["Item"]
+            assert int(phys["expires_at"]["N"]) <= int(end.timestamp())
+    clock.at = end
+    for pk in ("INBOX#cs.IR", "CACHE", "NEWS"):
+        assert not list(scoped.query(pk, ""))
+
+
+def test_owner_bulletin_expired_on_wall_clock_cannot_reserve(window_env, monkeypatch):
+    from unittest.mock import Mock
+
+    from test_bulletin_updates import DAY, NOW, rss
+
+    from pjt03.operations import bulletin_updates, releases
+    from pjt03.operations.owner_window import authorize_owner_send
+
+    store, clock = window_env
+    marker = store.get(*manual.KEY)
+    store.commit(dict(marker, day=str(NOW.date()), manual_now=NOW.isoformat()))
+    ext = extend_session(store, clock, "owner", extension_permit=_make_extension_permit(store))
+    _migrate_five_rows(store, ext)
+    run = manual.current(store, clock, "owner")
+    scoped, sim, permit = shared_run.session(run)
+    binding = scoped.get("SETUP", "READY")
+    bulletin_updates.register(
+        binding, "workers", clock.at - timedelta(seconds=2), checked=True, owner_approved=True
+    )
+    scoped.commit(binding)
+    journal = discovery._journal(scoped, sim, DAY, permit, binding["discovery_plan"])
+    journal.runs.get = Mock(return_value=rss())
+    desk = Desk(scoped, sim, permit)
+    with shared_io.isolated(scoped, sim, None):
+        (event,), senders, _ = bulletin_updates.collect(desk, DAY, journal, [])
+    sender = senders[event.event_id]
+    clock.at = OWNER_STOP + timedelta(days=1)
+    authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        material_until=OWNER_EXTENSION_STOP,
+        send_until=OWNER_EXTENSION_STOP,
+        retention_until=OWNER_EXTENSION_STOP,
+        newly_authorized=True,
+        send=lambda r, p: pytest.fail("no model request"),
+    )
+    monkeypatch.setattr(Budget, "reserve", lambda *a, **k: pytest.fail("no cost reservation"))
+    with shared_io.isolated(scoped, sim, inputs):
+        binding = scoped.get("SETUP", "READY")
+        assert releases.allowed(binding, sender.rights, sim.now())
+        assert not releases.allowed(binding, sender.rights, clock.now())
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            sender(event, "select")

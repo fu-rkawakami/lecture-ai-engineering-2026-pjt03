@@ -270,6 +270,16 @@ class Scoped(Store):
                 return min(self.expires, row["expires_at"]), False
             return self.expires, False
         limit = min(self.expires, self.base_expires) if _is_temp_material(pk) else self.expires
+        if (
+            pk in ("INBOX#cs.IR", "CACHE")
+            and isinstance(self.run.base, Window)
+            and self.extension is not None
+            and now_utc >= utc(OWNER_STOP)
+            and io_ret_dt is not None
+        ):
+            io = rehearsal.get()
+            if io is not None and io.store is self:
+                limit = min(self.expires, int(io.new_material_deadline().timestamp()))
         bounded = _is_temp_material(pk) and limit < self.expires
         if row.get("revision", 0) > 0:
             prior = self._observed_expiry.get((pk, sk))

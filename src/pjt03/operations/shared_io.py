@@ -24,6 +24,8 @@ class Inputs:
     material_until: datetime | None = None
     send_until: datetime | None = None
     retention_until: datetime | None = None
+    # Operator attestation for a fresh batch, never inferred from an existing cache.
+    newly_authorized: bool = False
 
 
 @dataclass
@@ -54,6 +56,20 @@ class Transport:
     def material_deadline(self) -> datetime:
         return self._min_deadline(self.inputs.material_until if self.inputs is not None else None)
 
+    def new_material_deadline(self) -> datetime:
+        from pjt03.operations.owner_window import owner_send_deadline
+        from pjt03.operations.shared_run import Scoped
+
+        if (
+            not isinstance(self.store, Scoped)
+            or not self.inputs
+            or self.inputs.newly_authorized is not True
+            or self.inputs.material_until is None
+            or self.inputs.retention_until is None
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        return min(owner_send_deadline(self.store.run), self.retention_deadline())
+
     def send_deadline(self) -> datetime:
         limits = [self._session_deadline()]
         permit = getattr(getattr(self.store, "run", None), "permit", None)
@@ -64,13 +80,7 @@ class Transport:
                 and self.inputs.send_until is not None
                 and utc(self.store.run.clock.now()) >= end
             ):
-                from pjt03.operations.owner_window import owner_send_deadline
-                from pjt03.operations.shared_run import Scoped
-
-                if not isinstance(self.store, Scoped):
-                    raise Hold("PERMISSION_CHANGED")
-                end = owner_send_deadline(self.store.run)
-                limits.extend((self.material_deadline(), self.retention_deadline()))
+                end = self.new_material_deadline()
             limits.append(end)
         if self.inputs is not None:
             limits.append(utc(self.inputs.until))

@@ -188,7 +188,36 @@ class Calls:
             raise Pause("TIME_SLICE")
         self.desk.check(now)
         self.validate(event, now)
+        self._check_owner_input(event)
         return now
+
+    def _check_owner_input(self, event):
+        from pjt03.operations.owner_window import Window
+
+        store = self.desk.store
+        if not isinstance(getattr(getattr(store, "run", None), "base", None), Window):
+            return
+        from pjt03.common.clock import utc
+        from pjt03.common.rehearsal import rehearsal
+        from pjt03.daily.policy import OWNER_STOP
+        from pjt03.operations.releases import allowed
+
+        wall = utc(store.run.clock.now())
+        if wall < utc(OWNER_STOP):
+            return
+        rights = getattr(self, "rights", None)
+        if rights is not None and not allowed(store.get("SETUP", "READY"), rights, wall):
+            raise Hold("PERMISSION_CHANGED")
+        if any(
+            story.source.expires_at is not None and millis(wall) >= story.source.expires_at
+            for story in event.stories
+        ):
+            raise Hold("PERMISSION_CHANGED")
+        io = rehearsal.get()
+        if io is None or io.store is not store:
+            raise Hold("PERMISSION_CHANGED")
+        io.check_send()
+        store._commit_cap(dict(pk="CACHE", sk=""), wall, io.retention_deadline())
 
     def fingerprint(
         self,
