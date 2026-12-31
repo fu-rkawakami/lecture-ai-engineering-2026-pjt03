@@ -382,7 +382,9 @@ Hubの根拠待ちの候補では、登録組織と配布名がURLに一致し�
 
 認証失敗は401、用途違反は403。認証と用途の確認後に入力不正を400で返す。非公開・権限外・存在しない記事は同じ404にする。版違いと操作期限切れは[異なる409の理由コード](07-learning.md#grading)で示し、再読を案内する。期限内の匿名回答の再送には再採点した結果を表示する。通信断で更新結果が不明なら新しい操作IDで自動再送しない。
 
-**変更時の検査**　Node.jsと依存パッケージの版を固定し、[openapi-typescript](https://openapi-ts.dev/cli) で `web/src/generated/api.d.ts` を生成してGit管理する。現時点で `make check-contract` はPythonの契約試験、再生成差分、型検査を行う。`make check-web` はこれに静的ビルドを加える。[CI](../../.github/workflows/ci.yml)ではPythonとWebを並列で検査し、Webは運営画面を含む設定でビルドする。検索条件の解除後は対応する入力欄にフォーカスを戻す。終了日が早すぎる場合は終了日欄に理由を関連付け、運営メニューは左右キー・Home・Endで移動し、Enterで切り替える。回答前・採点後・試読の各段階でスキーマを分け、入れ子も含め未定義の項目を拒否する。ブラウザの型検査だけに頼らず、Pythonで返却直前にも許可項目を検査し、不一致なら内容を返さずに止める。
+**変更時の検査**　Node.jsと依存パッケージの版を固定し、[openapi-typescript](https://openapi-ts.dev/cli) で `web/src/generated/api.d.ts` を生成してGit管理する。現時点で `make check-contract` はPythonの契約試験、再生成差分、型検査を行う。`make check-web` はこれに静的ビルドを加える。[CI](../../.github/workflows/ci.yml)では[変更箇所に応じて検査を選ぶ](../development.md#ci)。Webの検査には運営画面を含む静的ビルドが入る。
+
+検索条件の解除後は対応する入力欄にフォーカスを戻す。終了日が早すぎる場合は終了日欄に理由を関連付け、運営メニューは左右キー・Home・Endで移動し、Enterで切り替える。回答前・採点後・試読の各段階でスキーマを分け、入れ子も含め未定義の項目を拒否する。ブラウザの型検査だけに頼らず、Pythonで返却直前にも許可項目を検査し、不一致なら内容を返さずに止める。
 
 公開IDと内部の版を混同しない。`entry_id` は掲載枠、`question_id` はその枠の設問を指す。`entry_version` と `question_version` はそれぞれ [Listing](../../src/pjt03/delivery/edition.py) の `article_id` と `question_id` に一対一で対応する外部用の不透明な版識別子とする。URLやクライアント指定のIDだけで版の一致を判定しない。
 
