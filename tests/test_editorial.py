@@ -546,6 +546,17 @@ def test_mixed_sentence_and_coverage(review, story, raw):
     )
 
 
+def test_split_inside_an_ascii_word_is_unchecked(review, story, raw):
+    d = raw["responses"]
+    first = "質問の種類がRA"
+    d["article"]["explanation"] = first + "Gの効果を知るには同じ質問で比べたい。"
+    c = d["check"]["claims"]
+    c[4]["end"] = len(first)
+    for claim in c[5:]:
+        claim["sentence"] -= 1
+    assert review(story, raw).reason == "UNCHECKED_TEXT"
+
+
 @pytest.fixture
 def session(make_run, story, raw):
     from pjt03.editorial.permissions import Permissions

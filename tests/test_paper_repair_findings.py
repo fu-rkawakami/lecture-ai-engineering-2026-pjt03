@@ -26,6 +26,7 @@ def replay(
     recheck_fails=False,
     fail_at=None,
     product_review=False,
+    unchanged=False,
 ):
     event = paper(routes, queries=number)
     answers = SAMPLE["responses"]
@@ -40,7 +41,7 @@ def replay(
             raise Hold("INPUT_TOO_LARGE")
         reply = deepcopy(answers[stage])
         if stage == "article":
-            if repair_phase == "repair":
+            if repair_phase == "repair" and not unchanged:
                 reply["title"] += "の検証"
             if number:
                 first = "各源へ40件ずつ検索した。"
@@ -167,6 +168,14 @@ def test_product_feedback_is_complete_and_private(routes, number, failed):
         assert row["held_findings"][0]["category"] == "飛躍"
     else:
         assert row["status"] == "DRAFT" and "held_article" not in row and "held_findings" not in row
+
+
+def test_unchanged_product_repair_keeps_the_original_hold_and_findings():
+    row, calls = replay(routes=("cloud_notes",), product_review=True, unchanged=True)
+    assert row["status"] == "HELD" and row["reason"] == "EVIDENCE_REQUIRED"
+    assert [stage for stage, _, _ in calls] == ["article", "check", "article"]
+    assert row["held_article"]["title"] == SAMPLE["responses"]["article"]["title"]
+    assert row["held_findings"][0]["category"] == "不足"
 
 
 def test_failed_coverage_or_missing_second_check_has_no_comparison():

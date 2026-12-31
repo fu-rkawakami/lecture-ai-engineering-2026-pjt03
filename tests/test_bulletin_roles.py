@@ -3,12 +3,12 @@
 import json
 from dataclasses import asdict
 
+from bulletin_trial import _trial
 from test_bulletin_policy import EDITION, example, reply
 
 from pjt03.run_control.costs import HELIUM, ROUTES
 from scripts.bulletin_accuracy import compare
 from scripts.bulletin_roles import ARMS, request_plan
-from scripts.compare_bulletins import _trial
 
 
 def test_budget_and_roles():
