@@ -454,6 +454,7 @@ def verify(browser, out, width):
     manual = False
     verify_warning_poll(page, rows)
     manual = True
+    page.remove_listener("dialog", confirm)
     verify_manual_paper(page, requests)
     assert not errors and not any(SECRET in req for req in requests), errors
     page.close()
@@ -522,7 +523,10 @@ def verify_manual_paper(page, requests):
         queue.get_by_label("原稿の種類").select_option("paper")
         expect(queue).not_to_contain_text(invalid["title"])
         summary = row.locator("summary").first
-        expect(summary).to_contain_text("期限切れ")
+        expect(summary).to_contain_text("承認不可")
+        expect(summary).to_contain_text("閲覧期限 2027年1月1日 10:00:00（日本時間）")
+        expect(summary).not_to_contain_text("期限切れ")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         expect(summary).to_contain_text("論文")
         expect(summary).to_contain_text(paper["title"])
         summary.click()
@@ -538,6 +542,15 @@ def verify_manual_paper(page, requests):
 
     reopen(2)
     inspect_paper("非掲載")
+    dialogs = []
+
+    def cancel(dialog):
+        dialogs.append(dialog.message)
+        dialog.dismiss()
+
+    page.once("dialog", cancel)
+    row.get_by_role("button", name="却下", exact=True).click()
+    assert dialogs == ["この論文原稿を却下しますか？ 記事は掲載されません。"]
     reopen(2)
     inspect_paper("すべて")
 
@@ -569,6 +582,37 @@ def verify_manual_paper(page, requests):
     pause = False
     desk.update(server_now=other["owner_review_until"], articles=[])
     reopen(0)
+    expect(rows).to_have_count(0)
+
+    # Foreground sleep: only wall time advances. No focus, pageshow or visibility event.
+    sleeping = dict(paper, id="e" * 64, owner_review_until="2027-01-01T10:07:05+09:00")
+    desk.update(server_now="2027-01-01T10:02:00+09:00", articles=[sleeping])
+    page.clock.pause_at(datetime.fromisoformat(desk["server_now"]))
+    refresh.click()
+    expect(_bucket_button(page, "非掲載").locator("b")).to_have_text("1")
+    _bucket_button(page, "非掲載").click()
+    row.locator("summary").first.click()
+    expect(row.get_by_text(paper["detail"], exact=True)).to_be_visible()
+    before = page.evaluate("performance.now()")
+    page.clock.set_system_time(datetime.fromisoformat(sleeping["owner_review_until"]))
+    assert page.evaluate("performance.now()") == before
+    assert row.count() == 1
+    page.clock.fast_forward(1000)
+    expect(rows).to_have_count(0)
+    expect(queue).not_to_contain_text(paper["detail"])
+    expect(_bucket_button(page, "すべて").locator("b")).to_have_text("0")
+
+    # A closer deadline must not be rounded up to a full second.
+    desk.update(
+        server_now="2027-01-01T10:07:06.750+09:00",
+        articles=[dict(paper, id="f" * 64, owner_review_until="2027-01-01T10:07:07+09:00")],
+    )
+    refresh.click()
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("閲覧期限 2027年1月1日 10:07:07（日本時間）")
+    page.clock.fast_forward(249)
+    assert rows.count() == 1
+    page.clock.fast_forward(1)
     expect(rows).to_have_count(0)
     assert not any("/api/admin/" in req for req in requests[start:])
 

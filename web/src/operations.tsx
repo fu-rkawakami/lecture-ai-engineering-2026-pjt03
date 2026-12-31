@@ -330,7 +330,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
         return;
       }
       const next = desk.articles.reduce((ms, item) => Math.min(ms, reviewTimeLeft(item, now)), Infinity);
-      timer = window.setTimeout(recheck, Math.min(next, 2_147_483_647));
+      // Sleep can pause timers without a focus or visibility event on resume.
+      timer = window.setTimeout(recheck, Math.min(next, 1000));
     };
     const recheck = () => flushSync(check);
     check();
