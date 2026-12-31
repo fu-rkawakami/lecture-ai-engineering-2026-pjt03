@@ -1403,3 +1403,137 @@ def test_owner_search_requires_current_plan_and_cannot_resend_old_paper(
         )
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             client._check()
+
+
+@pytest.fixture
+def fresh_review(window_env, monkeypatch):
+    from test_six_articles import script
+
+    from pjt03.operations.owner_window import authorize_owner_send
+
+    win, clock = window_env
+    shared_run.move(manual.current(win, clock, "owner"), minute(manual.START, 18, 3))
+    ext = extend_session(win, clock, "owner", extension_permit=_make_extension_permit(win))
+    _migrate_five_rows(win, ext)
+    clock.at = OWNER_STOP
+    run = manual.current(win, clock, "owner")
+    authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
+    scoped, sim, permit = shared_run.session(run)
+    end = clock.at + timedelta(hours=2)
+    inputs = shared_io.Inputs(
+        as_of=sim.now(),
+        until=OWNER_EXTENSION_STOP,
+        send_until=clock.at + timedelta(minutes=5),
+        material_until=end,
+        retention_until=end + timedelta(hours=1),
+        newly_authorized=True,
+        send=lambda *a: pytest.fail("unexpected transport"),
+    )
+    calls = mock_services(
+        (scoped, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw), legacy=False
+    )
+    script(monkeypatch, calls)
+    assert shared_run.execute(run, inputs=inputs)["state"] in ("DONE", "PARTIAL")
+    (row,) = scoped.query("NEWS", "")
+    assert calls.count("article") == calls.count("check") == 1
+    return Desk(scoped, sim, permit), row, end
+
+
+def test_owner_only_fresh_paper_review(isolated, fresh_review):
+    desk, row, end = fresh_review
+    clock = desk.store.run.clock
+    clock.at = end - timedelta(milliseconds=1)
+    response = call(isolated, "admin/desk")
+    (item,) = response["articles"]
+    assert item["owner_review_until"] == end.isoformat()
+    assert item["id"] == row["sk"] and item["version"] == row["revision"]
+    assert item["facts"] == row["evidence"]["facts"] and item["claims"]
+    assert item["approval_closed"] and not item["editable"] and not item["returnable"]
+    assert RUN_ID not in str(response) and "owner_review" not in item
+    assert not desk._usable(row) and not desk.listing()[0]
+    with pytest.raises(Hold):
+        desk.detail(row["sk"])
+    for action in ("approve", "approve_both", "approve_question", "rewrite"):
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            desk.decide(
+                row["sk"],
+                row["revision"],
+                action,
+                "確認",
+                confirmed=True,
+                confirmed_article_format="six",
+            )
+    clock.at = end
+    assert not call(isolated, "admin/desk")["articles"]
+    clock.at += timedelta(seconds=1)
+    assert not call(isolated, "admin/desk")["articles"]
+
+
+def test_owner_review_rechecks_scope_and_exact_revision(isolated, fresh_review, monkeypatch):
+    from dataclasses import replace
+
+    from pjt03.daily.revision import edit
+    from pjt03.operations import owner_window
+
+    desk, row, end = fresh_review
+    run = desk.store.run
+    verify = owner_window.paper_review_until
+    assert verify(desk, row) == end.isoformat()
+    for bad in (
+        dict(row, revision=2),
+        dict(row, grant="f" * 64),
+        dict(row, state="PUBLISHED"),
+        dict(row, item=dict(row["item"], title="変更")),
+        dict(row, evidence=dict(row["evidence"], source_version="2612.12345v2")),
+        dict(row, evidence=dict(row["evidence"], facts=["別の要旨"])),
+        dict(row, retention_until=int(end.timestamp()) + 1),
+        dict(row, release={}),
+        dict(row, sk="0" * 64),
+        dict(row, due="2026-12-21"),
+    ):
+        assert verify(desk, bad) is None
+    with pytest.raises(Hold):
+        edit(desk, row["sk"], 1, "article", {}, "変更")
+    with pytest.raises(ApiError):
+        call(isolated, "admin/desk", user="other")
+    with monkeypatch.context() as m:
+        m.setenv("OWNER_SUB", "other")
+        assert verify(desk, row) is None
+    with monkeypatch.context() as m:
+        m.setattr(run, "extension", replace(run.extension, run_id="a" * 32))
+        assert verify(desk, row) is None
+    key = pack(dict(pk=run.base.partition("CONTROL"), sk=owner_window.SEND_KEY[1]))
+    run.base.client.delete_item(TableName=run.base.table, Key=key)
+    assert not call(isolated, "admin/desk")["articles"]
+
+
+def test_owner_review_missing_receipt_or_deadline_is_not_legacy(isolated, fresh_review):
+    desk, row, _ = fresh_review
+    store = desk.store
+    physical = dict(TableName=store.table, Key=pack(dict(pk=store.partition("NEWS"), sk=row["sk"])))
+    original = store.client.get_item(**physical)["Item"]
+    for field in ("retention_until", "owner_review"):
+        damaged = dict(original)
+        del damaged[field]
+        store.client.put_item(TableName=store.table, Item=damaged)
+        assert not call(isolated, "admin/desk")["articles"]
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            desk.decide(
+                row["sk"], 1, "approve", "確認", confirmed=True, confirmed_article_format="six"
+            )
+
+
+def test_owner_review_expires_during_dashboard(isolated, fresh_review, monkeypatch):
+    from pjt03.operations import console
+
+    desk, _, end = fresh_review
+    original = console.dashboard
+
+    def delayed(*args, **kw):
+        result = original(*args, **kw)
+        assert result["articles"]
+        desk.store.run.clock.at = end
+        return result
+
+    monkeypatch.setattr(console, "dashboard", delayed)
+    assert not call(isolated, "admin/desk")["articles"]

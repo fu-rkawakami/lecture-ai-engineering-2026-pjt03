@@ -479,6 +479,71 @@ def owner_send_deadline(run) -> datetime:
     return ext.extended_until
 
 
+def _review_seal(run, row):
+    # The session seal binds the owner, run and base grant. The send grant is create-only.
+    draft = {
+        k: v
+        for k, v in row.items()
+        if v is not None and k not in ("revision", "expires_at", "owner_review")
+    }
+    return digest(encoded(["owner-paper-review-v1", _send_record(run.extension), draft]))
+
+
+def bind_paper_review(desk, day, event, row):
+    """Only an initial NEWS write from the new, verified inbox can receive a review receipt."""
+    from pjt03.common.rehearsal import rehearsal
+    from pjt03.daily.calls import Calls
+
+    store = desk.store
+    if window(store) is None or utc(store.run.clock.now()) < utc(OWNER_STOP):
+        return
+    io = rehearsal.get()
+    if not io or io.store is not store or not io.inputs or io.inputs.send_until is None:
+        raise Hold("PERMISSION_CHANGED")
+    sender = Calls(desk, day)
+    sender.validate(event, desk.now())
+    # The completed check already required a live send window. Saving and
+    # reading the checked draft use the material and retention deadlines.
+    end = io.new_material_deadline()
+    sender._check_owner_paper(event, end)
+    row["retention_until"] = int(end.timestamp())
+    row["owner_review"] = _review_seal(store.run, row)
+
+
+def paper_review_until(desk, row):
+    """An admin projection only. Never confer publication, approval or model access."""
+    from pjt03.common.clock import JST
+    from pjt03.daily import early
+    from pjt03.operations.shared_run import Scoped
+
+    store = desk.store
+    end = row.get("retention_until")
+    if (
+        not isinstance(store, Scoped)
+        or window(store) is None
+        or store.extension is None
+        or desk.permit.purpose != "early"
+        or row.get("grant") != store.extension.base_grant
+        or row.get("state") != "READY"
+        or "release" in row
+        or type(row.get("revision")) is not int
+        or row["revision"] != 1
+        or type(end) is not int
+        or not int(OWNER_STOP.timestamp()) < end <= store.extension.expires_at
+        or row.get("owner_review") != _review_seal(store.run, row)
+        or millis(desk.now()) // 1000 >= early.evidence_end(row)
+    ):
+        return None
+    try:
+        allowed_until = owner_send_deadline(store.run)
+    except Hold:
+        return None
+    until = datetime.fromtimestamp(end, JST)
+    if utc(OWNER_STOP) <= utc(store.run.clock.now()) < until <= allowed_until:
+        return until.isoformat()
+    return None
+
+
 def session_deadline_utc(store, *, owner=None, marker=None, setup=None) -> datetime | None:
     """Return the validated UTC deadline for a Window session, or None for non-Window."""
     if window(store) is None:
