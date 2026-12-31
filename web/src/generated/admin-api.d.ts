@@ -370,6 +370,11 @@ export interface components {
         ArticleFormatRules: unknown;
         /** @description 既存の原稿項目を許容し、出典と任意の修正情報を定義する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。 */
         DeskArticle: ({
+            /**
+             * Format: date-time
+             * @description 本人限定の手動運転で新たに許可した論文の審査表示に限り返す実時刻の期限（JST・秒単位）。server_now と同じ基準で、期限到来時から一覧・詳細とも表示しない。他の原稿では省略する。
+             */
+            owner_review_until?: string;
             /** @constant */
             article_format?: "six";
             /** @description 6項目の承認待ち稿のみ。既存の注意と独立し、改稿・版更新のたびに確認し直す。 */
