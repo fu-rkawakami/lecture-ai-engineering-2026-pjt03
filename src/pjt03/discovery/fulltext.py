@@ -35,6 +35,7 @@ class _Body(HTMLParser):
         self.article = []
         self.changelog = False
         self.inline = None
+        self.contact = None
         self.url = url
         self.stack = []
         self.found = False
@@ -48,6 +49,7 @@ class _Body(HTMLParser):
         self.parts.clear()
 
     def handle_starttag(self, tag, attrs):
+        self.contact = None
         a = dict(attrs)
         classes = (a.get("class") or "").split()
         if tag == "link" and "canonical" in (a.get("rel") or "").lower().split():
@@ -129,17 +131,35 @@ class _Body(HTMLParser):
             or (self.stack and self.stack[-1][1])
         )
         if tag == "aside" and not skip:
+            google_notice = (
+                self.name == "gcp"
+                and len(classes) == 1
+                and classes[0] in {"beta", "special", "objective"}
+            )
             if {"related", "related-links", "related-content"}.intersection(classes):
                 skip = True
-            elif not {
-                "note",
-                "caution",
-                "warning",
-                "important",
-                "tip",
-                "starlight-aside",
-            }.intersection(classes) and a.get("role") not in ("alert", "note"):
+            elif not (
+                google_notice
+                or {
+                    "note",
+                    "caution",
+                    "warning",
+                    "important",
+                    "tip",
+                    "starlight-aside",
+                }.intersection(classes)
+                or a.get("role") in ("alert", "note")
+            ):
                 raise Invalid()
+        if (
+            self.name == "gcp"
+            and tag == "a"
+            and not skip
+            and len(attrs) == 1
+            and ("aside", False) in self.stack
+            and re.fullmatch(r"mailto:[A-Za-z0-9._+-]+@google\.com", a.get("href") or "")
+        ):
+            self.contact = (a["href"].removeprefix("mailto:"), len(self.parts))
         if self.name == "kubernetes" and not skip:
             if tag == "ul" and {
                 "list-unstyled",
@@ -167,6 +187,11 @@ class _Body(HTMLParser):
             self.stack.append((tag, bool(skip)))
 
     def handle_endtag(self, tag):
+        if tag == "a" and self.contact is not None:
+            address, start = self.contact
+            if self.parts[start:] == [address]:
+                self.parts[start] = "[email address omitted]"
+        self.contact = None
         if tag in _VOID:
             return
         if self.name == "digital" and not self.stack:

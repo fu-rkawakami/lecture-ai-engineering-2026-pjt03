@@ -252,3 +252,60 @@ def test_google_notice_with_optional_paragraph_end():
     assert extract("gcp", DOC, page(body, "devsite-article-body")) == ("Paid beta only", "After")
     with pytest.raises(ValueError):
         extract("gcp", DOC, page(body.replace("<p>Paid", "<div>Paid"), "devsite-article-body"))
+
+
+@pytest.mark.parametrize("label", ["beta", "special", "objective"])
+def test_google_document_notices_only_inside_visible_body(label):
+    notice = f'<aside class="{label}"><p>Preview only.</p><p>Charges apply.</p></aside>'
+    body = f"<p>Before</p>{notice}<div hidden>{notice}</div><p>After</p>"
+    assert extract("gcp", DOC, notice.encode() + page(body, "devsite-article-body")) == (
+        "Before",
+        "Preview only.",
+        "Charges apply.",
+        "After",
+    )
+    with pytest.raises(ValueError):
+        extract("workers", DOC, page(body))
+
+
+@pytest.mark.parametrize("label", ["beta-other", "special unknown", "objectives"])
+def test_unrecognized_google_notice_is_held(label):
+    body = f'<p>Start</p><aside class="{label}">Unclassified</aside>'
+    with pytest.raises(ValueError):
+        extract("gcp", DOC, page(body, "devsite-article-body"))
+
+
+def test_google_notice_omits_only_the_matching_contact():
+    contact = '<a href="mailto:example@google.com">example@google.com</a>'
+    html = page(
+        f'<aside class="note">Request access via {contact}. Paid accounts only.</aside>',
+        "devsite-article-body",
+    )
+    assert extract("gcp", DOC, html) == (
+        "Request access via [email address omitted]. Paid accounts only.",
+    )
+
+
+@pytest.mark.parametrize(
+    "contact",
+    [
+        "example@google.com",
+        '<a href="mailto:example@google.com">other@google.com</a>',
+        '<a href="mailto:example@google.com">example@google.com extra</a>',
+        '<a href="mailto:example@google.com"><span>example@google.com</span></a>',
+        '<a href="mailto:example@google.com?body=foo">example@google.com</a>',
+        '<a href="mailto:example@google.com.invalid">example@google.com.invalid</a>',
+        '<a href="mailto:example@google.com">example@google.com</a> third@example.org',
+    ],
+)
+def test_other_contacts_still_hold(contact):
+    with pytest.raises(ValueError):
+        extract("gcp", DOC, page(f'<aside class="note">{contact}</aside>', "devsite-article-body"))
+
+
+def test_contact_omission_does_not_apply_outside_google_notices():
+    contact = '<a href="mailto:example@google.com">example@google.com</a>'
+    with pytest.raises(ValueError):
+        extract("gcp", DOC, page(contact, "devsite-article-body"))
+    with pytest.raises(ValueError):
+        extract("workers", DOC, page(f'<aside class="note">{contact}</aside>'))
