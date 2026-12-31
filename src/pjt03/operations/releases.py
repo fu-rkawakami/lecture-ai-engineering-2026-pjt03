@@ -6,6 +6,7 @@ from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute
 
+from . import fulltext
 from .release_identity import announcement_key, coverage_key
 
 
@@ -85,7 +86,7 @@ def allowed(binding, rights, now):
         and rights.get("plan") == digest(encoded(plan))
         and ("rule_id" not in rights or active(binding, rights["rule_id"], now))
         and _registered(binding, rights)
-        and binding.get("release_grants", {}).get(rights.get("approval")) == digest(encoded(rights))
+        and fulltext.permitted(binding, rights, now)
         and millis(now) < min(rights["until"], binding["until"], plan["until"])
     )
 

@@ -18,6 +18,8 @@ def test_paths_scopes_and_response_schemas():
     access = {
         ("/news", "get"): {"Reader", "Review", "Monitor"},
         ("/news/{entry_id}", "get"): {"Reader", "Review", "Monitor"},
+        ("/news/{entry_id}/interest", "get"): {"Reader"},
+        ("/news/{entry_id}/interest", "post"): {"Reader"},
         ("/practice/{question_id}/answers", "post"): {"Reader", "Review"},
         ("/review", "get"): {"Review"},
         ("/events", "post"): {"Reader"},

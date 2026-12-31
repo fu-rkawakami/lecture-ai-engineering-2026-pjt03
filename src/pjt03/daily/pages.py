@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from pjt03.daily.revision import BODY_LABELS, QUIZ, fields_for
+from pjt03.daily.revision import BODY_LABELS, QUIZ, SIX_LABELS, fields_for
 from pjt03.editorial.flags import LABELS
 from pjt03.learning.scoring import Feedback
 
@@ -122,7 +122,7 @@ def _source(item: dict) -> str:
 
 
 def _meta(item: dict) -> str:
-    related = "・".join(f"第{_e(n)}回" for n in item["related"])
+    related = "・".join(f"第{_e(n)}回" for n in item.get("related", ()))
     extra = f"<span>関連　{related}</span>" if related else ""
     return f"""<div class="meta">
     <span class="tag">第{_e(item["primary"])}回</span>{extra}
@@ -235,6 +235,12 @@ def _body(item):
 
 
 def _commentary(item: dict) -> str:
+    if item.get("article_format") == "six":
+        notice = "" if item["state"] == "PUBLISHED" else "<p>自動照合の対象外・掲載前に人が確認</p>"
+        return f"""<section class="commentary"><h2>講義とのつながり</h2>
+        <p>第{_e(item["primary"])}回　{_e(item["explanation"])}</p>
+        <h3>着目ポイント</h3><p>{_e(item["focus"])}</p>
+        <div class="idea"><h3>考える問い</h3>{notice}<p>{_e(item["discussion"])}</p></div></section>"""
     return f"""<section class="commentary"><h2>講義とのつながり</h2>
     <span class="tag">{_e(item["relation"])}</span>
     <p>{_e(item["explanation"])}</p>
@@ -305,6 +311,49 @@ def _editor(item, token, kind, labels, values):
         <button name="action" value="edit_{kind}">変更を保存</button></form></details>"""
 
 
+def _highlighted(row):
+    if not row.get("highlights"):
+        return _e(row["text"])
+
+    def literal(token):
+        left = r"(?<!\d)(?<!\d[.,，．])" if token[0].isdigit() else ""
+        right = r"(?!\d|[.,，．]\d)" if token[-1].isdigit() else ""
+        if token[0].isascii() and token[0].isalpha():
+            left = r"(?<![a-zA-Z0-9_])"
+        if token[-1].isascii() and token[-1].isalpha():
+            right = r"(?![a-zA-Z0-9_])"
+        return left + re.escape(token) + right
+
+    pattern = "|".join(literal(x) for x in sorted(row["highlights"], key=len, reverse=True))
+    return "".join(
+        f"<mark>{_e(part)}</mark>" if i % 2 else _e(part)
+        for i, part in enumerate(re.split(f"({pattern})", row["text"]))
+    )
+
+
+def _warning(w):
+    def sources(rows):
+        return "".join(f"<p><b>{_e(r['tag'])}</b> {_highlighted(r)}</p>" for r in rows)
+
+    labels = {
+        "FACT_SHORTAGE": "事実の根拠不足",
+        "NUMBER_MISMATCH": "数値・単位の確認",
+        "PREMISE_SHORTAGE": "前提不足",
+        "COUNT_UNIT": "件数の単位",
+        "BARE_NUMBER": "数値の根拠",
+    }
+    verdict = f"「{_e(w['verdict'])}」" if w.get("verdict") else ""
+    machine = f"<p>機械検査　{_e(w['machine_reason'])}</p>" if w.get("machine_reason") else ""
+    reference = "<h4>参考（引用外）</h4>" + sources(w["references"]) if w["references"] else ""
+    return f"""<fieldset class="warning">
+    <legend>{SIX_LABELS[w["field"]]}・{labels[w["code"]]}</legend>
+    <div class="comparison"><div><b>生成文</b><p>{_highlighted(w)}</p></div>
+    <div><b>引用原文</b>{sources(w["citations"]) or "<p>引用なし</p>"}{reference}</div></div>
+    {machine}<p>照合AI{verdict}　{_e(w["reason"])}</p>
+    <label><input type="radio" name="warning_{_e(w["id"])}" value="ok">問題なし</label>
+    <label><input type="radio" name="warning_{_e(w["id"])}" value="fix">要修正</label></fieldset>"""
+
+
 def _decision(item: dict, token: str) -> str:
     edit = ""
     confirm = ""
@@ -315,8 +364,17 @@ def _decision(item: dict, token: str) -> str:
     if item["state"] == "HELD":
         actions = {"reject": "却下"}
     elif item["state"] == "READY":
-        if item.get("flags"):
+        if item.get("discussion"):
+            kind = "six" if item.get("article_format") == "six" else "legacy"
+            confirm = f'<input type="hidden" name="confirmed_article_format" value="{kind}"><label><input type="checkbox" autocomplete="off" name="confirmed" value="yes"> 考える問いと全ての注意を確認した（承認時は必須）</label>'
+        elif item.get("flags"):
             confirm = '<label><input type="checkbox" name="confirmed" value="yes"> 指摘された主張を根拠と照合した（承認時は必須）</label>'
+        if warnings := item.get("warnings"):
+            confirm = (
+                "".join(_warning(w) for w in warnings)
+                + f'<p class="checked"> / {len(warnings)}件確認済み。全件「問題なし」の場合のみ承認できます。</p>'
+                + confirm
+            )
         actions = {"approve": "記事のみ承認", "reject": "却下"}
         if item.get("question"):
             actions["approve_both"] = "記事と設問を承認"
@@ -342,7 +400,7 @@ def _decision(item: dict, token: str) -> str:
         f'<button name="action" value="{key}" type="submit">{label}</button>'
         for key, label in actions.items()
     )
-    return f"""{edit}<form action="/admin" method="post" class="decision">
+    return f"""{edit}<form action="/admin" method="post" autocomplete="off" class="decision">
     {_identity(item)}<input type="hidden" name="token" value="{_e(token)}">
     {confirm}<label>判断の理由（必須）<textarea name="reason" maxlength="2000" rows="2" required></textarea></label>
     <div class="actions">{controls}</div></form>"""
@@ -369,7 +427,7 @@ def _review(item: dict, token: str) -> str:
     <p class="note">誰が行ったか、何と比較したか、因果関係まで言えるかを出典と照らしてください。</p>
     {alerts}<ol>{claims}</ol></section>
     <section><h2>原稿</h2>{_meta(item)}<p>選定理由（運営専用）　{_e(item["why"])}</p>
-    <p>関連度　{_e(item["strength"])}　論点　{_e(item.get("topic") or "未設定")}</p>
+    <p>関連度　{_e(item["strength"])}{("　論点　" + _e(item["topic"] or "未設定")) if "topic" in item else ""}</p>
     <p>{_e(item["summary"])}</p>{_body(item)}{_commentary(item)}{quiz}</section></div>
     {_decision(item, token)}</details>"""
 

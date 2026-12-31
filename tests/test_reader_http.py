@@ -30,6 +30,35 @@ def files(env, tmp_path):
     return batch, report
 
 
+def test_archived_discussion_claim_still_reads_with_its_original_number(files):
+    _, report = files
+    data = json.loads(report.read_bytes())
+    row = data["rows"][0]
+    claims = row["proof"]["claims"]
+    text = row["article"]["discussion"]
+    assert all(c["field"] != "discussion" for c in claims)
+    claims.append(dict(claims[-1], field="discussion", sentence=len(claims), text=text))
+    report.write_bytes(encoded(data))
+    assert DraftShelf(*files).entries[0].report.article.discussion == text
+    claims[-1]["text"] = "別の問い？"
+    report.write_bytes(encoded(data))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        DraftShelf(*files)
+
+
+def test_archive_cannot_overwrite_a_bad_first_sentence_group(files):
+    _, report = files
+    data = json.loads(report.read_bytes())
+    rows = data["rows"][0]["proof"]["claims"]
+    first, second = rows[:2]
+    rows[:2] = [dict(first, text="本文と違う先頭行。"), second, first]
+    for row in rows:
+        row["premise_ids"] = [i + int(i >= 2) for i in row["premise_ids"]]
+    report.write_bytes(encoded(data))
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        DraftShelf(*files)
+
+
 def test_archive_version_must_match_both_catalog_and_each_proof(files):
     batch, report = files
     result = json.loads(report.read_bytes())
@@ -48,13 +77,33 @@ def test_archive_version_must_match_both_catalog_and_each_proof(files):
             )
     report.write_bytes(encoded(result))
     assert len(DraftShelf(*files).entries) == 3
-    head = next(r for r in result["rows"] if r["status"] == "DRAFT")["proof"]["claims"][0]
+    proof = next(r for r in result["rows"] if r["status"] == "DRAFT")["proof"]
+    for name in ("source_id", "version"):
+        saved, proof[name] = proof[name], "0" * 64
+        report.write_bytes(encoded(result))
+        with pytest.raises(Hold, match="REVISION_MISMATCH"):
+            DraftShelf(*files)
+        proof[name] = saved
+    head = proof["claims"][0]
     saved_text = head["text"]
     head["text"] = "改" * len(saved_text)
     report.write_bytes(encoded(result))
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         DraftShelf(*files)
     head["text"] = saved_text
+    good = dict(head)
+    wrong = {"evidence": 0, "premise_ids": None, "sentence": "0", "text": 1, "reason": 1}
+    for change in (
+        *({k: v for k, v in good.items() if k != name} for name in good),
+        good | {"end": None},
+        *(good | {name: value} for name, value in wrong.items()),
+        good | {"sentence": False, "field": None},
+    ):
+        proof["claims"][0] = change
+        report.write_bytes(encoded(result))
+        with pytest.raises(Hold, match="INVALID_OUTPUT"):
+            DraftShelf(*files)
+    proof["claims"][0] = head
     report.write_bytes(encoded(result))
     policy["topic_hash"] = "0" * 64
     report.write_bytes(encoded(result))
@@ -161,6 +210,14 @@ def test_only_local_same_origin_can_read(http, capsys):
         assert http("/api/v1/news" + suffix)[0] == 400
     assert http("/api/v1/news?q=never_log_this")[0] == 200
     assert "never_log_this" not in repr(capsys.readouterr())
+
+
+def test_local_preview_has_no_authenticated_interests(http):
+    card = json.loads(http("/api/v1/news")[2])["items"][0]
+    path = "/api/v1/news/" + card["entry_id"] + "/interest"
+    version = card["entry_version"]
+    assert http(path + "?entry_version=" + version)[0] == 404
+    assert http(path, dict(entry_version=version, interested=True))[0] == 404
 
 
 def test_submit_both_indices_via_http(http):

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import grant_time, policy_day, review_date
+from pjt03.daily import policy
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
 from pjt03.discovery import cloud_notes as cloud
@@ -15,6 +16,7 @@ from pjt03.editorial.events import Event, Story
 from pjt03.operations import feed_rules
 from pjt03.operations.releases import allowed, grant_draft
 
+from . import fulltext
 from .release_identity import note_id
 
 HEADING_EDITION = date(2026, 12, 21)
@@ -90,8 +92,6 @@ def mode_selection(event):
         return None
     return dict(
         primary=10,
-        related=[],
-        topic="K11",
         relation="実践",
         strength="中",
         reason="高速モードを選べるため、同じ入力で応答品質と待ち時間を比べて有効にするか判断できる。",
@@ -99,7 +99,6 @@ def mode_selection(event):
         condition=None,
         deadline=None,
         deadline_evidence=None,
-        nearest_topic=None,
         proximity=None,
     )
 
@@ -115,14 +114,15 @@ class NoteCalls(Calls):
         )
 
     def __call__(self, event, stage, **fields):
+        if "document" in self.rights and (stage == "select") == ("fulltext" in self.rights):
+            raise Hold("PERMISSION_CHANGED")
         output = super().__call__(event, stage, **fields)
         if stage == "select" and "garden_grant" in self.rights:
             from pjt03.editorial.paper_pilot import checked_selection
 
             if (decision := mode_selection(event)) and not checked_selection(
-                event, output
+                event, output, single="topics" not in fields
             ).included:
-                self.mode_review = True
                 return decision
         return output
 
@@ -138,6 +138,12 @@ class NoteCalls(Calls):
             or event.event_id in self.desk.permit.excluded
             or self.rights["day"] != self.day.isoformat()
             or not allowed(binding, self.rights, now)
+            or (
+                "fulltext" in self.rights
+                and not fulltext.within_deadlines(
+                    self.desk.store, binding["fulltext_grants"][event.event_id], now
+                )
+            )
             or not event.lead.source.permitted(millis(now), review_date(now.date()))
             or event.lead.description_hash != evidence_hash(event.lead.facts)
         ):
@@ -304,6 +310,7 @@ def collect(desk, day, journal, *, recovery_title=None, supplement=False, metric
         rights.update(version=event.lead.version, license=cloud.LICENSE)
         if is_garden:
             rights["garden_grant"] = digest(encoded(binding["garden_grant"]))
+        fulltext.bind(binding, rights)
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
         binding["primary_approvals"].append(auth.fingerprint)
         ids.append(identity)
@@ -415,8 +422,6 @@ def supplement_garden(store, clock, permit, *, review_modes=False):
         handler = handlers[event.event_id]
         handler.validate(event, desk.now())
         release = dict(rights=handler.rights, version=event.lead.version)
-        if review_modes or getattr(handler, "mode_review", False):
-            release["selection_rule"] = "fast-mode-k11"
         desk.enqueue(day, event, row, release=release, night=True)
 
     try:
@@ -426,6 +431,7 @@ def supplement_garden(store, clock, permit, *, review_modes=False):
             minute(day, 7),
             invoke,
             refill=True,
+            six=policy.NEW_ARTICLE_FORMAT == "six",
             on_draft=enqueue,
             product_review=True,
             draft_limit=desk.issue_limit(day),

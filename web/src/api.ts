@@ -1,4 +1,5 @@
 import { ownerHeaders } from "./owner";
+import { validReaderFormat } from "./article-format";
 import type { components, operations } from "./generated/api";
 
 type Models = components["schemas"];
@@ -37,11 +38,11 @@ export async function ownerPreview() {
   return typeof until === "number" && until > 0 ? until * 1000 : 0;
 }
 
-export async function request<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
+function fetchReader(path: string, signal: AbortSignal, body?: object) {
   const base = preview && (path.startsWith("/news") || path.startsWith("/practice/"))
     ? "/api/admin/pilot"
     : "/api/v1";
-  const response = await fetch(base + path, {
+  return fetch(base + path, {
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
@@ -50,6 +51,10 @@ export async function request<T>(path: string, signal: AbortSignal, body?: objec
     headers: { ...ownerHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
+}
+
+export async function request<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
+  const response = await fetchReader(path, signal, body);
   const data = await response.json();
   if (!response.ok) throw new Failure(response.status, data.code);
   return data;
@@ -81,15 +86,35 @@ export async function list(filters: Filter, signal: AbortSignal, needed: number,
   return page;
 }
 
-export function detail(entry: string, signal: AbortSignal, via?: string) {
-  return request<Detail>(
+export async function detail(entry: string, signal: AbortSignal, via?: string) {
+  const item = await request<Detail>(
     "/news/" + encodeURIComponent(entry) + (via ? "?" + new URLSearchParams({ via }) : ""),
     signal,
   );
+  if (!validReaderFormat(item)) throw new Failure(500, "INVALID_RESPONSE");
+  return item;
 }
 
 export function answer(id: string, body: Submission, signal: AbortSignal) {
   return request<Result>("/practice/" + encodeURIComponent(id) + "/answers", signal, body);
+}
+
+export async function interest({ entry_id, entry_version }: Card, signal: AbortSignal, interested?: boolean) {
+  if (preview) throw new Failure(403, "UNAVAILABLE");
+  const path = "/news/" + encodeURIComponent(entry_id) + "/interest";
+  const body: Models["InterestRequest"] | undefined =
+    interested === undefined ? undefined : { entry_version, interested };
+  const response = await fetchReader(
+    body ? path : path + "?entry_version=" + encodeURIComponent(entry_version),
+    AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    body,
+  );
+  // Interest conflicts can have an empty body. Check the status before parsing.
+  if (!response.ok) throw new Failure(response.status, "INTEREST_UNAVAILABLE");
+  const result: Models["InterestState"] = await response.json();
+  if (result.entry_id !== entry_id || result.entry_version !== entry_version ||
+      typeof result.interested !== "boolean") throw new Failure(500, "INVALID_RESPONSE");
+  return result.interested;
 }
 
 export function dateLabel(day: string) {

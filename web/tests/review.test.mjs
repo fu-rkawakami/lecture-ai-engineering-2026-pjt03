@@ -73,6 +73,22 @@ const filters = (overrides = {}) => ({
 
 const keys = (rows) => rows.map((row) => row.key);
 
+test("daily duplicates across versions, filters and pages are blocked independently of features", () => {
+  const id = "a".repeat(64);
+  const drafts = [
+    daily(id, {state: "APPROVED"}).item,
+    ...Array.from({length: 12}, (_, i) => daily(String(i)).item),
+    daily(id, {state: "APPROVED"}).item,
+    daily(id, {state: "HIDDEN", version: 2}).item,
+  ];
+  const rows = reviewRows(drafts);
+  assert.equal(new Set(keys(rows)).size, rows.length);
+  assert.equal(rows.filter(r => r.duplicateId).length, 3);
+  assert.ok(filtered(rows, filters({bucket: "published"})).every(r => r.duplicateId));
+  const separate = reviewRows([drafts[0]], {version: 1, items: [feature(id).item]});
+  assert.equal(separate.find(r => r.kind === "daily").duplicateId, false);
+});
+
 test("shared slot preview distinguishes eligible approvals from ended one-day replay", () => {
   const slots = { day: "2026-12-23", limit: 5, approved: 5 };
   const ready = daily("r", { fact_replay: true, slots });

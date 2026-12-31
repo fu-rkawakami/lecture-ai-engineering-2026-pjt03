@@ -10,7 +10,6 @@ from pjt03.editorial.checks import Article
 from pjt03.editorial.claims import (
     JudgeHold,
     NumberMismatch,
-    criteria,
     reference,
     sentences,
     validated_claims,
@@ -18,7 +17,8 @@ from pjt03.editorial.claims import (
 )
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.flags import review_flags
-from pjt03.editorial.selection import ROOT, Selection
+from pjt03.editorial.selection import ROOT, LectureSelection
+from pjt03.editorial.units import check_input, split_source, tag_sentences
 from pjt03.entrypoints.rehearsal import SOURCE
 from pjt03.evaluation import require
 from pjt03.evaluation.metrics import artificial
@@ -84,18 +84,18 @@ class Case:
     field: str
     has_error: bool
     evidence: int
-    selection: Selection
+    selection: LectureSelection
     draft: Article
 
     def request(self):
         """Mirror workflow.call('check') without sending IDs or expected answers."""
         story = self.selection.event.lead
+        tagged = check_input(split_source(story.facts), tag_sentences(sentences(self.draft)))
         data = encoded(
             dict(
-                source_data=dict(version=story.version, title=story.title, facts=story.facts),
+                source_data=dict(version=story.version, title=story.title, facts=tagged["facts"]),
                 reference=reference(self.selection, self.draft, GRANTS),
-                criteria=criteria(self.selection),
-                sentences=sentences(self.draft),
+                sentences=tagged["sentences"],
             )
         )
         return (ROOT / "prompts/check.txt").read_text(encoding="utf-8"), data
@@ -112,16 +112,15 @@ def cases():
         SOURCE,
         digest("\n".join(FACTS).encode()),
     )
-    selection = Selection(
+    selection = LectureSelection(
         Event("fiction", (story,)),
         4,
-        (5,),
-        "K04",
         "再考",
         "強",
         "検索条件を確認する。",
         0,
         1,
+        None,
         None,
         None,
     )
@@ -145,23 +144,20 @@ def cases():
 
 
 def fixed_reply(case):
-    """Deliberately pass every claim. No labels or outcomes are consulted."""
+    """Deliberately pass every sentence. No labels or outcomes are consulted."""
+    units = split_source(case.selection.event.lead.facts)
     claims = []
-    for part in sentences(case.draft):
-        field = part["field"]
-        fact = field not in ("focus", "discussion")
+    for line in tag_sentences(sentences(case.draft)):
+        field = line.field
+        fact = field != "focus"
         evidence = case.evidence if field == case.field else (0 if field == "title" else 1)
-        claims.append(
-            dict(
-                sentence=part["sentence"],
-                end=None,
-                kind="fact" if fact else "inference",
-                evidence=[evidence] if fact else [],
-                premise_ids=[] if fact else [1, 2],
-                verdict="一致" if fact else "妥当",
-                reason="開発用の固定応答。",
-            )
+        verdict = dict(
+            kind="fact" if fact else "inference",
+            verdict="一致" if fact else "妥当",
+            evidence=[u.tag for u in units if u.fact == evidence] if fact else ["A02", "A03"],
+            reason="開発用の固定応答。",
         )
+        claims.append(dict(tag=line.tag, verdicts=[verdict]))
     return dict(reference=reference(case.selection, case.draft, GRANTS), claims=claims)
 
 
@@ -183,7 +179,7 @@ def score(case, reply):
         reason = exc.reason
     else:
         reason = None
-        prompt = bool(review_flags(asdict(proof)["claims"], FACTS))
+        prompt = bool(review_flags(asdict(proof)["claims"], case.selection.event.lead.facts))
     return dict(
         id=case.id,
         type=case.kind,

@@ -142,8 +142,8 @@ def test_two_authorized_sections_one_generation_and_approval(job, isolated, monk
             result = dict(basis=[dict(ref=1, quote=FACTS[0])], draft=result)
         elif calls[-1] == "check":
             for claim in result["claims"]:
-                if claim["evidence"]:
-                    claim["evidence"] = [1]
+                if claim["verdicts"][0]["kind"] == "fact":
+                    claim["verdicts"][0]["evidence"] = ["S002"]
         reply.body["text"] = json.dumps(result, ensure_ascii=False)
         return reply
 
@@ -169,6 +169,7 @@ def test_two_authorized_sections_one_generation_and_approval(job, isolated, monk
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="架空資料を確認済み",
         ),
     )

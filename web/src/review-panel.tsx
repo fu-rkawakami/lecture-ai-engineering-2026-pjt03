@@ -1,11 +1,12 @@
 import { ChevronDown } from "lucide-react";
 import ui from "./review-list.module.css";
 import { Fragment, type ReactNode } from "react";
-import topics from "../../config/topics.json";
+import legacyTopics from "../../config/topics.json";
 import { lectures } from "./meta";
 import type { Draft, Question, ReviewArticle, Send } from "./review-model";
 import { toneOfStatus, type FeatureRow } from "./review-queue";
 import { storySections } from "./story-sections";
+import { sixFields } from "./article-format";
 import { CloudAttribution } from "./cloud-notes";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
@@ -61,21 +62,20 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
   );
 }
 
-const decisions = new Map(Object.entries(topics).map(([id, topic]) => [id, topic.decision]));
-
 export function ReviewContent({ article, question: q, primary, selection }: {
   article: ReviewArticle;
   question?: Question | null;
   primary: number | null;
   selection?: Pick<Draft, "topic" | "why" | "strength">;
 }) {
-  const decision = selection?.topic && decisions.get(selection.topic);
-  const others = [...new Set(article.related)].filter(n => n !== primary);
+  const decision = selection?.topic && Object.entries(legacyTopics)
+    .find(([id]) => id === selection.topic)?.[1].decision;
+  const others = article.related ? [...new Set(article.related)].filter(n => n !== primary) : [];
   return (
     <>
       {(primary != null || others.length > 0) && <div className={ui.lectures}>
         <div className={ui.lectureHeading}>
-          <h3>関連する講義回</h3>
+          <h3>{selection && primary != null && !others.length ? "主講義" : "関連する講義回"}</h3>
           {selection?.strength && <span>関連度 {selection.strength}</span>}
         </div>
         <div className={ui.lectureList}>
@@ -88,22 +88,37 @@ export function ReviewContent({ article, question: q, primary, selection }: {
       <div className={ui.copy}>
         <h3>要約</h3>
         <p>{article.summary}</p>
-        {storySections(article).map(({ key, heading, text }) => (
-          <Fragment key={key}>
-            <h3>{heading}{key === "example" && <span>架空の例</span>}</h3>
-            <p>{text}</p>
-          </Fragment>
-        ))}
-        <h3>解説</h3>
-        <p>{article.explanation}</p>
-        {article.related_note && (
+        {article.article_format === "six" ? (
           <>
-            <h3>関連講義の視点{article.related?.length === 1 && `　第${article.related[0]}回`}</h3>
-            <p>{article.related_note}</p>
+            <h3>{sixFields.detail}</h3><p>{article.detail}</p>
+            <h3>{sixFields.explanation}</h3><p><strong>第{primary}回　</strong>{article.explanation}</p>
+            <h3>{sixFields.focus}</h3><p>{article.focus}</p>
+            <h3>{sixFields.discussion}</h3><p>{article.discussion}</p>
+            <Explanation>自動照合の対象外・掲載前に人が確認</Explanation>
+          </>
+        ) : (
+          <>
+            {storySections(article).map(({ key, heading, text }) => (
+              <Fragment key={key}>
+                <h3>{heading}{key === "example" && <span>架空の例</span>}</h3>
+                <p>{text}</p>
+              </Fragment>
+            ))}
+            <h3>解説</h3>
+            <p>{article.explanation}</p>
+            {article.related_note && (
+              <>
+                <h3>関連講義の視点{article.related?.length === 1 && `　第${article.related[0]}回`}</h3>
+                <p>{article.related_note}</p>
+              </>
+            )}
+            {article.discussion && <>
+              <h3>議論の問い</h3><p>{article.discussion}</p>
+              {selection && <Explanation>自動照合の対象外・掲載前に人が確認</Explanation>}
+            </>}
+            {article.focus && <><h3>着眼点</h3><p>{article.focus}</p></>}
           </>
         )}
-        {article.discussion && <><h3>議論の問い</h3><p>{article.discussion}</p></>}
-        {article.focus && <><h3>着眼点</h3><p>{article.focus}</p></>}
       </div>
       {q && (
         <details>

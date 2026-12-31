@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * 保留原稿に対するAI修正案生成を非同期受付
-         * @description 運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。 同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。 進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
+         * @description 運営者が明示した場合のみ実行。配信日06:30 JST未満、原稿ごとに3回まで。 同じ操作者・運転・操作・キーの同一要求は版の検証より先に元の結果を返す。内容が異なれば409。 考える問いは人が直接編集する。問いだけの指摘では提案を開始しない。 進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
          */
         post: operations["createReleaseProposals"];
         delete?: never;
@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 提案採否と追加指示によるAI改稿・再照合を非同期受付
-         * @description 全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。 指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。 全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。 本文全体を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。 受付は配信日06:30 JST未満、直接編集との合計3回まで。再送判定は提案作成と同じ。 通過後は新しい確認待ち原稿の最新idとversionで既存の /decision を別途実行する。 approve は記事のみ、approve_both は設問付き、reject は却下。初版の改稿では設問を引き継がない。 06:45 JST以降の完了では元稿を維持し、確認待ちに移さない。 閲覧可能なら revision_error_code に WINDOW_CLOSED を返し、閲覧期限後は原稿を返さない。
+         * @description 全案の採否を送る。全案見送りで指示なしなら変更も課金も行わない。 指示なしでは採用案をそのまま適用。指示ありでは採用箇所に限り改稿する。 全案見送りで指示がある場合は提案対象から項目名と文番号で明示した箇所だけ別案を作る。 考える問いを含む保存済みの提案セットは改稿に使えない。過去の履歴は閲覧できる。 考える問いを除く本文を独立に再照合し、指摘が残れば改稿後の本文を次の修正の基準とする。 受付は配信日06:30 JST未満、直接編集との合計3回まで。再送判定は提案作成と同じ。 通過後は新しい確認待ち原稿の最新idとversionで既存の /decision を別途実行する。 approve は記事のみ、approve_both は設問付き、reject は却下。初版の改稿では設問を引き継がない。 06:45 JST以降の完了では元稿を維持し、確認待ちに移さない。 閲覧可能なら revision_error_code に WINDOW_CLOSED を返し、閲覧期限後は原稿を返さない。
          */
         post: operations["createReleaseRevisions"];
         delete?: never;
@@ -74,6 +74,7 @@ export interface components {
         /** @description 運転実績と原稿の出典を規定する。審査等の項目も同じ応答に含まれる。 */
         Desk: {
             metrics: components["schemas"]["Metrics"];
+            interests?: components["schemas"]["InterestSummary"];
             insights?: components["schemas"]["Insights"];
             /**
              * Format: date-time
@@ -116,6 +117,22 @@ export interface components {
             enabled: boolean;
             /** @description 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。 */
             live: boolean;
+        };
+        /** @description 現在閲覧・操作できる掲載版の有効件数。1件以上のみ。手動は現在の専用集計。旧応答・対象外では省略。 */
+        InterestSummary: {
+            /** @enum {string} */
+            scope: "daily" | "manual";
+            articles: {
+                entry_id: components["schemas"]["LowerHex64"];
+                entry_version: components["schemas"]["LowerHex64"];
+                title: string;
+                primary: number;
+                count: number;
+            }[];
+            lectures: {
+                primary: number;
+                count: number;
+            }[];
         };
         Metrics: {
             views: components["schemas"]["Count"];
@@ -270,8 +287,94 @@ export interface components {
             /** @description サーバーが許可した定型理由コード。自由文や生のエラーは返さない。該当なし・未記録なら null。 */
             reason_code: string | null;
         };
+        /** @description POST /decision で問いのある旧稿を承認する場合に使用。表示した版の問いと注意を人が確認する。legacy は承認時だけの確認値で旧稿の応答には付かない。設問だけの追加承認や他の操作には形式確認値を送らない。 */
+        LegacyApproval: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            /** @enum {string} */
+            action: "approve" | "approve_both";
+            reason: string;
+            /** @constant */
+            confirmed: true;
+            /** @constant */
+            confirmed_article_format: "legacy";
+            review?: components["schemas"]["SixApproval"]["review"];
+        };
+        /** @description POST /decision で6欄の記事を単独承認する場合に使用。表示した版の問いと注意を人が確認し、形式を照合する。 */
+        SixApproval: {
+            id: components["schemas"]["LowerHex64"];
+            version: components["schemas"]["Version"];
+            /** @constant */
+            action: "approve";
+            reason: string;
+            /** @constant */
+            confirmed: true;
+            /** @constant */
+            confirmed_article_format: "six";
+            /** @description 表示版の全警告に各1回の確認が必要。未確認・要修正・異なる版は承認不可。警告がない場合は省略。 */
+            warning_reviews?: {
+                id: components["schemas"]["LowerHex64"];
+                /** @enum {string} */
+                decision: "ok" | "fix";
+            }[];
+            review?: {
+                seconds: number;
+                /** @enum {unknown} */
+                human: "unknown" | "correct" | "error";
+            };
+        };
+        WarningSource: {
+            tag: string;
+            fact: components["schemas"]["Count"];
+            text: string;
+            /** @description 比較用に強調する原文中の数値表現。原文の誤りを示すものではない。省略時は強調なし。 */
+            highlights?: string[];
+        };
+        /** @description 同じ文でも警告ごとに別のidで確認する。文番号・facts添字は0始まり。強調は生成文中の文字列。citations が空のときは引用なし。references は参考のみ。 */
+        Warning: {
+            id: components["schemas"]["LowerHex64"];
+            /**
+             * @description FACT_SHORTAGE・PREMISE_SHORTAGE は照合AIの指摘。NUMBER_MISMATCH と旧稿の COUNT_UNIT・BARE_NUMBER は機械検査の指摘。
+             * @enum {string}
+             */
+            code: "PREMISE_SHORTAGE" | "FACT_SHORTAGE" | "NUMBER_MISMATCH" | "COUNT_UNIT" | "BARE_NUMBER";
+            /** @enum {string} */
+            field: "title" | "summary" | "detail" | "explanation" | "focus";
+            sentence: components["schemas"]["Count"];
+            text: string;
+            highlights: [
+                string,
+                ...string[]
+            ];
+            /** @description この警告に対応する照合AIの判定理由。 */
+            reason: string;
+            /**
+             * @description この警告に対応する照合AIの判定。旧応答で省略された場合は推定しない。
+             * @enum {string}
+             */
+            verdict?: "一致" | "不足" | "妥当" | "前提不足";
+            /** @description 機械検査が数値の確認を求める理由。照合AIの判定とは独立。 */
+            machine_reason?: string;
+            citations: components["schemas"]["WarningSource"][];
+            references: components["schemas"]["WarningSource"][];
+        };
+        /** @description 編集時の changes はこの6欄のみ。講義回は primary。着目ポイントは1〜2文、問いは1つ。問いに照合の判定行は付けない。 */
+        SixFields: {
+            title: string;
+            summary: string;
+            detail: string;
+            explanation: string;
+            focus: string;
+            discussion: string;
+        };
+        ArticleFormatRules: unknown;
         /** @description 既存の原稿項目を許容し、出典と任意の修正情報を定義する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。 */
-        DeskArticle: {
+        DeskArticle: ({
+            /** @constant */
+            article_format?: "six";
+            /** @description 6項目の承認待ち稿のみ。既存の注意と独立し、改稿・版更新のたびに確認し直す。 */
+            warnings?: components["schemas"]["Warning"][];
+            previous?: components["schemas"]["EditableArticleBody"];
             correction?: components["schemas"]["Correction"];
             /** @description 発見経路の source_id 一覧（複数可）。旧記録で追跡できない場合は null。 */
             discovery_source_ids: string[] | null;
@@ -279,7 +382,7 @@ export interface components {
             evidence_sources: components["schemas"]["EvidenceSource"][] | null;
         } & {
             [key: string]: unknown;
-        };
+        }) & (components["schemas"]["ArticleFormatRules"] & unknown);
         /** @description 修正情報を持つ原稿。保留中は release_hold が true、照合通過後の確認待ちは false。 再照合通過後は新しい原稿の id と version を使い、claims で判定と根拠を表示する。 correction を返すのは修正用保留原稿と、その通過直後の確認待ち原稿だけ。 閲覧期限または閲覧許可が失効し本文を返せない場合は、原稿ごと一覧から除外する。 PERMISSION_CHANGED は閲覧できるが修正の許可がなくなった場合に限る。 型生成時は if/then による絞り込みがないため、受信時に DeskArticle と CorrectionArticle の両方を検査する。 */
         CorrectionArticle: {
             id: components["schemas"]["LowerHex64"];
@@ -287,6 +390,8 @@ export interface components {
             /** @enum {string} */
             state: "HELD" | "RECHECK" | "READY";
             release_hold: boolean;
+            /** @constant */
+            article_format?: "six";
             title: string;
             summary: string;
             explanation: string;
@@ -304,7 +409,7 @@ export interface components {
                 evidence: components["schemas"]["Count"][];
             }[];
             correction: components["schemas"]["Correction"];
-        } & unknown;
+        } & (components["schemas"]["ArticleFormatRules"] & unknown);
         /** Format: date-time */
         CorrectionTime: string;
         OptionalRetryAt: components["schemas"]["CorrectionTime"] | null;
@@ -322,8 +427,10 @@ export interface components {
          * @enum {string}
          */
         EditableField: "title" | "summary" | "explanation" | "focus" | "discussion" | "detail" | "example" | "significance" | "related_note";
-        /** @description 改稿直前に存在した全項目。詳しい内容、活用例、注目する理由と注意点は詳細版でまとめて返す。 */
+        /** @description 改稿直前の本文。6欄の記事は形式を含み、旧詳細版は詳細3欄をまとめて返す。 */
         EditableArticleBody: {
+            /** @constant */
+            article_format?: "six";
             title: string;
             summary: string;
             explanation: string;
@@ -333,7 +440,7 @@ export interface components {
             example?: string;
             significance?: string;
             related_note?: string;
-        };
+        } & components["schemas"]["ArticleFormatRules"];
         /** @description POST /release/proposals の要求本体（未定義プロパティ拒否） */
         ProposalRequest: {
             id: components["schemas"]["LowerHex64"];

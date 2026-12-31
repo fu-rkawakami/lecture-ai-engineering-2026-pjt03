@@ -73,6 +73,9 @@ class Review:
     ):
         if self.closed or self.report.status != "READY" or expected != self.article_id:
             raise Hold("NOT_READY")
+        # This local rehearsal has no per-warning review interface.
+        if self.report.proof and self.report.proof.warnings:
+            raise Hold("REVIEW_REQUIRED")
         if self.report.selection.topic is None and not confirmed_topic_gap:
             raise Hold("NO_TOPIC")
         self.report.confirm(when, "edit")

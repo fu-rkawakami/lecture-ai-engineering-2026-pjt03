@@ -161,8 +161,10 @@ class Store:
         guard: tuple[str, int] | None = None,
         active_grant: str | None = None,
         setup_revision: int | None = None,
+        unchanged: tuple[tuple[str, str, int | None], ...] = (),
     ) -> None:
         """Use the previous revision of every changed row as a compare-and-swap.
+        Unchanged rows must match the supplied revision, or be absent for None.
         For an owned operation the first item is RUN. It also checks owner and expiry
         inside that same Put, including when a worker releases its lease.
         """
@@ -192,6 +194,17 @@ class Store:
             check["ConditionExpression"] += " AND #setup_rev = :setup_rev"
             check["ExpressionAttributeNames"]["#setup_rev"] = "revision"
             check["ExpressionAttributeValues"].update(pack({":setup_rev": setup_revision}))
+        for pk, sk, revision in unchanged:
+            check = dict(TableName=self.table, Key=pack(dict(pk=self.partition(pk), sk=sk)))
+            if revision is None:
+                check["ConditionExpression"] = "attribute_not_exists(pk)"
+            else:
+                check.update(
+                    ConditionExpression="#rev = :rev",
+                    ExpressionAttributeNames={"#rev": "revision"},
+                    ExpressionAttributeValues=pack({":rev": revision}),
+                )
+            actions.append({"ConditionCheck": check})
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
             if self.settings.purpose == "early" and (

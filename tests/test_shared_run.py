@@ -41,6 +41,7 @@ def test_daily_clock_cycle(isolated, monkeypatch):
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="照合済み",
         ),
     )

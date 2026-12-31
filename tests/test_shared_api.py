@@ -352,7 +352,14 @@ def test_shared_full_review_queue_commits_in_one_issue(isolated, draft):
     store.commit(*copies)
     desk = Desk(*shared_run.session(run))
     for item in desk.admin():
-        desk.decide(item["id"], item["version"], "approve", "ok", confirmed=True)
+        desk.decide(
+            item["id"],
+            item["version"],
+            "approve",
+            "ok",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
     shared_run.move(run, minute(run.day, 7))
     desk = Desk(*shared_run.session(manual.current(*isolated, "owner")))
     issue = desk.publish()

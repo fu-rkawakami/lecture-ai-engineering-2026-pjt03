@@ -16,6 +16,7 @@ import {
 
 import { dateLabel, detail, list, message, type Card, type Detail, type Filter, type ListCache, type PageData } from "./api";
 import { Article } from "./article";
+import { InterestButton } from "./interest";
 import { Pager } from "./pager";
 import { Lecture, lectures, Save, type Saved } from "./meta";
 import { Button } from "./ui/button";
@@ -160,7 +161,7 @@ function Help({ daily, personal, sharedDaily }: { daily: boolean; personal: bool
             : "開発用に選んだ実際の論文から作成した、配信前の原稿です。記事の日付は原稿の作成日です。"}
         </p>
         <p>
-          記事は回答せずに読めます。理解度チェックは任意です。判断と理由を選んで採点する形式と、問いと着眼点で振り返る形式があります。準備中の記事には表示されません。
+          記事は回答せずに読めます。「考える問い」は採点されません。メモは任意です。以前の記事には、判断と理由を選んで採点する問題や、問いと着眼点で振り返る理解度チェックもあります。
         </p>
         <p>
           {sharedDaily ? "手動運転の利用状況に、本人の記事閲覧と回答を集計します。" : personal ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
@@ -621,9 +622,13 @@ export function Reader({
   }, [detailView, savedTab, view]);
 
   const card = view.item?.article;
-  const next = daily && card && (
-    <NextStory key={card.entry_id} current={card} today={today}
-      open={id => go(id)} />
+  const afterSources = daily && card && (
+    <>
+      {edition === "operations" && (!operator || sharedDaily) && view.item?.kind !== "read_only" &&
+        card.entry_id === location?.entry && card.entry_version &&
+        <InterestButton key={JSON.stringify([card.entry_id, card.entry_version])} card={card} />}
+      <NextStory key={card.entry_id} current={card} today={today} open={id => go(id)} />
+    </>
   );
   const editionLabel = (
     <div className="edition">
@@ -796,7 +801,7 @@ export function Reader({
         {view.item && (
           <Article
             daily={daily}
-            item={view.item} next={next}
+            item={view.item} afterSources={afterSources}
             back={() => go()}
             saved={saveProps(view.item.article.entry_id)}
             reload={reload}

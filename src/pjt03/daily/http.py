@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.daily import pages
-from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ, edit, fields_for
+from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ, SIX_LABELS, edit, fields_for
 from pjt03.editorial.selection import Hold
 
 PORT = 8765
@@ -18,13 +18,19 @@ _FILTERS = ("q", "lecture", "since", "through")
 _ACTIONS = {"approve", "approve_both", "approve_question", "reject", "hide"}
 
 
-def _fields(raw: str, names: tuple[str, ...], *, optional=False) -> dict[str, str]:
+def _fields(raw: str, names: tuple[str, ...], *, optional=False, warnings=False) -> dict[str, str]:
     if re.search(r"%(?![0-9a-fA-F]{2})", raw):
         raise ValueError
     pairs = parse_qsl(
-        raw, keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=len(names)
+        raw,
+        keep_blank_values=True,
+        strict_parsing=True,
+        errors="strict",
+        max_num_fields=len(names) + (_MAX_FORM // 64 if warnings else 0),
     )
     values = dict(pairs)
+    if warnings:
+        names += tuple(k for k in values if re.fullmatch("warning_[a-f0-9]{64}", k))
     if len(pairs) != len(values) or values.keys() - set(names):
         raise ValueError
     if not optional and not all(values.get(k, "").strip() for k in names):
@@ -161,17 +167,44 @@ def server(desk, password: str, port: int = PORT):
                 raw = body.decode()
                 meta = _fields(
                     raw,
-                    (*required, *FIELDS, *BODY_LABELS, "related_note", *QUIZ, "confirmed"),
+                    (
+                        *required,
+                        *FIELDS,
+                        *BODY_LABELS,
+                        "related_note",
+                        *QUIZ,
+                        "confirmed",
+                        "confirmed_article_format",
+                    ),
                     optional=True,
+                    warnings=True,
                 )
-                if meta.get("action") in ("edit_article", "edit_question"):
-                    required += tuple(
-                        fields_for(meta) if meta["action"] == "edit_article" else QUIZ
-                    )
-                elif "confirmed" in meta:
-                    if meta["confirmed"] != "yes":
+                warning_fields = tuple(k for k in meta if k.startswith("warning_"))
+                if warning_fields:
+                    if meta.get("action") not in ("approve", "reject") or any(
+                        meta[k] not in ("ok", "fix") for k in warning_fields
+                    ):
                         raise ValueError
-                    required += ("confirmed",)
+                    required += warning_fields
+                if meta.get("action") in ("edit_article", "edit_question"):
+                    labels = (
+                        SIX_LABELS
+                        if SIX_LABELS.keys() <= meta.keys() and "example" not in meta
+                        else fields_for(meta)
+                    )
+                    required += tuple(labels if meta["action"] == "edit_article" else QUIZ)
+                else:
+                    if "confirmed_article_format" in meta:
+                        required += ("confirmed_article_format",)
+                        if (
+                            meta.get("action") in ("approve", "approve_both")
+                            and "confirmed" not in meta
+                        ):
+                            raise ValueError
+                    if "confirmed" in meta:
+                        if meta["confirmed"] != "yes":
+                            raise ValueError
+                        required += ("confirmed",)
             data = _fields(body.decode(), required)
             if not re.fullmatch(r"[0-9]{1,18}", data["version"]):
                 return self.send_error(400)
@@ -186,9 +219,7 @@ def server(desk, password: str, port: int = PORT):
             reason = " ".join(data["reason"].strip().splitlines())
             action = data["action"]
             if action in ("edit_article", "edit_question"):
-                values = {
-                    k: data[k] for k in (fields_for(data) if action == "edit_article" else QUIZ)
-                }
+                values = {k: data[k] for k in (labels if action == "edit_article" else QUIZ)}
                 if action == "edit_question":
                     for k in ("choices", "conditions", "reasons", "answer"):
                         values[k] = values[k].splitlines()
@@ -197,7 +228,27 @@ def server(desk, password: str, port: int = PORT):
             elif action not in _ACTIONS:
                 return self.send_error(400)
             elif "confirmed" in data:
-                desk.decide(ident, version, action, reason, confirmed=True)
+                if action in ("approve", "approve_both") and "confirmed_article_format" in data:
+                    desk.decide(
+                        ident,
+                        version,
+                        action,
+                        reason,
+                        confirmed=True,
+                        confirmed_article_format=data["confirmed_article_format"],
+                        **(
+                            {
+                                "warning_reviews": [
+                                    dict(id=k.removeprefix("warning_"), decision=data[k])
+                                    for k in warning_fields
+                                ]
+                            }
+                            if warning_fields
+                            else {}
+                        ),
+                    )
+                else:
+                    desk.decide(ident, version, action, reason, confirmed=True)
             else:
                 desk.decide(ident, version, action, reason)
             self.reply(303, location="/admin")

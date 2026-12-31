@@ -54,6 +54,8 @@ def build(store):
                     item["version"],
                     "approve_both" if item.get("question") else "approve",
                     "模擬承認",
+                    confirmed=True,
+                    confirmed_article_format="legacy",
                 )
         clock.at = night.delivery_at
         desk = Desk(store, clock, permit)

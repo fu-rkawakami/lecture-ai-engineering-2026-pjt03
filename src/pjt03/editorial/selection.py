@@ -18,6 +18,7 @@ TOPIC_BYTES = (ROOT / "config" / "topics.json").read_bytes()
 TOPICS = json.loads(TOPIC_BYTES)
 LECTURE_BYTES = (ROOT / "config" / "lectures.json").read_bytes()
 LECTURES = json.loads(LECTURE_BYTES)
+LECTURE_HASH = digest(LECTURE_BYTES)
 TOPIC_HASH = digest(TOPIC_BYTES + b"\x00" + LECTURE_BYTES)
 ISSUE_LIMIT = 3
 WEEK_MS = 7 * 86400 * 1000
@@ -67,12 +68,16 @@ def unsafe_text_diagnostic(exc: Exception) -> str | None:
 _JS_TERM = re.compile(r"(?:^|(?<=[ 「『（、]))(?:Node|Next|Vue)\.js(?=$|[ 」』）、])")
 
 
-def plain(value: object, *, jp=True) -> str:
+def plain(value: object, *, jp=True, mask_symbols=False) -> str:
     if type(value) is not str or not value.strip() or len(value) > 2000:
         raise Hold()
     text = html.unescape(fold(value))
+    # Only domain and mention checks see this copy. Keep link and markup syntax intact.
+    notation = text
+    if mask_symbols:
+        notation = "".join("_" if unicodedata.category(c)[0] in "PS" else c for c in text)
     for code, pattern in _UNSAFE_PATTERNS.items():
-        if not pattern.search(text):
+        if not pattern.search(notation if code in ("DOMAIN", "MENTION") else text):
             continue
         if code == "DOMAIN":
             checked = _JS_TERM.sub("js", value)
@@ -136,57 +141,101 @@ class Selection:
         return self.strength != "該当なし"
 
 
-def select(event: Event, output: object, *, archived: bool = False) -> Selection:
-    d = exact(
-        output,
-        "primary related topic relation strength reason evidence condition deadline deadline_evidence "
-        "nearest_topic proximity",
-    )
+@dataclass(frozen=True)
+class LectureSelection:
+    """Daily drafts have no quiz or secondary lecture metadata."""
+
+    event: Event
+    primary: int | None
+    relation: str | None
+    strength: str
+    reason: str
+    evidence: int | None
+    condition: int | None
+    deadline: int | None
+    deadline_evidence: int | None
+    proximity: str | None
+
+    @property
+    def included(self):
+        return self.strength != "該当なし"
+
+
+MAIN_FIELDS = (
+    "primary relation strength reason evidence condition deadline deadline_evidence proximity"
+)
+LEGACY_FIELDS = "related topic nearest_topic"
+
+
+def legacy_fields(data):
+    """Only complete old selections may expose secondary lectures and quiz metadata."""
+    if type(data) is not dict:
+        raise Hold("REVISION_MISMATCH")
+    if not set(LEGACY_FIELDS.split()).intersection(data):
+        exact(data, MAIN_FIELDS)
+        return {}
+    # Older authored records predate the exclusion audit fields.
+    if not {"related", "topic"} <= data.keys():
+        raise Hold("REVISION_MISMATCH")
+    return dict(related=data["related"], topic=data["topic"])
+
+
+def saved_selection(event, data):
+    legacy = legacy_fields(data)
+    lecture(data["primary"])
+    if legacy:
+        try:
+            return Selection(event, **data)
+        except TypeError:
+            raise Hold("REVISION_MISMATCH") from None
+    return LectureSelection(event, **data)
+
+
+def select(event: Event, output: object, *, archived=False, single=False):
+    d = exact(output, MAIN_FIELDS if single else MAIN_FIELDS + " " + LEGACY_FIELDS)
     reason = selection_reason(d["reason"])
     strength = d["strength"]
     if strength == "該当なし":
-        keys = (
-            "primary",
-            "relation",
-            "topic",
-            "deadline",
-            "evidence",
-            "condition",
-            "deadline_evidence",
-        )
-        if d["related"] != [] or any(d[k] is not None for k in keys):
+        if any(
+            d[k] is not None
+            for k in MAIN_FIELDS.split()
+            if k not in ("strength", "reason", "proximity")
+        ) or d["proximity"] not in ("中", "低", "不明"):
             raise Hold()
-        topic, proximity = d["nearest_topic"], d["proximity"]
+        if single:
+            return LectureSelection(event, **dict(d, reason=reason))
+        topic = d["nearest_topic"]
         if (
-            topic is not None and (type(topic) is not str or topic not in TOPICS)
-        ) or proximity not in ("中", "低", "不明"):
+            d["related"] != []
+            or d["topic"] is not None
+            or (topic is not None and (type(topic) is not str or topic not in TOPICS))
+        ):
             raise Hold()
-        return Selection(
-            event, None, (), None, None, strength, reason, None, None, None, None, topic, proximity
-        )
-    if d["nearest_topic"] is not None or d["proximity"] is not None:
-        raise Hold()
-    if strength not in ("強", "中") or d["relation"] not in RELATIONS:
+        return Selection(event, **dict(d, reason=reason, related=()))
+    if d["proximity"] is not None or strength not in ("強", "中") or d["relation"] not in RELATIONS:
         raise Hold()
     primary = lecture(d["primary"])
-    if not isinstance(d["related"], list):
-        raise Hold("INVALID_LECTURE")
-    related = tuple(sorted(lecture(i) for i in d["related"]))
-    if (
-        primary in related
-        or len(set(related)) != len(related)
-        or (not archived and len(related) > 1)
-    ):
-        raise Hold("INVALID_LECTURE")
-    topic = d["topic"]
-    if topic is not None and (not isinstance(topic, str) or topic not in TOPICS):
-        raise Hold("UNKNOWN_TOPIC")
-    # Older, immutable pilot runs allowed the quiz topic to come from a secondary lecture.
-    allowed = (primary, *related) if archived else (primary,)
-    if topic and set(TOPICS[topic]["lectures"]).isdisjoint(allowed):
-        raise Hold("TOPIC_REVIEW")
+    if not single:
+        if d["nearest_topic"] is not None:
+            raise Hold()
+        if not isinstance(d["related"], list):
+            raise Hold("INVALID_LECTURE")
+        related = tuple(sorted(lecture(i) for i in d["related"]))
+        if (
+            primary in related
+            or len(set(related)) != len(related)
+            or (not archived and len(related) > 1)
+        ):
+            raise Hold("INVALID_LECTURE")
+        topic = d["topic"]
+        if topic is not None and (not isinstance(topic, str) or topic not in TOPICS):
+            raise Hold("UNKNOWN_TOPIC")
+        # Older, immutable pilot runs allowed the quiz topic to come from a secondary lecture.
+        allowed = (primary, *related) if archived else (primary,)
+        if topic and set(TOPICS[topic]["lectures"]).isdisjoint(allowed):
+            raise Hold("TOPIC_REVIEW")
     facts = event.lead.facts
-    evidence = index(d["evidence"], len(facts))
+    index(d["evidence"], len(facts))
     condition = d["condition"]
     if condition is None and strength == "強":
         raise Hold("EVIDENCE_REQUIRED")
@@ -209,19 +258,10 @@ def select(event: Event, output: object, *, archived: bool = False) -> Selection
             deadline = millis(datetime.fromisoformat(raw))
         except ValueError, OverflowError:
             raise Hold("UNVERIFIED_DEADLINE") from None
-    return Selection(
-        event,
-        primary,
-        related,
-        topic,
-        d["relation"],
-        strength,
-        reason,
-        evidence,
-        condition,
-        deadline,
-        anchor,
-    )
+    values = dict(d, reason=reason, deadline=deadline)
+    if single:
+        return LectureSelection(event, **values)
+    return Selection(event, **dict(values, related=related))
 
 
 def priority(item: Selection, delivery_at: datetime) -> tuple:

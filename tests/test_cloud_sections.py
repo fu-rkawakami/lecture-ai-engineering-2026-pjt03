@@ -99,7 +99,10 @@ def test_publisher_limit_matches_reserved_cost_and_actual_request(
     marker = "同じ製品でも提供経路" if stage == "check" else "必ず summary"
     assert (marker in send.call_args.args[1]) == (days == 2)
     assert send.call_count == 1 and send.call_args.args[3] == cap
-    assert json.loads(send.call_args.args[2])["source_data"]["facts"] == list(event.lead.facts)
+    facts = json.loads(send.call_args.args[2])["source_data"]["facts"]
+    if stage == "check":
+        facts = [text for _, text in facts]
+    assert facts == list(event.lead.facts)
     (attempt,) = desk.store.query("PROBE#" + due.isoformat(), "TRY#")
     assert attempt["max_output"] == cap
     assert attempt["reserved_micro_usd"] == ROUTES[stage].micros(inputs, cap)
@@ -152,8 +155,11 @@ def test_grounding_counts_towards_input_limit_before_any_send(job, monkeypatch, 
     sender = calls[event.event_id]
     send = Mock()
     monkeypatch.setattr(models, "send_once", send)
+    fields = dict(selection="あ" * 5000)
+    if stage == "check":
+        fields = dict(sentences=[dict(sentence=0, field="summary", text="あ" * 5000)])
     with pytest.raises(Hold, match="INPUT_TOO_LARGE"):
-        sender(event, stage, **{"selection" if stage == "article" else "sentences": "あ" * 5000})
+        sender(event, stage, **fields)
     send.assert_not_called()
     assert not list(desk.store.query("PROBE#" + due.isoformat(), "TRY#"))
 

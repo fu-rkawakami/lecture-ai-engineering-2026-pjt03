@@ -17,7 +17,7 @@ from pjt03.discovery.primary import evidence_hash, evidence_version
 from pjt03.editorial.bulletin_policy import SPLIT_POLICY, Treatment, uses_detail
 from pjt03.editorial.events import Event, Story
 
-from . import bulletin_overlap
+from . import bulletin_overlap, fulltext
 from .cloud_updates import NoteCalls
 from .release_identity import note_id
 from .releases import grant_draft
@@ -484,6 +484,7 @@ def collect(desk, day, journal, existing, *, metrics=None):
                 rights["sections"] = row["sections"]
         if ADAPTIVE_FROM <= policy_day(day) <= LAST:
             rights["draft_policy"] = SPLIT_POLICY
+        fulltext.bind(binding, rights)
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))
         binding["primary_approvals"].append(auth.fingerprint)
         rows.append(dict(row, rights=rights))

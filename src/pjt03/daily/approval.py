@@ -8,12 +8,63 @@ from pjt03.editorial.checks import (
     parse_article,
     story_body,
 )
-from pjt03.editorial.selection import Hold
+from pjt03.editorial.selection import Hold, legacy_fields
 
 
 def _freshness(row):
     # Preserve both historical digests byte-for-byte when the version is absent.
     return [row["freshness_version"]] if "freshness_version" in row else []
+
+
+def _draft_digest(row, version):
+    # A held article has no proof yet. Bind this revision, including any pending AI edit.
+    parts = [row["sk"], row["grant"], version, row["item"], row.get("candidate")]
+    # A new selection is part of the draft. Do not alter the digest of a saved six-field draft.
+    if "selection" in row and "related" not in row["selection"]:
+        parts.append(row["selection"])
+    return digest(encoded(parts))
+
+
+def bind_draft(row, revision=None):
+    if "article_format" in row["item"]:
+        version = row.get("revision", 0) if revision is None else revision
+        row["draft_binding"] = _draft_digest(row, version + 1)
+
+
+def check_draft_version(row, entry=None):
+    if not row or not isinstance(row.get("item"), dict):
+        raise Hold("REVISION_MISMATCH")
+    item = row["item"]
+    # The immutable format belongs to the NEWS/CACHE record, outside editable content.
+    owner = row if entry is None else entry
+    if "draft_format" not in owner and "article_format" not in item and "draft_binding" not in row:
+        if set(BODY_FIELDS) & item.keys() and not item.keys() >= set(BODY_FIELDS):
+            raise Hold("REVISION_MISMATCH")
+        return False
+    selection = row.get("selection")
+    old = legacy_fields(selection)
+    if entry is None and (
+        item.get("primary") != selection.get("primary")
+        or {k: item[k] for k in ("related", "topic") if k in item} != old
+    ):
+        raise Hold("REVISION_MISMATCH")
+    version = owner.get("revision")
+    if (
+        type(version) is not int
+        or not row.get("sk")
+        or not row.get("grant")
+        or owner.get("draft_format") != "six"
+        or item.get("article_format") != "six"
+        or row.get("draft_binding") != _draft_digest(row, version)
+        or item.get("question") is not None
+        or row.get("with_question")
+        or "question_issue" in row
+        or "question_approval" in row
+    ):
+        raise Hold("REVISION_MISMATCH")
+    fields = article_fields(item)
+    parse_article({key: item[key] for key in fields if key in item})
+    return True
 
 
 def proof_binding(row):

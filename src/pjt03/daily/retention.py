@@ -8,6 +8,7 @@ from pjt03.adapters.dynamo import Store, pack, unpack
 from pjt03.common.clock import millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily import early
+from pjt03.daily.approval import bind_draft, check_draft_version
 from pjt03.daily.inbox import pk_for
 from pjt03.editorial.selection import Hold
 
@@ -161,8 +162,16 @@ def _clear_news(store, at):
             limit = early.carry_deadline(row)
             if limit and at < limit and _can_extend(store, row, limit):
                 if "previous" in row or "rewrite_note" in row:
+                    # Cleanup advances the revision. Never endorse an invalid draft
+                    # or keep its expired text just because validation failed.
+                    try:
+                        valid = check_draft_version(row)
+                    except Hold:
+                        valid = False
                     row.pop("previous", None)
                     row.pop("rewrite_note", None)
+                    if valid:
+                        bind_draft(row)
                     store.commit(row)
                 continue
             redact_evidence(row)

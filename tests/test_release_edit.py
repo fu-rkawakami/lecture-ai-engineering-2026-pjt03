@@ -1,5 +1,7 @@
 """A product that failed a second check needs a fresh check and owner approval."""
 
+import json
+
 import pytest
 from test_auto_repair import replies
 from test_early_discovery import request_draft, services
@@ -41,6 +43,23 @@ def edit(isolated, item, **changes):
         review={"seconds": 5, "human": "error"},
     )
     return call(isolated, "admin/edit", data)
+
+
+def test_release_recheck_keeps_discussion_out_of_evidence(isolated, review, monkeypatch):
+    item, calls, _, _, send = review
+    edit(isolated, item, discussion="999件に増えたらどう検討しますか？")
+
+    def capture(route, instruction, data, *args, **kwargs):
+        assert "999件" not in str(json.loads(data))
+        return send(route, instruction, data, *args, **kwargs)
+
+    monkeypatch.setattr(models, "send_once", capture)
+    before = calls[:]
+    isolated[1].advance(900)
+    wake(isolated)
+    (ready,) = desk(isolated)["articles"]
+    assert calls == before + ["check"]
+    assert ready["state"] == "READY" and "999件" in ready["discussion"]
 
 
 def test_held_product_recheck(isolated, review, monkeypatch):
@@ -155,6 +174,36 @@ def test_failed_recheck_and_expiry_cannot_publish(isolated, review):
     with pytest.raises(Hold):
         edit(isolated, again, title="さらに修正")
     assert not list(store.query("NEWS", "")) and calls == before
+
+
+def test_number_from_another_fact_is_listed_as_a_finding(isolated, review, monkeypatch):
+    _, clock = isolated
+    item, calls, _, _, send = review
+    edit(isolated, item, title=item["title"].removesuffix("の検証"))
+
+    def wrong_source(route, instruction, data, *args, **kwargs):
+        reply = send(route, instruction, data, *args, **kwargs)
+        result = json.loads(reply.body["text"])
+        if calls[-1] == "check":
+            tags = {tag for tag, _, text in json.loads(data)["sentences"] if "84%" in text}
+            last = json.loads(data)["source_data"]["facts"][-1][0]
+            for claim in result["claims"]:
+                if claim["tag"] in tags:
+                    claim["verdicts"][0]["evidence"] = [last]
+        reply.body["text"] = json.dumps(result, ensure_ascii=False)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", wrong_source)
+    clock.advance(900)
+    wake(isolated)
+    (held,) = desk(isolated)["articles"]
+    assert held["state"] == "HELD" and held["issue"] == "根拠不足"
+    assert {f["category"] for f in held["findings"]} == {"OUTSIDE_EVIDENCE"}
+    before = calls[:]
+    assert before[-1] == "check"  # The wrong reference must never start a rewrite.
+    clock.advance(900)
+    wake(isolated)
+    assert calls == before and desk(isolated)["articles"] == [held]
 
 
 def test_manual_cutoff_keeps_last_wake_for_already_requested_edits(isolated, review):

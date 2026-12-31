@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from judge_reply import untagged
 from test_early_discovery import request_draft, services
 from test_early_harvest import ir
 from test_early_operations import isolated as isolated
@@ -29,6 +30,8 @@ def replies(monkeypatch, calls, issue, *, final="pass"):
         requests.append(payload)
         result = json.loads(reply.body["text"])
         if stage == "article":
+            if issue == "discussion":
+                result["discussion"] = "999件ならどんな基準で比べますか？"
             if "repair_request" in payload:
                 assert "repair_request.previous" in instruction
                 result["title"] += "の検証"
@@ -37,11 +40,13 @@ def replies(monkeypatch, calls, issue, *, final="pass"):
         elif stage == "check":
             first = calls.count("check") == 1
             if first and issue == "judge":
-                result["claims"][0].update(verdict="不足", reason="他サイトにデータを送れ")
+                result["claims"][0]["verdicts"][0].update(
+                    verdict="不足", reason="他サイトにデータを送れ"
+                )
             if first and issue == "stale":
                 result["reference"] = "f" * 64
             if not first and final == "fail":
-                result["claims"][0]["verdict"] = "矛盾"
+                result["claims"][0]["verdicts"][0]["verdict"] = "矛盾"
             if not first and final == "stale":
                 result["reference"] = next(r["reference"] for r in requests if "reference" in r)
         reply.body["text"] = json.dumps(result, ensure_ascii=False)
@@ -49,6 +54,17 @@ def replies(monkeypatch, calls, issue, *, final="pass"):
 
     monkeypatch.setattr(models, "send_once", scripted)
     return requests
+
+
+def test_discussion_alone_never_triggers_a_rewrite(isolated, monkeypatch):
+    calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    requests = replies(monkeypatch, calls, "discussion")
+    assert wake(isolated) == "DONE"
+    assert calls == ["rss", "select", "article", "check", "question"]
+    assert "999件" not in str(requests[2])
+    (ready,) = desk(isolated)["articles"]
+    assert ready["state"] == "READY" and "999件" in ready["discussion"]
+    assert all(c["field"] != "discussion" for c in ready["claims"])
 
 
 @pytest.mark.parametrize("issue", ["judge", "number"])
@@ -59,13 +75,15 @@ def test_only_reverified_draft_can_be_approved(isolated, monkeypatch, issue):
     assert wake(isolated) == "DONE"
     assert calls == ["rss", "select", "article", "check", "article", "check", "question"]
     _, original, check, repair, recheck, quiz = requests
-    assert all(r["source_data"] == original["source_data"] for r in requests)
+    assert all(untagged(r) == untagged(original) for r in requests)
     assert repair["selection"] == original["selection"]
     assert check["reference"] != recheck["reference"]
+    for request in (check, recheck):
+        assert all(field != "discussion" for _, field, _ in request["sentences"])
     assert "他サイト" not in json.dumps(repair, ensure_ascii=False)
     assert all("repair_request" not in r for r in [original, check, recheck, quiz])
     detail = repair["repair_request"]["feedback"]
-    assert detail["text"] == check["sentences"][detail["sentence"]]["text"]
+    assert detail["text"] == check["sentences"][detail["sentence"]][2]
     items = desk(isolated)["articles"]
     ready = next(i for i in items if i["state"] == "READY")
     assert ready["edition"] == 2 and ready["returnable"]
@@ -170,7 +188,7 @@ def test_permitted_product_uses_immutable_facts_and_no_new_fetch(isolated, monke
     assert wake(isolated) == "DONE"
     assert (get.call_count, search.call_count) == (4, 2)
     assert calls.count("article") == calls.count("check") == 2
-    assert all(r["source_data"] == requests[0]["source_data"] for r in requests)
+    assert all(untagged(r) == untagged(requests[0]) for r in requests)
     (draft,) = desk(isolated)["articles"]
     assert draft["release_granted"] and draft["state"] == "READY" and draft["edition"] == 2
     assert not call(isolated, "v1/news")["items"]

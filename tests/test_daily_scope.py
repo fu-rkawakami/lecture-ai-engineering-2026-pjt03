@@ -260,7 +260,11 @@ def test_cli_initialization_status_export_and_repeat_revoke(tmp_path, monkeypatc
             invoke("tick")
 
 
-def test_low_ceiling_stops_before_selecting_149(job, monkeypatch):
+@pytest.mark.parametrize(
+    "edition,forecast,maximum", [("legacy", 163920, 1_206_272), ("six", 124489, 1_102_592)]
+)
+def test_low_ceiling_stops_before_selecting_149(job, monkeypatch, edition, forecast, maximum):
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", edition)
     args, calls, _, attrs = job
     store, clock, permit = args
     permit.path.write_text(json.dumps(dict(attrs, limit_micro_usd=110_000)))
@@ -274,7 +278,7 @@ def test_low_ceiling_stops_before_selecting_149(job, monkeypatch):
         ),
     )
     state = tick(*args)
-    assert state["forecast_micro_usd"] == 163920 and state["max_micro_usd"] == 1_206_272
+    assert state["forecast_micro_usd"] == forecast and state["max_micro_usd"] == maximum
     assert state["reason"] == "BUDGET_BLOCKED" and calls == []
 
 

@@ -22,7 +22,7 @@ from pjt03.operations import discovery
 from pjt03.reader.contract import ApiError
 
 
-def services(env, monkeypatch, *, empty=False):
+def services(env, monkeypatch, *, empty=False, legacy=True):
     store, _ = env
     setup = store.get("SETUP", "READY")
     discovery.configure(
@@ -38,7 +38,9 @@ def services(env, monkeypatch, *, empty=False):
     )
     store.commit(setup)
     decode_search = models.decode_reply
-    calls = mock_services(env, monkeypatch, lambda at, **kw: "" if empty else ir(at=at, **kw))
+    calls = mock_services(
+        env, monkeypatch, lambda at, **kw: "" if empty else ir(at=at, **kw), legacy=legacy
+    )
     decode_article = models.decode_reply
     monkeypatch.setattr(
         models,
@@ -138,6 +140,7 @@ def test_early_four_routes_wait_for_owner_then_rank_and_publish(isolated, monkey
                 version=draft["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="照合済み",
             ),
         )
@@ -222,8 +225,15 @@ def test_detailed_product_reaches_owner_only_after_full_check(isolated, monkeypa
     send = models.send_once
     outputs = []
 
-    def detailed(route, instruction, data, max_outputs, *, api_key):
-        reply = send(route, instruction, data, max_outputs, api_key=api_key)
+    def detailed(route, instruction, data, max_outputs, *, api_key, legacy_selection=False):
+        reply = send(
+            route,
+            instruction,
+            data,
+            max_outputs,
+            api_key=api_key,
+            legacy_selection=legacy_selection,
+        )
         stage = calls[-1]
         if stage == "article":
             outputs.append(max_outputs)
@@ -273,10 +283,10 @@ def test_product_check_origin_without_approval(isolated, monkeypatch, verdict, o
         if calls[-1] == "check":
             body = json.loads(reply.body["text"])
             if premise:
-                claim = next(c for c in body["claims"] if c["kind"] == "inference")
-                claim.update(verdict=verdict, premise_ids=[])
+                claim = next(c for c in body["claims"] if c["verdicts"][0]["kind"] == "inference")
+                claim["verdicts"][0].update(verdict=verdict, evidence=[])
             else:
-                body["claims"][0].update(verdict=verdict, evidence=[])
+                body["claims"][0]["verdicts"][0].update(verdict=verdict, evidence=[])
             reply.body["text"] = json.dumps(body)
         return reply
 
@@ -339,10 +349,18 @@ def test_owner_approval_cutoff_without_comment(isolated, monkeypatch, offset):
             version=item["version"],
             action="approve",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="  " if item.get("release_granted") else "",
         )
         with pytest.raises(Hold, match="INVALID_OUTPUT"):
-            call(isolated, "admin/decision", dict(data, action="reject"))
+            call(
+                isolated,
+                "admin/decision",
+                dict(
+                    {k: v for k, v in data.items() if k != "confirmed_article_format"},
+                    action="reject",
+                ),
+            )
         if offset:
             with pytest.raises(Hold, match="WINDOW_CLOSED"):
                 call(isolated, "admin/decision", data)

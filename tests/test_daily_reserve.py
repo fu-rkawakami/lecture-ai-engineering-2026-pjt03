@@ -118,7 +118,12 @@ def approve(isolated, row):
         isolated,
         "admin/decision",
         dict(
-            id=row["sk"], version=row["revision"], action="approve", confirmed=True, reason="確認"
+            id=row["sk"],
+            version=row["revision"],
+            action="approve",
+            confirmed=True,
+            confirmed_article_format="legacy",
+            reason="確認",
         ),
     )
 
@@ -233,7 +238,14 @@ def test_saved_fact_replay_shared_limit_no_rollover_and_no_refill(isolated, mixe
         if a.get("fact_replay")
     )
     for article in articles:
-        desk.decide(article["id"], article["version"], "approve", "", confirmed=True)
+        desk.decide(
+            article["id"],
+            article["version"],
+            "approve",
+            "",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
     ranked = sorted(desk.admin(), key=lambda a: a["slots"]["rank"])
     assert ranked[0]["id"] == normal
     overflow = ranked[-1]["id"]

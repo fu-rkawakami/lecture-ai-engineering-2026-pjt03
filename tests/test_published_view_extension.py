@@ -821,12 +821,26 @@ def test_writes_approvals_republish_and_answers_refused_after_old_stop(isolated,
     op = det_before["operation"]
     question = det_before["question"]
 
+    interest = f"v1/news/{row['sk']}/interest"
+    version = det_before["article"]["entry_version"]
+    assert call(isolated, interest, dict(entry_version=version, interested=True))["interested"]
+    assert call(isolated, "admin/desk")["interests"]["articles"][0]["count"] == 1
+    for pk in ("OP", "STATS"):
+        (saved,) = ctx["base"].query(store.prefix + pk, "INTEREST#")
+        assert saved["expires_at"] == int(OWNER_STOP.timestamp())
+
     # After OWNER_STOP with PUBLISHED_VIEW_V1: GET returns read_only with NO operation issued.
     _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(row, issue)]))
     clock.at = OWNER_STOP + timedelta(seconds=5)
     det_after = call(isolated, f"v1/news/{row['sk']}")
     assert det_after["kind"] == "read_only"
     assert "operation" not in det_after
+
+    assert not call(isolated, "admin/desk")["interests"]["articles"]
+    for body in (None, dict(entry_version=version, interested=True)):
+        with pytest.raises(ApiError) as denied:
+            call(isolated, interest, body, query="" if body else "entry_version=" + version)
+        assert denied.value.status == 404
 
     # Answering via Desk.answer or POST /api/v1/practice/{id}/answers MUST be refused.
     scoped, sim, permit = shared_run.session(manual.current(store, clock, "owner"))
@@ -856,7 +870,14 @@ def test_writes_approvals_republish_and_answers_refused_after_old_stop(isolated,
     with pytest.raises(Hold, match="INVALID_ACTION|PERMISSION_CHANGED"):
         desk.decide(row["sk"], row["revision"], "rewrite", "note", confirmed=True)
     with pytest.raises(Hold, match="WINDOW_CLOSED|PERMISSION_CHANGED"):
-        desk.decide(row["sk"], row["revision"], "approve", "ok", confirmed=True)
+        desk.decide(
+            row["sk"],
+            row["revision"],
+            "approve",
+            "ok",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
     with pytest.raises(Hold, match="WINDOW_CLOSED|PERMISSION_CHANGED"):
         desk.decide(row["sk"], row["revision"], "approve_question", "ok", confirmed=True)
 
@@ -1073,6 +1094,44 @@ def test_s2_bulletin_record_grant_and_rights_until_checks(isolated, monkeypatch)
         clock.now(),
         at=sim_bul.now(),
     )
+    # A read-only extension must never revive an expired official page.
+    from pjt03.operations import fulltext
+
+    b_doc = copy.deepcopy(b_bul)
+    r_doc = copy.deepcopy(r_bul)
+    rights = r_doc["release"]["rights"]
+    url = "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/fixture"
+    fulltext.register(
+        b_doc,
+        "gcp",
+        rights["event"],
+        "b" * 64,
+        url,
+        minute(DUE_DAY - timedelta(days=1), 10),
+        basis="fixture",
+        checked=True,
+        owner_approved=True,
+        fetch_until=millis(OWNER_STOP),
+        ai_until=millis(OWNER_STOP),
+        store_until=millis(OWNER_STOP),
+        publish_until=millis(OWNER_STOP) - 1,
+    )
+    fulltext.bind(b_doc, rights)
+    rights["fulltext"] = dict(original="b" * 64, url=url, first=1)
+    base = fulltext.original(rights)
+    b_doc["release_grants"][fp] = digest(encoded(base))
+    b_doc["release_grants"][fulltext._key(base)] = digest(encoded(rights))
+    r_doc["seal"] = article_seal(r_doc)
+    issue_doc = _rebuild_issue(r_doc, issue)
+    _set_raw_issue(ctx, issue_doc)
+    _set_raw_news(ctx, r_doc)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_doc, issue_doc)]))
+    assert desk_bul._usable(r_doc, b_doc, at=sim_bul.now()) is False
+    assert fulltext.permitted(b_doc, rights, sim_bul.now())
+    assert not desk_bul._usable(r_doc, b_doc, at=sim_bul.now(), published_view=True)
+    _set_raw_issue(ctx, issue_bul)
+    _set_raw_news(ctx, r_bul)
+    _write_pv(store, _make_pv_record(ctx, [_make_pv_entry(r_bul, issue_bul)]))
     # Shorten bulletin rule.until by 1ms -> rejected.
     b_bul_short = copy.deepcopy(b_bul)
     b_bul_short["bulletin_grants"]["gcp"]["rule"]["until"] = millis(OWNER_STOP) - 1

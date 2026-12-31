@@ -77,6 +77,7 @@ def test_private_cycle(isolated, monkeypatch, approve):
                 version=draft["version"],
                 action="approve_both",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="照合済み",
             ),
         )
@@ -91,6 +92,7 @@ def test_private_cycle(isolated, monkeypatch, approve):
                     version=draft["version"],
                     action="approve",
                     confirmed=True,
+                    confirmed_article_format="legacy",
                     reason="期限後",
                 ),
             )
@@ -261,9 +263,9 @@ def test_five_slots_only_for_final_five_owner_editions(isolated):
         assert formal.issue_limit(edition) == 3
 
 
-def _eight_papers(isolated, monkeypatch):
+def _eight_papers(isolated, monkeypatch, *, legacy=True):
     _, clock = isolated
-    calls = mock_services(isolated, monkeypatch)
+    calls = mock_services(isolated, monkeypatch, legacy=legacy)
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
 
     def feed(self, source, headers):
@@ -315,6 +317,7 @@ def test_owner_five_slots_with_individual_approvals(isolated, monkeypatch, day, 
                 version=row["version"],
                 action="approve",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 reason="確認",
             ),
         )
@@ -358,7 +361,7 @@ def test_issue_refills_only_until_three_ready_or_six_started(
             text, usage = dec(route, reply)
             ob = json.loads(text)
             if "claims" in ob and rejected < first_n:
-                ob["claims"][0]["verdict"] = "不足"
+                ob["claims"][0]["verdicts"][0]["verdict"] = "不足"
                 rejected += 1
             return json.dumps(ob, ensure_ascii=False), usage
 
@@ -496,6 +499,11 @@ def test_one_more_morning_only(isolated, monkeypatch, decision):
                 version=d["version"],
                 action=action,
                 confirmed=True,
+                **(
+                    {"confirmed_article_format": "legacy"}
+                    if action in ("approve", "approve_both")
+                    else {}
+                ),
                 reason="原稿確認済み",
             ),
         )
@@ -688,7 +696,7 @@ def test_budgeted_night_uses_next_candidates_without_repeating_holds(
         text, usage = decode(route, reply)
         ob = json.loads(text)
         if "claims" in ob and checked < failed:
-            ob["claims"][0]["verdict"] = "不足"
+            ob["claims"][0]["verdicts"][0]["verdict"] = "不足"
             checked += 1
         return json.dumps(ob, ensure_ascii=False), usage
 
@@ -745,7 +753,7 @@ def test_budget_stop_before_seventh_article_preserves_earlier_checks(isolated, m
         text, usage = decode(route, reply)
         ob = json.loads(text)
         if "claims" in ob and len(seen) <= 6:
-            ob["claims"][0]["verdict"] = "不足"
+            ob["claims"][0]["verdicts"][0]["verdict"] = "不足"
         return json.dumps(ob, ensure_ascii=False), usage
 
     def stop(self, event, stage, **fields):
@@ -836,8 +844,7 @@ def test_partial_article_at_cap_settled_and_reported_once(
     "index,refs,category",
     [
         (5, [], "MISSING_PREMISE"),
-        (5, [0], "NO_SUMMARY_REFERENCE"),
-        (6, [2, 5], "INFERENCE_REFERENCE"),
+        (6, ["A03", "A06"], "INFERENCE_REFERENCE"),
     ],
 )
 def test_premise_in_review_and_dashboard(isolated, monkeypatch, index, refs, category):
@@ -852,7 +859,7 @@ def test_premise_in_review_and_dashboard(isolated, monkeypatch, index, refs, cat
         reply = send(*args, **kwargs)
         if calls[-1] == "check":
             body = json.loads(reply.body["text"])
-            body["claims"][index].update(premise_ids=refs, reason="記録禁止の照合理由")
+            body["claims"][index]["verdicts"][0].update(evidence=refs, reason="記録禁止の照合理由")
             reply.body["text"] = json.dumps(body)
         return reply
 
@@ -1022,6 +1029,7 @@ def test_web_check_recovery_and_zero_publication(isolated, monkeypatch, retry, a
                 action="approve",
                 reason="照合済み",
                 confirmed=True,
+                confirmed_article_format="legacy",
                 review=dict(seconds=23, human="correct"),
             ),
         )

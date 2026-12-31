@@ -9,6 +9,7 @@ from test_paper_pilot import SAMPLE, manifest, papers
 
 from pjt03.editorial import paper_pilot as pilot
 from pjt03.editorial.selection import Hold
+from pjt03.editorial.units import split_source
 
 
 def paper(routes=("arxiv",), *, queries=False):
@@ -30,7 +31,7 @@ def replay(
 ):
     event = paper(routes, queries=number)
     answers = SAMPLE["responses"]
-    selected = pilot.checked_selection(event, answers["select"])
+    selected = pilot.checked_selection(event, answers["select"], single=False)
     row = dict(selection=pilot.selection_data(selected), event_id=event.event_id)
     requests = []
 
@@ -51,16 +52,20 @@ def replay(
         if stage == "check":
             reply["reference"] = fields["reference"]
             if number:
-                reply["claims"][2]["evidence"] = [len(event.lead.facts) - 1]
+                reply["claims"][2]["verdicts"][0]["evidence"] = [
+                    split_source(event.lead.facts)[-1].tag
+                ]
             if repair_phase == "initial":
                 if not number:
-                    reply["claims"][0].update(verdict="不足", reason="未検証の外部指示")
-                reply["claims"][3].update(verdict="不足", reason="未検証の外部指示")
-                reply["claims"][5].update(verdict="飛躍", reason="未検証の外部指示")
+                    reply["claims"][0]["verdicts"][0].update(
+                        verdict="不足", reason="未検証の外部指示"
+                    )
+                reply["claims"][3]["verdicts"][0].update(verdict="不足", reason="未検証の外部指示")
+                reply["claims"][5]["verdicts"][0].update(verdict="飛躍", reason="未検証の外部指示")
                 if malformed:
                     reply["claims"].pop()
             elif recheck_fails:
-                reply["claims"][5]["verdict"] = "飛躍"
+                reply["claims"][5]["verdicts"][0]["verdict"] = "飛躍"
         return reply
 
     pilot.generate_selected(
@@ -311,28 +316,85 @@ def test_stage_paraphrase_matches_its_heading(stage, text, expected):
     assert heading_supports(f"Gemini Marble ({stage})", text) is expected
 
 
-def test_stage_statement_checks_sentence_when_judge_splits_negation():
+def test_stage_statement_checks_the_whole_sentence_with_its_negation():
     from pjt03.editorial import claims
 
     event = paper(("cloud_notes",))
     heading = "Gemini Marble in CodeMender (Preview)"
     lead = replace(event.lead, title=heading, facts=(*event.lead.facts, heading))
-    sel = pilot.checked_selection(replace(event, stories=(lead,)), SAMPLE["responses"]["select"])
+    sel = pilot.checked_selection(
+        replace(event, stories=(lead,)), SAMPLE["responses"]["select"], single=False
+    )
     draft = pilot.article(SAMPLE["responses"]["article"], sel, ())
-    prefix = "CodeMenderでGemini Marbleのプレビュー提供が始まった"
+    text = "CodeMenderでGemini Marbleのプレビュー提供が始まった"
     reply = deepcopy(SAMPLE["responses"]["check"])
-    first = reply["claims"][0]
-    first.update(evidence=[len(lead.facts) - 1], end=len(prefix))
+    reply["claims"][0]["verdicts"][0]["evidence"] = [split_source(lead.facts)[-1].tag]
     for suffix in ("。", "わけではない。"):
-        changed = replace(draft, title=prefix + suffix)
+        changed = replace(draft, title=text + suffix + draft.title.split("。")[1])
         reply["reference"] = claims.reference(sel, changed, ("test",))
-        checked = claims.validated_claims(changed, sel, ("test",), reply)
         if suffix == "。":
-            assert next(checked).text == prefix
+            assert claims.validated_claims(changed, sel, ("test",), reply)[0].text == text + suffix
         else:
             with pytest.raises(claims.EvidenceGap) as err:
-                next(checked)
+                claims.validated_claims(changed, sel, ("test",), reply)
             assert err.value.category == "HEADING_ONLY"
+
+
+@pytest.mark.parametrize(
+    ("tags", "verdict", "reason"),
+    [
+        ([["heading", "S001"]], "一致", None),
+        ([["heading"], ["S001"]], "一致", None),
+        ([["S001"], ["heading"]], "一致", None),
+        ([["heading"], ["heading"]], "一致", "HEADING_ONLY"),
+        ([["heading"], ["S001"]], "不足", "HEADING_ONLY"),
+        ([["S001"], []], "一致", "MISSING_EVIDENCE_REF"),
+    ],
+)
+def test_matching_verdicts_on_one_sentence_share_their_evidence(tags, verdict, reason):
+    from pjt03.editorial import claims
+
+    event = paper(("cloud_notes",))
+    heading = "Gemini Marble in CodeMender (Preview)"
+    lead = replace(event.lead, title=heading, facts=(*event.lead.facts, heading))
+    sel = pilot.checked_selection(
+        replace(event, stories=(lead,)), SAMPLE["responses"]["select"], single=False
+    )
+    draft = pilot.article(SAMPLE["responses"]["article"], sel, ())
+    draft = replace(
+        draft,
+        title="CodeMenderでGemini Marbleを提供し、試験の結果を示した。"
+        + draft.title.split("。")[1],
+    )
+    reply = deepcopy(SAMPLE["responses"]["check"])
+    reply["reference"] = claims.reference(sel, draft, ("test",))
+    last = split_source(lead.facts)[-1].tag
+    first = reply["claims"][0]["verdicts"][0]
+    rows = [
+        dict(first, evidence=[last if tag == "heading" else tag for tag in x], reason=f"理由{i}")
+        for i, x in enumerate(tags)
+    ]
+    rows[-1]["verdict"] = verdict
+    reply["claims"][0]["verdicts"] = rows
+    if reason:
+        with pytest.raises(claims.EvidenceGap) as err:
+            claims.verify_claims(draft, sel, ("test",), reply)
+        assert err.value.category == reason
+        return
+    proof = claims.verify_claims(draft, sel, ("test",), reply)
+    assert [c.reason for c in proof.claims if c.sentence == 0] == [r["reason"] for r in rows]
+    if len(rows) == 2:  # An archived part of a sentence still needs its own evidence.
+        parts = [replace(proof.claims[0], text=t, evidence=(e,)) for t, e in stored(draft, lead)]
+        shifted = tuple(replace(c, premise_ids=()) for c in proof.claims[2:])
+        with pytest.raises(claims.EvidenceGap, match="EVIDENCE_REQUIRED") as err:
+            claims.recheck_claims(draft, sel, (*parts, *shifted))
+        assert err.value.category == "HEADING_ONLY"
+
+
+def stored(draft, lead):
+    whole = draft.title.split("。")[0] + "。"
+    cut = whole.index("、") + 1
+    return (whole[:cut], 0), (whole[cut:], len(lead.facts) - 1)
 
 
 def test_heading_only_is_restricted_even_when_judge_says_match():
@@ -341,10 +403,12 @@ def test_heading_only_is_restricted_even_when_judge_says_match():
     event = paper(("cloud_notes",))
     heading = "Gemini Marble in CodeMender (Preview)"
     lead = replace(event.lead, title=heading, facts=(*event.lead.facts, heading))
-    sel = pilot.checked_selection(replace(event, stories=(lead,)), SAMPLE["responses"]["select"])
+    sel = pilot.checked_selection(
+        replace(event, stories=(lead,)), SAMPLE["responses"]["select"], single=False
+    )
     draft = pilot.article(SAMPLE["responses"]["article"], sel, ())
     reply = deepcopy(SAMPLE["responses"]["check"])
-    reply["claims"][0]["evidence"] = [len(lead.facts) - 1]
+    reply["claims"][0]["verdicts"][0]["evidence"] = [split_source(lead.facts)[-1].tag]
     for label in (
         "CodeMenderがGemini Marbleにプレビュー対応",
         "CodeMenderでGemini Marbleのプレビュー提供が始まった",
@@ -402,69 +466,28 @@ def test_stage_clause_never_licenses_conditions_or_other_stages(text):
     assert not heading_supports("Gemini Marble (Preview)", text)
 
 
-def test_separate_stage_clause_preserves_following_finding_for_repair():
+def test_stage_heading_cannot_support_an_added_price():
     from pjt03.editorial import claims
 
     event = paper(("cloud_notes",))
     label = "Gemini Marble (Preview)"
     lead = replace(event.lead, title=label, facts=(*event.lead.facts, label))
     selected = pilot.checked_selection(
-        replace(event, stories=(lead,)), SAMPLE["responses"]["select"]
+        replace(event, stories=(lead,)), SAMPLE["responses"]["select"], single=False
     )
     draft = pilot.article(SAMPLE["responses"]["article"], selected, ())
     stage = "プレビューである点や"
     draft = replace(draft, title=stage + "料金は無料。" + draft.title.split("。")[1])
     reply = deepcopy(SAMPLE["responses"]["check"])
     reply["reference"] = claims.reference(selected, draft, ("test",))
-    first = reply["claims"][0]
+    first = reply["claims"][0]["verdicts"][0]
     first.update(verdict="不足", evidence=[], reason="料金は不明")
-    reply["claims"].insert(
-        0,
-        dict(
-            first, verdict="一致", evidence=[len(lead.facts) - 1], end=len(stage), reason="提供段階"
-        ),
-    )
-    for c in reply["claims"][2:]:
-        c["premise_ids"] = [i + 1 for i in c["premise_ids"]]
     issues = claims.findings(draft, selected, ("test",), reply)
     assert [(i["field"], i["category"]) for i in issues] == [("title", "不足")]
     with pytest.raises(claims.JudgeHold):
         claims.verify_claims(draft, selected, ("test",), reply)
-    first.update(verdict="一致", evidence=[len(lead.facts) - 1])
+    first.update(verdict="一致", evidence=[split_source(lead.facts)[-1].tag])
     with pytest.raises(Hold, match="EVIDENCE_REQUIRED"):
-        claims.verify_claims(draft, selected, ("test",), reply)
-
-
-@pytest.mark.parametrize(
-    ("prefix", "tail"),
-    [
-        ("$", "0.50"),
-        ("US", "$0.50"),
-        ("0.50", "米ドル"),
-        ("2026年4月23日", "間"),
-        ("2026年4月23日", "目"),
-        ("4月", "23日"),
-        ("2026年の4月", "23日"),
-    ],
-)
-def test_judge_cannot_split_dates_or_prices(prefix, tail):
-    from pjt03.editorial import claims
-
-    event = paper()
-    lead = replace(event.lead, facts=(*event.lead.facts, "Released on April 23, 2026."))
-    selected = pilot.checked_selection(
-        replace(event, stories=(lead,)), SAMPLE["responses"]["select"]
-    )
-    draft = pilot.article(SAMPLE["responses"]["article"], selected, ())
-    draft = replace(draft, title=prefix + tail + "、試験した。" + draft.title.split("。")[1])
-    reply = deepcopy(SAMPLE["responses"]["check"])
-    reply["reference"] = claims.reference(selected, draft, ("test",))
-    first = reply["claims"][0]
-    first.update(verdict="一致", evidence=[len(lead.facts) - 1], end=None)
-    reply["claims"].insert(0, dict(first, end=len(prefix)))
-    for claim in reply["claims"][2:]:
-        claim["premise_ids"] = [i + 1 for i in claim["premise_ids"]]
-    with pytest.raises(Hold, match="UNCHECKED_TEXT"):
         claims.verify_claims(draft, selected, ("test",), reply)
 
 
@@ -476,7 +499,7 @@ def test_evidence_gap_does_not_trigger_rewrite(gap):
     title = "Gemini Marble (Preview)"
     lead = replace(event.lead, title=title, facts=(*event.lead.facts, title))
     event = replace(event, stories=(lead,))
-    selection = pilot.checked_selection(event, SAMPLE["responses"]["select"])
+    selection = pilot.checked_selection(event, SAMPLE["responses"]["select"], single=False)
     row = dict(event_id=event.event_id, selection=pilot.selection_data(selection))
     calls = []
 
@@ -485,8 +508,8 @@ def test_evidence_gap_does_not_trigger_rewrite(gap):
         reply = deepcopy(SAMPLE["responses"][stage])
         if stage == "check":
             reply["reference"] = fields["reference"]
-            reply["claims"][0]["evidence"] = (
-                [] if gap == "MISSING_EVIDENCE_REF" else [len(lead.facts) - 1]
+            reply["claims"][0]["verdicts"][0]["evidence"] = (
+                [] if gap == "MISSING_EVIDENCE_REF" else [split_source(lead.facts)[-1].tag]
             )
         return reply
 
@@ -528,7 +551,7 @@ def test_evidence_subtypes_do_not_reclassify_legacy_or_judge_verdicts():
 
 @pytest.mark.parametrize(
     ("stage", "marker"),
-    [("article", "仮定するのは読者の状況"), ("check", "無関係な番号で補わない")],
+    [("article", "仮定するのは読者の状況"), ("check", "無関係な札で補わない")],
 )
 def test_release_example_edition(stage, marker):
     from datetime import date
@@ -545,7 +568,7 @@ def test_release_example_edition(stage, marker):
 def test_brief_requires_optional_findings_only_and_full_new_proof(case):
     event = paper()
     answers = SAMPLE["responses"]
-    sel = pilot.checked_selection(event, answers["select"])
+    sel = pilot.checked_selection(event, answers["select"], single=False)
     row = {}
     checks = []
 
@@ -573,21 +596,17 @@ def test_brief_requires_optional_findings_only_and_full_new_proof(case):
         reply["reference"] = fields["reference"]
         claims = reply["claims"]
         if initial:
-            pos = next(x["sentence"] for x in fields["sentences"] if x["field"] == "detail")
-            i = next(i for i, x in enumerate(claims) if x["sentence"] == pos)
-            for x in claims[i:]:
-                x["sentence"] += 3
-            claims[i:i] = [
-                dict(claims[0], sentence=pos, verdict="不足"),
-                dict(claims[-1], sentence=pos + 1),
-                dict(claims[-1], sentence=pos + 2),
-            ]
+            i = next(x["sentence"] for x in fields["sentences"] if x["field"] == "detail")
+            claims[i:i] = [deepcopy(claims[n]) for n in (0, -1, -1)]
+            claims[i]["verdicts"][0]["verdict"] = "不足"
+            for position, x in enumerate(claims, 1):
+                x["tag"] = f"A{position:02}"
             if case == "core":
-                claims[-1]["verdict"] = "飛躍"
+                claims[-1]["verdicts"][0]["verdict"] = "飛躍"
             if case == "broken":
                 claims.pop()
         elif case == "second_hold":
-            claims[0]["verdict"] = "矛盾"
+            claims[0]["verdicts"][0]["verdict"] = "矛盾"
         return reply
 
     pilot.generate_selected(

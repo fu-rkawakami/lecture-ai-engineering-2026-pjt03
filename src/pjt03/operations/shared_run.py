@@ -37,6 +37,10 @@ _SESSION_PKS = frozenset(
 _TEMP_MATERIAL_PKS = frozenset({"CACHE", "DISCOVERY_BOARD", "QA_HOLD", "EARLY_RECOVERY"})
 
 
+def _expires_individually(pk, sk):
+    return pk == "OP" or (pk == "STATS" and sk.startswith("INTEREST#"))
+
+
 def _row_category(pk: str) -> str:
     if pk in _MANAGEMENT_PKS:
         return "management"
@@ -216,7 +220,7 @@ class Scoped(Store):
                 pass
             elif now_utc >= datetime.fromtimestamp(phys_exp, UTC):
                 raise ApiError(409, "UNAVAILABLE")
-        elif pk == "OP":
+        elif _expires_individually(pk, sk):
             if now_utc >= datetime.fromtimestamp(phys_exp, UTC):
                 if type(rev) is int and rev > 0:
                     self._hidden_revisions[(pk, sk)] = rev
@@ -262,7 +266,7 @@ class Scoped(Store):
         if cat == "management":
             return self.expires, False
         if cat == "session":
-            if pk == "OP" and "expires_at" in row:
+            if _expires_individually(pk, sk) and "expires_at" in row:
                 return min(self.expires, row["expires_at"]), False
             return self.expires, False
         limit = min(self.expires, self.base_expires) if _is_temp_material(pk) else self.expires

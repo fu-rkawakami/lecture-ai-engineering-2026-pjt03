@@ -3,6 +3,8 @@
 import json
 from datetime import datetime, timedelta
 
+import pytest
+from judge_reply import untagged
 from moto import mock_aws
 from test_daily_harvest import issue, item
 
@@ -23,8 +25,19 @@ EVENING = datetime(2027, 2, 7, 18, tzinfo=JST)
 MORNING = datetime(2027, 2, 8, 7, tzinfo=JST)
 
 
-def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
+@pytest.mark.parametrize("edition", ["six", "legacy"])
+def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader, edition):
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", edition)
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    if edition == "six":
+        from test_editorial import unanimous
+        from test_six_articles import SIX
+
+        for key in ("topic", "nearest_topic", "related"):
+            del sample["responses"]["select"][key]
+        sample["responses"].update(
+            article=SIX, check=unanimous(dict(SIX, article_format="six"), [0, 1, 2])
+        )
     permission = tmp_path / "fictional.json"
     permission.write_text(
         json.dumps(
@@ -60,7 +73,7 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
             at=EVENING,
         )
 
-    def send(route, instruction, data, max_outputs, *, api_key):
+    def send(route, instruction, data, max_outputs, *, api_key, legacy_selection=False):
         payload = json.loads(data)
         if route == ROUTES["select"]:
             stage = "select"
@@ -73,7 +86,7 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
         source = payload["source_data"]
         assert set(source) == {"title", "facts", "version"}
         assert source["title"] == sample["title"] and source["version"].endswith("v1")
-        assert " ".join(source["facts"]) == abstract
+        assert untagged(payload)["facts"] == abstract
         calls.append(stage)
         clock.advance(5)
         result = sample["responses"][stage]
@@ -104,10 +117,28 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
         second = tick(store, clock, permit)
         assert second["state"] == "DONE", second
         assert calls.count("feed") == 1 and calls.count("select") == 149
-        assert calls.count("article") == calls.count("check") == calls.count("question") == 3
+        assert calls.count("article") == calls.count("check") == 3
+        assert calls.count("question") == (0 if edition == "six" else 3)
         assert len(desk.admin()) == 3
         for a in desk.admin():
-            desk.decide(a["id"], a["version"], "approve_both", "模擬承認")
+            if edition == "six":
+                desk.decide(
+                    a["id"],
+                    a["version"],
+                    "approve",
+                    "模擬承認",
+                    confirmed=True,
+                    confirmed_article_format="six",
+                )
+            else:
+                desk.decide(
+                    a["id"],
+                    a["version"],
+                    "approve_both",
+                    "模擬承認",
+                    confirmed=True,
+                    confirmed_article_format="legacy",
+                )
         clock.at = MORNING + timedelta(minutes=5)
         assert tick(store, clock, permit)["published"] == 3
         clock.advance(300)
@@ -117,5 +148,5 @@ def test_149_synthetic_issues(tmp_path, monkeypatch, local_reader):
         assert len([p for p in paths if p.startswith("/news/")]) == 6
         assert len(desk.listing()[0]) == 3
         assert not list(store.query("CACHE", ""))
-        assert second["forecast_micro_usd"] == 163920
-        assert second["max_micro_usd"] == 1_206_272
+        assert second["forecast_micro_usd"] == (124489 if edition == "six" else 163920)
+        assert second["max_micro_usd"] == (1_102_592 if edition == "six" else 1_206_272)

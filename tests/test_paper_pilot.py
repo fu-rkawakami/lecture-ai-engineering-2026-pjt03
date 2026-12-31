@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from judge_reply import untagged
 
 from pjt03.adapters import models
 from pjt03.adapters.dynamo import Store
@@ -84,7 +85,8 @@ def env(make_run, monkeypatch):
     clock = FixtureClock(AT)
     sent = []
 
-    def send(route, prompt, data, limit, *, api_key):
+    def send(route, prompt, data, limit, *, api_key, legacy_selection=False):
+        assert legacy_selection == (route == ROUTES["select"])
         stage = (
             "article"
             if route.provider == "google" and b'"selection"' in data
@@ -100,7 +102,7 @@ def env(make_run, monkeypatch):
         assert api_key == "fake-" + route.provider and "資料" in prompt
         payload = json.loads(data)
         assert set(payload["source_data"]) == {"title", "facts", "version"}
-        assert VALID["abstract"] == " ".join(payload["source_data"]["facts"])
+        assert VALID["abstract"] == untagged(payload)["facts"]
         sent.append(stage)
         clock.advance(4)
         obj = SAMPLE["responses"][stage]
@@ -211,15 +213,22 @@ def test_number_hold_is_explainable_without_the_text(env, monkeypatch, change, c
             replacement = {"value": "999%", "unit": "84件", "points": "84パーセントポイント"}
             body["summary"] = body["summary"].replace("84%", replacement[change])
         if env.sent[-1] == "check" and change == "reference":
-            body["claims"][2]["evidence"] = [1]
+            body["claims"][2]["verdicts"][0]["evidence"] = ["S002"]
         reply.body["text"] = json.dumps(body)
         return reply
 
     monkeypatch.setattr(models, "send_once", altered)
     row = env.invoke()["rows"][0]
-    assert row["status"] == "HELD" and row["reason"] == "NUMBER_MISMATCH"
-    assert row["check_origin"] == "validation"
-    assert row["number_check"] == dict(field="summary", sentence=2, kind="fact", category=category)
+    assert row["status"] == "HELD" and row["check_origin"] == "validation"
+    if change == "reference":
+        # The number exists elsewhere in the source, so name the candidate and never rewrite.
+        assert row["reason"] == "EVIDENCE_REQUIRED" and "number_check" not in row
+        assert row["evidence_gap"] == category + ":S001"
+    else:
+        assert row["reason"] == "NUMBER_MISMATCH"
+        assert row["number_check"] == dict(
+            field="summary", sentence=2, kind="fact", category=category
+        )
     assert not {"article", "question", "proof"}.intersection(row)
 
 

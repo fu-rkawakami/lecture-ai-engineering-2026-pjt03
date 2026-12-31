@@ -31,7 +31,9 @@ def session(isolated):
     return run, store, sim
 
 
-def test_owner_wire_and_ledger(session):
+@pytest.mark.parametrize("edition", ["legacy", "six"])
+def test_owner_wire_and_ledger(session, monkeypatch, edition):
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", edition)
     run, store, sim = session
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
     at = sim.now()
@@ -44,12 +46,25 @@ def test_owner_wire_and_ledger(session):
         ("question", SOL, "json_object"),
     ]
 
+    if edition == "six":
+        from test_editorial import unanimous
+        from test_six_articles import SIX
+
+        expected.pop()
+        for key in ("topic", "nearest_topic", "related"):
+            del sample["responses"]["select"][key]
+        sample["responses"].update(
+            article=SIX, check=unanimous(dict(SIX, article_format="six"), [0, 1, 2])
+        )
+
     def send(route, payload):
         body = json.loads(payload)
         fmt = body["text"]["format"]
         stage, _, _ = expected[len(sent)]
         sent.append((route, body["model"], body["reasoning"], fmt.get("name", fmt["type"])))
         reply = sample["responses"][stage]
+        if stage == "select":
+            assert set(fmt["schema"]["required"]) == reply.keys()
         if stage == "check":
             reply = dict(reply, reference=json.loads(body["input"][1]["content"])["reference"])
         return WireReply(

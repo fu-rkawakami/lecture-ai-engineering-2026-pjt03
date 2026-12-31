@@ -15,7 +15,7 @@ from pjt03.daily.recovery import resolve
 from pjt03.daily.revision import edit
 from pjt03.editorial.selection import Hold, exact
 from pjt03.evaluation import WEB_DAYS
-from pjt03.operations import inspection, trial
+from pjt03.operations import inspection, interests, trial
 from pjt03.operations.budget_status import daily_budget_status, provider_ceilings
 from pjt03.operations.insights import attach_visibility, insights
 from pjt03.operations.owner_window import window
@@ -183,6 +183,8 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
         listing, _ = reader.listing()
         attach_visibility(result["insights"], listing)
         metrics["published"] = len(listing)
+        if not early or shared_start is not None:
+            result["interests"] = interests.summary(desk, listing, stats, real_now)
     return result
 
 
@@ -333,7 +335,18 @@ def route(store, clock, path, method, data):
         review = data.get("review")
         data = {k: v for k, v in data.items() if k != "review"}
         if path == "decision":
-            exact(data, "id version action reason confirmed")
+            keys = "id version action reason confirmed"
+            if "confirmed_article_format" in data:
+                if data.get("action") not in ("approve", "approve_both") or data[
+                    "confirmed_article_format"
+                ] not in ("six", "legacy"):
+                    raise Hold("REVISION_MISMATCH")
+                keys += " confirmed_article_format"
+            if "warning_reviews" in data:
+                if type(data["warning_reviews"]) is not list:
+                    raise ValueError
+                keys += " warning_reviews"
+            exact(data, keys)
             if type(data["confirmed"]) is not bool:
                 raise ValueError
             if data["action"] == "assess":

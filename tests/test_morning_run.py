@@ -100,6 +100,7 @@ def test_slow_probe_resumes_without_republishing(env, monkeypatch):
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="照合済み",
         ),
     )

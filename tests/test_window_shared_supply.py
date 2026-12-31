@@ -214,7 +214,14 @@ def test_window_shared_daily_caps_at_20_and_refills_after_rejection(isolated, mo
         desk = Desk(store2, sim2, permit2)
         for row in desk.store.query("NEWS", ""):
             if row["state"] == "READY":
-                desk.decide(row["sk"], row["revision"], "approve", "ok", confirmed=True)
+                desk.decide(
+                    row["sk"],
+                    row["revision"],
+                    "approve",
+                    "ok",
+                    confirmed=True,
+                    confirmed_article_format="legacy",
+                )
     target = run.day + timedelta(days=1)
     assert manual.advance(win, isolated[1], "owner", target)["state"] == "PUBLISHED"
     issue_row = store2.get("ISSUE", str(target))
@@ -675,7 +682,7 @@ def test_window_owner_supply_rejects_rewrite_and_simulated(isolated, monkeypatch
         text, usage = dec(route, reply)
         obj = json.loads(text)
         if "claims" in obj and rejected < 2:
-            obj["claims"][0]["verdict"] = "不足"
+            obj["claims"][0]["verdicts"][0]["verdict"] = "不足"
             rejected += 1
         return json.dumps(obj, ensure_ascii=False), usage
 

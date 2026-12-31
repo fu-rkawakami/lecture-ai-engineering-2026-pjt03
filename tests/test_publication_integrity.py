@@ -27,12 +27,25 @@ def test_cutoff_boundary_expiring_and_late_approval_metrics(desk):
     for key in ("before", "exact", "late"):
         queue(desk, key)
     queue(desk, "expiring", deadline=MORNING)
-    desk.decide("before", 1, "approve", "before cutoff")
-    desk.decide("expiring", 1, "approve", "expires at release")
+    desk.decide(
+        "before", 1, "approve", "before cutoff", confirmed=True, confirmed_article_format="legacy"
+    )
+    desk.decide(
+        "expiring",
+        1,
+        "approve",
+        "expires at release",
+        confirmed=True,
+        confirmed_article_format="legacy",
+    )
     desk.clock.at = CUTOFF
-    desk.decide("exact", 1, "approve_both", "at cutoff")
+    desk.decide(
+        "exact", 1, "approve_both", "at cutoff", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.advance(1)
-    desk.decide("late", 1, "approve", "after cutoff")
+    desk.decide(
+        "late", 1, "approve", "after cutoff", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     issue = desk.publish()
     assert issue["ids"] == ["before", "exact"]
@@ -45,15 +58,17 @@ def test_cutoff_expiry_then_hide_and_retry_preserve_snapshot(desk):
     for ms in (-1, 0, 1):
         key = f"deadline-{ms}"
         queue(desk, key, deadline=CUTOFF + timedelta(milliseconds=ms))
-        desk.decide(key, 1, "approve", "承認")
+        desk.decide(key, 1, "approve", "承認", confirmed=True, confirmed_article_format="legacy")
     queue(desk, "damaged", deadline=MORNING)
-    desk.decide("damaged", 1, "approve", "承認")
+    desk.decide("damaged", 1, "approve", "承認", confirmed=True, confirmed_article_format="legacy")
     for key in ("deadline-0", "damaged"):
         old = desk.store.get("NEWS", key)
         old.pop("evidence")
         desk.store.commit(old)
     queue(desk, "published")
-    desk.decide("published", 1, "approve", "承認")
+    desk.decide(
+        "published", 1, "approve", "承認", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     issue = desk.publish()
     assert publication_metrics(issue) == _expected(2, 1, 3, "OK")
@@ -79,7 +94,7 @@ def test_overflow_limit_and_integrity_states_from_issue_copies(desk):
     night(desk)
     for key, age in (("first", 12), ("second", 14), ("third", 16), ("fourth", 18)):
         queue(desk, key, age=age)
-        desk.decide(key, 1, "approve", "ok")
+        desk.decide(key, 1, "approve", "ok", confirmed=True, confirmed_article_format="legacy")
     desk.clock.at = MORNING
     issue = desk.publish()
     ids, seals = issue["ids"], issue["seals"]
@@ -106,7 +121,7 @@ def test_uncapped_selection_keeps_approval_expiry_ranking_and_integrity(desk):
         key = f"entry-{n:02d}"
         queue(desk, key, age=12 + n, deadline=MORNING if n == 18 else None)
         if n != 19:
-            desk.decide(key, 1, "approve", "ok")
+            desk.decide(key, 1, "approve", "ok", confirmed=True, confirmed_article_format="legacy")
     issue, changes = prepare_issue(desk.rows(), {}, MORNING, desk.permit.grant, limit=None)
     assert issue["ids"] == [f"entry-{n:02d}" for n in range(18)]
     assert len(changes) == 18 and issue["carry"] == 0

@@ -43,7 +43,7 @@ def test_article_and_judge_share_one_mechanism(case):
     fields = check_fields(sel, case.sample(case.reverse))
     check, data = case.request("check", lesson_trial=sel, **fields)
     assert "飛躍" in check and "成立条件" in check
-    for term in ("kind=inference", "kind=fact", "premise_ids", "must_not_claim"):
+    for term in ("kind=inference", "kind=fact", "Aの札", "must_not_claim"):
         assert term in mechanisms.guide("check") and term in check
     decoded = json.loads(data)
     assert decoded.pop("lecture_mechanism") == entry
@@ -168,18 +168,22 @@ def test_controls_change_only_explanation():
 
 def judge_reply(payload, verdict):
     reply = dict(reference=payload["reference"], claims=[])
-    for idx, part in enumerate(payload["sentences"]):
-        fact = part["field"] in ("title", "summary")
-        result = verdict if part["field"] == "explanation" else ("一致" if fact else "妥当")
+    for tag, field, _ in payload["sentences"]:
+        fact = field in ("title", "summary")
+        result = verdict if field == "explanation" else ("一致" if fact else "妥当")
         reply["claims"].append(
             dict(
-                sentence=idx,
-                end=None,
-                kind="fact" if fact else "inference",
-                verdict=result,
-                reason="架空の判定",
-                evidence=list(range(len(payload["source_data"]["facts"]))) if fact else [],
-                premise_ids=[] if fact else [1],
+                tag=tag,
+                verdicts=[
+                    dict(
+                        kind="fact" if fact else "inference",
+                        verdict=result,
+                        reason="架空の判定",
+                        evidence=[s for s, _ in payload["source_data"]["facts"]]
+                        if fact
+                        else ["A02"],
+                    )
+                ],
             )
         )
     return reply

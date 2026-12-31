@@ -38,6 +38,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/news/{entry_id}/interest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 掲載版に対する自分の興味ありの状態を取得する
+         * @description 認証済み読者と本人手動の読者専用。プレビュー・試読・監視・閲覧専用版は対象外。閲覧数を増やさない。
+         */
+        get: operations["getInterest"];
+        put?: never;
+        /**
+         * 自分の興味ありを指定した状態にする。同じ指定の再送では件数を変えない
+         * @description 認証済み読者と本人手動の読者専用。プレビュー・試読・監視・閲覧専用版は対象外。閲覧数を増やさない。
+         */
+        post: operations["setInterest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/practice/{question_id}/answers": {
         parameters: {
             query?: never;
@@ -242,10 +266,14 @@ export interface components {
             significance: string;
             example: string;
         };
+        /** @description 6欄の記事。講義回は article.primary、講義とのつながり・着目ポイント・考える問いは commentary の explanation・focus・discussion。問いへの回答は送信しない。 */
+        SixBody: {
+            detail: string;
+        };
         /** @description 関連講義の視点を示す1文。関連回が1つに定まり、解答を明かさない場合のみ記事詳細に含める。 */
         RelatedNote: string;
         /** @description 設問待ちには設問も解答に関わる解説も含めない。復習と監視には閲覧用IDを発行しない。 */
-        NewsDetail: components["schemas"]["ExerciseDetail"] | components["schemas"]["ReviewExerciseDetail"] | components["schemas"]["ReadOnlyDetail"] | components["schemas"]["ArticleDetail"] | components["schemas"]["QuietArticleDetail"] | components["schemas"]["PendingDetail"] | components["schemas"]["QuietPendingDetail"];
+        NewsDetail: components["schemas"]["ExerciseDetail"] | components["schemas"]["ReviewExerciseDetail"] | components["schemas"]["ReadOnlyDetail"] | components["schemas"]["ArticleDetail"] | components["schemas"]["QuietArticleDetail"] | components["schemas"]["SixArticleDetail"] | components["schemas"]["QuietSixArticleDetail"] | components["schemas"]["PendingDetail"] | components["schemas"]["QuietPendingDetail"];
         ExerciseDetail: {
             /** @constant */
             kind: "exercise";
@@ -320,6 +348,37 @@ export interface components {
             record_events: false;
             commentary: components["schemas"]["Commentary"];
         };
+        SixArticleDetail: {
+            /** @constant */
+            kind: "article";
+            /** @constant */
+            article_format: "six";
+            article: components["schemas"]["Card"];
+            body: components["schemas"]["SixBody"];
+            sources: [
+                components["schemas"]["Source"],
+                ...components["schemas"]["Source"][]
+            ];
+            /** @constant */
+            record_events: true;
+            event_token: components["schemas"]["Id"];
+            commentary: components["schemas"]["Commentary"];
+        };
+        QuietSixArticleDetail: {
+            /** @constant */
+            kind: "article";
+            /** @constant */
+            article_format: "six";
+            article: components["schemas"]["Card"];
+            body: components["schemas"]["SixBody"];
+            sources: [
+                components["schemas"]["Source"],
+                ...components["schemas"]["Source"][]
+            ];
+            /** @constant */
+            record_events: false;
+            commentary: components["schemas"]["Commentary"];
+        };
         PendingDetail: {
             /** @constant */
             kind: "pending";
@@ -346,6 +405,16 @@ export interface components {
             ];
             /** @constant */
             record_events: false;
+        };
+        InterestId: string;
+        InterestRequest: {
+            entry_version: components["schemas"]["InterestId"];
+            interested: boolean;
+        };
+        InterestState: {
+            entry_id: components["schemas"]["InterestId"];
+            entry_version: components["schemas"]["InterestId"];
+            interested: boolean;
         };
         Submission: {
             entry_id: components["schemas"]["Id"];
@@ -628,6 +697,80 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["Unavailable"];
+            default: components["responses"]["Failure"];
+        };
+    };
+    getInterest: {
+        parameters: {
+            query: {
+                entry_version: components["schemas"]["InterestId"];
+            };
+            header?: never;
+            path: {
+                entry_id: components["schemas"]["InterestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 自分の現在の状態 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterestState"];
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Unavailable"];
+            /** @description 版の変更または更新競合。状態を再取得する。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Failure"];
+        };
+    };
+    setInterest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: components["schemas"]["InterestId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InterestRequest"];
+            };
+        };
+        responses: {
+            /** @description 自分の現在の状態 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterestState"];
+                };
+            };
+            400: components["responses"]["Invalid"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Unavailable"];
+            /** @description 版の変更または更新競合。状態を再取得する。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             default: components["responses"]["Failure"];
         };
     };

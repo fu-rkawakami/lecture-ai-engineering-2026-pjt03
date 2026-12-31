@@ -44,6 +44,8 @@ def read_permit(path, purpose):
         raise Hold("PERMISSION_DENIED") from None
 
 
+NEW_ARTICLE_FORMAT = "six"
+
 OWNER_STOP = datetime(2027, 1, 1, tzinfo=JST)
 OWNER_POLICY = "owner-manual-2026-v1"
 OWNER_EXTENSION_STOP = datetime(2027, 1, 11, tzinfo=JST)

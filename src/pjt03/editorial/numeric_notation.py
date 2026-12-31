@@ -1,4 +1,4 @@
-"""Numeric notation in folded comparison copies. Never edit an article or its offsets."""
+"""Numeric notation in folded comparison copies. Never edit an article."""
 
 import re
 
@@ -16,8 +16,6 @@ _METRIC = re.compile(
     r"|(?<![a-z0-9_])(?:\$ρ\$|ρ)[ \t]*=[ \t]*$"
 )
 _MINUS = re.compile(r"(?:\$-\$|−)[ \t]*(?=[0-9])")
-# Protect the original positions even though the comparison copy may be shorter.
-SIGNED_AMOUNT = re.compile(r"(?:\$-\$|−)[ \t]*[0-9]+(?:\.[0-9]+)?")
 
 
 def decimal(value):

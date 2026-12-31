@@ -95,6 +95,8 @@ def prepare(desk, day, *, scheduled=False):
                 item["version"],
                 "approve_both" if item.get("question") else "approve",
                 "架空RSSの固定応答に対する模擬承認",
+                confirmed=True,
+                confirmed_article_format="legacy",
             )
     desk.store.commit(
         dict(

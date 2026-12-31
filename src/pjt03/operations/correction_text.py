@@ -24,6 +24,9 @@ _FIELD_LABELS: dict[str, str] = {
 _LABEL_TO_FIELD: dict[str, str] = {
     unicodedata.normalize("NFKC", label): field for field, label in _FIELD_LABELS.items()
 }
+_LABEL_TO_FIELD.update(
+    {"講義とのつながり": "explanation", "着目ポイント": "focus", "考える問い": "discussion"}
+)
 _LABEL_ALTERNATION = "|".join(
     re.escape(label) for label in sorted(_LABEL_TO_FIELD, key=len, reverse=True)
 )
@@ -91,7 +94,7 @@ def _parse_instruction_targets(instruction: str) -> set[tuple[str, int]]:
 
 def _chunks(draft):
     parts = {}
-    for segment in sentences(draft):
+    for segment in sentences(draft, include_discussion=True):
         parts.setdefault(segment["field"], []).append(segment["text"])
     return parts
 
@@ -100,6 +103,8 @@ def targets(draft, findings):
     parts = _chunks(draft)
     result = {}
     for finding in findings:
+        if finding["field"] == "discussion":
+            continue
         field, pos = finding["field"], finding["position"]
         if field not in parts or not 1 <= pos <= len(parts[field]):
             raise Hold("VALIDATION_FAILED")
@@ -182,7 +187,8 @@ def apply_changes(draft, items):
     for item in items:
         field, pos = _key(item)
         if (
-            field not in parts
+            field == "discussion"
+            or field not in parts
             or not 1 <= pos <= len(parts[field])
             or (field, pos) in changed
             or parts[field][pos - 1] != item["before"]

@@ -36,7 +36,6 @@ def test_operations_zip_includes_runtime_instructions(tmp_path, monkeypatch):
             "prompts/release-grounding-detail.txt",
             "prompts/daily-check-detail.txt",
             "prompts/daily-article-detail.txt",
-            "prompts/release-check-detail.txt",
         } <= paths
         assert "prompts/number-check.txt" in paths
         assert "config/mechanisms.json" in archive.namelist()
@@ -46,7 +45,6 @@ def test_operations_zip_includes_runtime_instructions(tmp_path, monkeypatch):
         } <= paths
         assert "src/pjt03/editorial/numeric_notation.py" in archive.namelist()
         assert "src/pjt03/editorial/token_rates.py" in archive.namelist()
-        assert "prompts/bulletin-judge.txt" not in paths
         assert not any("probe-" in p or "fixtures/" in p for p in archive.namelist())
         for path in paths:
             assert archive.read(path) == (pilot.ROOT / path).read_bytes()

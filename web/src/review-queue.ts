@@ -13,7 +13,7 @@ type FeatureDraft = {
 };
 export type FeatureBatch = { items: FeatureDraft[]; version: number };
 export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; batchVersion: number };
-export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft };
+export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft; duplicateId: boolean };
 
 function statusOf(row: ReviewRow): string {
   return row.kind === "daily" ? draftStatus(row.item) : row.item.state;
@@ -30,9 +30,17 @@ function rowRank(row: ReviewRow): number {
 }
 
 export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): ReviewRow[] {
-  const rows: ReviewRow[] = drafts.map(item => ({
-    kind: "daily", key: `daily:${item.id}:${item.version}`, item,
-  }));
+  // Check the full desk before filtering or paging. Features use a different endpoint.
+  const counts = new Map<string, number>();
+  for (const item of drafts) {
+    if (item?.id) counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
+  }
+  const rows: ReviewRow[] = drafts.map((item, index) => {
+    const duplicateId = (counts.get(item?.id) ?? 0) > 1;
+    const key = !duplicateId && typeof item?.id === "string" && Number.isSafeInteger(item.version)
+      ? `daily:${item.id}:${item.version}` : `invalid:${index}`;
+    return { kind: "daily", key, item: item ?? {}, duplicateId };
+  });
   if (batch) {
     for (const item of batch.items) {
       rows.push({ kind: "feature", key: `feature:${item.id}:${batch.version}`, item, batchVersion: batch.version });
@@ -117,7 +125,7 @@ export function rowDate(row: ReviewRow): string {
 }
 
 function normalizeQuery(text: string): string {
-  return text.normalize("NFKC").toLowerCase();
+  return typeof text === "string" ? text.normalize("NFKC").toLowerCase() : "";
 }
 
 export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {

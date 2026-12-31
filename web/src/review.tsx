@@ -99,7 +99,7 @@ export function sourcesFor(item: Draft, index: number | null) {
   const c = item.claims[index];
   if (!c) return [];
   return [...new Set(c.kind === "fact" ? c.evidence :
-    c.premise_ids.flatMap((id) => item.claims[id]?.evidence ?? []))];
+    (c.premise_ids ?? []).flatMap((id) => item.claims[id]?.evidence ?? []))];
 }
 
 export function Claims({ item, active, select, fields, idPrefix, open, onOpenChange }: {

@@ -1,6 +1,10 @@
 import type { StoryBody } from "./api";
+import { sixFields } from "./article-format.ts";
 import type { AdminCorrection, AdminProposalRequest, AdminRevisionRequest } from "./correction-model";
 import type { AdminEvidenceSource } from "./insights-model";
+import type { components } from "./generated/admin-api";
+
+export type WarningReview = NonNullable<components["schemas"]["SixApproval"]["warning_reviews"]>[number];
 
 export type Question = {
   situation: string;
@@ -14,6 +18,7 @@ export type Question = {
 type Repair = { field: string; reason: string };
 
 export type Draft = Partial<StoryBody> & {
+  article_format?: "six";
   auto_repair?: Repair;
   judge?: "pass" | "hold" | "unknown";
   history?: { version: number; edition?: number; action: string; seconds: number | null; human: string; fields: string[]; at: string }[];
@@ -24,7 +29,7 @@ export type Draft = Partial<StoryBody> & {
   editable: boolean;
   returnable?: boolean;
   edition?: number;
-  previous?: Partial<Record<keyof typeof articleFields, string>>;
+  previous?: Partial<Record<keyof typeof articleFields, string>> & { article_format?: "six" };
   release_granted?: boolean;
   fact_replay?: boolean;
   slots?: { day: string; limit: number; approved: number; rank?: number };
@@ -71,18 +76,19 @@ export type Draft = Partial<StoryBody> & {
     premise_ids: number[];
   }[];
   flags: { claim: number; code: string }[];
+  warnings?: components["schemas"]["DeskArticle"]["warnings"];
   issue?: string;
   last_reason?: string;
   with_question: boolean;
   can_schedule_question?: boolean;
   question_scheduled_for?: string;
   question_missed_on?: string;
-  question?: Question;
+  question?: Question | null;
   question_issue?: string;
 };
 
 export type ReviewArticle = Pick<Draft,
-  "title" | "summary" | "explanation" | "related" | "related_note" | "focus" | "discussion" | keyof StoryBody
+  "article_format" | "title" | "summary" | "explanation" | "related" | "related_note" | "focus" | "discussion" | keyof StoryBody
 >;
 
 export type ReviewRecord = {
@@ -123,7 +129,8 @@ const detailedFields = {
 };
 export const articleFields = { ...detailedFields, related_note: "関連講義の視点" };
 
-export function editableFields(item: Pick<Draft, "detail" | "related_note">) {
+export function editableFields(item: Pick<Draft, "article_format" | "detail" | "related_note">) {
+  if (item.article_format === "six") return sixFields;
   const fields = item.detail ? detailedFields : baseFields;
   return item.related_note === undefined ? fields : { ...fields, related_note: articleFields.related_note };
 }
@@ -137,9 +144,8 @@ export const questionFields = {
   rationale: "解説",
 };
 
-export function repairLabel(repair: Repair) {
-  const field = Object.hasOwn(articleFields, repair.field)
-    ? articleFields[repair.field as keyof typeof articleFields] : "本文";
+export function repairLabel(repair: Repair, fields: Record<string, string> = articleFields) {
+  const field = Object.hasOwn(fields, repair.field) ? fields[repair.field] : "本文";
   const issue = new Map([
     ["NUMBER_MISMATCH", "数値・単位の不一致"],
     ["EVIDENCE_REQUIRED", "根拠不足"],

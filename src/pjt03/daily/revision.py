@@ -5,16 +5,21 @@ from datetime import date, timedelta
 
 from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
-from pjt03.daily import quality
-from pjt03.daily.approval import article_seal, is_approved, proof_binding
+from pjt03.daily import quality, warnings
+from pjt03.daily.approval import (
+    article_seal,
+    bind_draft,
+    is_approved,
+    proof_binding,
+)
 from pjt03.daily.calls import Calls, Pause, check_input
-from pjt03.daily.desk import NEWS, decision_key, minute
+from pjt03.daily.desk import NEWS, check_news_version, decision_key, minute
 from pjt03.daily.harvest import _source
 from pjt03.daily.window import collection_window
-from pjt03.editorial.checks import article, check_hints, question
-from pjt03.editorial.claims import JudgeHold, criteria, reference, sentences, verify_claims
+from pjt03.editorial.checks import article, article_fields, check_hints, question, six_article
+from pjt03.editorial.claims import JudgeHold, reference, sentences, verify_claims
 from pjt03.editorial.events import Announcement, Event, Story
-from pjt03.editorial.selection import Hold, Selection, plain
+from pjt03.editorial.selection import Hold, plain, saved_selection
 
 FIELDS = dict(
     title="見出し", summary="要約", explanation="解説", focus="着眼点", discussion="議論の問い"
@@ -24,7 +29,19 @@ BODY_LABELS = dict(
 )
 
 
+SIX_LABELS = dict(
+    title="見出し",
+    summary="要約",
+    detail="詳しい内容",
+    explanation="講義とのつながり",
+    focus="着目ポイント",
+    discussion="考える問い",
+)
+
+
 def fields_for(item):
+    if item.get("article_format") == "six":
+        return SIX_LABELS
     labels = {**FIELDS, **BODY_LABELS} if any(k in item for k in BODY_LABELS) else FIELDS
     return {**labels, "related_note": "関連講義の視点"} if "related_note" in item else labels
 
@@ -66,12 +83,12 @@ def _context(desk, row):
     )
     event = Event(row["sk"], (story,))
     check_input(event, desk.permit, now)
-    return Selection(event, **row["selection"])
+    return saved_selection(event, row["selection"])
 
 
 def _validate(desk, row, sel):
     item = row["item"]
-    draft = article({k: item[k] for k in fields_for(item)}, sel, desk.permit.banned)
+    draft = article({k: item[k] for k in article_fields(item)}, sel, desk.permit.banned)
     if item.get("question"):
         check_hints(draft, question(item["question"], sel, desk.permit.banned), sel)
     return draft
@@ -83,6 +100,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         raise Hold("PURPOSE_DENIED")
     if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
         raise Hold("REVISION_MISMATCH")
+    six = check_news_version(desk.store, row)
     sel = _context(desk, row)
     approved = row["state"] == "APPROVED"
     if approved and not is_approved(row):
@@ -94,9 +112,10 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         fields = [k for k, v in values.items() if encoded(original.get(k)) != encoded(v)]
         quality.record(row, desk.now(), "edit_" + kind, review, fields=fields)
     if kind == "article" and values.keys() == fields_for(item).keys():
-        item.update(asdict(article(values, sel, desk.permit.banned)))
+        parse = six_article if six else article
+        item.update(asdict(parse(values, sel, desk.permit.banned)))
         row.update(state="RECHECK", with_question=False, review_version=version + 1, retry_at=0)
-        row["evidence"].update(reference="", claims=[])
+        warnings.set_proof(row["evidence"])
         row.pop("judge_hold", None)
         for k in ("seal", "approved_at", "issue", "proof_binding"):
             row.pop(k, None)
@@ -120,6 +139,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         before=before,
         after=after,
     )
+    bind_draft(row)
     desk._commit(row, log)
 
 
@@ -140,6 +160,13 @@ def recheck(desk, day):
         if desk.permit.purpose == "early":
             processed += 1
         try:
+            check_news_version(desk.store, row)
+        except Hold:
+            row.update(state="HELD", issue="REVISION_MISMATCH")
+            desk._commit(row)
+            return dict(state="HELD")
+        bind_draft(row)
+        try:
             sel = _context(desk, row)
             draft = _validate(desk, row, sel)
             grants = (row["grant"],)
@@ -149,12 +176,11 @@ def recheck(desk, day):
                 review_version=row["review_version"],
                 reference=reference(sel, draft, grants),
                 sentences=sentences(draft),
-                criteria=criteria(sel, draft),
             )
             row["judge_profile"] = quality.profile()
             proof = verify_claims(draft, sel, grants, reply)
             _context(desk, row)
-            row["evidence"].update(claims=asdict(proof)["claims"], reference=proof.reference)
+            warnings.set_proof(row["evidence"], asdict(proof))
             row["proof_binding"] = proof_binding(row)
             row.update(state="READY", ready_at=millis(desk.now()), issue="")
         except Pause as exc:

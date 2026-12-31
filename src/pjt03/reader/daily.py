@@ -78,13 +78,17 @@ def _card(row):
         ),
         news_kind=row["news_kind"],
         **({"announced": row["announced"]} if row.get("announced") else {}),
-        entry_version=digest(encoded(["article", _version(row)])),
+        entry_version=entry_version(row),
         date=row["date"],
         title=row["title"],
         summary=row["summary"],
         primary=row["primary"],
-        related=row["related"],
+        related=row.get("related", []),
     )
+
+
+def entry_version(row):
+    return digest(encoded(["article", _version(row)]))
 
 
 def _version(row):
@@ -110,7 +114,7 @@ class DailyShelf:
         )
         report = Report(
             read_article(row),
-            Byline(row["primary"], tuple(row["related"]), row["relation"]),
+            Byline(row["primary"], tuple(row.get("related", ())), row["relation"]),
             question,
         )
         return DailyEntry(

@@ -227,6 +227,12 @@ dialog input { display: block; padding: 10px; border: 1px solid var(--color-line
 .practice[open] > summary svg:last-child { transform: rotate(180deg); }
 .practice > summary:hover { color: var(--color-accent); }
 .practice > section { padding-block: 14px 28px; }
+.memo { margin-top: 18px; }
+.story-body .memo p { color: var(--muted); font-size: .875rem; }
+.memo textarea {
+  display: block; width: 100%; margin: 8px 0 18px; padding: 12px;
+  border: 1px solid var(--guide); border-radius: 6px; resize: vertical;
+}
 .reflection summary,.notes summary { padding-top: 15px; }
 .connection,.notes { border-top: 1px solid var(--ink); margin-top: 34px; padding-top: 28px; }
 .situation { margin-top: 16px; padding: 19px 23px; background: var(--pale); color: var(--ink); border-left: 3px solid var(--guide); }
@@ -429,6 +435,14 @@ summary { color: var(--color-accent); font-weight: 600; }
   padding: 10px 16px; color: white; background: #142b45; border-radius: 6px;
   font-size: 14px; line-height: 1.6; pointer-events: none;
 }
+.interest { margin-top: 24px; text-align: center; }
+.interest button {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 46px; padding: 8px 20px;
+  border: 1px solid var(--color-line); border-radius: 24px; font-weight: 650;
+}
+.interest button:hover,.interest button[aria-pressed=true] { border-color: #a3244b; color: #a3244b; background: #fff3f6; }
+.interest button[aria-disabled=true] { cursor: wait; }
+.interest [role=status] { display: block; min-height: 1.65em; margin-top: 7px; font-size: 14px; color: var(--muted); }
 .next-story {
   display: grid; grid-template-columns: 1fr auto; gap: 6px 18px; align-items: center;
   margin-top: 32px; padding-top: 22px; border-top: 1px solid var(--color-line);

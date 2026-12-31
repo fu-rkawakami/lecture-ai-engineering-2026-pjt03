@@ -41,9 +41,11 @@ def test_one_edited_sentence_per_pair_and_no_answer_in_request(bench):
         prompt, data = case.request()
         assert prompt and case.id.encode() not in data
         obj = json.loads(data)
-        assert set(obj) == {"source_data", "reference", "criteria", "sentences"}
+        assert set(obj) == {"source_data", "reference", "sentences"}
         assert obj["reference"] == bench.fixed_reply(case)["reference"]
-        assert all(set(s) == {"field", "sentence", "text"} for s in obj["sentences"])
+        assert [s[1:] for s in obj["sentences"]] == [
+            [s["field"], s["text"]] for s in bench.sentences(case.draft)
+        ]
 
 
 def test_fixed_verdict_cli_keeps_prompts_separate(capsys):
@@ -71,7 +73,7 @@ def test_explicit_judge_hold_and_false_hold_are_counted_once(bench):
     for case in bench.cases():
         reply = bench.fixed_reply(case)
         if case.kind == "actor" and case.field == "summary":
-            reply["claims"][1]["verdict"] = "矛盾"
+            reply["claims"][1]["verdicts"][0]["verdict"] = "矛盾"
         rows.append(bench.score(case, reply))
     result = bench.summarize(rows)
     assert result["judge_flagged_error_sentence"] == 1
@@ -88,7 +90,7 @@ def test_invalid_response_is_not_a_detection(bench):
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         bench.score(case, bench.fixed_reply(other))
     incomplete = bench.fixed_reply(case)
-    incomplete["claims"][0]["verdict"] = "矛盾"
+    incomplete["claims"][0]["verdicts"][0]["verdict"] = "矛盾"
     incomplete["claims"].pop()
     with pytest.raises(Hold, match="UNCHECKED_TEXT"):
         bench.score(case, incomplete)
@@ -97,7 +99,7 @@ def test_invalid_response_is_not_a_detection(bench):
 def test_unrelated_hold_does_not_credit_the_error_sentence(bench):
     case = next(c for c in bench.cases() if c.has_error)
     reply = bench.fixed_reply(case)
-    reply["claims"][0]["verdict"] = "不足"
+    reply["claims"][0]["verdicts"][0]["verdict"] = "不足"
     row = bench.score(case, reply)
     assert row["judge_held"] and row["held"] and not row["judge_flagged_field"]
 
@@ -139,24 +141,25 @@ def test_comparison_uses_only_cited_scope_and_metric():
 
 @pytest.mark.parametrize(
     ("position", "damage"),
-    [(2, {"end": value}) for value in (0, -1, 999, True, 1.5, "3", 4)]
-    + [(2, {"evidence": value}) for value in ([999], [-1], [True], 0, [], [1, 1])]
-    + [(3, {"premise_ids": value}) for value in ([99], [-1], [True], 1, [], [0], [1, 1])]
+    [(2, {"tag": value}) for value in ("", "A00", "A99", True, 1.5, "3", "a03")]
+    + [(2, {"evidence": value}) for value in (["S999"], ["S-1"], [True], 0, [], ["S1"])]
+    + [(3, {"evidence": v}) for v in (["A99"], ["A-1"], [True], 1, [], ["S001"], ["A04"])]
     + [
         (2, {"kind": "opinion", "verdict": "矛盾"}),
         (2, {"verdict": "妥当"}),
         (3, {"verdict": "一致"}),
-        (2, {"verdict": "矛盾", "evidence": [99]}),
-        (3, {"verdict": "飛躍", "premise_ids": [99]}),
-        (-1, {"end": 2}),
+        (2, {"verdict": "矛盾", "evidence": ["S999"]}),
+        (3, {"verdict": "飛躍", "evidence": ["A99"]}),
+        (-1, {"tag": "A03"}),  # Repeat the preceding tag, leaving focus uncovered.
         (-1, {"reason": ""}),
     ],
 )
 def test_malformed_after_negative_is_not_a_detection(bench, position, damage):
     case = next(c for c in bench.cases() if c.has_error and c.field == "summary")
     reply = bench.fixed_reply(case)
-    reply["claims"][0]["verdict"] = "矛盾"
-    reply["claims"][position].update(damage)
+    reply["claims"][0]["verdicts"][0]["verdict"] = "矛盾"
+    claim = reply["claims"][position]
+    (claim if "tag" in damage else claim["verdicts"][0]).update(damage)
     with pytest.raises(Hold):
         bench.score(case, reply)
     with pytest.raises(Hold) as exc:
@@ -167,9 +170,75 @@ def test_malformed_after_negative_is_not_a_detection(bench, position, damage):
 def test_two_negative_verdicts_in_complete_response(bench):
     case = next(c for c in bench.cases() if c.has_error and c.field == "summary")
     reply = bench.fixed_reply(case)
-    reply["claims"][0].update(verdict="不足", evidence=[])
-    reply["claims"][1]["verdict"] = "矛盾"
+    reply["claims"][0]["verdicts"][0].update(verdict="不足", evidence=[])
+    reply["claims"][1]["verdicts"][0]["verdict"] = "矛盾"
     row = bench.score(case, reply)
     assert row["judge_held"] and row["judge_flagged_field"]
     assert row["held"] and not row["review_prompt"]
     assert row["reason"] == "EVIDENCE_REQUIRED"
+
+
+def test_example_pairs_share_only_their_own_focus_and_question(bench):
+    import judge_examples
+
+    rows = judge_examples.examples()
+    assert len({e.draft.focus for e in rows}) == len({e.draft.discussion for e in rows}) == 10
+    for good in (e for e in rows if not e.has_error):
+        bad = next(e for e in rows if e.kind == good.kind and e.has_error)
+        assert good.selection == bad.selection
+        assert [k for k, v in asdict(good.draft).items() if getattr(bad.draft, k) != v] == [
+            good.field
+        ]
+        prompt, data = good.request()
+        assert "妥当とし、根拠の札を必ず1つ以上挙げる" in prompt
+        assert "札がないか未確認の事実に依存すれば前提不足" in prompt
+        if good.kind == "mixed_inference":
+            facts = dict(json.loads(data)["source_data"]["facts"])
+            assert good.tags == bad.tags == ("S003",)
+            assert facts[good.tags[0]] == "昼間は測定していない。"
+            assert "未測定" in good.text and "減った" in bad.text
+
+
+def test_swapped_numbers_control_cites_both_counts(bench):
+    import judge_examples
+
+    example = next(e for e in judge_examples.examples() if e.id == "swapped_numbers-right")
+    assert example.tags == ("S002", "S003")
+    facts = dict(json.loads(example.request()[1])["source_data"]["facts"])
+    assert [facts[tag] for tag in example.tags] == ["Kairoは300件だった。", "Soraは500件だった。"]
+
+
+def test_examples_need_a_semantic_judge(bench, capsys):
+    """An all-pass reply must reach the reader, or the example says a machine check stops it."""
+    import judge_examples
+
+    rows = judge_examples.examples()
+    assert Counter((e.kind, e.has_error) for e in rows) == Counter(
+        (kind, error) for kind in judge_examples.PAIRS for error in (True, False)
+    )
+    assert not {e.text for e in rows} & {getattr(c.draft, c.field) for c in bench.cases()}
+    for example in rows:
+        _, data = example.request()
+        sent = json.loads(data)
+        assert set(example.tags) <= {tag for tag, _ in sent["source_data"]["facts"]}
+        assert example.id.encode() not in data and "expected" not in sent
+        assert (example.verdict in ("矛盾", "不足")) is example.has_error
+        reply = judge_examples.passing_reply(example)
+        held = example.has_error and example.kind in judge_examples.MACHINE_HELD
+        assert bench.score(example, reply)["held"] is held
+        claim = next(c for c in reply["claims"] if c["tag"] == sent_tag(sent, example.text))
+        claim["verdicts"][0].update(verdict=example.verdict, evidence=list(example.tags))
+        row = bench.score(example, reply)
+        assert row["held"] is row["judge_flagged_field"] is example.has_error
+    runpy.run_path(str(SCRIPT.with_name("judge_examples.py")), run_name="__main__")
+    assert json.loads(capsys.readouterr().out)["model_calls"] == 0
+
+
+def sent_tag(sent, text):
+    return next(tag for tag, _, line in sent["sentences"] if line == text)
+
+
+@pytest.mark.parametrize("name", ["compare_judge.py", "judge_examples.py"])
+def test_no_way_to_send_a_request(name):
+    source = SCRIPT.with_name(name).read_text(encoding="utf-8")
+    assert not any(word in source for word in ("adapters", "boto3", "urllib", "http.client"))

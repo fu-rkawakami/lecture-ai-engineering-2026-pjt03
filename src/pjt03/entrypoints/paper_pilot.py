@@ -95,7 +95,12 @@ class PaidCalls:
         start = self.clock.monotonic()
         try:
             reply = models.send_once(
-                route, prompt, data, limits[1], api_key=self.keys[route.provider]
+                route,
+                prompt,
+                data,
+                limits[1],
+                api_key=self.keys[route.provider],
+                **({"legacy_selection": True} if stage == "select" else {}),
             )
             text, usage = models.decode_reply(route, reply)
         except Exception:

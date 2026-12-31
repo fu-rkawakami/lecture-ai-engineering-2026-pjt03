@@ -124,7 +124,10 @@ def wake(env):
     return worker.execute(*env, dict(scheduled_at=env[1].now().isoformat()))["state"]
 
 
-def mock_services(env, monkeypatch, make_item=item):
+def mock_services(env, monkeypatch, make_item=item, *, legacy=True):
+    # Replay the original five-field fixtures, including their separately approved quizzes.
+    if legacy:
+        monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "legacy")
     _, clock = env
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
     calls = []
@@ -136,7 +139,7 @@ def mock_services(env, monkeypatch, make_item=item):
             at=clock.at,
         )
 
-    def send(route, instruction, data, max_outputs, *, api_key, stage=None):
+    def send(route, instruction, data, max_outputs, *, api_key, stage=None, legacy_selection=False):
         payload = json.loads(data)
         stage = stage or (
             next(k for k in ("select", "check") if ROUTES[k] == route)
@@ -146,6 +149,12 @@ def mock_services(env, monkeypatch, make_item=item):
         assert api_key == "fixture-" + route.provider
         calls.append(stage)
         result = sample["responses"][stage]
+        if stage == "select":
+            assert legacy_selection == ("topics" in payload)
+        if stage == "select" and "topics" not in payload:
+            result = {
+                k: v for k, v in result.items() if k not in ("related", "topic", "nearest_topic")
+            }
         if stage == "check":
             result = dict(result, reference=payload["reference"])
         return models.WireReply(200, dict(text=json.dumps(result, ensure_ascii=False)))
@@ -181,7 +190,12 @@ def test_cloud_cycle(env, monkeypatch):
     key = draft["id"]
     assert not call(env, "v1/news")["items"]
     decision = dict(
-        id=key, version=draft["version"], action="approve_both", confirmed=True, reason="照合済み"
+        id=key,
+        version=draft["version"],
+        action="approve_both",
+        confirmed=True,
+        confirmed_article_format="legacy",
+        reason="照合済み",
     )
     call(env, "admin/decision", decision)
     with pytest.raises(Hold):
@@ -256,6 +270,7 @@ def test_cloud_cycle(env, monkeypatch):
     assert info["metrics"]["last_monitor"] == "OK"
     assert not info["articles"][0]["facts"]
     assert len(call(env, "admin/report")["operations"]["charges"]) == 4
+    del decision["confirmed_article_format"]
     call(
         env, "admin/decision", dict(decision, version=info["articles"][0]["version"], action="hide")
     )
@@ -426,6 +441,7 @@ def test_operation_expiry_matches_stored_seconds_and_deployment(env, monkeypatch
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="照合済み",
         ),
     )

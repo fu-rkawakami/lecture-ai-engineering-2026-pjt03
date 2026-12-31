@@ -23,6 +23,7 @@ MODULES = (
     "editorial/claims",
     "editorial/response",
     "editorial/selection",
+    "editorial/units",
     "editorial/paper_pilot",
     "entrypoints/editorial_check",
     "entrypoints/paper_pilot",

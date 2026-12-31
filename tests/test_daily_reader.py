@@ -22,8 +22,12 @@ def test_reader_only_returns_approved_content_and_checks_again_at_submission(des
     for key in ("approved", "article", "waiting"):
         queue(desk, key)
     night(desk)
-    desk.decide("approved", 1, "approve_both", "確認")
-    desk.decide("article", 1, "approve", "記事を確認")
+    desk.decide(
+        "approved", 1, "approve_both", "確認", confirmed=True, confirmed_article_format="legacy"
+    )
+    desk.decide(
+        "article", 1, "approve", "記事を確認", confirmed=True, confirmed_article_format="legacy"
+    )
     assert api.news()["status"] == "PENDING"
     assert not api.news()["items"]
     desk.clock.at = MORNING
@@ -69,15 +73,21 @@ def test_reader_only_returns_approved_content_and_checks_again_at_submission(des
         api.detail("article")
 
 
-def test_daily_reader_refuses_mismatched_seal(desk):
+@pytest.mark.parametrize("key", ["summary", "related", "topic"])
+def test_daily_reader_refuses_mismatched_seal(desk, key):
     queue(desk, "change")
     night(desk)
-    desk.decide("change", 1, "approve_both", "確認")
+    desk.decide(
+        "change", 1, "approve_both", "確認", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     desk.publish()
     api = _api(desk)
     row = desk.store.get("NEWS", "change")
-    row["item"]["summary"] = "確認されていない変更"
+    if key == "summary":
+        row["item"][key] = "確認されていない変更"
+    else:
+        del row["item"][key]
     desk.store.commit(row)
     assert api.news()["status"] == "WITHHELD"
     assert api.news()["items"] == []
@@ -97,7 +107,9 @@ def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
         for j in range(3):
             key = f"entry-{i}-{j}"
             queue(desk, key, age=24 - 24 * i)
-            desk.decide(key, 1, "approve", "確認")
+            desk.decide(
+                key, 1, "approve", "確認", confirmed=True, confirmed_article_format="legacy"
+            )
         night(desk, at.date())
         desk.clock.at = at
         desk.publish()
@@ -129,7 +141,9 @@ def test_body_in_article_only(desk):
     body = dict(detail="追加の事実", significance="何が変わるか", example="架空の場面")
     queue(desk, "long", body=body)
     night(desk)
-    desk.decide("long", 1, "approve_both", "確認")
+    desk.decide(
+        "long", 1, "approve_both", "確認", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     desk.publish()
     assert "追加の事実" not in str(api.news())
@@ -152,7 +166,7 @@ def test_supplement_preserves_original_issue_and_rejects_stale_copy(desk):
     now = millis(MORNING)
     with pytest.raises(Hold):
         with_supplement(desk.store.get(NEWS, "prior"), body, now, owner="owner")
-    desk.decide("prior", 1, "approve", "確認")
+    desk.decide("prior", 1, "approve", "確認", confirmed=True, confirmed_article_format="legacy")
     desk.clock.at = MORNING
     issue = desk.publish()
     before = api.detail("prior")
@@ -202,7 +216,9 @@ def test_changed_checked_text_cannot_receive_new_approval(desk, field):
     desk.store.commit(row)
     version = desk.store.get(NEWS, "draft")["revision"]
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
-        desk.decide("draft", version, "approve", "確認", confirmed=True)
+        desk.decide(
+            "draft", version, "approve", "確認", confirmed=True, confirmed_article_format="legacy"
+        )
     assert desk.store.get(NEWS, "draft")["state"] == "READY"
 
 
@@ -218,13 +234,13 @@ def test_related_note_only_visible_on_the_approved_detail(desk, decision):
     night(desk)
     assert "related_note" in fields_for(desk.store.get(NEWS, "angle")["item"])
     assert "related_note" not in fields_for({})
-    desk.decide("angle", 1, decision, "確認")
+    desk.decide("angle", 1, decision, "確認", confirmed=True, confirmed_article_format="legacy")
     desk.clock.at = MORNING
     desk.publish()
     assert note not in str(api.news())
     detail = api.detail("angle")
     assert detail["related_note"] == note
-    assert detail["article"]["related"] == [5]
+    assert detail["article"]["related"] == api.news()["items"][0]["related"] == [5]
     assert ("question" in detail) == (decision == "approve_both")
     row = desk.store.get(NEWS, "angle")
     assert is_approved(row)
@@ -247,12 +263,16 @@ def test_failed_quiz_keeps_approval_separate_and_reason_private(desk, detailed, 
     assert item["state"] == "READY" and item["question_issue"] == issue
     assert item["question"] is None and bool(item.get("detail")) == detailed
     with pytest.raises(Hold, match="NO_QUESTION"):
-        desk.decide("solo", 1, "approve_both", "確認")
+        desk.decide(
+            "solo", 1, "approve_both", "確認", confirmed=True, confirmed_article_format="legacy"
+        )
     assert desk.admin()[0]["state"] == "READY"
     api = _api(desk)
     with pytest.raises(ApiError, match="UNAVAILABLE"):
         api.detail("solo")
-    desk.decide("solo", 1, "approve", "記事を確認")
+    desk.decide(
+        "solo", 1, "approve", "記事を確認", confirmed=True, confirmed_article_format="legacy"
+    )
     desk.clock.at = MORNING
     desk.publish()
     public = api.detail("solo")

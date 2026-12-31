@@ -167,6 +167,7 @@ def test_listing_flow(isolated, monkeypatch, problem):
             version=draft["version"],
             action="approve_both",
             confirmed=True,
+            confirmed_article_format="legacy",
             reason="確認済み",
         ),
     )

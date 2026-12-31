@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
+from judge_reply import untagged
 from moto import mock_aws
 from test_daily_harvest import PAPER, issue, item
 
@@ -27,6 +28,9 @@ MORNING = datetime(2027, 2, 8, 7, tzinfo=JST)
 @pytest.mark.parametrize("purpose", ["daily", "rehearsal"])
 def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose, local_reader):
     from pjt03.daily.scope import exclusions, setup
+
+    # This cycle replays an old quiz, including quiz-only edits and delayed approval.
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "legacy")
 
     records = {
         k: [{"canonical_url": f"https://arxiv.org/abs/2612.{i:05d}"}]
@@ -68,7 +72,7 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         calls.append("feed")
         return issue(item(evening, title=sample["title"], abstract=abstract), at=evening)
 
-    def send(route, instruction, data, max_outputs, *, api_key):
+    def send(route, instruction, data, max_outputs, *, api_key, legacy_selection=False):
         payload = json.loads(data)
         if route == ROUTES["select"]:
             stage = "select"
@@ -81,7 +85,7 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         source = payload["source_data"]
         assert set(source) == {"title", "facts", "version"}
         assert source["title"] == sample["title"] and source["version"] == PAPER + "v1"
-        assert " ".join(source["facts"]) == abstract
+        assert untagged(payload)["facts"] == abstract
         calls.append(stage)
         result = sample["responses"][stage]
         if stage == "check":
@@ -136,7 +140,14 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
             from pjt03.editorial.selection import Hold
 
             ident = candidate["id"]
-            desk.decide(ident, candidate["version"], "approve_both", "初稿確認")
+            desk.decide(
+                ident,
+                candidate["version"],
+                "approve_both",
+                "初稿確認",
+                confirmed=True,
+                confirmed_article_format="legacy",
+            )
             q = {k: candidate["question"][k] for k in QUIZ}
             q["rationale"] += "比較条件に注意。"
             edit(desk, ident, desk.admin()[0]["version"], "question", q, "理由を追記")
@@ -149,7 +160,14 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
             pending = desk.admin()[0]
             assert pending["state"] == "RECHECK" and not pending["claims"]
             with pytest.raises(Hold):
-                desk.decide(ident, pending["version"], "approve", "不可")
+                desk.decide(
+                    ident,
+                    pending["version"],
+                    "approve",
+                    "不可",
+                    confirmed=True,
+                    confirmed_article_format="legacy",
+                )
             clock.advance(900)
             with monkeypatch.context() as m:
                 from pjt03.daily.calls import Calls, Pause
@@ -173,7 +191,14 @@ def test_evening_to_morning_with_manual_approval(tmp_path, monkeypatch, purpose,
         clock.advance(15 * 60)
         tick(store, clock, permit)
         assert calls == expected
-        desk.decide(candidate["id"], candidate["version"], "approve", "出典を確認")
+        desk.decide(
+            candidate["id"],
+            candidate["version"],
+            "approve",
+            "出典を確認",
+            confirmed=True,
+            confirmed_article_format="legacy",
+        )
         desk.decide(candidate["id"], desk.admin()[0]["version"], "approve_question", "設問を確認")
         assert desk.listing()[0] == []
         clock.at = morning

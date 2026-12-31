@@ -11,13 +11,14 @@ from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
-from pjt03.daily import early
-from pjt03.daily.desk import minute
+from pjt03.daily import early, policy
+from pjt03.daily.desk import check_news_version, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
 from pjt03.editorial.course_index import hints
 from pjt03.editorial.paper_pilot import (
     DAILY_LIMITS,
     FOCUSED_CHECK_EDITION,
+    FULLTEXT_INPUT,
     GROUNDED_EDITION,
     PAPER_FOCUS_EDITION,
     REWRITE_INPUT,
@@ -25,7 +26,7 @@ from pjt03.editorial.paper_pilot import (
     selection_limits,
 )
 from pjt03.editorial.response import parse_paper_response, parse_response
-from pjt03.editorial.selection import TOPIC_HASH, Hold
+from pjt03.editorial.selection import LECTURE_HASH, TOPIC_HASH, Hold
 from pjt03.run_control.costs import (
     REPAIR_POLICY,
     Budget,
@@ -36,6 +37,18 @@ from pjt03.run_control.costs import (
     openai_editorial,
 )
 from pjt03.run_control.model_policy import classify_failure
+
+
+def _fulltext_size(route, stage, prompt, data, output):
+    size = (
+        models.request_bytes(
+            route, prompt, data, output, stage=stage if openai_editorial() else None
+        )
+        + 512
+    )
+    if size > FULLTEXT_INPUT:
+        raise Hold("INPUT_TOO_LARGE")
+    return size
 
 
 class Pause(Exception):
@@ -110,7 +123,7 @@ def paper_check_cap(settings, day):
     return DAILY_LIMITS["check"][1]
 
 
-def _limit_reason(stage, text, usage, cap):
+def _limit_reason(stage, text, usage, cap, *, six=False):
     # Best-effort metadata for atomic settlement. Never skip the post-settlement parser.
     try:
         if not isinstance(usage, Usage) or usage.outputs != cap:
@@ -118,7 +131,7 @@ def _limit_reason(stage, text, usage, cap):
         if stage == "select" and not text:
             return "SELECT_OUTPUT_LIMIT"
         if stage == "article":
-            parse_paper_response(text, at_limit=True)
+            parse_paper_response(text, at_limit=True, six=six)
         elif stage == "check":
             parse_response(text, stage)
     except Hold as exc:
@@ -161,6 +174,7 @@ class Calls:
             daily=True,
             edition=self.day,
             early=self.desk.store.settings == OperationsLedger("early"),
+            fulltext="fulltext" in getattr(self, "rights", {}),
             **fields,
         )
 
@@ -195,7 +209,7 @@ class Calls:
                     self.desk.permit.grant,
                     event.event_id,
                     stage,
-                    TOPIC_HASH,
+                    LECTURE_HASH if policy.NEW_ARTICLE_FORMAT == "six" else TOPIC_HASH,
                     asdict(
                         route
                         or editorial_route(
@@ -211,7 +225,7 @@ class Calls:
             )
         )
 
-    def cached(self, stage, phase, fingerprint, limits, *, paper, require_live):
+    def cached(self, stage, phase, fingerprint, limits, *, paper, require_live, six=False):
         cached = self.desk.store.get("CACHE", fingerprint)
         if not cached:
             return None
@@ -220,7 +234,7 @@ class Calls:
         if digest(cached["text"].encode()) != cached["hash"]:
             raise Hold("REVISION_MISMATCH")
         if paper:
-            return parse_paper_response(cached["text"])
+            return parse_paper_response(cached["text"], six=six)
         return parse_response(cached["text"], stage)
 
     def __call__(
@@ -287,7 +301,8 @@ class Calls:
             raise Hold("PURPOSE_DENIED")
         matches = []
         if (
-            not generation
+            stage == "select"
+            and "topics" in fields
             and type(store.settings) is OperationsLedger
             and permit.purpose in ("daily", "early")
         ):
@@ -310,6 +325,9 @@ class Calls:
             prompt, data = self.request(event, stage, fields)
         if (rewrite_version is not None or repair_phase == "repair") and stage == "article":
             limits = REWRITE_INPUT, limits[1]
+        fulltext = "fulltext" in getattr(self, "rights", {})
+        if fulltext:
+            limits = _fulltext_size(route, stage, prompt, data, limits[1]), limits[1]
         fingerprint = self.fingerprint(
             event, stage, limits, prompt, data, repair_phase, rewrite_version, route=route
         )
@@ -338,12 +356,14 @@ class Calls:
             and policy_day(self.day) >= PAPER_FOCUS_EDITION
             and (not event.routes or "arxiv" in event.routes)
         )
+        six = fields.get("six", False)
         cached = self.cached(
             stage,
             repair_phase,
             fingerprint,
             limits,
             paper=paper,
+            six=six,
             require_live=bool(
                 repair_phase or release_lease is not None or rewrite_version is not None
             ),
@@ -447,6 +467,7 @@ class Calls:
                 raise Hold("REVISION_MISMATCH")
             if rewrite_version is not None:
                 current = store.get("NEWS", event.event_id)
+                check_news_version(store, current)
                 if (
                     current.get("state") != "REWRITE"
                     or current.get("rewrite_version") != rewrite_version
@@ -460,11 +481,22 @@ class Calls:
                 )
             elif review_version is not None:
                 current = store.get("NEWS", event.event_id)
+                check_news_version(store, current)
                 if (
                     current.get("review_version") != review_version
                     or current.get("state") != "RECHECK"
                 ):
                     raise Hold("REVISION_MISMATCH")
+            if fulltext:
+                attempt = store.get(ticket.pk, ticket.sk)
+                if (
+                    attempt.get("status") != "RESERVED"
+                    or attempt.get("request_hash") != fingerprint
+                    or attempt.get("reserved_micro_usd") != route.micros(*limits)
+                    or limits[0] != _fulltext_size(route, stage, prompt, data, limits[1])
+                ):
+                    raise Hold("RESERVATION_CONFLICT")
+                self.validate(event, desk.now())
             if at.date() != now.date():
                 raise Pause("RESERVATION_DAY_CHANGED")
         except (Hold, Pause) as exc:
@@ -501,6 +533,8 @@ class Calls:
             budget.consume_fresh_reservation(ticket, self.day, event.event_id, stage, fingerprint)
         try:
             wire = {"stage": stage} if openai_editorial() else {}
+            if stage == "select" and "topics" in fields and route.provider == "openai":
+                wire["legacy_selection"] = True
             reply = models.send_once(route, prompt, data, limits[1], api_key=key, **wire)
             text, usage = models.decode_reply(route, reply)
         except Exception:
@@ -537,7 +571,7 @@ class Calls:
                 and policy_day(self.day) >= FOCUSED_CHECK_EDITION
             )
         )
-        limit_reason = _limit_reason(stage, text, usage, limits[1]) if track_limit else ""
+        limit_reason = _limit_reason(stage, text, usage, limits[1], six=six) if track_limit else ""
         try:
             cost = budget.settle(
                 ticket, at, "DONE", usage=usage, output_hash=out, reason=limit_reason
@@ -563,7 +597,7 @@ class Calls:
         if stage == "question" and not text and usage.visible == 0 and usage.thinking >= limits[1]:
             raise Hold("QUESTION_OUTPUT_LIMIT")
         result = (
-            parse_paper_response(text, at_limit=usage.outputs == limits[1])
+            parse_paper_response(text, at_limit=usage.outputs == limits[1], six=six)
             if paper
             else parse_response(text, stage)
         )
@@ -572,9 +606,7 @@ class Calls:
 
             # The attempt hashes the provider response. Cache only the validated draft,
             # with its own checksum. Never propagate verbatim evidence to the next stage.
-            result = article_output(
-                result, fields["treatment"], event, fields.get("repair_request")
-            )
+            result = article_output(result, fields["treatment"], event, six=six)
             text = encoded(result).decode("utf-8")
         if millis(at) < millis(minute(self.day, 7, 15)):
             store.commit(

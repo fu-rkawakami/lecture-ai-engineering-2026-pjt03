@@ -23,6 +23,8 @@ def test_interrupted_question_and_revoke(job, monkeypatch, mode):
     from pjt03.daily.policy import read_permit
     from pjt03.daily.retention import expire
 
+    # This interruption is only possible in the legacy quiz workflow.
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "legacy")
     args, _, _, attrs = job
     store, clock, permit = args
     sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
@@ -43,7 +45,7 @@ def test_interrupted_question_and_revoke(job, monkeypatch, mode):
     )
     stages = []
 
-    def send(route, instruction, data, max_outputs, *, api_key):
+    def send(route, instruction, data, max_outputs, *, api_key, legacy_selection=False):
         payload = json.loads(data)
         stage = (
             "select"

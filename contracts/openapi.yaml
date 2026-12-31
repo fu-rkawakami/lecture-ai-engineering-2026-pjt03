@@ -56,6 +56,53 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Unavailable' }
         default: { $ref: '#/components/responses/Failure' }
+  /news/{entry_id}/interest:
+    get:
+      operationId: getInterest
+      summary: 掲載版に対する自分の興味ありの状態を取得する
+      description: 認証済み読者と本人手動の読者専用。プレビュー・試読・監視・閲覧専用版は対象外。閲覧数を増やさない。
+      security:
+        - Reader: []
+      parameters:
+        - { name: entry_id, in: path, required: true, schema: { $ref: '#/components/schemas/InterestId' } }
+        - { name: entry_version, in: query, required: true, schema: { $ref: '#/components/schemas/InterestId' } }
+      responses:
+        '200':
+          description: 自分の現在の状態
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InterestState' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Unavailable' }
+        '409': { description: 版の変更または更新競合。状態を再取得する。 }
+        default: { $ref: '#/components/responses/Failure' }
+    post:
+      operationId: setInterest
+      summary: 自分の興味ありを指定した状態にする。同じ指定の再送では件数を変えない
+      description: 認証済み読者と本人手動の読者専用。プレビュー・試読・監視・閲覧専用版は対象外。閲覧数を増やさない。
+      security:
+        - Reader: []
+      parameters:
+        - { name: entry_id, in: path, required: true, schema: { $ref: '#/components/schemas/InterestId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InterestRequest' }
+      responses:
+        '200':
+          description: 自分の現在の状態
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InterestState' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/Unavailable' }
+        '409': { description: 版の変更または更新競合。状態を再取得する。 }
+        default: { $ref: '#/components/responses/Failure' }
   /practice/{question_id}/answers:
     post:
       operationId: answerQuestion
@@ -348,6 +395,13 @@ components:
         detail: { type: string, minLength: 1, maxLength: 300 }
         significance: { type: string, minLength: 1, maxLength: 300 }
         example: { type: string, minLength: 1, maxLength: 300 }
+    SixBody:
+      description: 6欄の記事。講義回は article.primary、講義とのつながり・着目ポイント・考える問いは commentary の explanation・focus・discussion。問いへの回答は送信しない。
+      type: object
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail: { type: string, minLength: 1, maxLength: 300 }
     RelatedNote:
       description: 関連講義の視点を示す1文。関連回が1つに定まり、解答を明かさない場合のみ記事詳細に含める。
       type: string
@@ -361,6 +415,8 @@ components:
         - $ref: '#/components/schemas/ReadOnlyDetail'
         - $ref: '#/components/schemas/ArticleDetail'
         - $ref: '#/components/schemas/QuietArticleDetail'
+        - $ref: '#/components/schemas/SixArticleDetail'
+        - $ref: '#/components/schemas/QuietSixArticleDetail'
         - $ref: '#/components/schemas/PendingDetail'
         - $ref: '#/components/schemas/QuietPendingDetail'
     ExerciseDetail:
@@ -427,6 +483,31 @@ components:
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: false }
         commentary: { $ref: '#/components/schemas/Commentary' }
+    SixArticleDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article_format, article, body, sources, record_events, event_token, commentary]
+      properties:
+        kind: { type: string, const: article }
+        article_format: { type: string, const: six }
+        article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/SixBody' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: true }
+        event_token: { $ref: '#/components/schemas/Id' }
+        commentary: { $ref: '#/components/schemas/Commentary' }
+    QuietSixArticleDetail:
+      type: object
+      additionalProperties: false
+      required: [kind, article_format, article, body, sources, record_events, commentary]
+      properties:
+        kind: { type: string, const: article }
+        article_format: { type: string, const: six }
+        article: { $ref: '#/components/schemas/Card' }
+        body: { $ref: '#/components/schemas/SixBody' }
+        sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
+        record_events: { type: boolean, const: false }
+        commentary: { $ref: '#/components/schemas/Commentary' }
     PendingDetail:
       type: object
       additionalProperties: false
@@ -450,6 +531,22 @@ components:
         related_note: { $ref: '#/components/schemas/RelatedNote' }
         sources: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Source' } }
         record_events: { type: boolean, const: false }
+    InterestId: { type: string, pattern: '^[a-f0-9]{64}$', minLength: 64, maxLength: 64 }
+    InterestRequest:
+      type: object
+      additionalProperties: false
+      required: [entry_version, interested]
+      properties:
+        entry_version: { $ref: '#/components/schemas/InterestId' }
+        interested: { type: boolean }
+    InterestState:
+      type: object
+      additionalProperties: false
+      required: [entry_id, entry_version, interested]
+      properties:
+        entry_id: { $ref: '#/components/schemas/InterestId' }
+        entry_version: { $ref: '#/components/schemas/InterestId' }
+        interested: { type: boolean }
     Submission:
       type: object
       additionalProperties: false

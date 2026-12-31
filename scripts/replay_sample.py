@@ -7,7 +7,6 @@ from pjt03.discovery import bulletins
 from pjt03.editorial.bulletin_policy import Treatment
 from pjt03.editorial.paper_pilot import (
     LECTURES,
-    TOPICS,
     checked_selection,
     generate_selected,
     inputs,
@@ -43,9 +42,7 @@ def evaluate(event, grant, banned, send, edition):
         return send(stage, repair_phase, prompt, wire)
 
     try:
-        selection = checked_selection(
-            event, invoke(event, "select", lectures=LECTURES, topics=TOPICS)
-        )
+        selection = checked_selection(event, invoke(event, "select", lectures=LECTURES))
     except Hold as exc:
         return exc.reason, None
     if not selection.included:
@@ -79,7 +76,7 @@ def selection_trial(event, send, edition, release):
     """Score before drafting. Checkpoint only validated decisions for this run until drafting."""
     require(event.routes == ("bulletin",))
     prompt, wire = inputs(
-        event, "select", daily=True, early=True, edition=edition, lectures=LECTURES, topics=TOPICS
+        event, "select", daily=True, early=True, edition=edition, lectures=LECTURES
     )
     output = send("select", "initial", prompt, wire)
     selection = checked_selection(event, output)
@@ -125,7 +122,7 @@ def draft_trial(event, output, grant, banned, send, edition, release):
         prompt, wire = inputs(ev, stage, daily=True, early=True, edition=edition, **fields)
         result = send(stage, repair_phase, prompt, wire)
         if stage == "article":
-            return article_output(result, treatment, ev, fields.get("repair_request"))
+            return article_output(result, treatment, ev)
         return result
 
     result = {}

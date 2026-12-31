@@ -7,14 +7,15 @@ from pjt03.common.attribution import publisher_name
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early, quality
+from pjt03.daily.approval import bind_draft, check_draft_version
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute, occupied
 from pjt03.daily.followup import _capacity, _source
 from pjt03.daily.revision import fields_for
 from pjt03.editorial import claims
 from pjt03.editorial.bulletin_policy import check_detail
-from pjt03.editorial.checks import article, check_texts
-from pjt03.editorial.selection import Selection, plain
+from pjt03.editorial.checks import article, article_fields, check_texts, six_article
+from pjt03.editorial.selection import legacy_fields, plain, saved_selection
 from pjt03.run_control.policy import LEASE_MS
 
 PREFIX = "RELEASE_HOLD#"
@@ -69,7 +70,7 @@ def save_hold(desk, day, event, row, sender):
     sk = _key(day, event.event_id)
     if desk.store.get("CACHE", sk):
         return
-    selection = Selection(event, **row["selection"])
+    selection = saved_selection(event, row["selection"])
     draft = article(row["held_article"], selection, desk.permit.banned)
     expiry = min(
         rights["review_until"],
@@ -106,7 +107,10 @@ def save_hold(desk, day, event, row, sender):
         record["auto_repair"] = row["auto_repair"]
     if "repair_comparison" in row:
         record["repair_comparison"] = row["repair_comparison"]
+    bind_draft(record, 0)
     entry = dict(pk="CACHE", sk=sk, draft=record, expires_at=expiry)
+    if record["item"].get("article_format") == "six":
+        entry["draft_format"] = "six"
     binding = desk.store.get("SETUP", "READY")
     if _active(desk, day, entry) and len(encoded(entry)) < MAX_BYTES:
         desk.store.commit(entry, active_grant=desk.permit.grant, setup_revision=binding["revision"])
@@ -164,8 +168,7 @@ def samples(desk):
                 state=row["state"],
                 date=row["due"],
                 primary=selection["primary"],
-                related=selection["related"],
-                topic=selection["topic"],
+                **legacy_fields(selection),
                 why=selection["reason"],
                 strength=selection["strength"],
                 issue=quality.HELD.get(reason, reason),
@@ -191,6 +194,7 @@ def samples(desk):
 
 
 def _save(desk, day, entry):
+    bind_draft(entry["draft"], entry["revision"])
     if len(encoded(entry)) >= MAX_BYTES:
         raise Hold("STORAGE_LIMIT")
     binding = desk.store.get("SETUP", "READY")
@@ -212,6 +216,7 @@ def request(desk, data, review):
     if not entry or entry["revision"] != data["version"] or entry["draft"]["state"] != "HELD":
         raise Hold("REVISION_MISMATCH")
     row = entry["draft"]
+    six = check_draft_version(row, entry)
     if correction.proposing(row):
         raise Hold("REVISION_MISMATCH")
     if not _open(desk, day):
@@ -222,8 +227,9 @@ def request(desk, data, review):
     values = data["changes"]
     if type(values) is not dict or values.keys() != fields_for(row["item"]).keys():
         raise Hold("INVALID_ACTION")
-    changes = asdict(article(values, sel, desk.permit.banned))
-    if getattr(sender, "detail_premises", False):
+    parse = six_article if six else article
+    changes = asdict(parse(values, sel, desk.permit.banned))
+    if not six and getattr(sender, "detail_premises", False):
         check_detail(changes)
     fields = [k for k, v in changes.items() if row["item"][k] != v]
     if not fields:
@@ -252,6 +258,7 @@ def validate_request(desk, day, eid, version, lease_revision, *, generation=Fals
 
     entry = desk.store.get("CACHE", _key(day, eid))
     row = entry.get("draft", {})
+    check_draft_version(row, entry)
     proposal = proposing(row)
     if generation and not (proposal or row.get("pending_revision") and "candidate" not in row):
         raise Hold("REVISION_MISMATCH")
@@ -303,6 +310,18 @@ def recheck(desk, day):
             desk.now()
         ):
             continue
+        try:
+            check_draft_version(row, entry)
+        except Hold as exc:
+            if proposal or revising:
+                correction_worker.failed(row, exc)
+            row.update(state="HELD", issue="REVISION_MISMATCH")
+            desk.store.commit(
+                entry,
+                active_grant=desk.permit.grant,
+                setup_revision=desk.store.get("SETUP", "READY")["revision"],
+            )
+            return dict(state="HELD")
         if proposal and desk.now() >= minute(day, 6, 30):
             correction_worker.failed(row, Hold("WINDOW_CLOSED"))
             row.pop("lease_until", None)
@@ -327,10 +346,12 @@ def recheck(desk, day):
                 draft = correction_worker.candidate(desk, day, entry, sel, sender)
             else:
                 draft = article(
-                    {k: row["item"][k] for k in fields_for(row["item"])}, sel, desk.permit.banned
+                    {k: row["item"][k] for k in article_fields(row["item"])},
+                    sel,
+                    desk.permit.banned,
                 )
             detail = getattr(sender, "detail_premises", False)
-            if detail:
+            if detail and "article_format" not in row["item"]:
                 check_detail(asdict(draft))
             grants = (desk.permit.grant,)
             reply = sender(
@@ -340,9 +361,8 @@ def recheck(desk, day):
                 release_lease=entry["revision"],
                 reference=claims.reference(sel, draft, grants),
                 sentences=claims.sentences(draft),
-                criteria=claims.criteria(sel, draft),
             )
-            proof = claims.verify_claims(draft, sel, grants, reply, detail_premises=detail)
+            proof = claims.verify_claims(draft, sel, grants, reply)
         except Pause as exc:
             if proposal or revising:
                 correction_worker.pause(desk, day, row, exc)
@@ -354,10 +374,11 @@ def recheck(desk, day):
             if not _active(desk, day, entry):
                 continue
             issues = []
-            if isinstance(exc, (claims.JudgeHold, claims.NumberMismatch)):
+            number_gap = isinstance(exc, claims.EvidenceGap) and exc.detail
+            if number_gap or isinstance(exc, (claims.JudgeHold, claims.NumberMismatch)):
                 issues = _safe_findings(
                     sel,
-                    claims.findings(draft, sel, grants, reply, detail_premises=detail),
+                    claims.findings(draft, sel, grants, reply),
                     desk.permit.banned,
                 )
             if proposal or revising and not issues:

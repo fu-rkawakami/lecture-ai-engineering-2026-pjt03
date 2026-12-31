@@ -30,7 +30,9 @@ ID_OVER = "3" * 64
 ID_UNAPP = "4" * 64
 QID_OVER = "b" * 64
 
-EXP_SHORT = "短い解説例：第4回の評価基準に沿って、最初に判定指標と対象件数を決めます。【短解説末尾】"
+EXP_SHORT = (
+    "短い解説例：第4回の評価基準に沿って、最初に判定指標と対象件数を決めます。【短解説末尾】"
+)
 FOC_SHORT = "短い着眼点例：比較対象と母数の条件を先に確認します。【短着眼点末尾】"
 
 EXP_LIMIT = (
@@ -310,6 +312,8 @@ def run_for_width(browser, out: Path, width: int) -> None:
                     next_cursor=None,
                 )
             )
+        if path.endswith("/interest") and req.method == "GET":
+            return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
         if path.startswith("/api/v1/news/") and req.method == "GET":
             entry_id = path.rsplit("/", 1)[-1]
             if not state["published"] or entry_id == ID_UNAPP:
@@ -397,7 +401,9 @@ def run_for_width(browser, out: Path, width: int) -> None:
         expect(focus_p).to_be_visible()
         expect(focus_p).to_contain_text(end_foc)
         _assert_no_h_overflow(page, f"{width}:article_{label}")
-        _assert_not_clipped(page, ".connection p, .reflection details p", f"{width}:article_{label}")
+        _assert_not_clipped(
+            page, ".connection p, .reflection details p", f"{width}:article_{label}"
+        )
         _assert_no_overlap(page, ".article-meta > *", f"{width}:meta_{label}")
         _assert_no_overlap(
             page,

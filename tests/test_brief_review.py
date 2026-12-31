@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from judge_reply import untagged
 from test_discovery_briefs import OBSERVED, SCHEDULED, _case
 
 from pjt03.common.config import Hold
@@ -36,8 +37,8 @@ def example():
         assert info["vendor"] == "Kairo Lab"
         assert b"EXCLUDED" not in payload and b"boreal.invalid" not in payload
         assert "一般提供" in prompt
-        assert "更新日 2026-12-18" in info["facts"][-1]
-        assert "Kairo Search 3" in info["facts"][-1]
+        assert "更新日 2026-12-18" in untagged(request)["facts"]
+        assert "Kairo Search 3" in untagged(request)["facts"]
         result = sample["responses"][stage]
         return dict(result, reference=request["reference"]) if stage == "check" else result
 
