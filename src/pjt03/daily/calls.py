@@ -350,8 +350,6 @@ class Calls:
         )
         if cached is not None:
             return cached
-        if getattr(self, "cache_only", False):
-            raise Hold("RECOVERY_UNAVAILABLE")
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.runtime import credential
 

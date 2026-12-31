@@ -211,7 +211,7 @@ make daily-reader
 #### ほかの話題を見つける方法
 
 - Web検索やHugging Face Hubで見つけた候補のうち、[主要18社](docs/detailed-design/04-collection.md#publisher-hints)の新しいモデル発表を運営画面で優先表示する（日本語版・他言語版は優先枠を1つにまとめ、他社の発表も候補に残す）。
-- OpenAI、Anthropic、Google DeepMind、GitHub、CodeZine、Publickeyの[公開情報を調査](docs/evaluation/release-replay.md#media-gaps)し、記事の候補が少ない日に別の媒体で発表があったかを調べた。記事ごとに利用条件と事実を確認できた発表は、[選定・原稿作成・照合を経て運営画面の確認待ちに加える](docs/detailed-design/04-collection.md#press-intake)。記事本文やRSSの説明文はAIへ送らない。
+- OpenAI、Anthropic、Google DeepMind、GitHub、CodeZine、Publickeyの[公開情報を調査](docs/evaluation/release-replay.md#media-gaps)し、記事の候補が少ない日に別の媒体で発表があったかを調べた。確認できた発表から原稿を作る試行も行い、終了後に専用の処理を削除した。
 - 製品の公式発表のほか、[利用条件を確認した報道記事・モデルカード・公開記録](docs/requirements.md#source-policy)も原稿の根拠にできる。運営者が確認した[報道RSS](docs/detailed-design/04-collection.md#media-intake)からは複数社の発表を拾い、誰が何を報じたかを明記する。検索結果の説明やHubの一覧だけで記事は作らない。
 
 | 情報源 | 用途と確認状況 | 利用条件 |

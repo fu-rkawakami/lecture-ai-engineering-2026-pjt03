@@ -1045,3 +1045,82 @@ def test_web_check_recovery_and_zero_publication(isolated, monkeypatch, retry, a
     assert wake(isolated) == "OK"
     assert store.get("MONITOR", day)["state"] == "OK"
     assert len(calls) == 5
+
+
+def test_legacy_press_records_are_rejected_and_ignored(isolated, monkeypatch):
+    from datetime import date
+    from unittest.mock import Mock
+
+    from test_discovery_pipeline import CURVE, DATA, RELEASE
+
+    from pjt03.common.clock import millis
+    from pjt03.common.config import digest, encoded
+    from pjt03.daily import followup
+    from pjt03.daily.desk import minute
+    from pjt03.daily.harvest import HarvestError
+    from pjt03.operations import discovery, releases, shared_run, worker
+
+    store, clock = isolated
+    day = date(2026, 12, 24)
+    clock.at = minute(date(2026, 12, 23), 12)
+    binding = store.get("SETUP", "READY")
+    discovery.configure(
+        binding,
+        dict(
+            routes=["durability"],
+            metadata=True,
+            search_bounds_verified=False,
+            policy_id="test",
+            min_interval_s=300,
+            until=millis(early.STOP),
+        ),
+    )
+    eid, fp, basis = "a" * 64, "b" * 64, "c" * 64
+    rights = dict(
+        press="openai",
+        approval=fp,
+        basis=basis,
+        event=eid,
+        day=str(day),
+        grant=binding["grant"],
+        plan=digest(encoded(binding["discovery_plan"])),
+        review_until=millis(minute(day, 7, 15)) // 1000,
+        until=millis(early.STOP),
+        version="v1",
+        routes=["press"],
+        source_kind="official",
+        source_date="2026-12-23",
+    )
+    binding.setdefault("primary_approvals", []).append(fp)
+    binding["press_grants"] = {fp: basis}
+    binding["release_grants"] = {fp: digest(encoded(rights))}
+    row = dict(
+        pk="NEWS",
+        sk=eid,
+        state="READY",
+        due=str(day),
+        review_until=rights["review_until"],
+        evidence=dict(source_version="v1", facts=["fictional fact"]),
+        release=dict(rights=rights, version="v1"),
+    )
+    marker = dict(pk="PRESS", sk=str(day), state="PENDING", grant=binding["grant"])
+    store.commit(binding, row, marker)
+    desk = Desk(store, clock, runtime.active(store, clock.now()))
+    assert releases.allowed(binding, rights, clock.now()) is False
+    assert desk._usable(row, binding, at=clock.now()) is False
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        followup._source(desk, day, row)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        releases.revoke(desk, eid, 1)
+    with pytest.raises(ValueError):
+        worker.execute(*isolated, {"action": "prepare_press", "edition": str(day)}, lane="job")
+    assert "press_grants" not in shared_run._rules(binding)
+    old = encoded(dict(DATA, data_through="2026-12-23", releases=[dict(RELEASE, day="2026-11-01")]))
+    monkeypatch.setattr(
+        discovery, "safe_get", Mock(side_effect=lambda url, *a, **k: {CURVE: old}[url])
+    )
+    clock.at = minute(date(2026, 12, 23), 16)
+    with pytest.raises(HarvestError, match="INVALID_FEED"):
+        discovery.discover(desk, day, Mock(side_effect=HarvestError("INVALID_FEED")))
+    board = store.get(discovery.BOARD, str(day))
+    assert board["refresh_papers"] is True and "paper_failure" not in board

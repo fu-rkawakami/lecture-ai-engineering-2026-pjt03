@@ -217,7 +217,7 @@ def allowed_published_view(desk, row, binding, real_now, *, at) -> bool:
             and rights.get("review_until") == row["review_until"]
             and release.get("version") == row["evidence"].get("source_version")
             and (
-                not ("record_grant" in rights or "bulletin" in rights or "press" in rights)
+                not ("record_grant" in rights or "bulletin" in rights)
                 or rights.get("version") == release["version"]
             )
             and rights.get("grant") == desk.permit.grant
