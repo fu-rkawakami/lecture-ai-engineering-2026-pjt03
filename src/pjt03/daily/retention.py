@@ -2,9 +2,7 @@
 
 from datetime import UTC, datetime
 
-from botocore.exceptions import ClientError
-
-from pjt03.adapters.dynamo import Store, pack, unpack
+from pjt03.adapters.dynamo import Conflict, Store, pack, unpack
 from pjt03.common.clock import closed, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily import early
@@ -65,13 +63,10 @@ def _purge(store, row, *, redact=False, expiry=None):
             request["ConditionExpression"] += " AND attribute_exists(#reason)"
             request["ExpressionAttributeNames"]["#reason"] = "reason"
             request["ExpressionAttributeValues"].update(pack({":next": revision + 1}))
-            store.client.update_item(**request, UpdateExpression="SET #rev = :next REMOVE #reason")
-        else:
-            store.client.delete_item(**request)
+            request["UpdateExpression"] = "SET #rev = :next REMOVE #reason"
+        store.erase("Update" if redact else "Delete", request)
         return 1
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise
+    except Conflict:
         current = store.get(row["pk"], row["sk"])
         if not current or (redact and "reason" not in current):
             return 0

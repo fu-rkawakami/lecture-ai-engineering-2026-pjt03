@@ -5,7 +5,7 @@ from datetime import date
 from pjt03.adapters.dynamo import Store
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.operations import runtime
-from pjt03.operations.owner_window import CURRENT, Window
+from pjt03.operations.owner_window import CURRENT, Window, ledger_id, same_revision
 from pjt03.reader.contract import ApiError
 
 
@@ -23,11 +23,14 @@ def current(store, clock, owner, *, stopped=False):
     """Open the run named by the fixed row. Only the session status may open a stopped one."""
     if store.settings != OperationsLedger("early"):
         return None
+    ledger = ledger_id()
     marker = store.get(*CURRENT)
-    if not marker:
+    if not marker and ledger is None:
         return None
-    if marker["owner"] != digest(encoded(owner)):
+    if marker and marker["owner"] != digest(encoded(owner)):
         raise ApiError(403, "FORBIDDEN")
+    if marker.get("ledger_id") != ledger:
+        raise ApiError(409, "UNAVAILABLE")  # Only one of the two is pinned, or they disagree.
     if not isinstance(store, Window):
         store = Window(store, marker["run_id"])
     elif store.run_id != marker["run_id"]:
@@ -73,13 +76,18 @@ class Run:
             raise Hold("PERMISSION_CHANGED")
         return setup
 
+    def unchanged(self):
+        """The condition that the current row, its run and its ledger are still those checked."""
+        return same_revision(self.base, CURRENT, self.marker["revision"])
+
 
 def switch(store, clock, owner, run_id, *, enabled):
     """Operator procedure. Stop or resume exactly this run, then read the state back."""
     run = named(current(store, clock, owner, stopped=True), run_id)
     setup = run.check(stopped=True)
     if enabled is ("paused" in setup):
-        runtime.toggle(run.base, clock.now(), dict(revision=setup["revision"], enabled=enabled))
+        body = dict(revision=setup["revision"], enabled=enabled)
+        runtime.toggle(run.base, clock.now(), body, extra_checks=[run.unchanged()])
     return run.check(stopped=True)
 
 

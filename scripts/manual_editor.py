@@ -9,7 +9,7 @@ from botocore.config import Config
 
 from pjt03.common.clock import JST, utc
 from pjt03.common.config import Hold, digest
-from pjt03.operations.owner_window import CURRENT, SEND_KEY, same_revision
+from pjt03.operations.owner_window import SEND_KEY
 from pjt03.operations.shared_io import SEND_MARGIN
 from pjt03.operations.shared_run import session
 
@@ -36,11 +36,15 @@ def invoke(aws, run, *, send_until: datetime, code_sha256: str):
     )
     with closing(aws.client("lambda", region_name="us-east-1", config=config)) as client:
         fn = client.get_function_configuration(FunctionName=FUNCTION)
+        env = fn.get("Environment", {})
         if (
             fn["CodeSha256"] != code_sha256
             or fn["Handler"] != "bootstrap.editor"
             or fn["State"] != "Active"
             or fn["LastUpdateStatus"] != "Successful"
+            or "Error" in env
+            or not env.get("Variables")
+            or env["Variables"].get("EDITORIAL_LEDGER_ID") != run.base.ledger_id
         ):
             raise Hold("REVISION_MISMATCH")
         # Only a hash is stored. A later authorization invalidates the previous token.
@@ -60,7 +64,7 @@ def invoke(aws, run, *, send_until: datetime, code_sha256: str):
                 send_until=stamp,
                 expires_at=stamp,
             ),
-            extra_checks=(same_revision(run.base, CURRENT, run.marker["revision"]),),
+            extra_checks=(run.unchanged(),),
             active_grant=permit.grant,
             setup_revision=owner_revision,
         )

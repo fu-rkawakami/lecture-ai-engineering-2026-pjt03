@@ -138,9 +138,9 @@ class Store:
             ExpressionAttributeValues=pack({":rev": revision}),
         )
 
-    def absent(self, pk: str, sk: str) -> dict:
-        """A transaction item that holds only while there is no such row."""
-        return self._condition(pk, sk, "attribute_not_exists(pk)")
+    def absent(self, pk: str, sk: str, field: str = "pk") -> dict:
+        """A transaction item that holds only while there is no such row, or no such field on it."""
+        return self._condition(pk, sk, f"attribute_not_exists({field})")
 
     def get(self, pk: str, sk: str) -> Row:
         response = self.client.get_item(
@@ -276,6 +276,11 @@ class Store:
                 put["ExpressionAttributeValues"].update(pack({":who": owner, ":now": now}))
             actions.append({"Put": put})
         actions.extend(self._extra_checks())
+        self._transact(actions)
+        for row in rows:
+            row["revision"] = row.get("revision", 0) + 1
+
+    def _transact(self, actions):
         try:
             self.client.transact_write_items(TransactItems=actions)
         except ClientError as exc:
@@ -291,5 +296,13 @@ class Store:
             ):
                 raise Conflict from None
             raise
-        for row in rows:
-            row["revision"] = row.get("revision", 0) + 1
+
+    def erase(self, kind: str, request: dict) -> None:
+        """Send one conditional Delete or Update. Raise Conflict if the row has changed."""
+        send = self.client.delete_item if kind == "Delete" else self.client.update_item
+        try:
+            send(**request)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            raise Conflict from None

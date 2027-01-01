@@ -168,7 +168,7 @@ def install(store, now, body):
     )
 
 
-def toggle(store, now, body):
+def toggle(store, now, body, **conditions):
     exact(body, "revision enabled")
     row = store.get("SETUP", "READY")
     if (
@@ -192,4 +192,5 @@ def toggle(store, now, body):
     store.commit(
         row,
         dict(pk="CONTROL", sk=f"AUDIT#{row['revision']}", enabled=body["enabled"], at=millis(now)),
+        **conditions,
     )

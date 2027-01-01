@@ -54,14 +54,13 @@ resource "aws_lambda_function" "editor" {
   memory_size      = 512
   timeout          = 900
   environment {
-    variables = {
+    variables = merge(local.manual_environment, {
       TABLE             = aws_dynamodb_table.early[0].name
       PURPOSE           = "early"
-      MANUAL_ENABLED    = "true"
       LIVE_ENABLED      = "false"
       OWNER_SUB         = var.owner_sub
       OPENAI_SECRET_ARN = var.openai_secret_arn
-    }
+    })
   }
   depends_on = [aws_iam_role_policy.editor]
 }
