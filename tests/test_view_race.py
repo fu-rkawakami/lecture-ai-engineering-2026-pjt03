@@ -58,10 +58,17 @@ class Page(Opened):
         """The views of this article and the receipts of any article."""
         return self.stat().get("views", 0), len(list(self.store.query("OP", "")))
 
-    def put(self, **values):
-        """A row exactly as some writer left it, with or without a revision."""
-        row = dict(pk=self.store.partition("STATS"), sk=f"{self.day}#{self.key}", **values)
-        self.store.client.put_item(TableName=self.store.table, Item=pack(row))
+    def key_of_stat(self):
+        return self.store.key("STATS", f"{self.day}#{self.key}")
+
+    def put(self, item):
+        """A row exactly as some writer left it, in the form of the database."""
+        item = self.key_of_stat() | item
+        self.store.client.put_item(TableName=self.store.table, Item=item)
+
+    def raw(self):
+        found = self.store.client.get_item(TableName=self.store.table, Key=self.key_of_stat())
+        return {k: v for k, v in found["Item"].items() if k not in ("pk", "sk")}
 
     def old_add(self):
         """The current way for ordinary readers. It never looks at a revision."""
@@ -253,29 +260,22 @@ def test_only_ordinary_readers_are_counted(page, monkeypatch, asks):
     assert page.saved() == (0, int(asks))
 
 
-@pytest.mark.parametrize(
-    "row",
-    [
-        None,
-        dict(views=4),
-        dict(views=4, revision=0),
-        dict(views=4, revision=9),
-        dict(views=0, revision=9),
-        dict(views=0),
-        dict(other=7),
-        dict(other=7, revision=0),
-        dict(other=7, revision=9),
-    ],
-    ids=str,
+OTHERS = dict(  # Nothing writes these today. Each is kept in the very form it is stored in.
+    unexpected={"NULL": True},
+    expires_at={"N": "4"},
+    sim_expires={"N": "1.5"},
+    deep={"M": {"list": {"L": [{"NULL": True}, {"N": "0.25"}]}, "names": {"SS": ["a"]}}},
 )
+
+
+@pytest.mark.parametrize("others", [{}, OTHERS], ids=["usual", "others"])
+@pytest.mark.parametrize("revision", [None, 1, 9])
 @only_questions
-def test_every_kind_of_saved_row_is_raised_by_one(page, row):
-    if row is not None:
-        page.put(**row)
+def test_a_saved_row_is_raised_and_otherwise_kept(page, revision, others):
+    row = dict(pack(dict(views=3, revision=revision)), **others)
+    page.put(row)
     page.read()
-    row = row or {}
-    expected = dict(row, views=row.get("views", 0) + 1, revision=row.get("revision", 0) + 1)
-    assert {k: v for k, v in page.stat().items() if k not in ("pk", "sk")} == expected
+    assert page.raw() == row | pack(dict(views=4, revision=(revision or 0) + 1))
 
 
 @pytest.mark.parametrize(
@@ -283,13 +283,10 @@ def test_every_kind_of_saved_row_is_raised_by_one(page, row):
     [
         (None, dict(views=1)),
         (dict(views=4), dict(views=5)),
-        (dict(views=4), dict(views=4, revision=0)),
-        (dict(views=4, revision=0), dict(views=4)),
+        (dict(views=4), dict(views=4, revision=1)),
         (dict(views=4, revision=9), dict(views=5, revision=9)),
         (dict(views=4, revision=9), dict(views=4, revision=10)),
-        (dict(other=7), dict(views=1, other=7)),
-        (dict(other=7), dict(views=0, other=7)),
-        (dict(other=7), dict(other=7, revision=0)),
+        (dict(views=4, revision=9), dict(views=4)),
     ],
     ids=str,
 )
@@ -297,7 +294,7 @@ def test_every_kind_of_saved_row_is_raised_by_one(page, row):
 def test_any_change_of_the_number_or_the_revision_is_a_conflict(page, monkeypatch, before, after):
     """Each is read again, and raised from what it then is. Nothing is overwritten."""
     if before is not None:
-        page.put(**before)
+        page.put(pack(before))
     sent, write = [], page.store.client.transact_write_items
 
     def record(**kwargs):
@@ -305,23 +302,33 @@ def test_any_change_of_the_number_or_the_revision_is_a_conflict(page, monkeypatc
         return write(**kwargs)
 
     monkeypatch.setattr(page.store.client, "transact_write_items", record)
-    before_transaction(page, monkeypatch, lambda: page.put(**after))
+    before_transaction(page, monkeypatch, lambda: page.put(pack(after)))
     page.read()
     assert len(sent) == 2
-    expected = dict(after, views=after.get("views", 0) + 1, revision=after.get("revision", 0) + 1)
-    assert {k: v for k, v in page.stat().items() if k not in ("pk", "sk")} == expected
+    assert page.raw() == pack(dict(views=after["views"] + 1, revision=after.get("revision", 0) + 1))
     assert page.saved()[1] == 1
 
 
-@pytest.mark.parametrize("field", ["views", "revision"])
-@pytest.mark.parametrize("bad", [-1, True, "4", [4]], ids=str)
+@pytest.mark.parametrize(
+    "row",
+    [
+        {},  # A row with nothing but its key is not a missing row.
+        dict(revision={"N": "9"}),
+        *[dict(views=bad, revision={"N": "9"}) for bad in ({"N": "0"}, {"N": "-1"}, {"N": "1.5"})],
+        *[dict(views=bad) for bad in ({"S": "4"}, {"BOOL": True}, {"NULL": True})],
+        *[
+            dict(views={"N": "4"}, revision=bad)
+            for bad in ({"N": "0"}, {"N": "-1"}, {"NULL": True})
+        ],
+    ],
+    ids=str,
+)
 @only_questions
-def test_a_damaged_count_is_neither_used_nor_repaired(page, field, bad):
-    page.put(**(dict(views=4, revision=9) | {field: bad}))
-    before = page.stat()
+def test_a_damaged_count_is_neither_used_nor_repaired(page, row):
+    page.put(row)
     with pytest.raises(Hold, match="STORE_CONFLICT"):
         page.read()
-    assert page.stat() == before and not list(page.store.query("OP", ""))
+    assert page.raw() == row and not list(page.store.query("OP", ""))
 
 
 @only_questions
@@ -414,15 +421,13 @@ def test_local_view_after_the_article_closed(local_database, page, monkeypatch, 
     assert page.saved() == (0, 0)
 
 
-@pytest.mark.parametrize(
-    "row", [dict(views=4), dict(views=4, revision=0), dict(other=7), dict(other=7, revision=9)]
-)
+@pytest.mark.parametrize("revision", [None, 9])
 @only_questions
-def test_local_saved_rows(local_database, page, row):
-    page.put(**row)
+def test_local_saved_rows(local_database, page, revision):
+    row = dict(pack(dict(views=3, revision=revision)), **OTHERS)
+    page.put(row)
     page.read()
-    expected = dict(row, views=row.get("views", 0) + 1, revision=row.get("revision", 0) + 1)
-    assert {k: v for k, v in page.stat().items() if k not in ("pk", "sk")} == expected
+    assert page.raw() == row | pack(dict(views=4, revision=(revision or 0) + 1))
 
 
 @only_daily
