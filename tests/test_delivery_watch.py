@@ -5,15 +5,12 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from test_early_harvest import ir
-from test_early_operations import isolated as isolated
 from test_operations import env as env
 from test_operations import mock_services, start, wake
 
 from pjt03.adapters.dynamo import pack, unpack
 from pjt03.common.clock import FixtureClock, millis, slot_id, utc
 from pjt03.common.config import OperationsLedger
-from pjt03.daily import early
 from pjt03.daily.harvest import DAILY_START
 from pjt03.daily.web_check import _identity
 from pjt03.operations import watch
@@ -23,16 +20,15 @@ CTX = SimpleNamespace(
 )
 
 
-@pytest.fixture(params=["early", "daily"])
-def session(request, monkeypatch, capsys):
-    purpose = request.param
-    owner = purpose == "early"
-    start = early.FIRST_RUN if owner else DAILY_START.replace(hour=18)
-    end = early.STOP if owner else DAILY_START + timedelta(days=16)
+@pytest.fixture
+def session(monkeypatch, capsys):
+    purpose = "daily"
+    start = DAILY_START.replace(hour=18)
+    end = DAILY_START + timedelta(days=16)
     day = (start + timedelta(days=1)).replace(hour=7, minute=15)
     key = day.date().isoformat()
     clock = FixtureClock(start)
-    prefix = "" if owner else "DAILY#"
+    prefix = "DAILY#"
     for name, value in dict(
         ACCOUNT_ID="000000000000",
         TABLE=OperationsLedger.table,
@@ -168,16 +164,12 @@ def test_sdk_error_never_exposes_content(session, monkeypatch):
     session.run(session.day, "UNVERIFIED")
 
 
-@pytest.mark.parametrize("environment", ["env", "isolated"])
-def test_watch_real_worker_records_without_waking_job(request, monkeypatch, environment):
+def test_watch_real_worker_records_without_waking_job(env, monkeypatch):
     # Mock DynamoDB and service calls only. Read the actual receipt shapes from the worker.
-    stack = request.getfixturevalue(environment)
+    stack = env
     store, clock = stack
-    if environment == "env":
-        start(stack)
-        calls = mock_services(stack, monkeypatch)
-    else:
-        calls = mock_services(stack, monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    start(stack)
+    calls = mock_services(stack, monkeypatch)
     monkeypatch.setattr(watch, "Clock", lambda: clock)
     monkeypatch.setattr(watch, "client", lambda service: store.client)
 

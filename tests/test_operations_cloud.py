@@ -458,7 +458,7 @@ def test_truncated_product_survives_resume(job, isolated, monkeypatch, stage, ca
     assert label in str(call(isolated, "admin/discovery"))
 
 
-def garden_job(job, *, extra=False):
+def garden_job(job):
     from test_cloud_notes import garden
 
     desk, _ = job
@@ -467,26 +467,6 @@ def garden_job(job, *, extra=False):
     desk.clock.at = minute(due - timedelta(days=1), 21)
     binding = desk.store.get("SETUP", "READY")
     binding["garden_grant"] = updates.garden_grant(key, desk.permit.grant)
-    if extra:
-        desk.store.commit(
-            dict(pk="NIGHT", sk=str(due), state="DONE", received=0, grant=desk.permit.grant)
-        )
-        desk.store.commit(
-            dict(
-                pk="CLOUD_NOTES",
-                sk=str(due),
-                state="DONE",
-                matched=0,
-                grant=desk.permit.grant,
-                rule=key,
-            )
-        )
-        binding["garden_supplement"] = dict(
-            due=str(due),
-            rule=key,
-            grant=desk.permit.grant,
-            ids=[updates.note_id("Claude Opus 8.7", "GA", "2026-12-21")],
-        )
     desk.store.commit(binding)
     journal = discovery._journal(
         desk.store, desk.clock, due, desk.permit, binding["discovery_plan"]
@@ -513,68 +493,6 @@ def test_garden_owner_grant_expires_and_revocation_blocks_cached_draft(job):
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         updates.collect(desk, due, journal)
     assert journal.runs.get.call_count == 1
-
-
-def test_garden_supplement_preserves_empty_issue_and_never_retries(job, monkeypatch):
-    from pjt03.editorial import paper_pilot
-
-    desk, due, journal = garden_job(job, extra=True)
-    store = desk.store
-    before = [store.get(pk, str(due)) for pk in ("NIGHT", "CLOUD_NOTES")]
-    monkeypatch.setattr(discovery, "_journal", lambda *args: journal)
-
-    def edit(events, *args, **kwargs):
-        (event,) = events
-        assert event.lead.announcement.product == "Claude Opus 8.7"
-        return [dict(event_id=event.event_id, status="HELD", reason="OFF_TOPIC")]
-
-    monkeypatch.setattr(paper_pilot, "edit_events", edit)
-    result = updates.supplement_garden(store, desk.clock, desk.permit)
-    assert result["outcomes"][0]["status"] == "HELD"
-    assert updates.supplement_garden(store, desk.clock, desk.permit)["state"] == "DUPLICATE"
-    assert before == [store.get(pk, str(due)) for pk in ("NIGHT", "CLOUD_NOTES")]
-    assert journal.runs.get.call_count == 1
-    assert not desk.rows()
-
-
-def test_supplement_without_empty_selection_or_exact_scope_cannot_send(job):
-    desk, due, journal = garden_job(job)
-    with pytest.raises(Hold, match="PURPOSE_DENIED"):
-        updates.collect(desk, due, journal, supplement=True)
-    journal.runs.get.assert_not_called()
-
-
-def test_supplement_rejects_unapproved_sibling_before_any_model_call(job):
-    from test_cloud_notes import garden
-
-    desk, due, journal = garden_job(job, extra=True)
-    journal.runs.get.return_value = feed(garden() + garden("Sonnet")).replace(b"18", b"21")
-    with pytest.raises(Hold, match="EVIDENCE_CHANGED"):
-        updates.collect(desk, due, journal, supplement=True)
-    assert not desk.store.get("CACHE", f"CLOUD_RECOVERY#{due}")
-    assert not desk.rows()
-
-
-def test_garden_owner_job_reads_only_pinned_feed_and_runs_once(job, isolated, monkeypatch):
-    from test_operations import mock_services
-
-    from pjt03.operations.worker import execute
-
-    desk, due, journal = garden_job(job, extra=True)
-    services = mock_services(isolated, monkeypatch)
-    monkeypatch.setattr(discovery, "safe_get", journal.runs.get)
-    request = {"action": "supplement_garden"}
-    with pytest.raises(ValueError):
-        execute(desk.store, desk.clock, dict(request, url=cloud.FEED), lane="job")
-    result = execute(desk.store, desk.clock, request, lane="job")
-    assert result["state"] == "DONE"
-    assert len(result["outcomes"]) == 1
-    assert execute(desk.store, desk.clock, request, lane="job") == {"state": "DUPLICATE"}
-    assert services.count("select") == 1 and services.count("article") >= 1
-    assert services.count("check") >= 1
-    journal.runs.get.assert_called_once_with(cloud.FEED, (cloud.FEED,), kind="rss")
-    assert not desk.store.get("ISSUE", str(due))
-    assert all(row["state"] == "READY" for row in desk.rows())
 
 
 def test_only_an_explicit_speed_control_supplies_a_k11_comparison(job, monkeypatch):
@@ -609,43 +527,6 @@ def test_only_an_explicit_speed_control_supplies_a_k11_comparison(job, monkeypat
     monkeypatch.setattr(Calls, "__call__", lambda *a, **kw: {})
     with pytest.raises(SelectionHold):
         handler(event, "select")
-
-
-def test_review_modes_reuses_evidence_and_never_repeats_selection(job, isolated, monkeypatch):
-    from test_operations import mock_services
-
-    from pjt03.operations.worker import execute
-
-    desk, due, journal = garden_job(job, extra=True)
-    store = desk.store
-    (event,), _ = updates.collect(desk, due, journal, supplement=True)
-    original = dict(
-        state="DONE",
-        outcomes=[dict(event_id=event.event_id, status="EXCLUDED", reason="NOT_RELEVANT")],
-    )
-    receipt = store.get("CLOUD_RECOVERY", str(due))
-    receipt["supplement"] = original
-    store.commit(receipt)
-    from test_six_articles import SIX, script
-
-    monkeypatch.setitem(SIX, "title", "高速モードの提供")
-    monkeypatch.setitem(SIX, "summary", "速度の設定を選べる。")
-    monkeypatch.setitem(SIX, "detail", "高速モードに対応した。")
-
-    calls = mock_services(isolated, monkeypatch, legacy=False)
-    script(monkeypatch, calls)
-    request = {"action": "review_garden_modes"}
-    result = execute(store, desk.clock, request, lane="job")
-    assert result["state"] == "DONE"
-    assert "article" in calls and "check" in calls and "select" not in calls
-    row = store.get("NEWS", event.event_id)
-    assert row, result
-    assert row["item"]["primary"] == 10 and "selection_rule" not in row["release"]
-    assert "K11" not in str(row)
-    assert execute(store, desk.clock, request, lane="job") == dict(state="DUPLICATE")
-    assert store.get("CLOUD_RECOVERY", str(due))["supplement"] == original
-    assert journal.runs.get.call_count == 1
-    assert not store.get("ISSUE", str(due))
 
 
 @pytest.mark.parametrize("inline", [True, False])
