@@ -462,6 +462,8 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
         if (result.status === "rejected" && [401, 403].includes(result.reason)) throw result.reason;
       }
       if (sharedDaily && daily.status === "rejected" && daily.reason === 409) {
+        // The gate checks for a pause or a switch. Keep unsaved edits for the same run.
+        if (run) throw 409;
         setDesk(undefined);
         setBatch(undefined);
         setCosts(undefined);
@@ -828,7 +830,7 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                             try {
                               data = await admin<ApiCosts>("costs");
                             } catch (e) {
-                              if (sharedDaily && e === 409) {
+                              if (!run && sharedDaily && e === 409) {
                                 setDesk(undefined);
                                 setBatch(undefined);
                                 setCosts(undefined);
