@@ -7,6 +7,7 @@ from pjt03.common.clock import JST, Clock, closed, millis, utc
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import RETENTION, rehearsal
 from pjt03.daily import early
+from pjt03.daily.approval import APPROVAL_REVISION
 from pjt03.daily.desk import minute
 from pjt03.operations import runtime
 from pjt03.operations.manual import Run, current, plain, rules
@@ -41,6 +42,7 @@ def _kind(pk, sk):
         return "timed"
     if (
         pk in _RECORDS
+        or (pk, sk) == APPROVAL_REVISION
         or pk.startswith(("PROBE#", "PROBE_DAY#"))
         or (pk.startswith("INBOX#") and sk == "STATE")
     ):

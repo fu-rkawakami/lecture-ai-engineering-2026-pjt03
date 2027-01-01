@@ -10,6 +10,10 @@ from pjt03.editorial.checks import (
 )
 from pjt03.editorial.selection import Hold, legacy_fields
 
+# In a pinned ledger this row only counts the approvals. It has no text, permission or end.
+# Every approval saves it, and an issue is final only if it has not changed since the selection.
+APPROVAL_REVISION = ("DECISION", "APPROVAL_REVISION")
+
 
 def _freshness(row):
     # Preserve both historical digests byte-for-byte when the version is absent.

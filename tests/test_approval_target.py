@@ -5,6 +5,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ReadTimeoutError
 from manual_case import RUN, begin, current, inputs, pin
 from test_daily_harvest import issue as feed
 from test_early_harvest import ir
@@ -20,6 +21,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import desk as desk_module
 from pjt03.daily import early, jobs, reserve
 from pjt03.daily.approval import (
+    APPROVAL_REVISION,
     applies,
     approved_attachment,
     article_seal,
@@ -29,6 +31,7 @@ from pjt03.daily.approval import (
 from pjt03.daily.desk import Desk, minute
 from pjt03.daily.policy import Permit
 from pjt03.daily.publication import prepare_issue
+from pjt03.daily.retention import expire
 from pjt03.operations import manual, releases, shared_run
 from pjt03.operations.owner_window import CURRENT
 from pjt03.reader.contract import ApiError
@@ -633,7 +636,7 @@ def test_a_question_joins_an_approval_only_while_all_its_issues_are_open(
 
 @pytest.mark.parametrize("case", ["later", "target", "ended", "damaged"])
 def test_no_decision_makes_an_unselected_approval_fit_the_issue(isolated, ready, monkeypatch, case):
-    """So the publication has nothing to select again, and the issue is right as it stands."""
+    """Whether or not the publication selects again, it never carries this article."""
     decide(isolated)
     store = desk(isolated).store
     row = store.get("NEWS", A)
@@ -658,6 +661,9 @@ def test_no_decision_makes_an_unselected_approval_fit_the_issue(isolated, ready,
             outcome.append(exc.reason)
 
     before_write(monkeypatch, add_question)
+    if case == "later":  # Any saved approval asks for a new selection, which finds the same.
+        with pytest.raises(Conflict):
+            target.publish()
     assert target.publish()["ids"] == []
     after = news(isolated)
     assert after["approval"] == row["approval"] and after["state"] == "APPROVED"
@@ -666,6 +672,208 @@ def test_no_decision_makes_an_unselected_approval_fit_the_issue(isolated, ready,
     if case == "later":  # Its own issue still carries both parts.
         assert publisher(isolated, NEXT_DAY).publish()["ids"] == [A]
         assert news(isolated)["with_question"]
+
+
+def counter(isolated):
+    return desk(isolated).store.get(*APPROVAL_REVISION).get("revision", 0)
+
+
+def between(monkeypatch, *actions):
+    """Run one action after each of the next selections, just before that issue is saved."""
+    select, waiting = Desk.select, list(actions)
+
+    def select_then_act(self, *args):
+        result = select(self, *args)
+        if waiting:
+            before_write(monkeypatch, waiting.pop(0))
+        return result
+
+    monkeypatch.setattr(Desk, "select", select_then_act)
+
+
+@pytest.mark.parametrize("approved_before", [False, True])
+@pytest.mark.parametrize("case", ["rechecked", "new"])
+def test_an_article_that_only_now_became_ready_is_not_left_out(
+    isolated, ready, monkeypatch, case, approved_before
+):
+    """The selection could not know the version of this article, or not even the article."""
+    if approved_before:
+        decide(isolated, key=B)
+    move(isolated, 20, day=DUE_DAY - timedelta(days=1))
+    store = desk(isolated).store
+    row = store.get("NEWS", A)
+    if case == "rechecked":
+        store.commit(dict(row, state="RECHECK"))
+    else:
+        store.client.delete_item(TableName=store.table, Key=store.key("NEWS", A))
+
+    def finish_and_approve():
+        saved = news(isolated)
+        desk(isolated).store.commit(dict(row, revision=saved.get("revision", 0)))
+        decide(isolated)
+
+    between(monkeypatch, finish_and_approve)
+    assert counter(isolated) == approved_before
+    shared_run.advance(current(isolated), DUE_DAY)
+    issue = desk(isolated).store.get("ISSUE", str(DUE_DAY))
+    assert sorted(issue["ids"]) == ([A, B] if approved_before else [A])
+    assert counter(isolated) == 1 + approved_before
+
+
+def test_an_approval_between_two_pages_is_not_left_out(isolated, ready, monkeypatch):
+    client, pages = isolated[0].client, []
+    query = client.query
+
+    def one_by_one(**kwargs):
+        if not kwargs["ExpressionAttributeValues"][":pk"]["S"].endswith("#NEWS"):
+            return query(**kwargs)
+        assert kwargs["ConsistentRead"] is True and "IndexName" not in kwargs
+        result = query(**kwargs, Limit=1)
+        pages.append([item["sk"]["S"] for item in result["Items"]])
+        if len(pages) == 1:
+            decide(isolated)  # Its page was already read, as not approved.
+        return result
+
+    target = publisher(isolated)
+    monkeypatch.setattr(client, "query", one_by_one)
+    with pytest.raises(Conflict):
+        target.publish()
+    assert pages[:2] == [[A], [B]]
+    assert target.publish()["ids"] == [A]
+
+
+def test_repeated_approvals_stop_the_move_and_lose_nothing(isolated, ready, monkeypatch):
+    move(isolated, 20, day=DUE_DAY - timedelta(days=1))
+    between(monkeypatch, lambda: decide(isolated), lambda: decide(isolated, key=B))
+    before = current(isolated).marker
+    with pytest.raises(ApiError, match="UNAVAILABLE"):
+        shared_run.advance(current(isolated), DUE_DAY)
+    store = desk(isolated).store
+    assert not store.get("ISSUE", str(DUE_DAY)) and current(isolated).marker == before
+    assert {store.get("NEWS", key)["state"] for key in (A, B)} == {"APPROVED"}
+    assert sorted(publisher(isolated).publish()["ids"]) == [A, B]
+
+
+def test_an_interrupted_move_refuses_approvals_until_it_is_resumed(isolated, ready, monkeypatch):
+    """Tomorrow's issue is final but the time was not saved. Moving again repairs that."""
+    allow_carry(isolated, A)
+    store = desk(isolated).store
+    row, setup = store.get("NEWS", B), store.get("SETUP", "READY")
+    rights = row["release"]["rights"]
+    row["due"] = rights["day"] = str(NEXT_DAY)
+    row["review_until"] = rights["review_until"] = row["review_until"] + 86400
+    setup["release_grants"][rights["approval"]] = digest(encoded(rights))
+    store.commit(row, setup)
+    allow_carry(isolated, B)
+    save_time = shared_run._save
+
+    def lost(*args):
+        raise Conflict
+
+    monkeypatch.setattr(shared_run, "_save", lost)
+    with pytest.raises(Conflict):
+        shared_run.advance(current(isolated), NEXT_DAY)
+    with pytest.raises(Conflict):
+        decide(isolated)
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        decide(isolated, key=B)
+    assert not decisions(isolated) and counter(isolated) == 0
+    monkeypatch.setattr(shared_run, "_save", save_time)
+    shared_run.advance(current(isolated), NEXT_DAY)
+    decide(isolated, key=B)
+    following = NEXT_DAY + timedelta(days=1)
+    assert news(isolated, B)["approval"]["first"] == str(following)
+    shared_run.advance(current(isolated), following)
+    assert desk(isolated).store.get("ISSUE", str(following))["ids"] == [B]
+
+
+def test_two_approvals_at_once_ask_the_owner_again(isolated, ready, monkeypatch):
+    before_write(monkeypatch, lambda: decide(isolated, key=B))
+    with pytest.raises(Conflict):
+        decide(isolated)
+    assert news(isolated)["state"] == "READY" and len(decisions(isolated)) == 1
+    assert counter(isolated) == 1
+    decide(isolated)
+    assert counter(isolated) == 2
+
+
+def test_an_unknown_outcome_is_read_again_and_never_sent_again(isolated, ready, monkeypatch):
+    client = isolated[0].client
+    write, sent = client.transact_write_items, []
+
+    def lose_reply(**kwargs):
+        sent.append(write(**kwargs))
+        raise ReadTimeoutError(endpoint_url="https://example.org")
+
+    version, target = news(isolated)["revision"], publisher(isolated)
+    monkeypatch.setattr(client, "transact_write_items", lose_reply)
+    with pytest.raises(ReadTimeoutError):
+        decide(isolated)
+    assert len(sent) == 1 and news(isolated)["state"] == "APPROVED"
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        decide(isolated, version=version)
+    assert len(sent) == counter(isolated) == 1
+    with pytest.raises(ReadTimeoutError):
+        target.publish()
+    assert target.publish()["ids"] == [A] and len(sent) == 2
+
+
+def test_an_unreadable_count_is_not_a_missing_one(isolated, ready, monkeypatch):
+    target = publisher(isolated)
+    get = target.store.client.get_item
+
+    def fail(**kwargs):
+        if kwargs["Key"]["sk"]["S"] == APPROVAL_REVISION[1]:
+            raise ReadTimeoutError(endpoint_url="https://example.org")
+        return get(**kwargs)
+
+    monkeypatch.setattr(target.store.client, "get_item", fail)
+    with pytest.raises(ReadTimeoutError):
+        target.publish()
+    with pytest.raises(ReadTimeoutError):
+        decide(isolated)
+    monkeypatch.setattr(target.store.client, "get_item", get)
+    assert news(isolated)["state"] == "READY"
+    decide(isolated)
+    damaged = dict(pk=target.store.partition("DECISION"), sk=APPROVAL_REVISION[1])
+    target.store.client.put_item(TableName=target.store.table, Item=pack(damaged))
+    with pytest.raises(Conflict):
+        target.publish()
+    with pytest.raises(Conflict):
+        decide(isolated, key=B)
+    assert not desk(isolated).store.get("ISSUE", str(DUE_DAY))
+
+
+def test_the_count_has_no_content_and_no_end(isolated, ready):
+    """Only approvals advance it. Cleaning up after the last end keeps it."""
+    decide(isolated)
+    decide(isolated, "approve_question")
+    decide(isolated, "hide")
+    decide(isolated, "reject", B)
+    key = desk(isolated).store.partition("DECISION"), APPROVAL_REVISION[1]
+    assert table(isolated[0])[key] == dict(pk=key[0], sk=key[1], revision=2)
+    store = desk(isolated).store
+    for revoke in (False, True):
+        expire(store, minute(DUE_DAY + timedelta(days=60), 7), revoke=revoke)
+        assert table(isolated[0])[key]["revision"] == 2
+
+
+def test_an_unpinned_ledger_never_reads_or_writes_the_count(isolated, monkeypatch):
+    prepare(isolated, monkeypatch, pinned=False)
+    client, seen = isolated[0].client, []
+    call = type(client)._make_api_call
+
+    def record(self, name, params):
+        seen.append(repr(params))
+        return call(self, name, params)
+
+    monkeypatch.setattr(type(client), "_make_api_call", record)
+    decide(isolated)
+    decide(isolated, "approve_question")
+    decide(isolated, "approve", B)
+    publish(isolated)
+    decide(isolated, "approve_question", B)
+    assert len(seen) > 20 and not [item for item in seen if APPROVAL_REVISION[1] in item]
 
 
 @pytest.mark.parametrize("published_first", [True, False])

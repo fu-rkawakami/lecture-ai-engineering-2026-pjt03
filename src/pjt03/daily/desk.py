@@ -10,6 +10,7 @@ from pjt03.common.diagnostics import emit_hidden_article_log
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality, warnings
 from pjt03.daily.approval import (
+    APPROVAL_REVISION,
     applies,
     approved_attachment,
     article_seal,
@@ -943,6 +944,10 @@ class Desk:
                 check_news_version(self.store, row)
             bind_draft(row)
         still_open = tuple((ISSUE, day, None) for day in days) if self.target else ()
+        if still_open:
+            # Saved with every approval, so that an issue selected before it is selected again.
+            pk, sk = APPROVAL_REVISION
+            related = (*related, self.store.get(pk, sk) or dict(pk=pk, sk=sk))
         self._commit(row, log, *related, unchanged=still_open)
 
     def select(self, rows, night, at, limit):
@@ -957,36 +962,6 @@ class Desk:
             real_at=self._real_at(),
         )
 
-    def _undecided(self, rows, changes, now):
-        """Pin what an approval, saved after this selection, could still add to the issue.
-
-        An approved article that was not selected needs no pin. Every later decision on it
-        keeps its approval, so none of them can make it fit this issue.
-        """
-        if not self.target:
-            return ()
-        _, cutoff = morning_times(now.date())
-        yesterday = (now.date() - timedelta(days=1)).isoformat()
-        chosen = {row["sk"] for row in changes}
-        pins = []
-        for row in rows:
-            try:
-                if row["state"] == "READY":
-                    wanted = in_issue(row, now, millis(cutoff))
-                else:  # A question for an article of the day before.
-                    wanted = (
-                        row["state"] == "PUBLISHED"
-                        and row.get("listed") == yesterday
-                        and "question_approval" not in row
-                        and not row["with_question"]
-                        and bool(row["item"].get("question"))
-                    )
-                if wanted and row["sk"] not in chosen:
-                    pins.append((NEWS, row["sk"], row["revision"]))
-            except KeyError, TypeError, ValueError, AttributeError:
-                pass  # A damaged record cannot be approved either.
-        return tuple(pins)
-
     def publish(self):
         now = self.now()
         day = now.date()
@@ -1000,8 +975,11 @@ class Desk:
             if existing.get("target") != self.target:
                 raise Hold("STORE_CONFLICT")  # The day is final, but not for this target.
             return existing
-        rows = self.rows()
-        eligible = [row for row in rows if self._usable(row)]
+        approvals = ()
+        if self.target:  # Read before the articles. None means that nothing was approved yet.
+            revision = self.store.get(*APPROVAL_REVISION).get("revision")
+            approvals = ((*APPROVAL_REVISION, revision),)
+        eligible = [row for row in self.rows() if self._usable(row)]
         night = self.store.get("NIGHT", key)
         # Each row can enter and then leave its time window at most once.
         # Rebuild from untouched snapshots before any writes take place.
@@ -1010,7 +988,7 @@ class Desk:
             if now.date() != day:
                 raise Hold("PERMISSION_CHANGED")
             issue, changes = self.select(eligible, night, now, self.publication_limit(day))
-            if self._commit(issue, *changes, unchanged=self._undecided(rows, changes, now)):
+            if self._commit(issue, *changes, unchanged=approvals):
                 return issue
         raise Hold("STORE_CONFLICT")
 
