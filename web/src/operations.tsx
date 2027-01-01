@@ -22,7 +22,7 @@ import { parseSettingsSnapshot } from "./settings-snapshot";
 import type { AdminDesk } from "./insights-model";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
-  ClipboardCheck, Rss, BookOpenCheck, Settings2,
+  ClipboardCheck, Rss, BookOpenCheck, Settings2, X,
 } from "lucide-react";
 import { reportConflict } from "./manual-run";
 import { ownerHeaders } from "./owner";
@@ -242,6 +242,12 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
+// A title can have 2,000 characters. Keep a result to a few lines.
+const shortTitle = (title: string) => {
+  const letters = Array.from(title);
+  return letters.length > 32 ? letters.slice(0, 32).join("") + "…" : title;
+};
+
 function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, epoch, stopped, sourceDisplayNames }: {
   desk: Desk;
   epoch: number;
@@ -262,12 +268,18 @@ function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onR
       <h2>原稿管理</h2>
       {stopped
         ? <p className={styles.note} data-tone="action">日次配信が停止中のため、原稿と掲載状態の件数を取得できません。0件という意味ではありません。</p>
-        : <dl className={styles.places} aria-label="掲載状態の集計">
-          <div><dt>{unknown ? "承認済み" : "掲載待ち"}</dt><dd>{countStatus(rows, "APPROVED")}件</dd>
-            <dd>{unknown ? "掲載されないものを含む" : "承認済みで、掲載候補日のある原稿"}</dd></div>
-          <div><dt>掲載中</dt><dd>{desk.metrics.published}件</dd><dd>読者画面に現在出ている記事</dd></div>
-          <div><dt>評価専用</dt><dd>{countStatus(rows, "AUDIT")}件</dd><dd>事実確認だけを記録し、掲載しない原稿</dd></div>
-        </dl>}
+        : <div className={styles.places}>
+          <dl aria-label="掲載状態の集計">
+            <div><dt>{unknown ? "承認済み" : "掲載待ち"}</dt><dd>{countStatus(rows, "APPROVED")}件</dd></div>
+            <div><dt>掲載中</dt><dd>{desk.metrics.published}件</dd></div>
+            <div><dt>評価専用</dt><dd>{countStatus(rows, "AUDIT")}件</dd></div>
+          </dl>
+          <details>
+            <summary>全件（絞り込み前）{unknown && "・承認済みは掲載されないものを含む"}</summary>
+            <p>{unknown ? "承認済みは、承認した原稿のうち掲載前のものです。掲載候補日は確認できません。" : "掲載待ちは、承認済みで掲載候補日のある原稿です。"}
+              掲載中は、読者画面に現在出ている記事です。評価専用は、事実確認だけを記録し、掲載しない原稿です。</p>
+          </details>
+        </div>}
       <ReviewList rows={rows} send={send}>
         {(row, submit) => (
           <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} epoch={epoch} sourceDisplayNames={sourceDisplayNames} />
@@ -417,7 +429,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
       return;
     }
     if (locked.current || stale) return;
-    const approved = typeof confirmation === "string" ? "" : `「${confirmation.title}」（原稿 v${confirmation.edition}）`;
+    const approved = typeof confirmation === "string" ? "" : `「${shortTitle(confirmation.title)}」（原稿 v${confirmation.edition}）`;
     if (typeof confirmation === "string" && !skipNativeConfirm && !window.confirm(confirmation)) return;
     deskEpoch.current += 1;
     let advanced = false;
@@ -650,8 +662,8 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
     </button>
   ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
-  // Normal delivery returns no drafts and zero published articles while it is stopped.
-  const stopped = !!desk && !desk.manual_day && !desk.control?.enabled;
+  // A stopped delivery returns no drafts and zero published articles. Without control it is not set up.
+  const stopped = control?.enabled === false;
   const sections = tabs.filter((t) => {
     if (t === "原稿") return true;
     if (t === "運転実績") return hasPerformance(desk);
@@ -674,8 +686,16 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         </div>
         <div className={styles.actions}>{actions}</div>
       </div>
-      <div role="status" aria-live="polite" className={styles.notice} data-pinned={pinned || undefined}>
-        {busy ? "確認しています…" : notice}
+      <div className={styles.notice} data-pinned={pinned || undefined}>
+        <div role="status" aria-live="polite">
+          {busy ? "確認しています…" : notice}
+        </div>
+        {pinned && <button type="button" aria-label="結果の表示を閉じる" onClick={() => {
+          setPinned(false);
+          setNotice("");
+          const open = document.querySelector<HTMLElement>('details[name="active-draft"][open] > summary');
+          (open ?? heading.current)?.focus({ preventScroll: true });
+        }}><X size={18} aria-hidden /></button>}
       </div>
       {desk && (
         <fieldset disabled={busy || stale}>

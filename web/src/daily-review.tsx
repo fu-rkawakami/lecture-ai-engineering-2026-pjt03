@@ -256,14 +256,15 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const publication = publicationLabel(item);
   const publicationNote = item.publication_day
     ? `候補日は、当日の再判定${sharedDaily ? "" : "や掲載枠"}によって変わることがあります。`
-    : item.publication_day === null ? "今の条件で掲載できる朝刊はありません。" : "掲載できるかどうかも確認できません。";
+    : item.publication_day === undefined ? "掲載できるかどうかも確認できません。"
+    : item.state === "READY" ? "今承認しても、掲載できる朝刊はありません。" : "今の条件で掲載できる朝刊はありません。";
   const slots = item.slots
     ? `${item.slots.day} 朝刊は最大${item.slots.limit}件、承認済みの掲載候補は${item.slots.approved}件です。${position}`
     : sharedDaily ? "" : "通常配信は1日3件までです。枠外の原稿は、鮮度などの条件を満たす間だけ翌朝の候補に残ります。";
   const carry = (item.carried ? "前回の締切から繰り越した原稿です。" : "") +
     (reserve && `翌日への繰越候補です。${item.approval_day}分には別の承認済み原稿があります。`) +
     (item.fact_replay ? "補完稿の掲載は当日限りです。翌日に繰り越しません。" : "");
-  const terms = six ? JSON.stringify([item.date, publication, item.approval_day, item.approval_last, item.approval_closed, item.expired, item.carried,
+  const terms = six ? JSON.stringify([item.edition, item.date, publication, item.approval_day, item.approval_last, item.approval_closed, item.expired, item.carried,
     reserve, item.fact_replay, item.slots, position, sharedDaily, human, epoch]) : "";
   // Only unchanged warnings from a background poll keep their identity.
   const initial = { key, terms, warnings: item.warnings, checked: false, lapsed: false,
@@ -328,12 +329,17 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
     confirmation,
   );
   return (
-    <details className={styles.story} name="active-draft" onToggle={timer.onToggle}>
+    <details className={styles.story} name="active-draft" onToggle={e => {
+      timer.onToggle(e);
+      // Opening another draft closes this one. Keep its judgements and edits, not its final check.
+      if (six && checked && e.target === e.currentTarget && !e.currentTarget.open)
+        setConfirmation(prev => ({ ...prev, checked: false, lapsed: true }));
+    }}>
       <ReviewSummary
         status={draftStatus(item)} title={item.title} primary={item.primary}
         origin={origin} position={position} reserve={reserve} publication={publication} flagCount={item.flags?.length ?? 0}
         warnings={counts}
-        date={item.approval_closed ? item.date : item.approval_day ?? item.date} version={edition}
+        date={publication || item.approval_closed ? item.date : item.approval_day ?? item.date} version={edition}
       />
       {position && (item.state === "READY" || item.publication_closed) && <p className={styles.note} data-tone="action">{position}</p>}
       {item.state === "APPROVED" && publication && (
@@ -563,6 +569,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
                 <div><dt>題名</dt><dd>{item.title}</dd></div>
                 <div><dt>版</dt><dd>原稿 v{edition}</dd></div>
                 <div><dt>掲載先</dt><dd>{sharedDaily ? "本人用・手動運転の読者画面" : "日次配信の読者画面"}</dd></div>
+                <div><dt>元の配信予定日</dt><dd>{item.date}</dd></div>
                 <div><dt>掲載候補日</dt><dd>
                   <b>{item.publication_day ? `${item.publication_day}（予定）` : item.publication_day === null ? "掲載候補なし" : "不明"}</b>　{publicationNote}
                 </dd></div>
@@ -576,7 +583,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
             </section>
           )}
           {approving && confirmation.lapsed && !checked && (
-            <p className={styles.note} data-tone="action" role="status">承認する内容が変わったか、別の承認を送信したため、確認を解除しました。もう一度確認してください。</p>
+            <p className={styles.note} data-tone="action" role="status">承認する内容や誤りの評価、運転の状態、開いている原稿などが変わったため、確認を解除しました。もう一度確認してください。</p>
           )}
           {needsCheck && item.state === "READY" && (
             <label>
