@@ -28,6 +28,7 @@ run "default_disabled" {
       length(aws_dynamodb_table.early) == 1 &&
       aws_dynamodb_table.operations.ttl[0].attribute_name == "expires_at" &&
       aws_dynamodb_table.operations.ttl[0].enabled &&
+      length(aws_lambda_function.editor) == 0 &&
       length(aws_lambda_function.runtime) == 4 &&
       aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == "" &&
       aws_lambda_function.runtime["job"].environment[0].variables["LIVE_ENABLED"] == "false" &&
@@ -672,6 +673,10 @@ run "private_manual_editor" {
       aws_lambda_function.runtime["job"].environment[0].variables["OPENAI_SECRET_ARN"] == "" &&
       local.editor_secret.Condition.StringEquals["secretsmanager:VersionStage"] == "AWSCURRENT" &&
       endswith(local.editor_secret.Condition.ArnEquals["lambda:SourceFunctionArn"], ":function:pjt03-course-operations-editor") &&
+      toset(flatten([for e in local.manual_scope.editor : e.keys if contains(e.actions, "dynamodb:PutItem")])) == setunion(
+        toset(["PROBE_DAY#????-??-??"]),
+        toset([for k in ["NIGHT", "PROBE#*", "PROBE_PENDING", "PROBE_STOP", "CACHE", "NEWS", "REVIEW", "QA_HOLD", "DISCOVERY_BOARD"] : "${local.manual_run}${k}"])
+      ) &&
       alltrue([for e in local.manual_scope.editor : alltrue([for k in e.keys :
         startswith(k, local.manual_run) || k == "PROBE_DAY#????-??-??" ||
         (k == "MANUAL#SETUP" && !contains(e.actions, "dynamodb:PutItem"))
