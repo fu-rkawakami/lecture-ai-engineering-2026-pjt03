@@ -877,6 +877,22 @@ def test_an_old_approval_without_a_proof_still_has_its_seal(isolated, monkeypatc
     assert shown(isolated)["state"] == "APPROVED" and offer(isolated) is None
 
 
+def test_the_confirmation_names_all_of_the_evidence(isolated, monkeypatch):
+    """Also what neither the seal nor an old approval had named."""
+    prepare(isolated, monkeypatch, pinned=False)
+    decide(isolated)
+    pin(isolated, monkeypatch, current(isolated))
+    body, given = request(isolated), offer(isolated)
+    row = news(isolated)
+    row["evidence"]["note"] = "架空の追加情報"
+    save(desk(isolated).store, row)
+    assert is_approved(news(isolated))
+    after = offer(isolated)
+    assert after == dict(given, confirmation=after["confirmation"]) != given
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        send(isolated, body)
+
+
 def test_an_edited_question_is_never_taken_as_approved(isolated, monkeypatch):
     """Editing it withdrew its approval, whatever the row says now."""
     key = paper(isolated, monkeypatch)["id"]

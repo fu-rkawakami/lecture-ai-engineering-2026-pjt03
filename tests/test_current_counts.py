@@ -372,11 +372,21 @@ def test_it_is_read_again_only_once(isolated, ready, monkeypatch):
     assert whole(isolated)[2][A][0] == "APPROVED" and len(readings) == 2
 
 
-@pytest.mark.parametrize("ids", [None, "x", [None, {}, 1]])
-def test_a_damaged_issue_does_not_stop_the_answer(isolated, ready, monkeypatch, ids):
-    decide(isolated)
+@pytest.mark.parametrize("ids", [None, "x", [None, {}, 1], [None], ["0" * 64, {}]])
+def test_a_damaged_issue_does_not_stop_the_answer(isolated, ready, monkeypatch, contract, ids):
+    """How many of the supplement it published is then unknown, which is not none."""
+    more(isolated, ("READY", dict(replay=True)))
+    key = "0" * 64
+    for each in (A, key):
+        decide(isolated, key=each)
     publish(isolated)
+    assert whole(isolated)[1] == dict(drafts=1, approved=1, published=1)
     store = desk(isolated).store
     store.commit(dict(store.get("ISSUE", str(DUE_DAY)), ids=ids, question_updates=ids))
     readings = late_publication(monkeypatch, isolated)
-    assert counts(isolated) == [2, 1, 0, 0, 1] and len(readings) == 1
+    row, supplement, listed, visible = whole(isolated)
+    assert row[: len(FIELDS)] == [3, 2, 0, 0, 2] and len(readings) == 1
+    assert supplement == dict(drafts=1, approved=1, published=None)
+    assert {k: v[0] for k, v in listed.items()} == {A: "PUBLISHED", B: "READY", key: "PUBLISHED"}
+    assert visible == 2
+    contract.validate(dispatch(isolated, "admin/desk"))
