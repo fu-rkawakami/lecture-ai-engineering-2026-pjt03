@@ -248,6 +248,7 @@ def test_legacy_short_approval_requires_question_confirmation(
         dict(detail="長" * 301),
         dict(detail=" "),
         dict(detail=SIX["summary"]),
+        dict(question=SAMPLE["responses"]["question"]),
     ],
 )
 def test_invalid_six(patch):
@@ -544,6 +545,50 @@ def test_flag_index_and_reconfirmation(isolated, monkeypatch):
     with pytest.raises(Hold):
         call(isolated, "admin/decision", dict(approval(item), confirmed=False))
     call(isolated, "admin/decision", approval(item))
+
+
+@pytest.mark.parametrize("repair", [False, True], ids=["first", "repair"])
+@pytest.mark.parametrize("route", ["arxiv", "web_search", "durability", "bulletin"])
+def test_no_route_requests_or_stores_a_quiz(route, repair):
+    """Even a refused quiz attempt would leave a trace here. with_question keeps its default."""
+    from test_editorial import unanimous
+    from test_paper_repair_findings import paper as event_for
+
+    from pjt03.editorial import paper_pilot as pilot
+
+    event = event_for((route,))
+    data = {k: v for k, v in SAMPLE["responses"]["select"].items() if k not in OLD_KEYS}
+    chosen = pilot.checked_selection(event, data)
+    row = dict(selection=pilot.selection_data(chosen), event_id=event.event_id)
+    stages, saved = [], []
+
+    def invoke(ev, stage, **fields):
+        stages.append(stage)
+        if stage == "article":
+            prompt, _ = pilot.inputs(ev, stage, daily=True, **fields)
+            assert "6項目" in prompt
+            return dict(SIX, title=SIX["title"] + "の検証") if "repair_request" in fields else SIX
+        assert stage == "check"
+        reply = unanimous(SIX | FORMAT, [0, 1]) | dict(reference=fields["reference"])
+        if repair and stages.count("check") == 1:
+            reply["claims"][0]["verdicts"][0]["verdict"] = "矛盾"
+        return reply
+
+    pilot.generate_selected(
+        chosen,
+        row,
+        "test",
+        invoke,
+        (),
+        six=True,
+        auto_repair=True,
+        product_review=route != "arxiv",
+        on_draft=saved.append,
+    )
+    assert row["status"] == "DRAFT" and saved == [row]
+    assert stages == ["article", "check"] * (1 + repair)
+    assert set(row["article"]) == set(SIX_FIELDS) | {"article_format"}
+    assert not {"question", "question_issue"} & row.keys()
 
 
 def test_six_paper_response_has_no_model_controlled_format():

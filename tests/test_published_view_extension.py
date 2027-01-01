@@ -467,6 +467,10 @@ def test_time_boundaries_old_and_extended_stop(isolated, monkeypatch):
         assert det["sources"] == before_detail["sources"]
         assert det["kind"] == "read_only"
         assert "operation" not in det
+        quiz = _sample_question()
+        assert set(det["question"]["challenge"]["choices"]) == set(quiz["choices"])
+        for hidden in (quiz["rationale"], *quiz["conditions"], row["item"]["explanation"]):
+            assert hidden not in str([lst, det])
         assert len(adm) == 1
         assert adm[0]["id"] == eid
 

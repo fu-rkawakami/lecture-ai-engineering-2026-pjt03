@@ -306,6 +306,8 @@ def test_night_runs_with_dynamic_reservations(job, isolated, monkeypatch, mode):
     assert calls == ["select", "article", "check"]
     (item,) = call(isolated, "admin/desk")["articles"]
     assert item["state"] == "READY"
+    assert item["article_format"] == "six"
+    assert not item.get("question") and "question_issue" not in item
     assert requests["article"]["version"] == requests["check"]["version"] == item["source_version"]
     assert item["source_version"] != requests["select"]["version"]
     assert requests["article"]["facts"] == item["facts"]
