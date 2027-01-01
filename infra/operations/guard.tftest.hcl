@@ -301,6 +301,24 @@ run "daily_split" {
   }
   assert {
     condition = (
+      length(jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement) == 3 &&
+      anytrue([for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement :
+        toset(rule.Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+      ]) &&
+      { for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement :
+        join(",", sort(rule.Action)) => toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"])
+        if try(rule.Resource == local.database && rule.Effect == "Allow" &&
+          rule.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
+        rule.Condition.DateLessThan["aws:CurrentTime"] == local.stop, false)
+        } == {
+        "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:Query" = toset(["DAILY#SETUP", "DAILY#CONTROL", "DAILY#NEWS", "DAILY#ISSUE", "DAILY#TRIAL", "DAILY#TRIAL_PROGRESS", "DAILY#OP", "DAILY#STATS"])
+        "dynamodb:DeleteItem,dynamodb:PutItem,dynamodb:UpdateItem"    = toset(["DAILY#OP", "DAILY#STATS", "DAILY#TRIAL_PROGRESS"])
+      }
+    )
+    error_message = "The daily reader must not gain access to the owner's ledger or write editorial records."
+  }
+  assert {
+    condition = (
       length(jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement) == 7 &&
       { for rule in jsondecode(aws_iam_role_policy.runtime["morning"].policy).Statement :
         rule.Action => toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"])
