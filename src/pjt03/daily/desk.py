@@ -1,7 +1,6 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
 from datetime import date, datetime, time, timedelta
-from functools import cache
 from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
@@ -18,7 +17,7 @@ from pjt03.daily.approval import (
     proof_binding,
     question_approval,
 )
-from pjt03.daily.publication import ISSUE, prepare_issue
+from pjt03.daily.publication import ISSUE, in_issue, prepare_issue
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, legacy_fields, plain
 from pjt03.learning.scoring import feedback
@@ -488,6 +487,38 @@ class Desk:
             and self._usable(row)
         )
 
+    def _approval_closed(self, row, now):
+        """Time limits only. Permission and the reviewed version are checked separately."""
+        dated = "release" in row or self.permit.purpose == "early"
+        return (dated and now > approval_cutoff(row)) or (
+            self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(row)
+        )
+
+    def _mornings(self, now, closed_today):
+        """Today until its issue is final, then tomorrow. Skip a morning without permission."""
+        for day in [now.date()][closed_today:] + [now.date() + timedelta(days=1)]:
+            at = max(now, morning_times(day)[0])
+            try:
+                self.permit.check(at)
+            except Hold:
+                continue
+            yield at
+
+    def _publication_day(self, row, now, mornings, binding):
+        """The next issue open to this version, if approved by now. Ranking can still defer it."""
+        try:
+            if row["state"] == "APPROVED":
+                approved_at, valid = row["approved_at"], is_approved(row)
+            else:
+                approved_at, valid = millis(now), row["proof_binding"] == proof_binding(row)
+                valid = valid and not self._approval_closed(row, now)
+            for at in mornings if valid else ():
+                if in_issue(row, at, approved_at) and self._usable(row, binding, at=at):
+                    return at.date().isoformat()
+        except KeyError, TypeError, ValueError, AttributeError:
+            pass  # A damaged record cannot be published. Keep the rest of the list.
+        return None
+
     def _question_day(self, row, now):
         """Only schedule during the original review window, without retaining evidence longer."""
         if (
@@ -567,10 +598,14 @@ class Desk:
 
     def admin(self):
         rows = self.rows()
-
-        @cache
-        def issued(day):
-            return bool(self.store.get(ISSUE, day.isoformat()))
+        now = self.now()  # One instant for every date in this list.
+        # The issue can become final before the morning window ends.
+        closed_today = now.time() >= time(7, 15) or (
+            now.time() >= time(7) and bool(self.store.get(ISSUE, now.date().isoformat()))
+        )
+        scheduled = self.permit.purpose in ("early", "daily")
+        mornings = list(self._mornings(now, closed_today)) if scheduled else []
+        binding = self.store.get("SETUP", "READY") if scheduled else None
 
         def current(row):
             view = _view(row, True)
@@ -605,7 +640,8 @@ class Desk:
                         for entry in row.get("operator_log", [])
                     ],
                 )
-            now = self.now()
+                if row["state"] in ("READY", "APPROVED"):
+                    view["publication_day"] = self._publication_day(row, now, mornings, binding)
             if attachment := approved_attachment(row):
                 if not attachment["activated_revision"] and now < minute(
                     date.fromisoformat(attachment["scheduled_for"]), 7, 15
@@ -640,11 +676,7 @@ class Desk:
             ):
                 day = date.fromisoformat(view.get("approval_day", row["due"]))
                 if row["state"] == "APPROVED":
-                    # The issue can become final before the morning window ends.
-                    closed = now.time() >= time(7, 15) or (
-                        now.time() >= time(7) and issued(now.date())
-                    )
-                    day = max(day, now.date() + timedelta(days=int(closed)))
+                    day = max(day, now.date() + timedelta(days=int(closed_today)))
                 if row["state"] == "APPROVED" or now <= approval_cutoff(row):
                     view["freshness_hours"] = early.publication_age(row, day) // 3600_000
             if "auto_repair" in row:
@@ -656,7 +688,7 @@ class Desk:
                 and "release" not in row
                 and row.get("selection")
                 and row["state"] in ("READY", "APPROVED", "HELD")
-                and self.now() < minute(date.fromisoformat(row["due"]), 6, 45)
+                and now < minute(date.fromisoformat(row["due"]), 6, 45)
             )
             expired = self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(
                 row
@@ -784,9 +816,7 @@ class Desk:
         elif action == "reject":
             row.update(state="REJECTED")
         elif action in ("approve", "approve_both"):
-            if self.permit.purpose == "early" and now > approval_cutoff(row):
-                raise Hold("WINDOW_CLOSED")
-            if self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(row):
+            if self._approval_closed(row, now):
                 raise Hold("WINDOW_CLOSED")
             if row.get("proof_binding") != proof_binding(row):
                 raise Hold("REVISION_MISMATCH")

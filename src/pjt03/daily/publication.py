@@ -35,6 +35,26 @@ def _expires_at(row, day) -> int:
     return min(aged_out, row.get("deadline") or aged_out)
 
 
+def _reaches(row, day) -> bool:
+    """Whether the issue of this day may hold the draft at all, whatever its approval."""
+    due, key = row["due"], day.isoformat()
+    # A reviewed-facts approval applies only to its original edition, even
+    # if the source is still fresh and the first morning run was missed.
+    if due > key or (due != key and is_fact_replay(row)):
+        return False
+    return not row.get("carry_until") or day <= date.fromisoformat(due) + timedelta(days=1)
+
+
+def in_issue(row, at: datetime, approved_at: int) -> bool:
+    """The issue's date rules for an approval given at that time. Ranking and seal are separate."""
+    day = at.date()
+    return (
+        _reaches(row, day)
+        and approved_at <= millis(morning_times(day)[1])
+        and row["published_at"] <= millis(at) < _expires_at(row, day)
+    )
+
+
 def _is_nonneg_int(value: object) -> bool:
     return type(value) is int and value >= 0
 
@@ -145,11 +165,7 @@ def prepare_issue(
                 )
                 attachments.append(row)
             continue
-        # A reviewed-facts approval applies only to its original edition, even
-        # if the source is still fresh and the first morning run was missed.
-        if row["due"] != key and is_fact_replay(row):
-            continue
-        if row.get("carry_until") and day > date.fromisoformat(row["due"]) + timedelta(days=1):
+        if not _reaches(row, day):
             continue
         if (
             (row["due"] == key or row["due"] < key and row["state"] in ("APPROVED", "READY"))
@@ -158,13 +174,7 @@ def prepare_issue(
             and row["published_at"] <= cutoff < _expires_at(row, day)
         ):
             candidates += 1
-        if row["due"] > key or row["state"] not in (
-            "APPROVED",
-            "READY",
-            "RECHECK",
-            "REWRITE",
-            "HELD",
-        ):
+        if row["state"] not in ("APPROVED", "READY", "RECHECK", "REWRITE", "HELD"):
             continue
         expires_at = _expires_at(row, day)
         approved_at = row.get("approved_at")
