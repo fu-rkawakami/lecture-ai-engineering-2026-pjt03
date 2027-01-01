@@ -155,7 +155,7 @@ def _still_open(desk, clock, binding, news, receipt=None):
 def _detail(desk, clock, subject, role, key, params):
     """Return an article only together with its receipt and its view, or with neither."""
     store = desk.store
-    bucket = desk.now().date().isoformat() + "#" + key
+    view = desk.now().date().isoformat() + "#" + key if role == "reader" else None
     for _ in range(VIEW_TRIES):
         _, reader, conditions, still_open = _read_once(desk, clock, subject, role, key)
         data = reader.detail(key, **params)
@@ -175,13 +175,9 @@ def _detail(desk, clock, subject, role, key, params):
                 )
             ]
         _public(desk, key)
-        if role == "reader":
-            # Read last. Every other reader of this article changes the same row.
-            views = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket)
-            conditions["add"] = (views, "views")
         still_open = partial(still_open, *receipts)
         try:
-            store.commit(*receipts, **conditions, before_send=still_open)
+            store.commit(*receipts, **conditions, view=view, before_send=still_open)
         except Conflict:
             continue
         still_open()  # Once sent, a view stays counted. The article is still withheld.
