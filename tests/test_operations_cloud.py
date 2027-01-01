@@ -495,6 +495,57 @@ def test_garden_owner_grant_expires_and_revocation_blocks_cached_draft(job):
     assert journal.runs.get.call_count == 1
 
 
+@pytest.mark.parametrize("granted", [True, False])
+def test_garden_announcement_reaches_a_checked_draft(job, isolated, monkeypatch, granted):
+    """Model Garden's Claude section, from the feed to review, as a manual run starts it."""
+    from test_cloud_notes import garden
+    from test_operations import call
+    from test_six_articles import SIX, script
+
+    from pjt03.operations import worker
+
+    desk, day, calls, get = _fresh_product(job, isolated, monkeypatch, 22, markup=garden())
+    store = desk.store
+    if granted:
+        binding = store.get("SETUP", "READY")
+        (key,) = binding["feed_rules"]
+        binding["garden_grant"] = updates.garden_grant(key, desk.permit.grant)
+        store.commit(binding)
+    # The shared fixture's figures are not in this announcement.
+    for field, text in dict(
+        title="高速モードの提供",
+        summary="速度の設定を選べる。",
+        detail="高速モードに対応した。",
+    ).items():
+        monkeypatch.setitem(SIX, field, text)
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "six")
+    script(monkeypatch, calls)
+
+    def run():
+        event = dict(scheduled_at=desk.clock.now().isoformat())
+        return worker.execute(store, desk.clock, event, lane="job")["state"]
+
+    assert run() == "WAITING"
+    desk.clock.at = minute(day - timedelta(days=1), 18, 3)
+    run()
+    assert sum(c.args[0] == cloud.FEED for c in get.call_args_list) == 1
+    articles = call(isolated, "admin/desk")["articles"]
+    if not granted:
+        assert not calls and not articles and not desk.rows()
+        return
+    assert calls == ["select", "article", "check"]
+    (draft,) = articles
+    assert draft["state"] == "READY" and draft["title"] == "高速モードの提供"
+    assert draft["discovery_source_ids"] == ["cloud_notes"]
+    assert "claude-opus-8-7" in draft["facts"][0]
+    assert draft["facts"][-1] == "Anthropic's Claude Opus 8.7"
+    (row,) = desk.rows()
+    grant = store.get("SETUP", "READY")["garden_grant"]
+    assert row["release"]["rights"]["garden_grant"] == digest(encoded(grant))
+    assert store.get("NIGHT", day.isoformat())["cloud_matched"] == 1
+    assert not call(isolated, "v1/news")["items"]
+
+
 def test_only_an_explicit_speed_control_supplies_a_k11_comparison(job, monkeypatch):
     from dataclasses import replace
 
