@@ -318,6 +318,10 @@ class Search:
     send: Callable[[dict, str], models.WireReply] = field(default=send_search, repr=False)
 
     def _check(self, *, reservation=None):
+        from pjt03.operations.owner_period import marked
+
+        if marked(self.store):
+            raise Hold("PERMISSION_DENIED")
         policy = self.policy
         if type(policy) is not SearchPolicy or policy.bounds_verified is not True:
             raise Hold("PERMISSION_DENIED")
