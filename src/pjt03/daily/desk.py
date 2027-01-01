@@ -496,7 +496,9 @@ class Desk:
 
     def _mornings(self, now, closed_today):
         """Today until its issue is final, then tomorrow. Skip a morning without permission."""
-        for day in [now.date()][closed_today:] + [now.date() + timedelta(days=1)]:
+        today = now.date()
+        tomorrow = today + timedelta(days=1)
+        for day in (tomorrow,) if closed_today else (today, tomorrow):
             at = max(now, morning_times(day)[0])
             try:
                 self.permit.check(at)
@@ -816,7 +818,9 @@ class Desk:
         elif action == "reject":
             row.update(state="REJECTED")
         elif action in ("approve", "approve_both"):
-            if self._approval_closed(row, now):
+            if self.permit.purpose == "early" and now > approval_cutoff(row):
+                raise Hold("WINDOW_CLOSED")
+            if self.permit.purpose != "demo" and millis(now) // 1000 >= early.evidence_end(row):
                 raise Hold("WINDOW_CLOSED")
             if row.get("proof_binding") != proof_binding(row):
                 raise Hold("REVISION_MISMATCH")
