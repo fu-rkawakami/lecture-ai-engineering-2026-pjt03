@@ -296,7 +296,7 @@ def finish(isolated, day):
     )
 
 
-@pytest.mark.parametrize("case", ["first", "end", "until_ms", "target", "version"])
+@pytest.mark.parametrize("case", ["first", "end", "until_ms", "target", "version", "approval"])
 def test_conditions_changed_since_they_were_shown(isolated, monkeypatch, case):
     prepare(isolated, monkeypatch)
     moved(isolated)
@@ -312,6 +312,13 @@ def test_conditions_changed_since_they_were_shown(isolated, monkeypatch, case):
         )
     elif case == "target":
         change(isolated[0], *manual.CURRENT, run_id=OTHER)
+    elif case == "approval":  # The same version and text, but approved on other terms.
+        row = news(isolated)
+        row["approved_at"] += 1
+        row["seal"] = article_seal(row)
+        log = log_of(isolated, row["revision"] - 1)
+        desk(isolated).store.commit(dict(log, seal=row["seal"]))
+        save(desk(isolated).store, row)
     else:
         row = news(isolated)
         row["operator_log"].append(dict(row["operator_log"][-1], version=row["revision"]))
@@ -668,6 +675,21 @@ def test_the_issue_becomes_final_between_the_check_and_the_signature(isolated, r
     assert news(isolated) == before
 
 
+def test_the_confirmed_end_is_the_one_that_is_saved(isolated, ready, monkeypatch):
+    moved(isolated)
+    body, propose = request(isolated), reapproval.propose
+    end = "pjt03.operations.releases.publication_end"
+
+    def then_extend(*args):
+        result = propose(*args)
+        monkeypatch.setattr(end, lambda *a: millis(END + timedelta(days=1)))
+        return result
+
+    monkeypatch.setattr(reapproval, "propose", then_extend)
+    send(isolated, body)
+    assert news(isolated)["approval"]["until"] == millis(END)
+
+
 @pytest.mark.parametrize("case", ["same", "hide", "edit", "pause", "grant", "run"])
 def test_only_one_of_two_operations_wins(isolated, ready, monkeypatch, case):
     base, clock = isolated
@@ -733,6 +755,31 @@ def edit_question(isolated, key):
     quiz["situation"] += "架空の追記です。"
     body = dict(id=key, version=row["revision"], kind="question", changes=quiz, reason="架空")
     dispatch(isolated, "admin/edit", body)
+
+
+def test_an_old_approval_without_a_proof_still_has_its_seal(isolated, monkeypatch):
+    prepare(isolated, monkeypatch, pinned=False)
+    decide(isolated)
+    pin(isolated, monkeypatch, current(isolated))
+    assert offer(isolated)
+    row = news(isolated)
+    row["item"]["summary"] += "追記"
+    save(desk(isolated).store, row)
+    assert shown(isolated)["state"] == "APPROVED" and offer(isolated) is None
+
+
+def test_an_edited_question_is_never_taken_as_approved(isolated, monkeypatch):
+    """Editing it withdrew its approval, whatever the row says now."""
+    key = paper(isolated, monkeypatch)["id"]
+    decide(isolated, "approve_both", key)
+    edit_question(isolated, key)
+    rename_run(isolated)
+    assert offer(isolated, key)
+    row = news(isolated, key)
+    row["with_question"] = True
+    row["seal"] = article_seal(row)
+    save(desk(isolated).store, row)
+    assert is_approved(news(isolated, key)) and offer(isolated, key) is None
 
 
 @pytest.mark.parametrize("added", [False, True])
@@ -843,6 +890,14 @@ def test_every_warning_is_decided_again(isolated, six_paper, contract):
     row = news(isolated, key)
     assert is_approved(row) and shown(isolated, key)["publication_day"]
     assert log_of(isolated, row["revision"] - 1, key)["warning_reviews"] == now[::-1]
+
+
+def test_a_draft_that_no_longer_matches_its_version(isolated, six_paper):
+    key = six_paper["id"]
+    row = news(isolated, key)
+    row["draft_binding"] = "0" * 64
+    save(desk(isolated).store, row)
+    assert is_approved(news(isolated, key)) and offer(isolated, key) is None
 
 
 @pytest.mark.parametrize("case", ["missing", "added", "other", "none", "fix"])

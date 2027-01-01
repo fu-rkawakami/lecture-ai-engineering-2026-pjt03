@@ -668,6 +668,8 @@ class Desk:
                 item["slots"] = slots
 
     def admin(self):
+        from pjt03.daily.reapproval import propose
+
         rows = self.rows()
         now = self.now()  # One instant for every date in this list.
         # The issue can become final before the morning window ends.
@@ -713,11 +715,8 @@ class Desk:
                 )
                 if row["state"] in ("READY", "APPROVED"):
                     view["publication_day"] = self._publication_day(row, now, mornings, binding)
-                if self.target and row["state"] == "APPROVED":
-                    from pjt03.daily.reapproval import propose
-
-                    if again := propose(self, row, now, mornings, binding):
-                        view["reapproval"] = again.view
+                if again := propose(self, row, now, mornings, binding):
+                    view["reapproval"] = again.view
             if attachment := approved_attachment(row):
                 if not attachment["activated_revision"] and now < minute(
                     date.fromisoformat(attachment["scheduled_for"]), 7, 15
