@@ -411,7 +411,7 @@ test("draftStatus and groupOf keep temporary correction locks in held and termin
     correction: makeCorrection({ proposal_count: 3, manual_count: 1, blocked_reason: null }),
   });
   assert.equal(draftStatus(heldProposal), "HELD");
-  assert.equal(groupOf({ kind: "daily", key: "k1", item: heldProposal }), "held");
+  assert.equal(groupOf({ key: "k1", item: heldProposal }), "held");
 
   const draftLimit = makeArticle({
     editable: false,
@@ -428,7 +428,7 @@ test("draftStatus and groupOf keep temporary correction locks in held and termin
       }),
     });
     assert.equal(draftStatus(closed), "EDIT_CLOSED", reason);
-    assert.equal(groupOf({ kind: "daily", key: reason, item: closed }), "history", reason);
+    assert.equal(groupOf({ key: reason, item: closed }), "history", reason);
   }
 });
 

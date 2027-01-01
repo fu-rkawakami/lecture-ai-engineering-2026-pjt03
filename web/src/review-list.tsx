@@ -11,7 +11,7 @@ const tabs: Record<Bucket, string> = {
 };
 const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
 const pageSize = 10;
-const identity = (row: ReviewRow) => row.kind + ":" + row.item.id;
+const identity = (row: ReviewRow) => row.item.id;
 
 export function ReviewList({ rows, send, partial, children }: {
   rows: ReviewRow[]; send: Send; partial: boolean;
@@ -34,7 +34,7 @@ export function ReviewList({ rows, send, partial, children }: {
   const current = Math.max(1, Math.min(page, pages));
   const start = (current - 1) * pageSize;
   const shown = matches.slice(start, start + pageSize);
-  const slots = shown.flatMap(row => row.kind === "daily" && row.item.slots && validSlots(row.item.slots) ? [row.item.slots] : [])[0];
+  const slots = shown.flatMap(row => row.item.slots && validSlots(row.item.slots) ? [row.item.slots] : [])[0];
   const active = !!(query || from || to || kind !== "all");
   const update = (changes: Partial<Filters>) => {
     setFilter({ ...filter, ...changes });

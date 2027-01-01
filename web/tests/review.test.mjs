@@ -4,7 +4,6 @@ import { editableFields, repairLabel } from "../src/review-model.ts";
 import { draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus, toneOfStatus } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
-  kind: "daily",
   key: `daily:${id}:1`,
   item: {
     id,

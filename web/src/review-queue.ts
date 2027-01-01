@@ -1,6 +1,6 @@
 import type { Draft } from "./review-model";
 
-export type ReviewRow = { kind: "daily"; key: string; item: Draft; duplicateId: boolean };
+export type ReviewRow = { key: string; item: Draft; duplicateId: boolean };
 
 function statusOf(row: ReviewRow): string {
   return draftStatus(row.item);
@@ -26,7 +26,7 @@ export function reviewRows(drafts: Draft[]): ReviewRow[] {
     const duplicateId = (counts.get(item?.id) ?? 0) > 1;
     const key = !duplicateId && typeof item?.id === "string" && Number.isSafeInteger(item.version)
       ? `daily:${item.id}:${item.version}` : `invalid:${index}`;
-    return { kind: "daily", key, item: item ?? {}, duplicateId };
+    return { key, item: item ?? {}, duplicateId };
   });
   // Preserve the API's order within a state. Keep HELD before REWRITE/RECHECK and APPROVED before PUBLISHED.
   return rows.sort((a, b) => rowRank(a) - rowRank(b));
