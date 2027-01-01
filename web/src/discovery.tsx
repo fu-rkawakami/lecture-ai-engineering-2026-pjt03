@@ -16,7 +16,7 @@ import {
   validateSubmissionSnapshot,
   type SubmissionSnapshot,
 } from "./discovery-selection";
-import { freshnessDays, freshnessLabel } from "./freshness";
+import { freshnessHours, freshnessLabel, type FreshnessHours } from "./freshness";
 import { DiscoveryRules, type FeedRule } from "./discovery-rules";
 import { sourceUrl } from "./source-url";
 import { Button } from "./ui/button";
@@ -62,6 +62,7 @@ const runLabels = {
   PARTIAL: "一部未完了", FAILED: "停止",
 };
 export type DiscoveryReport = {
+  freshness_hours?: FreshnessHours;
   active_stops?: Record<string, string>;
   processing?: Snapshot & {
     state: keyof typeof runLabels; reason: string; reason_label: string; retry_at: number | null;
@@ -268,7 +269,7 @@ function Progress({ report }: { report: DiscoveryReport }) {
       <details className={styles.muted}>
         <summary>件数の読み方</summary>
         <p>取得は各経路の合計です。The Durability Curveの全期間の記録から対象期間を絞り、同じ発表を統合します。Hubで新着を検出しても、資料が未確認なら根拠確認には進みません。</p>
-        <p>根拠確認は資料を確保した件数です。原稿化の許可は別に確認します。配信日朝7時の時点で、12月23日分までは公開から72時間以内、24日分からは新規7日以内、繰り越し72時間以内が対象です。</p>
+        <p>根拠確認は資料を確保した件数です。原稿化の許可は別に確認します。</p>
         <p>生成済みは照合に進んだ原稿、照合済みは不通過も含む判定件数です。承認待ち到達には承認・却下済みも含みます。未計測は件数が記録されていない項目です。</p>
       </details>
     </section>
@@ -290,7 +291,8 @@ function normalizeQuery(value: string) {
 
 type ConfirmSelection = (message: string) => Promise<boolean>;
 
-export function Candidates({ report, register, confirmSelection }: {
+export function Candidates({ report, register, confirmSelection, manualNow }: {
+  manualNow?: number;
   report: DiscoveryReport; register: PrimarySubmit; confirmSelection?: ConfirmSelection;
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -467,6 +469,7 @@ export function Candidates({ report, register, confirmSelection }: {
     );
   };
 
+  const hours = freshnessHours(report.freshness_hours);
   const curve = report.routes.find((route) => route.id === "durability");
 
   return (
@@ -504,8 +507,14 @@ export function Candidates({ report, register, confirmSelection }: {
           );
         })}
       </dl>
-      {curve && (curve.dated_count !== undefined || curve.last_outcome?.dated_count !== undefined) && (
-        <p className={styles.muted}>The Durability Curveの候補数は配信日とその前{freshnessDays(report.day)}日間の公開記録です。新規掲載は公開から{freshnessLabel(report.day)}以内、繰り越しは72時間以内です。</p>
+      <p className={styles.muted}>
+        {report.day} 配信分の新規候補　{hours
+          ? `朝7時（日本時間）に公開から${freshnessLabel(hours)}以内が目安です。`
+          : "鮮度の基準を確認できません。"}
+        日付のみの資料や繰り越し原稿は、個別の条件で確認します。
+      </p>
+      {hours && curve?.dated_count !== undefined && (
+        <p className={styles.muted}>The Durability Curveの今回の候補数は配信日とその前{hours / 24}日間の公開記録です。</p>
       )}
       <p className={styles.muted}>候補数には重複や出典を確認中の情報も含まれます。掲載には原稿の照合と承認が必要です。</p>
       {hidden > 0 && <p className={styles.muted}>引用リンクを確認できない検索候補 {hidden}件は非表示です。</p>}
@@ -617,6 +626,8 @@ export function Candidates({ report, register, confirmSelection }: {
         <PrimaryRegistration
           key={selectionContentKey}
           day={report.day}
+          hours={hours}
+          manualNow={manualNow}
           canDraft={canDraft}
           entries={selectedEntries}
           register={register}
@@ -642,7 +653,8 @@ export function Candidates({ report, register, confirmSelection }: {
   );
 }
 
-export function Discovery({ load, register, manage, confirmSelection }: {
+export function Discovery({ load, register, manage, confirmSelection, manualNow }: {
+  manualNow?: number;
   load: () => Promise<DiscoveryReport>; register: PrimarySubmit; manage: Register; confirmSelection?: ConfirmSelection;
 }) {
   const [report, setReport] = useState<DiscoveryReport | null>();
@@ -669,7 +681,7 @@ export function Discovery({ load, register, manage, confirmSelection }: {
           <p role="alert">取得記録を読み込めませんでした。</p>
           <Button variant="outline" type="button" onClick={() => setRetry(retry + 1)}>再読み込み</Button>
         </>
-      ) : <Candidates report={report} register={register} confirmSelection={confirmSelection} />}
+      ) : <Candidates report={report} manualNow={manualNow} register={register} confirmSelection={confirmSelection} />}
     </section>
   );
 }

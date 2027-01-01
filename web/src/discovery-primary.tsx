@@ -11,7 +11,7 @@ import {
 import { SourceType, type ProductKind } from "./source-type";
 import { sourceKinds } from "./source-footer";
 import { sourceUrl } from "./source-url";
-import { freshnessDays } from "./freshness";
+import type { FreshnessHours } from "./freshness";
 import { SourcePreview } from "./source-preview";
 import { Button } from "./ui/button";
 import styles from "./discovery.module.css";
@@ -35,6 +35,8 @@ const FOCUSABLE_SELECTOR =
 
 export function PrimaryRegistration<T extends SelectableCandidate>({
   day,
+  hours,
+  manualNow,
   entries,
   register,
   canDraft,
@@ -47,6 +49,8 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
 }: {
   canDraft: boolean;
   day: string;
+  hours?: FreshnessHours;
+  manualNow?: number;
   entries: SelectedCandidateEntry<T>[];
   register: PrimarySubmit;
   onRemove: (id: string, index: number) => void;
@@ -167,8 +171,8 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
     }
   };
 
-  const earliest = new Date(day);
-  earliest.setUTCDate(earliest.getUTCDate() - freshnessDays(day) - 1);
+  // The source's local date can be one day behind Japan.
+  const earliest = hours && new Date(Date.parse(day) - (hours + 24) * 3600_000).toISOString().slice(0, 10);
 
   return (
     <>
@@ -288,10 +292,10 @@ export function PrimaryRegistration<T extends SelectableCandidate>({
           <label>製品名<input name="product" onChange={(e) => setProduct(e.target.value)} required maxLength={120} /></label>
           <label>発表した版<input name="release" onChange={(e) => setRelease(e.target.value)} required maxLength={120} /></label>
           <label>資料の公開日
-            <input type="date" name="date" onChange={(e) => setAnnounced(e.target.value)} required min={earliest.toISOString().slice(0, 10)} max={day} />
+            <input type="date" name="date" onChange={(e) => setAnnounced(e.target.value)} required min={earliest} max={day} />
           </label>
         </div>
-        <SourcePreview day={day} product={product.trim()} release={release.trim()} announced={announced} />
+        <SourcePreview day={day} hours={hours} manualNow={manualNow} product={product.trim()} release={release.trim()} announced={announced} />
         <label>変更内容<input name="change" required maxLength={120} /></label>
         <label>利用許可の根拠URL<input name="basis" {...https} required placeholder="https://" /></label>
         <label>最短取得間隔（秒）<input type="number" name="interval" min={1} max={86400} step={1} required /></label>

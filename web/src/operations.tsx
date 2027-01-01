@@ -954,6 +954,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                     <Discovery
                       load={loadDiscovery}
+                      manualNow={isSharedDaily ? desk.snapshot : undefined}
                       confirmSelection={timedReview ? ask : undefined}
                       register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
