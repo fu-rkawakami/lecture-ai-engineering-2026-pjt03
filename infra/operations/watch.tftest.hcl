@@ -178,6 +178,11 @@ run "saved_queries_with_watch" {
 
 run "independent_preflight" {
   command = plan
+  override_resource {
+    target          = aws_dynamodb_table.early[0]
+    values          = { arn = "arn:aws:dynamodb:us-east-1:000000000000:table/pjt03-course-operations-early" }
+    override_during = plan
+  }
   variables {
     deadline_check = {
       zip_path = "preflight.py"
@@ -211,7 +216,7 @@ run "independent_preflight" {
   assert {
     condition = (
       length(local.inspect_windows) == 4 && alltrue([for statement in local.inspect_windows : (
-        statement.Action == "dynamodb:GetItem" && statement.Resource == local.database &&
+        statement.Action == "dynamodb:GetItem" && endswith(statement.Resource, ":table/pjt03-course-operations-early") &&
         contains(values(local.inspect_slots), statement.Condition.DateGreaterThanEquals["aws:CurrentTime"]) &&
         statement.Condition.DateLessThan["aws:CurrentTime"] == timeadd(statement.Condition.DateGreaterThanEquals["aws:CurrentTime"], "3m") &&
         one(statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == "DAILY#SETUP" &&
@@ -246,4 +251,26 @@ run "preflight_unknown_slot" {
     deadline_check = { zip_path = "preflight.py", until = "2027-02-22T15:00:00Z", slots = ["other"] }
   }
   expect_failures = [var.deadline_check]
+}
+
+# Never make an expired slot a valid plan, even in the provider mock.
+run "preflight_activation" {
+  command = plan
+  variables {
+    deadline_check = {
+      zip_path = "preflight.py"
+      until    = "2027-02-22T15:00:00Z"
+      slots    = ["start", "h72", "h24", "h1"]
+      enabled  = timecmp(timestamp(), "2027-02-06T08:45:00Z") < 0
+    }
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role_policy.preflight[0].policy).Statement) == (var.deadline_check.enabled ? 5 : 1) &&
+      length(jsondecode(aws_lambda_function.preflight[0].environment[0].variables.SLOTS)) == (var.deadline_check.enabled ? 4 : 0) &&
+      alltrue([for task in aws_scheduler_schedule.preflight : task.state == (var.deadline_check.enabled ? "ENABLED" : "DISABLED")]) &&
+      alltrue([for task in aws_scheduler_schedule.job : task.state == "DISABLED"])
+    )
+    error_message = "Only the explicit inspection opt-in can enable its four slots. It must not enable editing."
+  }
 }

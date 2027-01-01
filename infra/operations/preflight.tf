@@ -88,8 +88,8 @@ resource "aws_lambda_function" "preflight" {
   handler          = "preflight.handler"
   filename         = var.deadline_check.zip_path
   source_code_hash = filebase64sha256(var.deadline_check.zip_path)
-  memory_size      = 128
-  timeout          = 10
+  memory_size      = 512
+  timeout          = 30
   environment {
     variables = {
       ACCOUNT_ID = var.account_id
