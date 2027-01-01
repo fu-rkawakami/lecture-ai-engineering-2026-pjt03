@@ -493,6 +493,12 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
     }
   }
   assert.equal(morningZeroReason({ published: 0 }), undefined);
+  for (const publication_integrity of [undefined, null, "OK"]) {
+    assert.equal(morningZeroReason({ published: 0, zero_reason, publication_integrity }), zero_reason);
+  }
+  for (const publication_integrity of ["MISSING", "UNKNOWN", "UNAPPROVED", "MISMATCH", "PARTIAL"]) {
+    assert.equal(morningZeroReason({ published: 0, zero_reason, publication_integrity }), undefined);
+  }
 
   assert.equal(shouldShowTrend([], false), false);
   assert.equal(shouldShowTrend([base], false), true);

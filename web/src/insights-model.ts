@@ -141,9 +141,13 @@ export const hasIssue = (d: IssueRecord) =>
 export const isUnconfirmed = (d: IssueRecord & Partial<TrendRow>, key: TrendMetricKey) =>
   (key === "published" || key === "visible") && d[key] == null && hasIssue(d);
 
+/** A day with an integrity warning must not get an ordinary reason for zero as well. */
+export const canExplainZero = (d: Partial<IssueRecord>) =>
+  !d.publication_integrity || d.publication_integrity === "OK";
+
 /** zero_reason explains the morning only, not why nothing is public now. */
-export const morningZeroReason = (d: Pick<AdminDay, "published" | "zero_reason">) =>
-  (d.published === 0 && d.zero_reason) || undefined;
+export const morningZeroReason = (d: IssueRecord & Pick<AdminDay, "zero_reason">) =>
+  (d.published === 0 && canExplainZero(d) && d.zero_reason) || undefined;
 
 export function hasMetricData(
   days: readonly Pick<AdminDay, TrendMetricKey>[],

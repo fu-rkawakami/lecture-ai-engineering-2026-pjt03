@@ -26,6 +26,7 @@ import {
   type ScheduleEvaluation,
 } from "./insights-eval";
 import {
+  canExplainZero,
   isInitialEmptySharedDay,
   morningZeroReason,
   shouldShowTrend,
@@ -688,7 +689,8 @@ export function Performance({
 
   const unconfirmed = summary.schedule.publicationUnconfirmed;
   const explain = morningZeroReason(d) ||
-    (!unconfirmed && d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
+    (!unconfirmed && canExplainZero(d) && d.drafts === 0 && !d.published
+      ? firstRunReason(d) : undefined);
 
   const jumpTo = (target: AttentionTarget) => {
     if (target === "review") {

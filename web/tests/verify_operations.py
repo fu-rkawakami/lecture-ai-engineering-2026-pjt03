@@ -1794,6 +1794,62 @@ def check_shared_daily_insights(page, early_desk, posts=None):
                     [f"朝の掲載0件の理由：{reason}"] if shown else []
                 )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 10. 原稿0件・掲載0件: 整合性の警告がある日は、0件の理由も初回の収集の説明も出さない
+        first_run = "初回の収集で、選定に回せる素材はありませんでした。"
+        cases = [
+            # (整合性, 朝の掲載, zero_reason, 上部に出る説明)
+            ("MISSING", 0, reason, None),
+            ("MISSING", 0, None, None),
+            ("UNKNOWN", 0, reason, None),
+            ("UNKNOWN", 0, None, None),
+            ("OK", 0, reason, reason),
+            (None, 0, None, first_run),
+            (None, None, None, first_run),
+        ]
+        early_desk.update(
+            manual_day="2026-12-24",
+            manual_now="2026-12-24T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 0,
+                "days": [
+                    empty_shared_day(
+                        f"2026-12-{18 + i}",
+                        state="DONE",
+                        monitor="OK",
+                        received=0,
+                        drafts=0,
+                        publication_integrity=integrity,
+                        published=published,
+                        visible=published,
+                        **({"zero_reason": given} if given else {}),
+                    )
+                    for i, (integrity, published, given, _) in enumerate(cases)
+                ],
+            },
+        )
+        refresh.click()
+        trend = page.get_by_role("region", name="7日推移")
+        notes = trend.locator('[aria-live="polite"]')
+        for i, (integrity, _, _, shown) in enumerate(cases):
+            day = f"2026-12-{18 + i}"
+            picker.select_option(day)
+            expect(result).to_contain_text(f"{day} 配信分")
+            for text in (reason, first_run):
+                expect(result.get_by_text(text)).to_have_count(int(text == shown))
+            warned = integrity in ("MISSING", "UNKNOWN")
+            title = "朝の掲載が0件" if integrity == "MISSING" else "掲載整合性を確認できません"
+            expect(attention.get_by_text(title, exact=True)).to_have_count(int(warned))
+            for metric in ("現在公開中", "朝の掲載"):
+                trend.get_by_role("button", name=metric, exact=True).click()
+                expect(notes.get_by_text(reason)).to_have_text([f"12/22（朝の掲載0件）：{reason}"])
+                trend.get_by_role("button", name=f"{day} {metric}").click()
+                expect(notes).to_contain_text(f"{day}　{metric}")
+                expect(notes.get_by_text(reason)).to_have_text(
+                    [f"朝の掲載0件の理由：{reason}"] if shown == reason else []
+                )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if posts_before is not None:
             assert len(posts) == posts_before
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
