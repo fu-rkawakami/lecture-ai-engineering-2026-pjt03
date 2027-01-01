@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date
 from http.client import HTTPException
-from threading import Timer
+from threading import Thread, Timer
 from time import monotonic
 from typing import Any
 
@@ -203,6 +203,16 @@ def response_format(route: Route, *, stage: str | None = None, legacy_selection=
     return dict(type="json_schema", name=name, strict=True, schema=schema)
 
 
+def openai_headers(api_key: str) -> dict[str, str]:
+    return {
+        "Content-Type": "application/json; charset=utf-8",
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+        "User-Agent": "PJT03-Model/0.1",
+        "Authorization": f"Bearer {api_key}",
+    }
+
+
 def _http_request(
     route: Route,
     instruction: str,
@@ -215,18 +225,12 @@ def _http_request(
 ):
     if stage is not None and route.provider != "openai":
         raise ConfigError("ROUTE_DENIED")
-    headers = {
-        "Content-Type": "application/json; charset=utf-8",
-        "Accept": "application/json",
-        "Accept-Encoding": "identity",
-        "User-Agent": "PJT03-Model/0.1",
-    }
     if route.provider == "openai":
         fmt = response_format(route, stage=stage, legacy_selection=legacy_selection)
         dev_prompt = instruction
         if fmt["type"] == "json_object" and "json" not in dev_prompt.lower():
             dev_prompt = f"{dev_prompt}\nReturn JSON."
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers = openai_headers(api_key)
         obj: dict[str, Any] = {
             "model": route.model,
             "input": [
@@ -240,8 +244,14 @@ def _http_request(
             "prompt_cache_options": {"mode": "explicit"},
         }
     else:
-        headers["x-goog-api-key"] = api_key
-        headers["Api-Revision"] = "2026-05-20"
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "User-Agent": "PJT03-Model/0.1",
+            "x-goog-api-key": api_key,
+            "Api-Revision": "2026-05-20",
+        }
         obj = {
             "model": route.model,
             "input": user_text,
@@ -268,14 +278,16 @@ def _close_sock(sock: Any) -> None:
         sock.shutdown(socket.SHUT_RDWR)
 
 
-def _send_http(
-    route: Route, headers: dict[str, str], payload: bytes, factory: Any, *, diagnose: bool = False
+def _send_http_once(
+    route: Route,
+    headers: dict[str, str],
+    payload: bytes,
+    factory: Any,
+    *,
+    diagnose: bool = False,
+    timeout_s: float | None = None,
+    sock_holder: list[Any] | None = None,
 ) -> WireReply:
-    from pjt03.common.rehearsal import rehearsal
-
-    if io := rehearsal.get():
-        return io.send(route, payload)
-
     def uncertain(reason):
         # Opt in only for the search ledger. Never echo a provider's response or exception.
         return WireReply(0, {}, reason if diagnose else "")
@@ -284,14 +296,24 @@ def _send_http(
     host, path = ENDPOINTS[route.provider]
     make = factory or HTTPSConnection
     conn = resp = watch = None
+    end_mono = None if timeout_s is None else monotonic() + timeout_s
+    connect_timeout = CONNECT_TIMEOUT if timeout_s is None else min(CONNECT_TIMEOUT, timeout_s)
+    read_timeout = RESPONSE_SECONDS if timeout_s is None else min(RESPONSE_SECONDS, timeout_s)
     try:
-        conn = make(host, port=443, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context())
+        conn = make(host, port=443, timeout=connect_timeout, context=ssl.create_default_context())
         if hasattr(conn, "connect"):
             conn.connect()
-        deadline = monotonic() + RESPONSE_SECONDS
+        if end_mono is not None:
+            left = end_mono - monotonic()
+            if left <= 0:
+                return uncertain("TIMEOUT")
+            read_timeout = min(RESPONSE_SECONDS, left)
+        deadline = monotonic() + read_timeout
         if (sock := getattr(conn, "sock", None)) is not None:
-            sock.settimeout(RESPONSE_SECONDS)
-            watch = Timer(RESPONSE_SECONDS, _close_sock, args=(sock,))
+            if sock_holder is not None:
+                sock_holder[0] = sock
+            sock.settimeout(read_timeout)
+            watch = Timer(read_timeout, _close_sock, args=(sock,))
             watch.start()
         conn.request("POST", path, body=payload, headers=headers)
         resp = conn.getresponse()
@@ -333,6 +355,59 @@ def _send_http(
             if obj is not None and hasattr(obj, "close"):
                 with suppress(Exception):
                     obj.close()
+
+
+def _send_http_direct(
+    route: Route,
+    headers: dict[str, str],
+    payload: bytes,
+    factory: Any,
+    *,
+    diagnose: bool = False,
+    timeout_s: float | None = None,
+) -> WireReply:
+    """Direct single HTTP call without consulting rehearsal context.
+
+    When timeout_s is set, DNS resolution, connect, send and read share one wall-clock bound.
+    """
+    if timeout_s is None:
+        return _send_http_once(route, headers, payload, factory, diagnose=diagnose)
+    if timeout_s <= 0:
+        return WireReply(0, {}, "TIMEOUT" if diagnose else "")
+    result: list[WireReply] = []
+    sock_holder: list[Any] = [None]
+
+    def run() -> None:
+        result.append(
+            _send_http_once(
+                route,
+                headers,
+                payload,
+                factory,
+                diagnose=diagnose,
+                timeout_s=timeout_s,
+                sock_holder=sock_holder,
+            )
+        )
+
+    worker = Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=timeout_s)
+    if worker.is_alive():
+        if sock_holder[0] is not None:
+            _close_sock(sock_holder[0])
+        return WireReply(0, {}, "TIMEOUT" if diagnose else "")
+    return result[0] if result else WireReply(0, {}, "TIMEOUT" if diagnose else "")
+
+
+def _send_http(
+    route: Route, headers: dict[str, str], payload: bytes, factory: Any, *, diagnose: bool = False
+) -> WireReply:
+    from pjt03.common.rehearsal import rehearsal
+
+    if io := rehearsal.get():
+        return io.send(route, payload)
+    return _send_http_direct(route, headers, payload, factory, diagnose=diagnose)
 
 
 def _send_bedrock(
