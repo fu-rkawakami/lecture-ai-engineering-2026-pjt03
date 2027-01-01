@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
+from test_early_harvest import ir
 from test_early_operations import isolated as isolated
 from test_operations import env as env
 from test_owner_window_extension import (
@@ -408,3 +409,52 @@ def test_discovery_history_is_scoped_and_rechecks_stop(isolated, monkeypatch):
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         call(isolated, "admin/discovery")
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_confirmed_run_sends_every_stage_through_the_transport(isolated, monkeypatch, failure):
+    """Real credential and wire guards, with only the operator's callback replaced."""
+    from test_operations import mock_services
+    from test_six_articles import script
+
+    from pjt03.operations import runtime
+
+    send, decode, credential = models.send_once, models.decode_reply, runtime.credential
+    run, store, sim, inputs, _ = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "six")
+    script(monkeypatch, calls)
+    scripted = models.send_once
+    wire, replies = [], []
+
+    def callback(route, payload):
+        wire.append(route)
+        if failure:
+            return models.WireReply(429, {}, "rate_limit_exceeded")
+        return replies.pop()
+
+    def through_transport(route, prompt, data, *args, **kwargs):
+        assert kwargs["api_key"] == "isolated-transport"
+        fixture = dict(kwargs, api_key="fixture-" + route.provider)
+        replies.append(scripted(route, prompt, data, *args, **fixture))
+        return send(route, prompt, data, *args, **kwargs)
+
+    monkeypatch.setattr(models, "send_once", through_transport)
+    monkeypatch.setattr(runtime, "credential", credential)
+    if failure:
+        monkeypatch.setattr(models, "decode_reply", decode)
+    shared_run.execute(run, inputs=replace(inputs, send=callback))
+    attempts = list(store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+    total = store.get("PROBE_DAY#" + DAY, "TOTAL")
+    assert total["reserved_micro_usd"] == 0
+    if failure:
+        # A definite refusal costs nothing, and is not repeated in the same pass.
+        assert len(wire) == 1 and total["spent_micro_usd"] == 0
+        assert [a["outcome"] for a in attempts] == ["TEMPORARY_FAILURE"]
+        assert not list(store.query("NEWS", ""))
+        return
+    assert [c for c in calls if c != "rss"] == ["select", "article", "check"] and len(wire) == 3
+    assert total["spent_micro_usd"] == sum(a["actual_micro_usd"] for a in attempts) > 0
+    (row,) = store.query("NEWS", "")
+    assert row["state"] == "READY"
