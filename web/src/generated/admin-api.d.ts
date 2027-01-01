@@ -85,6 +85,7 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        RunId: string;
         Count: number;
         /** @description 未測定または未確定なら null。測定した結果の0とは区別する。 */
         Measurement: number | null;
@@ -130,15 +131,15 @@ export interface components {
         SettingsSnapshot: {
             /**
              * Format: date-time
-             * @description 設定上の利用期限（JST・ISO 8601、小数秒可）。手動セッションの利用期限とは区別する。
+             * @description 設定上の利用期限（JST・ISO 8601、小数秒可）。手動セッションの利用期限とは区別する。廃止予定。省略時は推定しない。
              */
-            until: string;
+            until?: string;
             /** @description server_now と同一時刻の JST 実日付で effective_limit を評価した設定上の1日総上限（マイクロ米ドル）。使える残額・開発枠・実課金額とは区別する。 */
             limit_micro_usd: components["schemas"]["Count"];
             /** @description server_now と同一時刻で、設定に paused・revoked がなく期限未満であること。定期実行の稼働中を意味しない。 */
             enabled: boolean;
-            /** @description 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。 */
-            live: boolean;
+            /** @description 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。廃止予定。省略時は推定しない。 */
+            live?: boolean;
         };
         /** @description 現在閲覧・操作できる掲載版の有効件数。1件以上のみ。手動は現在の専用集計。旧応答・対象外では省略。 */
         InterestSummary: {
@@ -624,7 +625,7 @@ export interface components {
         };
         ConflictError: {
             /** @enum {string} */
-            code: "REVISION_MISMATCH" | "IDEMPOTENCY_CONFLICT" | "PROPOSAL_SET_INVALID" | "PROPOSAL_LIMIT" | "IN_PROGRESS" | "PAUSED" | "WINDOW_CLOSED" | "RECHECK_LIMIT" | "DRAFT_LIMIT" | "BUDGET_LIMIT" | "STORAGE_LIMIT" | "PERMISSION_CHANGED" | "INVALID_STATE";
+            code: "REVISION_MISMATCH" | "IDEMPOTENCY_CONFLICT" | "PROPOSAL_SET_INVALID" | "PROPOSAL_LIMIT" | "IN_PROGRESS" | "PAUSED" | "WINDOW_CLOSED" | "RECHECK_LIMIT" | "DRAFT_LIMIT" | "BUDGET_LIMIT" | "STORAGE_LIMIT" | "PERMISSION_CHANGED" | "INVALID_STATE" | "RUN_CHANGED" | "CHECK_REQUIRED" | "UNAVAILABLE";
             retry_at?: components["schemas"]["OptionalRetryAt"];
         };
         EvidenceSource: {
@@ -769,7 +770,7 @@ export interface components {
             };
             content?: never;
         };
-        /** @description 版競合・キー再利用・処理中・締切・上限・満枠・費用枠・容量・権利変更等の競合 */
+        /** @description 版競合・キー再利用・処理中・締切・上限・満枠・費用枠・容量・権利変更・運転の変化等の競合。 RUN_CHANGED は X-Manual-Run の欠落・不一致または有効な運転なしを表し、session から取得し直す。 CHECK_REQUIRED（期限切れ・削除済みの資料を含む）と UNAVAILABLE は現在の画面を再取得する。 */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -796,7 +797,10 @@ export interface operations {
     getAdminDesk: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -825,13 +829,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 運転状態が変化したため再確認が必要 */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            409: components["responses"]["Conflict"];
             /** @description 要求が不正、または運営データを取得できない */
             default: {
                 headers: {
@@ -844,7 +842,10 @@ export interface operations {
     getAdminDiscovery: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -873,13 +874,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 運転状態が変化したため再確認が必要 */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            409: components["responses"]["Conflict"];
             /** @description 要求が不正、または候補一覧を取得できない */
             default: {
                 headers: {
@@ -892,7 +887,10 @@ export interface operations {
     createReleaseProposals: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -921,7 +919,10 @@ export interface operations {
     createReleaseRevisions: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path?: never;
             cookie?: never;
         };

@@ -2,7 +2,10 @@ openapi: 3.1.0
 info:
   title: AIE Journal 運営API
   version: 0.4.1
-  description: 運営者本人の運転実績、原稿の出典、製品原稿の修正案と改稿を対象とする。修正操作は本人限定の先行運転が対象。
+  description: >-
+    運営者本人の運転実績、原稿の出典、製品原稿の修正案と改稿を対象とする。修正操作は本人限定の先行運転が対象。
+    手動運転では全要求に X-Manual-Run を付ける。ここに未記載の判断・編集・点検・費用の経路も同じ規則と ConflictError に従う。
+    RUN_CHANGED は先行定義で、サーバーの反映前はヘッダーを照合しない。現在の run_id と停止状態は読者側契約の GET /session で取得する。
 servers:
   - url: /api/admin
 paths:
@@ -16,6 +19,8 @@ paths:
         07:15 監視（07:18 以降も未記録なら欠落）。
       security:
         - Operator: []
+      parameters:
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       responses:
         '200':
           description: 未設定時や停止時など、運転実績のない応答では insights を省略する。
@@ -24,7 +29,7 @@ paths:
               schema: { $ref: '#/components/schemas/Desk' }
         '401': { description: 認証が必要 }
         '403': { description: 本人以外のアクセス、許可の失効、許可されていない操作 }
-        '409': { description: 運転状態が変化したため再確認が必要 }
+        '409': { $ref: '#/components/responses/Conflict' }
         default: { description: 要求が不正、または運営データを取得できない }
   /discovery:
     get:
@@ -32,6 +37,8 @@ paths:
       summary: 運営画面の候補一覧と対象配信日の鮮度基準を取得する
       security:
         - Operator: []
+      parameters:
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       responses:
         '200':
           description: 候補がない場合も対象配信日を返す。
@@ -40,7 +47,7 @@ paths:
               schema: { $ref: '#/components/schemas/DiscoveryReport' }
         '401': { description: 認証が必要 }
         '403': { description: 本人以外のアクセス、許可の失効、許可されていない操作 }
-        '409': { description: 運転状態が変化したため再確認が必要 }
+        '409': { $ref: '#/components/responses/Conflict' }
         default: { description: 要求が不正、または候補一覧を取得できない }
   /release/proposals:
     post:
@@ -54,6 +61,8 @@ paths:
         進捗は GET /desk で取得。処理中は /edit も不可。直接編集で旧提案は失効する。
       security:
         - Operator: []
+      parameters:
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       requestBody:
         required: true
         content:
@@ -95,6 +104,8 @@ paths:
         閲覧可能なら revision_error_code に WINDOW_CLOSED を返し、閲覧期限後は原稿を返さない。
       security:
         - Operator: []
+      parameters:
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       requestBody:
         required: true
         content:
@@ -135,7 +146,10 @@ components:
     Unauthorized: { description: 運営者のBearer認証が必要 }
     Forbidden: { description: 権限不足または許可されないオリジンからの書き込み }
     Conflict:
-      description: 版競合・キー再利用・処理中・締切・上限・満枠・費用枠・容量・権利変更等の競合
+      description: >-
+        版競合・キー再利用・処理中・締切・上限・満枠・費用枠・容量・権利変更・運転の変化等の競合。
+        RUN_CHANGED は X-Manual-Run の欠落・不一致または有効な運転なしを表し、session から取得し直す。
+        CHECK_REQUIRED（期限切れ・削除済みの資料を含む）と UNAVAILABLE は現在の画面を再取得する。
       content:
         application/json:
           schema:
@@ -144,6 +158,7 @@ components:
   securitySchemes:
     Operator: { type: http, scheme: bearer, bearerFormat: JWT }
   schemas:
+    RunId: { type: string, pattern: '^[a-f0-9]{32}$' }
     Count: { type: integer, minimum: 0 }
     Measurement:
       description: 未測定または未確定なら null。測定した結果の0とは区別する。
@@ -221,10 +236,10 @@ components:
         通常台帳との横断参照は行わず、手動セッションの利用期限・使える残額・開発枠・実課金額・定期実行の稼働状況とは区別する。
       type: object
       additionalProperties: false
-      required: [until, limit_micro_usd, enabled, live]
+      required: [limit_micro_usd, enabled]
       properties:
         until:
-          description: 設定上の利用期限（JST・ISO 8601、小数秒可）。手動セッションの利用期限とは区別する。
+          description: 設定上の利用期限（JST・ISO 8601、小数秒可）。手動セッションの利用期限とは区別する。廃止予定。省略時は推定しない。
           type: string
           format: date-time
           pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
@@ -235,7 +250,7 @@ components:
           description: server_now と同一時刻で、設定に paused・revoked がなく期限未満であること。定期実行の稼働中を意味しない。
           type: boolean
         live:
-          description: 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。
+          description: 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。廃止予定。省略時は推定しない。
           type: boolean
     InterestSummary:
       description: 現在閲覧・操作できる掲載版の有効件数。1件以上のみ。手動は現在の専用集計。旧応答・対象外では省略。
@@ -1001,7 +1016,8 @@ components:
           type: string
           enum: [REVISION_MISMATCH, IDEMPOTENCY_CONFLICT, PROPOSAL_SET_INVALID,
                  PROPOSAL_LIMIT, IN_PROGRESS, PAUSED, WINDOW_CLOSED, RECHECK_LIMIT,
-                 DRAFT_LIMIT, BUDGET_LIMIT, STORAGE_LIMIT, PERMISSION_CHANGED, INVALID_STATE]
+                 DRAFT_LIMIT, BUDGET_LIMIT, STORAGE_LIMIT, PERMISSION_CHANGED, INVALID_STATE,
+                 RUN_CHANGED, CHECK_REQUIRED, UNAVAILABLE]
         retry_at: { $ref: '#/components/schemas/OptionalRetryAt' }
     EvidenceSource:
       type: object
