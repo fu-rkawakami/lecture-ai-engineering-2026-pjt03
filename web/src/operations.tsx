@@ -301,8 +301,8 @@ const sectionIcons = {
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
 };
 
-export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
-  privateFeatures: boolean; sharedDaily: boolean; pilot: boolean; actions: ReactNode;
+export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }: {
+  run?: string; privateFeatures: boolean; sharedDaily: boolean; pilot: boolean; actions: ReactNode;
 }) {
   const archive = privateFeatures && pilot;
   const withFeatures = privateFeatures && !pilot && !sharedDaily;
@@ -1059,8 +1059,11 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                 return (
                   <section aria-label="この運転で参照する許可設定（実時刻基準）">
                     <h2>手動運転</h2>
-                    <p><strong>手動セッションの利用期限（実時刻）　{typeof until === "string" && isValidJstDateTime(until)
-                      ? formatSettingsUntilJst(until) : "確認できません"}</strong></p>
+                    {run && <p className="break-all">運転の識別子　{run}</p>}
+                    {run && !("session_until" in desk) ? <p><strong>終了日　なし</strong></p> : (
+                      <p><strong>手動セッションの利用期限（実時刻）　{typeof until === "string" && isValidJstDateTime(until)
+                        ? formatSettingsUntilJst(until) : "確認できません"}</strong></p>
+                    )}
                     <Explanation>AIへの送信には別途許可が必要です。送信期限は資料ごとに確認してください。</Explanation>
                     <p><strong>この運転で参照する許可設定（実時刻基準）</strong></p>
                     <Explanation>
@@ -1069,12 +1072,14 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                     {limited && <p>公開範囲　本人限定</p>}
                     {settings ? (
                       <>
-                        <p>
-                          設定上の利用期限　{settings.until ? formatSettingsUntilJst(settings.until) : "確認できません"}
-                        </p>
-                        <Explanation>
-                          設定上の利用期限と手動セッションの利用期限は別です。
-                        </Explanation>
+                        {(!run || settings.until) && <>
+                          <p>
+                            設定上の利用期限　{settings.until ? formatSettingsUntilJst(settings.until) : "確認できません"}
+                          </p>
+                          <Explanation>
+                            設定上の利用期限と手動セッションの利用期限は別です。
+                          </Explanation>
+                        </>}
                         <p>
                           設定上の1日総上限　{dollars(settings.limit_micro_usd)}
                         </p>
@@ -1084,23 +1089,25 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                         <p>
                           許可設定の状態（取得時点）　
                           {settings.enabled
-                            ? "有効（一時停止・失効なし・期限内）"
-                            : "無効（一時停止・失効・または期限切れ）"}
+                            ? settings.until ? "有効（一時停止・失効なし・期限内）" : "有効（停止・取消なし）"
+                            : settings.until ? "無効（一時停止・失効・または期限切れ）" : "無効（停止または取消）"}
                         </p>
                         <Explanation>
                           取得時点の状態です。定期実行の稼働状態は示しません。
                         </Explanation>
-                        <p>
-                          定期実行の環境フラグ（LIVE_ENABLED）　
-                          {settings.live ? "有効" : "無効"}
-                        </p>
-                        <Explanation>
-                          定期実行の稼働状態は示しません。
-                        </Explanation>
-                        <Button variant="outline" disabled>
+                        {settings.live !== undefined && <>
+                          <p>
+                            定期実行の環境フラグ（LIVE_ENABLED）　
+                            {settings.live ? "有効" : "無効"}
+                          </p>
+                          <Explanation>
+                            定期実行の稼働状態は示しません。
+                          </Explanation>
+                        </>}
+                        {!run && <Button variant="outline" disabled>
                           {settings.enabled ? "一時停止する" : "再開する"}
-                        </Button>
-                        <Explanation>手動運転中は停止・再開できません。</Explanation>
+                        </Button>}
+                        <Explanation>{run ? "この画面からは停止・再開できません。" : "手動運転中は停止・再開できません。"}</Explanation>
                       </>
                     ) : (
                       <p role="status">
