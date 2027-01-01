@@ -5,7 +5,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 
 from pjt03.adapters.dynamo import Conflict, Store
-from pjt03.common.clock import JST, Clock, millis, slot_id
+from pjt03.common.clock import JST, Clock, closed, millis, slot_id
 from pjt03.common.diagnostics import (
     emit_job_exception_log,
     job_log_scope,
@@ -16,7 +16,7 @@ from pjt03.daily import early
 from pjt03.daily.jobs import tick
 from pjt03.daily.retention import expire, expire_news
 from pjt03.operations.morning import publish
-from pjt03.operations.runtime import active, client, deadline, ledger, live
+from pjt03.operations.runtime import active, client, ends_at, ledger, live
 from pjt03.run_control.costs import scheduled_editorial
 
 
@@ -24,12 +24,12 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
     if began is None:
         began = clock.monotonic()
     now = clock.now().astimezone(JST)
-    end = deadline()
+    end = ends_at(store)
     if store.settings != ledger() or store.table != store.settings.table:
         raise ValueError
     if lane == "morning" and store.settings.purpose != "daily":
         raise ValueError
-    if lane == "morning" and millis(now) >= end:
+    if lane == "morning" and closed(now, end):
         return dict(state="EXPIRED")
     binding = store.get("SETUP", "READY")
     if not binding:
@@ -40,14 +40,14 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         except Conflict:
             # A concurrent withdrawal may have already cleared the evidence.
             expire_news(store, now)
-    if millis(now) >= min(end, binding["until"]) or "revoked" in binding:
+    if closed(now, end, binding["until"]) or "revoked" in binding:
         if lane == "morning":
             return dict(state="EXPIRED")
         if "revoked" not in binding:
             binding["revoked"] = True
             store.commit(binding)
         return dict(state="EXPIRED", removed=expire(store, now, revoke=True))
-    if not live() or "paused" in binding:
+    if not live(store) or "paused" in binding:
         if lane != "morning":
             expire(store, now)
         return dict(state="DISABLED")
