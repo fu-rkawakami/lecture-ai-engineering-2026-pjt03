@@ -95,7 +95,7 @@ function validWarnings(item: Draft) {
 const optionalText = (v: unknown) => v == null || typeof v === "string";
 const optionalNumber = (v: unknown) => v == null || typeof v === "number";
 const shownText = [
-  "date", "approval_day", "approval_last", "source", "source_kind", "source_date", "source_version", "url",
+  "date", "publication_day", "approval_day", "approval_last", "source", "source_kind", "source_date", "source_version", "url",
   "topic", "why", "strength", "related_note", "issue", "last_reason", "question_issue",
   "question_scheduled_for", "question_missed_on",
 ] as const;

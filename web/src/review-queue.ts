@@ -1,4 +1,4 @@
-import type { Draft } from "./review-model";
+import type { Draft, WarningReview } from "./review-model";
 
 export type ReviewRow = { key: string; item: Draft; duplicateId: boolean };
 
@@ -11,7 +11,7 @@ function rowRank(row: ReviewRow): number {
   if (status === "READY" || status === "CARRIED") return 0;
   if (status === "HELD") return 1;
   if (status === "RECHECK" || status === "REWRITE") return 2;
-  if (status === "APPROVED") return 3;
+  if (status === "APPROVED" || status === "NO_CANDIDATE") return 3;
   if (status === "PUBLISHED") return 4;
   return 5;
 }
@@ -59,7 +59,14 @@ export function draftStatus(item: Draft): string {
       : item.editable === false && !item.returnable;
     if (closed) return "EDIT_CLOSED";
   }
+  if (item.state === "APPROVED" && item.publication_day === null) return "NO_CANDIDATE";
   return item.state;
+}
+
+export function publicationLabel(item: Draft): string {
+  if (!["READY", "CARRIED", "APPROVED", "NO_CANDIDATE"].includes(draftStatus(item))) return "";
+  if (item.publication_day === undefined) return "掲載候補日　不明";
+  return item.publication_day === null ? "掲載候補なし" : `掲載候補日　${item.publication_day}（予定）`;
 }
 
 // The server rechecks source rights, review expiry and the separate approved slot.
@@ -81,10 +88,24 @@ export function slotStatus(item: Draft): string {
   return slots.approved >= slots.limit ? "承認すると掲載枠を超え、順位で掲載が決まります。" : "";
 }
 
+// Count every warning as the server sent it, even when only the notation differs.
+export function warningCounts(warnings: Draft["warnings"], decisions: Partial<Record<string, WarningReview["decision"]>>) {
+  const open = (warnings ?? []).filter(w => !decisions[w.id]);
+  const numbers = open.filter(w => ["NUMBER_MISMATCH", "COUNT_UNIT", "BARE_NUMBER"].includes(w.code)).length;
+  return {
+    open: open.length, numbers, evidence: open.length - numbers,
+    fix: (warnings ?? []).filter(w => decisions[w.id] === "fix").length,
+  };
+}
+
+// The same status as the badge on each row.
+export const countStatus = (rows: ReviewRow[], status: string) =>
+  rows.filter(row => statusOf(row) === status).length;
+
 export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
   if (state === "READY" || state === "CARRIED") return "ready";
   if (state === "HELD" || state === "RECHECK" || state === "REWRITE") return "held";
-  if (state === "APPROVED" || state === "PUBLISHED") return "published";
+  if (["APPROVED", "NO_CANDIDATE", "PUBLISHED"].includes(state)) return "published";
   return "history";
 }
 
@@ -92,6 +113,7 @@ export function toneOfStatus(state: string): Exclude<Bucket, "all"> | "revising"
   if (state === "REJECTED") return "rejected";
   if (state === "RECHECK" || state === "REWRITE") return "revising";
   if (state === "APPROVED") return "approved";
+  if (state === "NO_CANDIDATE") return "history";
   return bucketOfStatus(state);
 }
 

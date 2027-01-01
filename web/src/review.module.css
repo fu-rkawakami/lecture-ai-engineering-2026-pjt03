@@ -144,3 +144,10 @@
   .diff { grid-template-columns:minmax(0,1fr); }
   .proposalCompare { grid-template-columns:minmax(0,1fr); }
 }
+.approval { margin:0 0 16px; padding:14px; border:1px solid var(--color-line); border-radius:6px; background:white; }
+.approval h3 { margin:0 0 8px; }
+.approval dl { display:grid; gap:8px; font-size:15px; }
+.approval dl > div { display:grid; grid-template-columns:7em minmax(0,1fr); gap:10px; }
+.approval dt { font-weight:650; color:var(--muted); }
+.approval dd strong { display:block; color:#8c1f2c; }
+@media (max-width:600px) { .approval dl > div { grid-template-columns:1fr; gap:0; } }

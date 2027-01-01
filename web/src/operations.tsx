@@ -2,7 +2,7 @@
 
 import { ReviewList } from "./review-list";
 import { sixKeys } from "./article-format";
-import { reviewRows } from "./review-queue";
+import { countStatus, draftStatus, reviewRows } from "./review-queue";
 import { Explanation } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import {
@@ -12,7 +12,7 @@ import {
   parseCorrectionErrorBody,
   shouldPollCorrection,
 } from "./correction-model";
-import { repairLabel, type CorrectionSendResult, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
+import { repairLabel, type CorrectionSendResult, type Approval, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
@@ -242,8 +242,10 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
-function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, sourceDisplayNames }: {
+function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, epoch, stopped, sourceDisplayNames }: {
   desk: Desk;
+  epoch: number;
+  stopped: boolean;
   send: Send;
   sendCorrection?: SendCorrection;
   pollStopped?: boolean;
@@ -253,12 +255,22 @@ function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onR
   sourceDisplayNames?: ReadonlyMap<string, string>;
 }) {
   const rows = reviewRows(desk.articles);
+  // An older server cannot tell which approved drafts can still appear.
+  const unknown = rows.some(({ item }) => draftStatus(item) === "APPROVED" && item.publication_day === undefined);
   return (
     <section aria-label="原稿の確認" className={styles.queue}>
       <h2>原稿管理</h2>
+      {stopped
+        ? <p className={styles.note} data-tone="action">日次配信が停止中のため、原稿と掲載状態の件数を取得できません。0件という意味ではありません。</p>
+        : <dl className={styles.places} aria-label="掲載状態の集計">
+          <div><dt>{unknown ? "承認済み" : "掲載待ち"}</dt><dd>{countStatus(rows, "APPROVED")}件</dd>
+            <dd>{unknown ? "掲載されないものを含む" : "承認済みで、掲載候補日のある原稿"}</dd></div>
+          <div><dt>掲載中</dt><dd>{desk.metrics.published}件</dd><dd>読者画面に現在出ている記事</dd></div>
+          <div><dt>評価専用</dt><dd>{countStatus(rows, "AUDIT")}件</dd><dd>事実確認だけを記録し、掲載しない原稿</dd></div>
+        </dl>}
       <ReviewList rows={rows} send={send}>
         {(row, submit) => (
-          <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />
+          <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} epoch={epoch} sourceDisplayNames={sourceDisplayNames} />
         )}
       </ReviewList>
     </section>
@@ -273,8 +285,8 @@ const sectionIcons = {
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
 };
 
-export function Operations({ run, privateFeatures, sharedDaily, actions }: {
-  run?: string; privateFeatures: boolean; sharedDaily: boolean; actions: ReactNode;
+export function Operations({ run, opened, privateFeatures, sharedDaily, actions }: {
+  run?: string; opened: number; privateFeatures: boolean; sharedDaily: boolean; actions: ReactNode;
 }) {
   const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -308,6 +320,10 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
     }
   }, [costs]);
   const [notice, setNotice] = useState("");
+  // After an approval the list moves to the next draft. Keep the result in view.
+  const [pinned, setPinned] = useState(false);
+  const [approvals, setApprovals] = useState(0);
+  const unsure = useRef<{ name: string; id: unknown; version: unknown }>(undefined);
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
   const [report, setReport] = useState("");
   const [busy, setBusy] = useState(false);
@@ -321,6 +337,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
     locked.current = true;
     setBusy(true);
     setNotice("");
+    setPinned(false);
     try {
       setNotice(await task());
     } catch (e) {
@@ -375,13 +392,21 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
       setDesk(latest);
       if ((section === "運転実績" && !hasPerformance(latest)) ||
           (section === "AI評価" && !latest.insights)) setSection("原稿");
-      return "";
+      const sent = unsure.current;
+      unsure.current = undefined;
+      if (!sent) return "";
+      const row = latest.articles.find(a => a?.id === sent.id);
+      if (!row) return sent.name + "は一覧にありません。承認の結果を確認できません。";
+      // The version also changes for other reasons. Only the history shows this approval.
+      return Array.isArray(row.history) && row.history.some(h => h?.version === sent.version && h.action === "approve")
+        ? sent.name + "は承認済みです。"
+        : sent.name + "の承認は、更新した時点で記録されていません。内容を確認してから操作してください。";
     });
 
   const dispatchSend = async (
     path: string,
     payload: object,
-    confirmText: string,
+    confirmation: string | Approval,
     onSaved?: () => void,
     confirmedInDialog = false,
   ) => {
@@ -392,13 +417,34 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
       return;
     }
     if (locked.current || stale) return;
-    if (!skipNativeConfirm && !window.confirm(confirmText)) return;
+    const approved = typeof confirmation === "string" ? "" : `「${confirmation.title}」（原稿 v${confirmation.edition}）`;
+    if (typeof confirmation === "string" && !skipNativeConfirm && !window.confirm(confirmation)) return;
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {
+      const { id, version } = { id: undefined, version: undefined, ...payload };
+      if (approved) {
+        // The server accepts an approval after the day or other terms change. Compare them first.
+        let latest: Desk;
+        try {
+          latest = await loadDesk();
+        } catch (error) {
+          if (error === 401 || error === 403 || error === 409) throw error;
+          return "最新の内容を確認できないため、" + approved + "の承認を送信していません。もう一度お試しください。";
+        }
+        const row = (from?: Desk) => JSON.stringify(from?.articles.find(a => a?.id === id));
+        if (row(latest) !== row(desk)) {
+          setApprovals(n => n + 1);
+          setDesk(latest);
+          return "内容または掲載の条件が変わったため、" + approved + "の承認を送信していません。もう一度確認してください。";
+        }
+      }
       let saved = false;
       try {
-        const r = await admin<{ ok: boolean }>(path, payload);
+        const r = await admin<{ ok: boolean }>(path, payload).finally(() => {
+          // A repeated press must not approve the draft that takes this one's place.
+          if (approved) setApprovals(n => n + 1);
+        });
         if (!r.ok) throw Error();
         saved = true;
         setResults(undefined);
@@ -409,11 +455,20 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
           advanced = true;
           onSaved();
         }
-        return "更新しました。";
+        setPinned(!!approved);
+        return approved ? approved + "を承認しました。" : "更新しました。";
       } catch (error) {
+        if (approved && !saved && ![400, 401, 403].includes(error as number)) {
+          // The approval may have taken effect, even after a conflict. Only a successful refresh can tell.
+          unsure.current = { name: approved, id, version };
+          setStale(true);
+          return error === 409
+            ? "状態が変わりました。最新の情報に更新してから操作してください。" + approved + "が承認済みかどうかも、「更新」で確認できます。"
+            : approved + "を承認できたか確認できません。再送せず「更新」で確認してください。更新に成功するまで操作を停止しています。";
+        }
         if (saved && (error === 401 || error === 403)) {
           setDesk(undefined);
-          return "保存しました。最新の情報を確認するにはログインし直してください。";
+          return (approved ? approved + "を承認しました。" : "保存しました。") + "最新の情報を確認するにはログインし直してください。";
         }
         // Do not remount unrelated edits after a confirmed save followed by a failed read.
         // Remove the affected row and block writes until the next successful refresh.
@@ -425,7 +480,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
               a?.reserve_suggestion ? { ...a, reserve_suggestion: false } : a),
           });
           setStale(true);
-          return "保存しましたが、表示は更新前です。「更新」で最新の原稿を取得してください。";
+          return (approved ? approved + "を承認しましたが、" : "保存しましたが、") + "表示は更新前です。「更新」で最新の原稿を取得してください。";
         }
         if (saved) {
           setDesk(undefined);
@@ -437,8 +492,8 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
     if (!advanced) window.scrollTo(0, 0);
   };
 
-  const send: Send = (path, payload, confirmText, onSaved) =>
-    dispatchSend(path, payload, confirmText, onSaved, false);
+  const send: Send = (path, payload, confirmation, onSaved) =>
+    dispatchSend(path, payload, confirmation, onSaved, false);
 
   const sendCorrection: SendCorrection = async (path, payload, confirmText) => {
     if (locked.current || stale) return { cancelled: true };
@@ -448,6 +503,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
     locked.current = true;
     setBusy(true);
     setNotice("");
+    setPinned(false);
     try {
       const res = await adminCorrection(path, payload);
       if (res.ok) {
@@ -594,6 +650,8 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
     </button>
   ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
+  // Normal delivery returns no drafts and zero published articles while it is stopped.
+  const stopped = !!desk && !desk.manual_day && !desk.control?.enabled;
   const sections = tabs.filter((t) => {
     if (t === "原稿") return true;
     if (t === "運転実績") return hasPerformance(desk);
@@ -616,7 +674,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
         </div>
         <div className={styles.actions}>{actions}</div>
       </div>
-      <div role="status" aria-live="polite">
+      <div role="status" aria-live="polite" className={styles.notice} data-pinned={pinned || undefined}>
         {busy ? "確認しています…" : notice}
       </div>
       {desk && (
@@ -630,7 +688,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
           </p>}
           <div className={styles.workspace}>
             <div className={styles.compact} data-expanded={expanded}>
-              <span>公開 {desk.metrics.published}件</span>
+              <span>公開 {stopped ? "停止中" : desk.metrics.published + "件"}</span>
               <span data-warning={monitor === "CHECK_REQUIRED"}>本日の監視 {monitorStatus}</span>
               <button type="button" aria-expanded={expanded} aria-controls="metrics"
                 onClick={() => setExpanded(!expanded)}>
@@ -642,7 +700,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
               <dl className={styles.stats}>
                 <div>
                   <dt>現在公開中</dt>
-                  <dd>{desk.metrics.published} 件</dd>
+                  <dd>{stopped ? "停止中" : desk.metrics.published + " 件"}</dd>
                 </div>
                 {control && (
                   <div>
@@ -780,7 +838,7 @@ export function Operations({ run, privateFeatures, sharedDaily, actions }: {
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={sharedDaily || !limited || !!desk.discovery_enabled} />
+                  <ReviewQueue desk={desk} epoch={approvals + opened} stopped={stopped} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={sharedDaily || !limited || !!desk.discovery_enabled} />
                 </>
               )}
               {section === "情報源" && (
