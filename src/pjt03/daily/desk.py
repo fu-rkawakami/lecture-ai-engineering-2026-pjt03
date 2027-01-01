@@ -238,7 +238,7 @@ class Desk:
         if window(self.store) is not None:
             self.store.check()
 
-    def _usable(self, row, binding=None, *, at=None, published_view=False):
+    def _usable(self, row, binding=None, *, at=None):
         from pjt03.operations.owner_window import window
 
         if "owner_review" in row:
@@ -270,10 +270,6 @@ class Desk:
             if not valid_row(self.store, row, binding, at or self.now()):
                 return False
         if real_now is not None and not allowed(binding, rights, real_now):
-            if published_view:
-                from pjt03.operations.published_view import allowed_published_view
-
-                return allowed_published_view(self, row, binding, real_now, at=at or self.now())
             return False
         return (
             self.permit.purpose in ("daily", "early")
@@ -712,9 +708,7 @@ class Desk:
                             returnable=False,
                         )
                     )
-            elif self._usable(row, published_view=row["state"] == "PUBLISHED") and (
-                "supplement" not in row or self._reader_approved(row)
-            ):
+            elif self._usable(row) and ("supplement" not in row or self._reader_approved(row)):
                 items.append(current(row))
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
@@ -903,21 +897,10 @@ class Desk:
                 raise
             return False
 
-    def is_published_view_only(self, id):
-        row = self.store.get(NEWS, id)
-        return bool(
-            row
-            and "archived_at" not in row
-            and row.get("state") == "PUBLISHED"
-            and self._reader_approved(row)
-            and not self._usable(row)
-            and self._usable(row, published_view=True)
-        )
+    def detail(self, id):
+        return self.publication(id)[0]
 
-    def detail(self, id, *, allow_published_view=True):
-        return self.publication(id, allow_published_view=allow_published_view)[0]
-
-    def publication(self, id, *, allow_published_view):
+    def publication(self, id):
         """Return the public projection and its exact backing row for conditional writes."""
         row = self.store.get(NEWS, id)
         if (
@@ -925,14 +908,14 @@ class Desk:
             or "archived_at" in row
             or row["state"] != "PUBLISHED"
             or not self._reader_approved(row)
-            or not self._usable(row, published_view=allow_published_view)
+            or not self._usable(row)
         ):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
         return _view(row), row
 
     def answer(self, id, version, choice, reason):
-        item = self.detail(id, allow_published_view=False)
+        item = self.detail(id)
         quiz = item["question"]
         if type(version) is not int or item["version"] != version or not quiz:
             raise Hold("UNAVAILABLE")
@@ -958,7 +941,7 @@ class Desk:
             if (
                 row["state"] != "PUBLISHED"
                 or not self._reader_approved(row)
-                or not self._usable(row, published_view=True)
+                or not self._usable(row)
             ):
                 continue
             item = _view(row)

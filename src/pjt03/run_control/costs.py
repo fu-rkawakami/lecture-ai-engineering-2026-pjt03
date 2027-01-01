@@ -259,8 +259,6 @@ def _repair_key(event_id, stage):
 
 def can_repair(store, day, event, sender):
     """Resume pre-policy drafts with their original cache and no additional calls."""
-    if "period" in getattr(getattr(store, "run", None), "marker", {}):
-        return False
     if store.settings != OperationsLedger("early") or getattr(sender, "short_record", False):
         return False
     key = digest(encoded([event.event_id, "article", None]))
@@ -654,20 +652,10 @@ class Budget:
             or stage not in ROUTES
         ):
             raise Hold("BUDGET_BLOCKED")
-        if "period" in getattr(getattr(self.store, "run", None), "marker", {}):
-            from pjt03.operations.period_budget import before_reserve
+        from pjt03.operations.owner_window import period_marked
 
-            before_reserve(
-                self.store,
-                day,
-                event_id,
-                stage,
-                request_hash,
-                route,
-                repair_phase,
-                (review_version, rewrite_version, correction_version),
-                simulated,
-            )
+        if period_marked(self.store):
+            raise Hold("PERMISSION_CHANGED")
         if type(simulated) is not bool or type(development) is not bool:
             raise Hold("ROUTE_DENIED")
         expected = editorial_route(
@@ -1068,14 +1056,6 @@ class Budget:
                 if io is None or io.store is not self.store or wall.date().isoformat() != cost_day:
                     raise Hold("PERMISSION_CHANGED")
                 io.check_send()
-                if "period" in self.store.run.marker:
-                    from pjt03.operations.period_budget import reserve
-
-                    try:
-                        reserve(io, ticket, changes)
-                    except Conflict:
-                        raise Hold("RESERVATION_CONFLICT") from None
-                    return ticket
         self._commit(*changes)
         return ticket
 

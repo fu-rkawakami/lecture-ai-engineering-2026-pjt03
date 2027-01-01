@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
+from test_early_harvest import ir
 from test_early_operations import isolated as isolated
 from test_operations import env as env
 from test_owner_window_extension import (
@@ -366,3 +367,94 @@ def test_settlement_after_send_cutoff(isolated, monkeypatch):
         )
         assert store.get(ticket.pk, ticket.sk)["outcome"] == "DONE"
         assert store.get("PROBE_DAY#" + DAY, "TOTAL")["reserved_micro_usd"] == 0
+
+
+def test_discovery_history_is_scoped_and_rechecks_stop(isolated, monkeypatch):
+    from test_operations import call
+
+    from pjt03.common.config import digest, encoded
+
+    run, _, _, _, _ = setup(isolated, monkeypatch)
+    for _ in range(3):
+        shared_run.advance(run, run.day + timedelta(days=1))
+        run = manual.current(run.base, run.clock, "owner")
+    store, _, permit = shared_run.session(run)
+    plan = store.get("SETUP", "READY")["discovery_plan"]
+    night = dict(pk="NIGHT", grant=permit.grant, route_plan=digest(encoded(plan)))
+    day, newer = str(manual.START), VIRTUAL_DUE
+    store.commit(dict(night, sk=day, discovery_progress=dict(day=day)))
+    shadow = dict(night, sk=newer, discovery_progress=dict(day=newer))
+    isolated[0].commit(shadow)
+
+    def put(target, row, **changes):
+        item = pack(dict(row, pk=target.partition(row["pk"]), **changes))
+        target.client.put_item(TableName=target.table, Item=item)
+
+    put(store, shadow, expires_at=int(OWNER_STOP.timestamp()))
+    query = store.client.query
+    requests = []
+
+    def observe(**kw):
+        result = query(**kw)
+        if kw["ExpressionAttributeValues"][":pk"]["S"] == store.partition("NIGHT"):
+            requests.append(kw)
+            if len(requests) == 2:
+                ready = run.base.get("SETUP", "READY")
+                put(run.base, ready, paused=True, revision=ready["revision"] + 1)
+        return result
+
+    monkeypatch.setattr(store.client, "query", observe)
+    assert call(isolated, "admin/discovery")["progress"]["day"] == day
+    assert len(requests) == 1
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        call(isolated, "admin/discovery")
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_confirmed_run_sends_every_stage_through_the_transport(isolated, monkeypatch, failure):
+    """Real credential and wire guards, with only the operator's callback replaced."""
+    from test_operations import mock_services
+    from test_six_articles import script
+
+    from pjt03.operations import runtime
+
+    send, decode, credential = models.send_once, models.decode_reply, runtime.credential
+    run, store, sim, inputs, _ = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "six")
+    script(monkeypatch, calls)
+    scripted = models.send_once
+    wire, replies = [], []
+
+    def callback(route, payload):
+        wire.append(route)
+        if failure:
+            return models.WireReply(429, {}, "rate_limit_exceeded")
+        return replies.pop()
+
+    def through_transport(route, prompt, data, *args, **kwargs):
+        assert kwargs["api_key"] == "isolated-transport"
+        fixture = dict(kwargs, api_key="fixture-" + route.provider)
+        replies.append(scripted(route, prompt, data, *args, **fixture))
+        return send(route, prompt, data, *args, **kwargs)
+
+    monkeypatch.setattr(models, "send_once", through_transport)
+    monkeypatch.setattr(runtime, "credential", credential)
+    if failure:
+        monkeypatch.setattr(models, "decode_reply", decode)
+    shared_run.execute(run, inputs=replace(inputs, send=callback))
+    attempts = list(store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+    total = store.get("PROBE_DAY#" + DAY, "TOTAL")
+    assert total["reserved_micro_usd"] == 0
+    if failure:
+        # A definite refusal costs nothing, and is not repeated in the same pass.
+        assert len(wire) == 1 and total["spent_micro_usd"] == 0
+        assert [a["outcome"] for a in attempts] == ["TEMPORARY_FAILURE"]
+        assert not list(store.query("NEWS", ""))
+        return
+    assert [c for c in calls if c != "rss"] == ["select", "article", "check"] and len(wire) == 3
+    assert total["spent_micro_usd"] == sum(a["actual_micro_usd"] for a in attempts) > 0
+    (row,) = store.query("NEWS", "")
+    assert row["state"] == "READY"

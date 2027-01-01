@@ -11,7 +11,7 @@ from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.daily.policy import OWNER_STOP
 from pjt03.operations import manual, runtime
-from pjt03.operations.owner_window import Window, extension_check
+from pjt03.operations.owner_window import Window, extension_check, period_marked
 from pjt03.reader.contract import ApiError
 
 _MANAGEMENT_PKS = frozenset({"SETUP", "CONTROL"})
@@ -283,7 +283,7 @@ class Scoped(Store):
     def _commit_cap(self, row, now_utc: datetime, io_ret_dt: datetime | None) -> tuple[int, bool]:
         pk, sk = row["pk"], row["sk"]
         cat = _row_category(pk)
-        if cat == "management" or pk == "PERIOD":
+        if cat == "management":
             return self.expires, False
         if cat == "session":
             if self.extension is not None and _safety_history(pk):
@@ -345,12 +345,10 @@ class Scoped(Store):
             raise Hold("PERMISSION_CHANGED")
         return limit, bounded
 
-    def commit(self, *rows, _period=None, **conditions):
-        from .owner_period import _WRITE, PK, marked
-
-        if _period is not _WRITE and any(
-            r["pk"] == PK
-            or (marked(self) and r["pk"] in ("INBOX#cs.IR", "OWNER_SETUP", "OWNER_CONTROL"))
+    def commit(self, *rows, **conditions):
+        if any(
+            r["pk"] == "PERIOD"
+            or (period_marked(self) and r["pk"] in ("INBOX#cs.IR", "OWNER_SETUP", "OWNER_CONTROL"))
             for r in rows
         ):
             raise Hold("PERMISSION_DENIED")
@@ -391,10 +389,6 @@ class Scoped(Store):
             ):
                 saved[self.expiry_field] = min(self.run.permit.until // 1000, row_cap)
             physical.append(saved)
-        if marked(self):
-            from .period_budget import stamp_settlement
-
-            stamp_settlement(physical)
         super().commit(*physical, **conditions)
         for row, saved in zip(rows, physical, strict=True):
             row["revision"] = saved["revision"]
@@ -442,12 +436,8 @@ def move(run, at):
 
 def execute(run, *, inputs=None):
     store, clock, _ = session(run)
-    if "period" in run.marker:
-        from .period_budget import active
-        from .shared_io import isolated
-
-        with isolated(store, clock, inputs):
-            active(rehearsal.get())
+    if period_marked(store):
+        raise Hold("PERMISSION_CHANGED")
     return _dispatch(store, clock, inputs)
 
 

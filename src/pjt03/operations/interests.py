@@ -50,7 +50,7 @@ def state(desk, clock, subject, key, entry_version, interested=None):
         if daily and trial.enrolled(store, subject):
             raise ApiError(403, "FORBIDDEN")
         try:
-            item, news = desk.publication(key, allow_published_view=False)
+            item, news = desk.publication(key)
         except Hold as exc:
             if exc.reason == "UNAVAILABLE":
                 raise ApiError(404, "UNAVAILABLE") from None
@@ -111,15 +111,10 @@ def summary(desk, listing, stats, now):
         and row.get("count", 0) > 0
     }
     articles, lectures = [], Counter()
-    extended = window(desk.store) is not None
     for item in listing:
         key, version = item["id"], public_version(item)
         count = counts.get(_key(desk, key, version))
-        if (
-            not count
-            or item.get("private_feature")
-            or (extended and desk.is_published_view_only(key))
-        ):
+        if not count or item.get("private_feature"):
             continue
         articles.append(
             dict(

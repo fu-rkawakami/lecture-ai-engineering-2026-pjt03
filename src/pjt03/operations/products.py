@@ -155,11 +155,11 @@ class PublishedDesk(Desk):
                 question=item["q"],
             )
 
-    def detail(self, key, *, allow_published_view=True):
+    def detail(self, key):
         for item in self._features():
             if item["id"] == key:
                 return item
-        return super().detail(key, allow_published_view=allow_published_view)
+        return super().detail(key)
 
     def listing(self, q="", lecture_no="", since="", through=""):
         rows, status = super().listing(q, lecture_no, since, through)

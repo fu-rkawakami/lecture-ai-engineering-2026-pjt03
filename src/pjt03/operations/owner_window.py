@@ -13,6 +13,7 @@ from pjt03.editorial.selection import exact
 
 EXTENSION_KEY = ("CONTROL", "SESSION_EXTENSION")
 SEND_KEY = ("CONTROL", "OWNER_OPENAI_V1")
+PERIOD_LOCK = ("CONTROL", "PERIOD_LOCK")
 _CONTINUITY = "OWNER_CONTINUITY_V1#"
 _EXTENSION_SCOPE = "owner_window_session"
 _EXTENSION_SEAL_TAG = "owner-session-extension-v1"
@@ -141,21 +142,17 @@ class Window(Store):
     def _extra_checks(self):
         return list(self._pending_checks)
 
-    def commit(self, *rows, extra_checks=(), _period=None, **conditions):
-        from .owner_period import _LOCK, _WRITE
-
+    def commit(self, *rows, extra_checks=(), **conditions):
         for row in rows:
             key = row["pk"], row["sk"]
-            if key == _LOCK or row["pk"] == self.prefix + "PERIOD":
-                if _period is not _WRITE:
-                    raise Hold("PERMISSION_DENIED")
-                continue
-            if key == ("SETUP", "OWNER_RUN") and _period is not _WRITE:
-                if row.get("period") != self.get(*key).get("period"):
-                    raise Hold("PERMISSION_DENIED")
+            # The period mark is what keeps an old run closed. It cannot be added or removed.
+            if key == PERIOD_LOCK or row["pk"] == self.prefix + "PERIOD":
+                raise Hold("PERMISSION_DENIED")
+            if key == ("SETUP", "OWNER_RUN") and row.get("period") != self.get(*key).get("period"):
+                raise Hold("PERMISSION_DENIED")
             if row.get("pk") == "CONTROL" and row["sk"].startswith(_CONTINUITY):
                 ext = active_extension(self)
-                if self.get(*_LOCK) or "period" in self.get("SETUP", "OWNER_RUN"):
+                if self.get(*PERIOD_LOCK) or "period" in self.get("SETUP", "OWNER_RUN"):
                     raise Hold("PERMISSION_DENIED")
                 if ext is None or row != _continuity_record(
                     ext, row["cost_day"], self.get("SETUP", "OWNER_RUN")["day"]
@@ -167,8 +164,6 @@ class Window(Store):
                 if ext is None or row != _send_record(ext):
                     raise Hold("INVALID_PERMISSION")
                 continue
-            if (row.get("pk"), row.get("sk")) == ("CONTROL", "PUBLISHED_VIEW_V1"):
-                raise Hold("PERMISSION_DENIED")
             if (row.get("pk"), row.get("sk")) == EXTENSION_KEY:
                 expiry = row.get("expires_at")
                 if type(expiry) is not int or not int(OWNER_STOP.timestamp()) < expiry <= int(
@@ -196,6 +191,11 @@ def window(store):
     if isinstance(store, Scoped) and isinstance(store.run.base, Window):
         return store.run.base
     return None
+
+
+def period_marked(store):
+    """A run switched to the withdrawn verification period can never reserve or send again."""
+    return "period" in getattr(getattr(store, "run", None), "marker", {})
 
 
 def deadline_for(store, normal):
@@ -494,7 +494,7 @@ def confirm_owner_continuity(run, *, cost_day, costs, stops, pending, replay, dr
 def check_owner_continuity(store, now):
     """After the normal send grant check, require today's independent attestation."""
     run = store.run
-    if "period" in run.marker or run.base.get("CONTROL", "PERIOD_LOCK"):
+    if "period" in run.marker or run.base.get(*PERIOD_LOCK):
         raise Hold("PERMISSION_CHANGED")
     day = now.astimezone(JST).date().isoformat()
     expected = _continuity_record(run.extension, day, run.day.isoformat())

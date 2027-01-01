@@ -135,22 +135,12 @@ def reader_route(
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
         key = detail[1]
-        if desk.is_published_view_only(key):
-            detail_reader = Reader(
-                DailyShelf(desk, published_view=True), clock, lambda: Role.MONITOR
-            )
-        else:
-            detail_reader = Reader(
-                DailyShelf(desk, published_view=False),
-                clock,
-                lambda: Role.MONITOR if role == "monitor" else Role.READER,
-            )
-        data = detail_reader.detail(key, **params)
+        data = reader.detail(key, **params)
         if role == "monitor":
             return data
         if op := data.get("operation"):
             secret = op["operation_id"]
-            issue = detail_reader.issued_operation(secret)
+            issue = reader.issued_operation(secret)
             if window(store) is not None:
                 session_end = session_deadline_utc(store)
                 expires_at = min(millis(issue.expires), millis(session_end)) // 1000
@@ -186,12 +176,8 @@ def reader_route(
             row = store.get("OP", receipt)
             if not row or int(clock.now().timestamp()) >= row["expires_at"]:
                 raise ApiError(409, "OPERATION_EXPIRED")
-            if desk.is_published_view_only(row["entry"]):
-                raise ApiError(404, "UNAVAILABLE")
             expires = datetime.fromtimestamp(row["expires_at"], JST)
-            answer_reader = Reader(
-                DailyShelf(desk, published_view=False), clock, lambda: Role.READER
-            )
+            answer_reader = Reader(DailyShelf(desk), clock, lambda: Role.READER)
             answer_reader.restore_operation(
                 key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
             )
@@ -201,7 +187,7 @@ def reader_route(
             row["used"] = True
             updates = [row]
             if role == "reader":
-                topic = desk.detail(row["entry"], allow_published_view=False)["topic"]
+                topic = desk.detail(row["entry"])["topic"]
                 bucket = date + "#ANSWERS#" + topic
                 total = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket, answers=0)
                 total["answers"] += 1
