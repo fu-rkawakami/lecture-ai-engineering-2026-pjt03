@@ -8,6 +8,7 @@ import os
 import re
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from pjt03.adapters import models
@@ -20,8 +21,8 @@ from pjt03.common.diagnostics import (
     safe_elapsed_ms,
     safe_job_reason,
 )
-from pjt03.common.rehearsal import RETENTION
 from pjt03.daily import early, jobs
+from pjt03.daily.calls import Pause
 from pjt03.daily.desk import Desk
 from pjt03.operations import bulletin_updates, cloud_updates, discovery, manual, runtime, shared_run
 from pjt03.operations.shared_io import SEND_MARGIN, SEND_SECONDS, Inputs, isolated
@@ -48,22 +49,22 @@ def _config() -> tuple[OperationsLedger, str]:
         settings != OperationsLedger("early")
         or os.environ.get("MANUAL_ENABLED") != "true"
         or os.environ.get("LIVE_ENABLED") != "false"
+        or not os.environ.get("OWNER_SUB")
+        or not _OPENAI_ARN.fullmatch(os.environ.get("OPENAI_SECRET_ARN", ""))
     ):
         raise Hold("CONFIG_INVALID")
-    owner = os.environ.get("OWNER_SUB", "")
-    arn = os.environ.get("OPENAI_SECRET_ARN", "")
-    if not owner or not _OPENAI_ARN.fullmatch(arn):
-        raise Hold("CONFIG_INVALID")
-    return settings, owner
+    return settings, os.environ["OWNER_SUB"]
 
 
 def _token(event: object) -> str:
-    if type(event) is not dict or set(event) != {"token"}:
+    if (
+        type(event) is not dict
+        or set(event) != {"token"}
+        or type(event["token"]) is not str
+        or not _HEX64.fullmatch(event["token"])
+    ):
         raise Hold("INVALID_ARGS")
-    token = event["token"]
-    if type(token) is not str or not _HEX64.fullmatch(token):
-        raise Hold("INVALID_ARGS")
-    return token
+    return event["token"]
 
 
 def _check_send_window(send_until: object, now: datetime) -> datetime:
@@ -80,14 +81,9 @@ def _check_send_window(send_until: object, now: datetime) -> datetime:
 
 
 def _verify_send_row(
-    base: Store,
-    token: str,
-    now: datetime,
-    run: manual.Run,
+    base: Store, token: str, now: datetime, run: manual.Run
 ) -> tuple[dict[str, Any], datetime]:
     row = base.get(*SEND_KEY)
-    if not row:
-        raise Hold("PERMISSION_DENIED")
     stored_hash = row.get("token_hash")
     expected_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     if (
@@ -97,54 +93,25 @@ def _verify_send_row(
     ):
         raise Hold("PERMISSION_DENIED")
     owner_setup = run.check()
+    send_until, expires_at = row.get("send_until"), row.get("expires_at")
     if (
         row.get("run_id") != run.marker["run_id"]
         or type(row.get("marker_revision")) is not int
-        or row.get("marker_revision") != run.marker["revision"]
+        or row["marker_revision"] != run.marker["revision"]
         or type(row.get("owner_revision")) is not int
-        or row.get("owner_revision") != owner_setup["revision"]
+        or row["owner_revision"] != owner_setup["revision"]
         or type(row.get("manual_now")) is not str
-        or row.get("manual_now") != run.marker["manual_now"]
+        or row["manual_now"] != run.marker["manual_now"]
+        or type(expires_at) is not int
+        or type(send_until) is not int
+        or expires_at != send_until
     ):
         raise Hold("PERMISSION_CHANGED")
-    send_until = row.get("send_until")
-    expires_at = row.get("expires_at")
-    if type(expires_at) is not int or type(send_until) is not int or expires_at != send_until:
-        raise Hold("PERMISSION_CHANGED")
-    send_end = _check_send_window(send_until, now)
-    return dict(row), send_end
+    return dict(row), _check_send_window(send_until, now)
 
 
-def _retention_until(
-    store: Store, real_now: datetime, due: Any, slot: str, binding: dict
-) -> datetime:
-    """Compute Inputs.until from saved material retention_until, distinct from send_until."""
-    ends: list[int] = []
-    for page in store.query("INBOX#cs.IR", f"ITEM#{slot}#"):
-        if type(end := page.get("retention_until")) is int:
-            ends.append(end)
-    board = store.get(discovery.BOARD, due.isoformat())
-    if type(end := board.get("retention_until")) is int:
-        ends.append(end)
-    if bulletin_updates.scopes(binding, due):
-        marker = store.get("BULLETINS", due.isoformat())
-        parts = marker.get("parts", 1)
-        if type(parts) is int and 1 <= parts <= 90:
-            for idx in range(parts):
-                part = store.get("CACHE", bulletin_updates._part_key(marker["snapshot"], idx))
-                if type(end := part.get("retention_until")) is int:
-                    ends.append(end)
-    if cloud_updates.scope(binding, due) is not None:
-        marker = store.get("CLOUD_NOTES", due.isoformat())
-        cached = store.get("CACHE", marker["snapshot"])
-        if type(end := cached.get("retention_until")) is int:
-            ends.append(end)
-    if ends:
-        return datetime.fromtimestamp(min(ends), UTC)
-    return utc(real_now) + RETENTION
-
-
-def _check_prerequisites(store: Store, permit: Any, sim_now: datetime, run: manual.Run) -> tuple:
+def _prepare_inputs(store: Store, permit: Any, sim_now: datetime, run: manual.Run):
+    """Evaluate prerequisites and material retention once under the manual policy_day."""
     if sim_now.date() != run.day or sim_now.time() < early.EDITORIAL:
         raise Hold("WINDOW_CLOSED")
     due = run.day + timedelta(days=1)
@@ -153,6 +120,16 @@ def _check_prerequisites(store: Store, permit: Any, sim_now: datetime, run: manu
     plan = binding.get("discovery_plan")
     if not plan:
         raise Hold("NOT_READY")
+    cloud_active = cloud_updates.scope(binding, due)
+    feed_rules = binding.get("feed_rules") or {}
+    allowed_feeds = {cloud_active[0]} if cloud_active is not None else set()
+    # Refuse settings that would fetch, auto-discover, or write SETUP/EVIDENCE#*.
+    if (
+        binding.get("record_grants")
+        or binding.get("fulltext_grants")
+        or (set(feed_rules) - allowed_feeds)
+    ):
+        raise Hold("PERMISSION_DENIED")
     inbox = store.get("INBOX#cs.IR", "RUN#" + slot)
     if (
         inbox.get("status") != "DONE"
@@ -171,34 +148,72 @@ def _check_prerequisites(store: Store, permit: Any, sim_now: datetime, run: manu
         or discovery._manual_papers_missing(store, binding, due, existing=board)
     ):
         raise Hold("NOT_READY")
+    if board.get("record_versions") or any(
+        "document" in req.get("rights", {}) or (req.get("draft") and req.get("status") == "PENDING")
+        for req in board.get("requests", ())
+    ):
+        raise Hold("PERMISSION_DENIED")
+
+    ends: list[int] = []
+    for page in store.query("INBOX#cs.IR", f"ITEM#{slot}#"):
+        if type(end := page.get("retention_until")) is int:
+            ends.append(end)
+    if type(end := board.get("retention_until")) is int:
+        ends.append(end)
     if bulletin_updates.scopes(binding, due):
         bulletins = store.get("BULLETINS", due.isoformat())
         if bulletins.get("state") != "DONE" or bulletins.get("grant") != permit.grant:
             raise Hold("NOT_READY")
-    if cloud_updates.scope(binding, due) is not None:
+        parts = bulletins.get("parts", 1)
+        if type(parts) is not int or not 1 <= parts <= 90:
+            raise Hold("NOT_READY")
+        for idx in range(parts):
+            part = store.get("CACHE", bulletin_updates._part_key(bulletins["snapshot"], idx))
+            if type(end := part.get("retention_until")) is int:
+                ends.append(end)
+    if cloud_active is not None:
         notes = store.get("CLOUD_NOTES", due.isoformat())
         if notes.get("state") != "DONE" or notes.get("grant") != permit.grant:
             raise Hold("NOT_READY")
-    return due, slot, binding
+        cached = store.get("CACHE", notes["snapshot"])
+        if type(end := cached.get("retention_until")) is int:
+            ends.append(end)
+    if not ends:
+        raise Hold("NOT_READY")
+    return due, datetime.fromtimestamp(min(ends), UTC)
 
 
 def _remaining_seconds(context: Any) -> float | None:
-    if context is None:
-        return None
     fn = getattr(context, "get_remaining_time_in_millis", None)
     if not callable(fn):
         return None
     ms = fn()
-    if type(ms) not in (int, float):
-        return 0.0
-    return ms / 1000.0
+    return 0.0 if type(ms) not in (int, float) else ms / 1000.0
+
+
+def _make_verifier(base: Store, clock: Clock, run: manual.Run, expected_row: dict, context: Any):
+    def verify_send() -> None:
+        if (rem_s := _remaining_seconds(context)) is not None and rem_s <= float(
+            SEND_SECONDS + SETTLE_SECONDS
+        ):
+            raise Pause("TIME_SLICE")
+        try:
+            if base.get(*SEND_KEY) != expected_row:
+                raise Hold("PERMISSION_CHANGED")
+            _check_send_window(expected_row["send_until"], utc(clock.now()))
+            if run.check()["revision"] != expected_row["owner_revision"]:
+                raise Hold("PERMISSION_CHANGED")
+        except Hold, ApiError:
+            raise Pause("PERMISSION_CHANGED") from None
+
+    return verify_send
 
 
 def _make_send(
     base: Store,
     clock: Clock,
     run: manual.Run,
-    expected_send_row: dict[str, Any],
+    expected_row: dict[str, Any],
     context: Any,
     *,
     connection_factory: Any = None,
@@ -206,29 +221,35 @@ def _make_send(
     secret: list[str] = []
 
     def send(route, payload: bytes) -> models.WireReply:
+        started = monotonic()
+        budget_s = float(SEND_SECONDS)
+        if (rem_s := _remaining_seconds(context)) is not None:
+            if rem_s <= float(SEND_SECONDS + SETTLE_SECONDS):
+                return models.WireReply(0, {})
+            budget_s = min(budget_s, rem_s - float(SETTLE_SECONDS))
+        end_mono = started + budget_s
         if route.provider != "openai":
             raise Hold("ROUTE_DENIED")
         if not secret:
             secret.append(runtime._fetch_secret("openai"))
-        current_row = base.get(*SEND_KEY)
-        if current_row != expected_send_row:
-            return models.WireReply(0, {})
-        now_utc = utc(clock.now())
         try:
-            _check_send_window(expected_send_row["send_until"], now_utc)
-            owner_setup = run.check()
-            if owner_setup["revision"] != expected_send_row["owner_revision"]:
+            if base.get(*SEND_KEY) != expected_row:
+                return models.WireReply(0, {})
+            _check_send_window(expected_row["send_until"], utc(clock.now()))
+            if run.check()["revision"] != expected_row["owner_revision"]:
                 return models.WireReply(0, {})
         except Hold, ApiError:
             return models.WireReply(0, {})
-        timeout_s = float(SEND_SECONDS)
-        if (rem_s := _remaining_seconds(context)) is not None:
-            if rem_s <= float(SEND_SECONDS + SETTLE_SECONDS):
-                return models.WireReply(0, {})
-            timeout_s = min(timeout_s, rem_s - float(SETTLE_SECONDS))
-        headers = models.openai_headers(secret[0])
-        return models._send_http_direct(
-            route, headers, payload, connection_factory, timeout_s=timeout_s
+        if monotonic() >= end_mono:
+            return models.WireReply(0, {})
+        headers = models._headers({"Authorization": f"Bearer {secret[0]}"})
+        return models._send_http(
+            route,
+            headers,
+            payload,
+            connection_factory,
+            direct=True,
+            end_mono=end_mono,
         )
 
     return send
@@ -253,14 +274,14 @@ def execute(
     expected_row, send_end = _verify_send_row(base, token, now, run)
     store, sim, permit = shared_run.session(run)
     sim_now = sim.now().astimezone(JST)
-    due, slot, binding = _check_prerequisites(store, permit, sim_now, run)
-    # Clamp send_until to Lambda remaining time so Transport.check_send blocks before reserve.
+    # Evaluate prerequisites and retention inside isolated(None) so policy_day is manual.
+    with isolated(store, sim, None):
+        due, material_until = _prepare_inputs(store, permit, sim_now, run)
     effective_send_until = send_end
     if (rem_s := _remaining_seconds(context)) is not None:
         if rem_s <= float(SEND_SECONDS + SETTLE_SECONDS):
             return _result("WAITING", "TIME_SLICE")
         effective_send_until = min(effective_send_until, utc(now) + timedelta(seconds=rem_s))
-    material_until = _retention_until(store, now, due, slot, binding)
     batch = Inputs(
         as_of=sim_now,
         until=material_until,
@@ -268,6 +289,7 @@ def execute(
             base, clock, run, expected_row, context, connection_factory=connection_factory
         ),
         send_until=effective_send_until,
+        verify_send=_make_verifier(base, clock, run, expected_row, context),
     )
     desk = Desk(store, sim, permit)
     with isolated(store, sim, batch):
