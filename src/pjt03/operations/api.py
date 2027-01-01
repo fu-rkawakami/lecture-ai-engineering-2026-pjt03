@@ -5,6 +5,7 @@ import os
 import re
 from contextlib import closing
 from datetime import datetime
+from types import SimpleNamespace
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
 from pjt03.common.clock import JST, Clock, closed, earliest, millis
@@ -93,6 +94,22 @@ def browse(store, clock, subject, role, method, path, params, event):
     return reader_route(desk, clock, subject, role, method, path, params, event)
 
 
+def _public(desk, key):
+    """The public article and the stored row it was made from, in one read."""
+    try:
+        # Only December's closed desk is another type. Its owner features have no article row.
+        if type(desk) is not Desk and (item := desk.detail(key)).get("private_feature"):
+            return item, None
+        return desk.publication(key)
+    except Hold:
+        raise ApiError(404, "UNAVAILABLE") from None
+
+
+def _receipt_open(row, clock):
+    if not row or int(clock.now().timestamp()) >= row["expires_at"]:
+        raise ApiError(409, "OPERATION_EXPIRED")
+
+
 def reader_route(
     desk,
     clock,
@@ -162,31 +179,57 @@ def reader_route(
         validate("Submission", body, request=True)
         key = body["operation_id"]
         receipt = digest(encoded([subject, key]))
+        ordinary = role == "reader" and store.settings.purpose == "daily"
         for _ in range(3):
+            # Read the settings before the article that relies on them. Saving at these revisions
+            # then proves that the article was public, as graded, until that very moment.
+            binding = store.get("SETUP", "READY")
+            if ordinary and trial.enrolled(store, subject):
+                deny()
+            item, news = _public(desk, body["entry_id"])
             row = store.get("OP", receipt)
-            if not row or int(clock.now().timestamp()) >= row["expires_at"]:
-                raise ApiError(409, "OPERATION_EXPIRED")
+            _receipt_open(row, clock)
             expires = datetime.fromtimestamp(row["expires_at"], JST)
-            reader.restore_operation(
+            graded = Reader(
+                DailyShelf(SimpleNamespace(detail=lambda _, item=item: item)),
+                clock,
+                lambda: Role.READER,
+            )
+            graded.restore_operation(
                 key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
             )
-            result = reader.answer(question[1], body)
-            if row.get("used"):
-                return dict(result, already_counted=True)
-            row["used"] = True
-            updates = [row]
-            if role == "reader":
-                topic = desk.detail(row["entry"])["topic"]
-                bucket = date + "#ANSWERS#" + topic
-                total = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket, answers=0)
-                total["answers"] += 1
-                updates.append(total)
+            result = graded.answer(question[1], body)
+            unchanged = () if news is None else (("NEWS", body["entry_id"], news["revision"]),)
+            if ordinary:
+                unchanged += ((trial.CONFIG, trial._id(subject), None),)
+            used = row.get("used", False)
+            updates = []
+            if used:
+                # Nothing to save. The same conditions decide whether the result may be returned.
+                unchanged += (("OP", receipt, row["revision"]),)
+            else:
+                updates.append(dict(row, used=True))
+                if role == "reader":
+                    bucket = date + "#ANSWERS#" + item["topic"]
+                    total = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket, answers=0)
+                    total["answers"] += 1
+                    updates.append(total)
+            # Real ends are no revision. An article that is gone comes before a receipt that ended.
+            _public(desk, body["entry_id"])
+            _receipt_open(row, clock)
             try:
                 # Keep the receipt and its anonymous count together, even on a lost response.
-                store.commit(*updates, active_grant=desk.permit.grant)
-                return result
+                store.commit(
+                    *updates,
+                    active_grant=desk.permit.grant,
+                    setup_revision=binding["revision"],
+                    unchanged=unchanged,
+                )
             except Conflict:
                 continue
+            if used:
+                _receipt_open(row, clock)
+            return dict(result, already_counted=used)
         raise Conflict
     raise ApiError(404, "UNAVAILABLE")
 
