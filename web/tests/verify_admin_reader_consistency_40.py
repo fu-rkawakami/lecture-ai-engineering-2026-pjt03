@@ -2917,67 +2917,80 @@ def run_state_check(browser, out: Path, width: int) -> None:
         harness.close()
 
 
+def _seed_warned(run, scoped, sim_clock, permit) -> None:
+    """One six-field draft with warnings."""
+    lead = SimpleNamespace(
+        title=WARN_SOURCE["original_title"],
+        source=SimpleNamespace(source_id=early.SOURCE_ID),
+        announcement=SimpleNamespace(issuer=WARN_SOURCE["issuer"]),
+        published_at=millis(sim_clock.now() - timedelta(hours=3)),
+        facts=list(WARN_SOURCE["facts"]),
+        url=WARN_SOURCE["url"],
+        version=WARN_SOURCE["version"],
+        description_hash="c" * 64,
+    )
+
+    def claim(field, kind, verdict, reason, **values):
+        row = dict(field=field, sentence=0, kind=kind, text=WARN_ARTICLE[field])
+        return dict(row, verdict=verdict, reason=reason, evidence=[0], premise_ids=[], **values)
+
+    detail = WARN_ARTICLE["detail"]
+    start = detail.index("987件")
+    mismatch = dict(claim=1, code="NUMBER_MISMATCH", category="OUTSIDE_EVIDENCE")
+    mismatch.update(spans=[[start, start + 4]], citations=["S001"], references=[])
+    shortage = dict(claim=1, code="FACT_SHORTAGE", spans=[])
+    shortage.update(citations=["S001"], references=[])
+    record = dict(
+        status="DRAFT",
+        event_id=ID_WARN,
+        article=deepcopy(WARN_ARTICLE),
+        selection=dict(
+            primary=5,
+            relation=WARN_RELATION,
+            strength="中",
+            reason="架空選定理由（警告付き）",
+            evidence=0,
+            condition=0,
+            deadline=None,
+            deadline_evidence=None,
+            proximity="高",
+        ),
+        proof=dict(
+            reference="authored",
+            claims=[
+                claim("summary", "fact", "一致", "架空照合で確認済み"),
+                claim("detail", "fact", "不足", "件数の根拠が引用にない。"),
+            ],
+            warnings=[mismatch, shortage],
+        ),
+        question=None,
+    )
+    event = SimpleNamespace(event_id=ID_WARN, lead=lead)
+    desk = Desk(scoped, sim_clock, permit)
+    assert desk.enqueue(run.day, event, record, source_ids=["arxiv"])
+
+
 class TargetHarness(RunStateHarness):
-    """The same articles and one six-field draft with warnings."""
+    """The same articles and the draft with warnings."""
 
     def _seed(self, run, scoped, sim_clock, permit) -> None:
         super()._seed(run, scoped, sim_clock, permit)
-        lead = SimpleNamespace(
-            title=WARN_SOURCE["original_title"],
-            source=SimpleNamespace(source_id=early.SOURCE_ID),
-            announcement=SimpleNamespace(issuer=WARN_SOURCE["issuer"]),
-            published_at=millis(sim_clock.now() - timedelta(hours=3)),
-            facts=list(WARN_SOURCE["facts"]),
-            url=WARN_SOURCE["url"],
-            version=WARN_SOURCE["version"],
-            description_hash="c" * 64,
-        )
+        _seed_warned(run, scoped, sim_clock, permit)
 
-        def claim(field, kind, verdict, reason, **values):
-            row = dict(field=field, sentence=0, kind=kind, text=WARN_ARTICLE[field])
-            return dict(row, verdict=verdict, reason=reason, evidence=[0], premise_ids=[], **values)
 
-        detail = WARN_ARTICLE["detail"]
-        start = detail.index("987件")
-        mismatch = dict(claim=1, code="NUMBER_MISMATCH", category="OUTSIDE_EVIDENCE")
-        mismatch.update(spans=[[start, start + 4]], citations=["S001"], references=[])
-        shortage = dict(claim=1, code="FACT_SHORTAGE", spans=[])
-        shortage.update(citations=["S001"], references=[])
-        record = dict(
-            status="DRAFT",
-            event_id=ID_WARN,
-            article=deepcopy(WARN_ARTICLE),
-            selection=dict(
-                primary=5,
-                relation=WARN_RELATION,
-                strength="中",
-                reason="架空選定理由（警告付き）",
-                evidence=0,
-                condition=0,
-                deadline=None,
-                deadline_evidence=None,
-                proximity="高",
-            ),
-            proof=dict(
-                reference="authored",
-                claims=[
-                    claim("summary", "fact", "一致", "架空照合で確認済み"),
-                    claim("detail", "fact", "不足", "件数の根拠が引用にない。"),
-                ],
-                warnings=[mismatch, shortage],
-            ),
-            question=None,
-        )
-        event = SimpleNamespace(event_id=ID_WARN, lead=lead)
-        desk = Desk(scoped, sim_clock, permit)
-        assert desk.enqueue(run.day, event, record, source_ids=["arxiv"])
+class PairHarness(ReapprovalHarness):
+    """Two drafts: one with a question and one with warnings."""
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        super()._seed(run, scoped, sim_clock, permit)
+        _seed_warned(run, scoped, sim_clock, permit)
 
 
 class _TargetScreen:
     """One open operator screen on the real API."""
 
-    def __init__(self, browser, out: Path, width: int) -> None:
-        self.harness, self.width = TargetHarness(), width
+    def __init__(self, browser, out: Path, width: int, harness=TargetHarness) -> None:
+        self.harness, self.width = harness(), width
         self.api_log: list[dict[str, Any]] = []
         self.violations: list[str] = []
         self.errors: list[str] = []
@@ -3301,6 +3314,85 @@ def target_change_check(browser, out: Path, width: int) -> None:
         s.finish()
     finally:
         harness.close()
+
+
+def target_counts_check(browser, out: Path, width: int) -> None:
+    """The server's counts and the two places that show them, for the same answer."""
+
+    def counts(s, drafts, approved, questions, pending, reviewed, **shown) -> None:
+        """`shown` holds the drafts in each group of the list, and the ones to be published."""
+        page = s.page
+        s.refresh()
+        desk = [e for e in s.api_log if e["path"] == "/api/admin/desk"][-1]["data"]
+        today = s.harness.session()[1].now().date().isoformat()
+        (day,) = [d for d in desk["insights"]["days"] if d["day"] == today]
+        keys = ("drafts", "approved", "approved_questions", "pending", "reviewed")
+        found = [day[k] for k in keys]
+        assert found == [drafts, approved, questions, pending, reviewed], found
+        for bucket, label in dict(
+            ready="確認待ち", published="掲載", history="非掲載", all="すべて"
+        ).items():
+            number = _bucket_button(page, label).locator("b")
+            expect(number).to_have_text(str(shown.get(bucket, 0)))
+        places = page.locator('dl[aria-label="掲載状態の集計"] > div')
+        expect(places.filter(has_text="掲載待ち")).to_contain_text(f"{shown.get('waiting', 0)}件")
+        expect(places.filter(has_text="掲載中")).to_contain_text(f"{shown.get('live', 0)}件")
+
+        menu = page.get_by_role("group", name="運営メニュー")
+        menu.get_by_role("button", name="運転実績", exact=True).click()
+        review = page.locator("#insights-stage-review dl > div")
+        for label, value in (
+            ("確認待ち", pending),
+            ("承認済み（掲載済みを含む）", approved),
+            ("この配信分の原稿", drafts),
+        ):
+            row = review.filter(has=page.get_by_text(label, exact=True))
+            expect(row.locator("dd")).to_have_text(f"{value} 件")
+        work = page.locator("#insights-ops")
+        expect(work).to_contain_text(f"確認した原稿{reviewed} 件")
+        if reviewed:
+            expect(work).to_contain_text(f"設問承認率{100 * questions:.1f}%（{questions}/1）")
+        s.fits("performance")
+        menu.get_by_role("button", name="原稿", exact=True).click()
+
+    def approve_one(s) -> None:
+        counts(s, 2, 0, 0, 2, 0, ready=2, all=2)
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        s.press(row, "記事と設問を承認")
+        counts(s, 2, 1, 1, 1, 1, ready=1, published=1, waiting=1, all=2)
+        s.change_target()
+        counts(s, 2, 0, 0, 2, 1, ready=2, all=2)
+
+    # Approved again without its question, then published.
+    s = _TargetScreen(browser, out, width, PairHarness)
+    try:
+        approve_one(s)
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        s.press(row, "記事のみ再承認")
+        counts(s, 2, 1, 0, 1, 1, ready=1, published=1, waiting=1, all=2)
+        assert s.harness.publish()["ids"] == [ID_REAPP]
+        counts(s, 2, 1, 0, 1, 1, ready=1, published=1, live=1, all=2)
+        s.finish()
+    finally:
+        s.harness.close()
+
+    # Too late to approve again: neither approved nor waiting for anyone.
+    s = _TargetScreen(browser, out, width, PairHarness)
+    try:
+        approve_one(s)
+        s.harness.move(6, 46)
+        counts(s, 2, 0, 0, 1, 1, ready=1, history=1, all=2)
+        s.show("非掲載")
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        expect(row).to_contain_text("掲載候補なし")
+        row.get_by_label("判断の理由").fill("架空の取り下げ理由")
+        s.press(row, "取り下げ")
+        counts(s, 2, 0, 0, 1, 1, ready=1, history=1, all=2)
+        s.finish()
+    finally:
+        s.harness.close()
 
 
 # ---------------------------------------------------------------------------
@@ -3676,6 +3768,8 @@ def main() -> int:
                 print(f"target_flow_40 {width}px OK")
                 target_change_check(browser, out, width)
                 print(f"target_change_40 {width}px OK")
+                target_counts_check(browser, out, width)
+                print(f"target_counts_40 {width}px OK")
         finally:
             browser.close()
 
