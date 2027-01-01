@@ -204,9 +204,49 @@ run "foreign_secret" {
   expect_failures = [var.openai_secret_arn]
 }
 
+run "course_deadline_is_only_a_ceiling" {
+  command = plan
+  variables { until = "2027-03-01T03:00:00Z" }
+  assert {
+    condition = (
+      local.stop == "2027-03-01T03:00:00Z" &&
+      local.watch_start == "2027-02-07T09:00:00Z" &&
+      local.search_stop == "2027-02-20T21:45:00Z" &&
+      local.watch_stop == "2027-02-20T22:21:00Z" &&
+      alltrue([for role in ["web", "admin"] : length(local.owner_access[role]) == 0]) &&
+      !local.search_active && !var.enabled
+    )
+    error_message = "The submission deadline cannot extend search, watch or owner access."
+  }
+}
+
+run "course_ceiling_cannot_extend_manual_permissions" {
+  command = plan
+  variables {
+    early                    = true
+    owner_sub                = "00000000-0000-0000-0000-000000000000"
+    owner_window_id          = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    extended_owner_window_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    until                    = "2027-03-01T03:00:00Z"
+  }
+  assert {
+    condition = (
+      local.stop == "2026-12-27T15:00:00Z" &&
+      local.secret_window.DateLessThan["aws:CurrentTime"] == local.stop &&
+      alltrue([for role in ["web", "admin"] :
+        length(local.owner_access[role]) == 2 &&
+        alltrue([for entry in local.owner_access[role] :
+          entry.Condition.DateLessThan["aws:CurrentTime"] == "2027-01-10T15:00:00Z"
+        ])
+      ])
+    )
+    error_message = "The early schedule, secrets and the owner's grant have separate deadlines."
+  }
+}
+
 run "outside_course" {
   command = plan
-  variables { until = "2027-03-02T03:00:00Z" }
+  variables { until = "2027-03-01T03:00:01Z" }
   expect_failures = [var.until]
 }
 

@@ -3,7 +3,8 @@
 import json
 import re
 from contextlib import closing
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 
 import pytest
 from moto import mock_aws
@@ -14,7 +15,7 @@ from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.adapters.dynamo import test_client as fixture_client
 from pjt03.adapters.feed_http import HttpsFeed
-from pjt03.common.clock import FixtureClock
+from pjt03.common.clock import JST, FixtureClock
 from pjt03.common.config import OperationsLedger
 from pjt03.daily.scope import exclusions
 from pjt03.editorial.paper_pilot import TERMS
@@ -390,22 +391,51 @@ def test_costs_scoped_to_reservation_month(env):
     assert call(env, "admin/costs")["total"]["month"] == 0
 
 
-def test_deployment_boundary_matches_authorized_owner_window():
-    from datetime import UTC
-    from pathlib import Path
+DEPLOYMENT_TIMES = {
+    "early_stop": datetime(2026, 12, 28, tzinfo=JST),
+    "owner_stop": datetime(2027, 1, 1, tzinfo=JST),
+    "owner_extension_stop": datetime(2027, 1, 11, tzinfo=JST),
+    "daily_start": datetime(2027, 2, 7, 18, tzinfo=JST),
+    "search_end": datetime(2027, 2, 21, 6, 45, tzinfo=JST),
+    "daily_watch_end": datetime(2027, 2, 21, 7, 21, tzinfo=JST),
+    "course_deadline": datetime(2027, 3, 1, 12, tzinfo=JST),
+}
 
+
+def test_deployment_boundary_matches_authorized_owner_window():
     from pjt03.common.clock import CANDIDATE_START
-    from pjt03.daily import early
+    from pjt03.daily import early, policy
+    from pjt03.daily.harvest import DAILY_START
     from pjt03.entrypoints import journal
     from pjt03.operations import preview
 
-    root = Path(__file__).resolve().parents[1]
-    main = (root / "infra/operations/main.tf").read_text()
-    expected = early.STOP.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert ["early_stop", "=", f'"{expected}"'] in [line.split() for line in main.splitlines()]
+    start = datetime.combine(DAILY_START.date(), early.opening("daily"), JST)
+    last = start + timedelta(days=14)
+    times = (
+        early.STOP,
+        policy.OWNER_STOP,
+        policy.OWNER_EXTENSION_STOP,
+        start,
+        last.replace(hour=6, minute=45),
+        last.replace(hour=7, minute=21),
+        policy.COURSE_DEADLINE,
+    )
+    assert times == tuple(DEPLOYMENT_TIMES.values())
+    assert all(a < b for a, b in pairwise(times))
     assert preview.STOP == int(early.STOP.timestamp())
     # Same calendar boundary, independently authorized lifetimes.
     assert journal.STOP == early.STOP == CANDIDATE_START
+
+
+@pytest.mark.parametrize("name", DEPLOYMENT_TIMES)
+def test_deployment_local_matches_jst(name):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    main = (root / "infra/operations/main.tf").read_text()
+    lines = [line.split() for line in main.splitlines()]
+    expected = DEPLOYMENT_TIMES[name].astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert [name, "=", f'"{expected}"'] in lines
 
 
 def test_cleanup_is_repeatable_with_runtime_stopped(env, monkeypatch):

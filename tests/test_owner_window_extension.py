@@ -434,6 +434,8 @@ def test_independent_shorter_deadlines_win_and_rechecked(isolated, window_env, m
         io = rehearsal.get()
         assert runtime.credential("google") == "isolated-transport"
         assert io.send(SOL, {}).status == 200
+        clock.at = pre_send_end - timedelta(milliseconds=1)
+        assert io.send(SOL, {}).status == 200
         clock.at = pre_send_end
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             io.send(SOL, {})
@@ -621,6 +623,10 @@ def test_five_row_migration_real_clock_no_old_draft_leak_no_409(isolated, window
     desk_resp = call(isolated, "admin/desk")
     assert desk_resp["articles"] == []
     assert desk_resp["reviews"] == []
+    assert desk_resp["session_until"] == "2027-01-11T00:00:00+09:00"
+    assert desk_resp["settings_snapshot"]["until"] == "2027-01-01T00:00:00+09:00"
+    for path in ("admin/costs", "admin/discovery", "v1/session", "v1/news"):
+        assert "session_until" not in call(isolated, path)
     assert call(isolated, "v1/news")["items"] == []
     with pytest.raises(ApiError):
         call(isolated, f"v1/news/{old_id}")
@@ -1241,11 +1247,14 @@ def test_owner_openai_requires_separate_live_grant(window_env):
     with pytest.raises(Hold, match="ROUTE_DENIED"):
         io.send("google", {})
     assert not calls
-    clock.at = OWNER_EXTENSION_STOP - timedelta(milliseconds=1)
+    clock.at = OWNER_EXTENSION_STOP - timedelta(seconds=190, milliseconds=1)
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         io.send(SOL, {})
     _confirm_continuity(run)
     assert io.send(SOL, {}).status == 200
+    clock.advance(0.001)
+    with pytest.raises(shared_io.SendRefused, match="PERMISSION_CHANGED"):
+        io.send(SOL, {})
     clock.at = OWNER_EXTENSION_STOP
     with pytest.raises((Hold, ApiError)):
         io.send(SOL, {})
@@ -1470,6 +1479,7 @@ def test_owner_only_fresh_paper_review(isolated, fresh_review):
     response = call(isolated, "admin/desk")
     (item,) = response["articles"]
     assert item["owner_review_until"] == end.isoformat()
+    assert "freshness_hours" not in item
     assert item["id"] == row["sk"] and item["version"] == row["revision"]
     assert item["facts"] == row["evidence"]["facts"] and item["claims"]
     assert item["approval_closed"] and not item["editable"] and not item["returnable"]

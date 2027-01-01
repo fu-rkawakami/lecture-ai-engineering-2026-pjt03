@@ -2,7 +2,13 @@
 
 from contextvars import ContextVar
 
+from pjt03.common.config import Hold
+
 rehearsal = ContextVar("rehearsal", default=None)
+
+
+class SendRefused(Hold):
+    """Only Transport.send may signal that its callback has not started."""
 
 
 def policy_day(day):

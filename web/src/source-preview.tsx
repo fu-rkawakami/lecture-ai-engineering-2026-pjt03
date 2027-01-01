@@ -1,18 +1,21 @@
 "use client";
 
-import { freshnessDays, freshnessLabel } from "./freshness";
+import { freshnessLabel, type FreshnessHours } from "./freshness";
 
 import { useState } from "react";
 import styles from "./discovery.module.css";
 
-type Preview = { day: string; product: string; release: string; announced: string };
+type Preview = {
+  day: string; hours?: FreshnessHours; manualNow?: number;
+  product: string; release: string; announced: string;
+};
 
 function containsLabel(title: string, label: string) {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|[^a-z0-9])${escaped}(?![a-z0-9]|\\.\\d)`, "i").test(title);
 }
 
-function checkTime(day: string, announced: string, timestamp: string) {
+function checkTime({ day, hours, manualNow, announced }: Preview, timestamp: string) {
   const parts = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(timestamp);
   const at = Date.parse(timestamp);
   if (!parts || !Number.isFinite(at) || new Date(parts[1]).toISOString().slice(0, 10) !== parts[1]) {
@@ -21,12 +24,13 @@ function checkTime(day: string, announced: string, timestamp: string) {
   if (announced && parts[1] !== announced) return "資料に記載された日付と公開日が違います。";
   const age = Date.parse(day + "T07:00:00+09:00") - at;
   if (age < 0) return "掲載予定時刻より後の発表です。";
-  if (age > freshnessDays(day) * 86400_000) return `掲載時点で公開から${freshnessLabel(day)}を超えます。`;
-  if (at > Date.now()) return "現時点では発表前です。";
-  return `掲載時点で公開から${freshnessLabel(day)}以内です。`;
+  if (at > (manualNow ?? Date.now())) return manualNow === undefined ? "現時点では発表前です。" : "仮想時刻では発表前です。";
+  if (!hours || !Number.isFinite(age)) return "鮮度の基準を確認できません。";
+  return `掲載時点で公開から${freshnessLabel(hours)}${age > hours * 3600_000 ? "を超えます" : "以内です"}。`;
 }
 
-export function SourcePreview({ day, product, release, announced }: Preview) {
+export function SourcePreview(props: Preview) {
+  const { day, product, release } = props;
   const [title, setTitle] = useState("");
   const [timestamp, setTimestamp] = useState("");
   const missing = [product, release].filter((label) => label && !containsLabel(title, label));
@@ -48,7 +52,7 @@ export function SourcePreview({ day, product, release, announced }: Preview) {
         {title.trim() && <p>{!product || !release ? "上の製品名と版を入力してください。"
           : missing.length ? `見出しに「${missing.join("」「")}」が見つかりません。`
           : "見出しに製品名と版があります。"}</p>}
-        {timestamp.trim() && <p>{checkTime(day, announced, timestamp.trim())}</p>}
+        {timestamp.trim() && <p>{checkTime(props, timestamp.trim())}</p>}
       </div>
       <p>掲載予定　{day} 午前7時（日本時間）</p>
     </details>

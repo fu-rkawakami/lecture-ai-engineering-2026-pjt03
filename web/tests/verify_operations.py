@@ -314,6 +314,7 @@ MATCH = dict(
     attribution="Example Chart 2027",
 )
 CANDIDATES = dict(
+    freshness_hours=72,
     window_open=True,
     rules_until="2027-02-21",
     rules=[],
@@ -463,6 +464,7 @@ def check_registration(panel, posts):
     expect(result).to_contain_text("「1.0」が見つかりません")
     heading.fill("Sky 1.0 release")
     expect(result).to_contain_text("製品名と版があります")
+    expect(form.locator('input[name="date"]')).to_have_attribute("min", "2026-02-05")
     published.fill("2026-02-05T22:00:00Z")
     expect(result).to_contain_text("公開日が違います")
     form.locator('input[name="date"]').fill("2026-02-05")
@@ -853,6 +855,7 @@ def check_discovery(page, reads, posts):
     )
     expect(durability_route).not_to_contain_text("220")
     expect(durability_route.locator("dd").nth(2).locator("span")).to_have_text("候補 0件")
+    expect(panel).to_contain_text("新規候補　朝7時（日本時間）に公開から72時間以内")
     assert reads.count(DISCOVERY) == 4
     check_discovery_guards(page, panel, posts)
 
@@ -1618,6 +1621,42 @@ def check_shared_daily_insights(page, early_desk, posts=None):
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
 
 
+def check_manual_freshness(page, refresh):
+    panel = page.get_by_role("region", name="ニュースの発見経路")
+    report = dict(CANDIDATES, day="2026-12-20", can_draft=False, rules_until=None, draft_until=None)
+    # The same virtual day can have a different policy. Never derive hours from that day.
+    for hours in (168, None, "168"):
+        if hours is None:
+            report.pop("freshness_hours")
+        else:
+            report["freshness_hours"] = hours
+        page.route("**/api/admin/discovery", lambda r: r.fulfill(json=report), times=1)
+        with page.expect_response(HOME + "api/admin/discovery"):
+            refresh.click()
+        panel.get_by_role("checkbox").first.check()
+        form = panel.get_by_role("form", name="出典の登録")
+        form.locator("summary").filter(has_text="事前確認").click()
+        published = form.get_by_label("公開時刻（時差付き）")
+        result = form.get_by_role("status")
+        published.fill("2026-12-12T22:00:00Z")
+        if hours == 168:
+            expect(panel).to_contain_text("今回の候補数は配信日とその前7日間")
+            expect(panel).not_to_contain_text("72時間")
+            expect(form.locator('input[name="date"]')).to_have_attribute("min", "2026-12-12")
+            expect(result).to_contain_text("168時間）以内")
+            published.fill("2026-12-12T21:59:59Z")
+            expect(result).to_contain_text("168時間）を超えます")
+            published.fill("2026-12-19T18:03:01+09:00")
+            expect(result).to_contain_text("仮想時刻では発表前")
+            published.fill("2026-12-19T18:03:00+09:00")
+            expect(result).to_contain_text("168時間）以内")
+        else:
+            expect(result).to_contain_text("鮮度の基準を確認できません")
+            expect(panel).not_to_contain_text("72時間")
+            expect(panel).not_to_contain_text("168時間")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None):
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
     expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 1件")
@@ -1644,6 +1683,9 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     settings = page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
     expect(settings).to_be_visible()
     expect(settings).to_contain_text("この運転で参照する許可設定（実時刻基準）")
+    session = settings.locator("strong").first
+    expect(session).to_have_text("手動セッションの利用期限（実時刻）　2027-01-11 00:00:00 JST")
+    expect(settings).to_contain_text("AIへの送信には別途許可が必要です。")
     expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
     expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
     expect(settings).to_contain_text("有効（一時停止・失効なし・期限内）")
@@ -1669,12 +1711,26 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
     if compact.is_visible() and compact.get_attribute("aria-expanded") == "true":
         compact.click()
+    # Missing or malformed session times must never fall back to the settings deadline.
+    saved_until = early_desk.pop("session_until")
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    refresh.click()
+    expect(session).to_contain_text("確認できません")
+    expect(settings).not_to_contain_text("2027-01-11")
+    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
+    early_desk["session_until"] = "2027-02-30T12:00:00+09:00"
+    with page.expect_response(HOME + "api/admin/desk"):
+        refresh.click()
+    expect(refresh).to_be_enabled()
+    expect(session).to_contain_text("確認できません")
+    early_desk["session_until"] = saved_until
     # Legacy API response omitting settings_snapshot never reuses previous values
     saved_snapshot = early_desk.pop("settings_snapshot")
     page.get_by_role("button", name="更新", exact=True).click()
     expect(settings).to_contain_text("取得できませんでした（未対応のAPI応答または未記録）")
     expect(settings).not_to_contain_text("$3.500000")
     expect(settings).not_to_contain_text("2026-12-28")
+    expect(session).to_contain_text("2027-01-11 00:00:00 JST")
     early_desk["settings_snapshot"] = saved_snapshot
     # Restore normal response and confirm values reappear before testing 409 denial
     page.get_by_role("button", name="更新", exact=True).click()
@@ -1710,8 +1766,25 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     menu.get_by_text("情報源").click()
     expect(page.get_by_text("ニュース候補", exact=False).first).to_be_visible()
     expect(page.get_by_text("情報源を追加")).to_have_count(0)
+    check_manual_freshness(page, refresh)
+    assert len(posts) == posts_before_settings
 
     menu.get_by_text("原稿").click()
+    for fields, label in (
+        (dict(carried=True, freshness_hours=168), "7日（168時間）"),
+        (dict(carried=True, freshness_hours=72), "72時間"),
+        (dict(fact_replay=True, freshness_hours=72), "72時間"),
+    ):
+        original = early_desk["articles"][0]
+        early_desk["articles"][0] = dict(original, approval_day="2026-12-20", **fields)
+        with page.expect_response(HOME + "api/admin/desk"):
+            refresh.click()
+        expect(page.get_by_text("この原稿の鮮度基準")).to_have_count(1)
+        expect(page.get_by_text("この原稿の鮮度基準")).to_contain_text(label)
+        early_desk["articles"][0] = original
+    refresh.click()
+    expect(page.get_by_text("この原稿の鮮度基準")).to_have_count(0)
+    assert len(posts) == posts_before_settings
     row = page.locator('details[name="active-draft"]').first
     row.locator("summary").first.click()
     expect(page.get_by_text("原稿作成・掲載の許可を撤回")).to_have_count(0)
@@ -1898,6 +1971,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
             **flags,
             manual_now="2026-12-19T18:03:00+09:00",
             control=None,
+            session_until="2027-01-11T00:00:00+09:00",
             settings_snapshot=dict(
                 until="2026-12-28T00:00:00+09:00",
                 limit_micro_usd=3_500_000,

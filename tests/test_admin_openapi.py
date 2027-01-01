@@ -58,6 +58,9 @@ def test_manual_days_do_not_warn_before_start(isolated, contract):
     clock.at += timedelta(days=8)
     regular = call(isolated, "admin/desk")
     contract.validate(regular)
+    end = "2027-01-11T00:00:00+09:00"
+    assert "session_until" not in regular
+    assert not contract.is_valid(dict(regular, session_until=end))
     sample = deepcopy(regular)
     sample["settings_snapshot"] = dict(
         until="2026-12-28T00:00:00+09:00",
@@ -70,6 +73,10 @@ def test_manual_days_do_not_warn_before_start(isolated, contract):
     desk = call(isolated, "admin/desk")
     contract.validate(desk)
     assert [d["day"] for d in desk["insights"]["days"]] == [str(manual.START)]
+    assert "session_until" not in desk
+    contract.validate(dict(desk, session_until=end))
+    for bad in (None, "2027-01-11", "2027-01-10T15:00:00Z"):
+        assert not contract.is_valid(dict(desk, session_until=bad))
     del desk["manual_now"]
     assert not contract.is_valid(desk)
     run = manual.current(*isolated, "owner")
@@ -422,6 +429,26 @@ def test_revision_request_validation(contract):
         {**base, "extra": 1},
     ):
         assert not v.is_valid(bad)
+
+
+def test_optional_freshness_hours(env, contract):
+    start(env)
+    op = contract.schema["paths"]["/discovery"]["get"]
+    assert op["security"] == [{"Operator": []}]
+    report = _validator(contract, op["responses"]["200"]["content"]["application/json"]["schema"])
+    board = call(env, "admin/discovery")
+    report.validate(board)
+    assert board.pop("freshness_hours") == 168
+    article = _validator(contract, {"$ref": "#/components/schemas/DeskArticle"})
+    for schema, old in (
+        (report, board),
+        (article, dict(discovery_source_ids=None, evidence_sources=None)),
+    ):
+        schema.validate(old)
+        for value in (72, 168):
+            schema.validate(dict(old, freshness_hours=value))
+        for bad in (None, "72", 7, 169, True):
+            assert not schema.is_valid(dict(old, freshness_hours=bad))
 
 
 def test_desk_article_legacy_and_correction_shapes(contract):

@@ -1,3 +1,8 @@
-// ISO issue date in Japan. Historical boards use their original age limit.
-export const freshnessDays = (day: string) => day >= "2026-12-24" ? 7 : 3;
-export const freshnessLabel = (day: string) => freshnessDays(day) === 7 ? "7日（168時間）" : "72時間";
+export type FreshnessHours = 72 | 168;
+
+// A virtual issue date does not identify the policy, and drafts can have different limits.
+export function freshnessHours(hours: unknown): FreshnessHours | undefined {
+  return hours === 72 || hours === 168 ? hours : undefined;
+}
+
+export const freshnessLabel = (hours: FreshnessHours) => hours === 168 ? "7日（168時間）" : "72時間";

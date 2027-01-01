@@ -1,6 +1,7 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from functools import cache
 from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
@@ -559,6 +560,7 @@ class Desk:
                         and item["state"] == "APPROVED"
                     ):
                         item["publication_closed"] = True
+                        item.pop("freshness_hours", None)
                 continue
             limit = self.publication_limit(day)
             if limit is None:
@@ -585,6 +587,10 @@ class Desk:
         from pjt03.operations.owner_window import paper_review_until
 
         rows = self.rows()
+
+        @cache
+        def issued(day):
+            return bool(self.store.get(ISSUE, day.isoformat()))
 
         def current(row):
             view = _view(row, True)
@@ -647,6 +653,21 @@ class Desk:
                 and not any(e["action"] == "reject" for e in row.get("operator_log", []))
             ):
                 view["expired"] = True
+            if (
+                self.permit.purpose in ("early", "daily")
+                and "owner_review" not in row
+                and not view.get("expired")
+                and row["state"] in ("READY", "APPROVED")
+            ):
+                day = date.fromisoformat(view.get("approval_day", row["due"]))
+                if row["state"] == "APPROVED":
+                    # The issue can become final before the morning window ends.
+                    closed = now.time() >= time(7, 15) or (
+                        now.time() >= time(7) and issued(now.date())
+                    )
+                    day = max(day, now.date() + timedelta(days=int(closed)))
+                if row["state"] == "APPROVED" or now <= approval_cutoff(row):
+                    view["freshness_hours"] = early.publication_age(row, day) // 3600_000
             if "auto_repair" in row:
                 view["auto_repair"] = row["auto_repair"]
             if "previous" in row and millis(now) // 1000 < row["review_until"]:

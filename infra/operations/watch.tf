@@ -17,8 +17,8 @@ variable "watch_alarm" {
 locals {
   watch_name  = "${local.name}-watch"
   watch       = var.watch_zip_path != ""
-  watch_start = local.december ? local.early_start : "2027-02-07T09:00:00Z"
-  watch_until = local.december ? "2026-12-26T22:21:00Z" : "2027-02-20T22:21:00Z"
+  watch_start = local.december ? local.early_start : local.daily_start
+  watch_until = local.december ? "2026-12-26T22:21:00Z" : local.daily_watch_end
   watch_stop  = timecmp(local.stop, local.watch_until) < 0 ? local.stop : local.watch_until
   watch_schedule = {
     start    = local.december ? "cron(15 16 * * ? *)" : "cron(15 18 * * ? *)"

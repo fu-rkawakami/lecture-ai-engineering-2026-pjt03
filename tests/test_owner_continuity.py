@@ -1,5 +1,6 @@
 """Safety history predates the owner extension. Synthetic inputs and transports only."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -12,8 +13,11 @@ from test_owner_window_extension import (
 )
 from test_window_shared_supply import VIRTUAL_DUE, _n_papers, _setup_window_shared
 
+from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict, pack
+from pjt03.common.clock import millis, utc
 from pjt03.common.config import Hold
+from pjt03.daily.calls import Calls
 from pjt03.daily.policy import OWNER_EXTENSION_STOP, OWNER_STOP
 from pjt03.operations import manual, owner_window, shared_io, shared_run
 from pjt03.run_control.costs import SOL, Budget, Usage, owner_window_supply
@@ -234,3 +238,131 @@ def test_extension_does_not_extend_earlier_safety_ttl(isolated, monkeypatch):
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         store.commit(old)
     assert not store.get(*key)
+
+
+def test_send_margin_per_input_and_after_continuity_check(isolated, monkeypatch):
+    run, store, sim, inputs, _ = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    end = OWNER_STOP + timedelta(seconds=191)
+    for field in ("until", "send_until", "material_until", "retention_until"):
+        io = shared_io.Transport(store, sim, replace(inputs, **{field: end}))
+        run.clock.at = end - timedelta(seconds=190, milliseconds=1)
+        assert io.send_deadline() == utc(end)
+        io.check_send()
+        run.clock.advance(0.001)
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            io.check_send()
+        io.check_material()
+        assert io.retention_deadline() == utc(
+            OWNER_EXTENSION_STOP if field == "send_until" else end
+        )
+
+    original = owner_window.check_owner_continuity
+
+    def slow_check(store, now):
+        original(store, now)
+        run.clock.advance(0.001)
+
+    monkeypatch.setattr(owner_window, "check_owner_continuity", slow_check)
+    run.clock.at -= timedelta(milliseconds=1)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        io.check_send()
+
+
+@pytest.mark.parametrize("step", ["before", "commit", "wire"])
+def test_source_deadline_follows_reservation(isolated, monkeypatch, step):
+    run, store, _, inputs, calls = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    end = OWNER_STOP + timedelta(seconds=190, milliseconds=int(step != "before"))
+    original = Calls.__call__
+    reached = []
+
+    def limited(self, event, *args, **kwargs):
+        story = event.lead
+        source = replace(story.source, expires_at=millis(end))
+        reached.append("before")
+        return original(
+            self, replace(event, stories=(replace(story, source=source),)), *args, **kwargs
+        )
+
+    monkeypatch.setattr(Calls, "__call__", limited)
+    reserve_original = Budget.reserve
+
+    def delayed_reserve(self, *args, **kwargs):
+        reached.append("commit")
+        if step == "commit":
+            run.clock.advance(0.001)
+        return reserve_original(self, *args, **kwargs)
+
+    def delayed_send(route, *args, **kwargs):
+        reached.append("wire")
+        run.clock.advance(0.001)
+        return shared_io.rehearsal.get().send(route, {})
+
+    monkeypatch.setattr(Budget, "reserve", delayed_reserve)
+    monkeypatch.setattr(models, "send_once", delayed_send)
+    shared_run.execute(run, inputs=inputs)
+    assert step in reached and not calls
+    pk = "PROBE#" + VIRTUAL_DUE
+    attempts = list(store.query(pk, "TRY#"))
+    total = store.get("PROBE_DAY#" + DAY, "TOTAL")
+    if step == "wire":
+        (attempt,) = attempts
+        (record,) = store.query(pk, "RUN#")
+        assert attempt["outcome"] == "CANCELLED" and record["status"] == "STOPPED"
+        assert total["reserved_micro_usd"] == total["spent_micro_usd"] == 0
+    else:
+        assert not attempts and not total
+
+
+@pytest.mark.parametrize("failure", ["refused", "timeout", "sleep", "wall_adjusted"])
+def test_callback_failure_keeps_unknown_reservation(isolated, monkeypatch, failure):
+    send_once = models.send_once
+    run, store, _, inputs, calls = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    monkeypatch.setattr(models, "send_once", send_once)
+
+    def callback(route, payload):
+        calls.append("started")
+        if failure == "sleep":
+            run.clock.at += timedelta(seconds=130.001)
+        else:
+            run.clock.advance(130.001)
+            if failure == "wall_adjusted":
+                run.clock.at -= timedelta(seconds=1)
+        if failure == "refused":
+            raise shared_io.SendRefused("PERMISSION_CHANGED")
+        return models.WireReply(200, {"text": "{}"})
+
+    shared_run.execute(
+        run, inputs=replace(inputs, send=callback, send_until=OWNER_STOP + timedelta(seconds=200))
+    )
+    (attempt,) = store.query("PROBE#" + VIRTUAL_DUE, "TRY#")
+    assert calls == ["started"] and attempt["status"] == "UNKNOWN"
+    assert store.get("PROBE_DAY#" + DAY, "TOTAL")["reserved_micro_usd"] > 0
+
+
+def test_settlement_after_send_cutoff(isolated, monkeypatch):
+    run, store, sim, inputs, _ = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+
+    def callback(route, payload):
+        run.clock.advance(130)
+        return models.WireReply(200, {})
+
+    inputs = replace(inputs, send=callback, send_until=OWNER_STOP + timedelta(seconds=191))
+    with (
+        shared_io.isolated(store, sim, inputs),
+        owner_window_supply(store, date.fromisoformat(VIRTUAL_DUE), phase="initial"),
+    ):
+        ticket = reserve(store, sim)
+        io = shared_io.rehearsal.get()
+        assert io.send(SOL, {}).status == 200
+        with pytest.raises(Hold):
+            io.check_send()
+        run.clock.advance(62)
+        Budget(store, run.permit.limit, 8192, 16384).settle(
+            ticket, sim.now(), "DONE", usage=Usage(300, 150, 5, 0, 0), output_hash="o" * 64
+        )
+        assert store.get(ticket.pk, ticket.sk)["outcome"] == "DONE"
+        assert store.get("PROBE_DAY#" + DAY, "TOTAL")["reserved_micro_usd"] == 0

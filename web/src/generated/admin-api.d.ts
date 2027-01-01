@@ -24,6 +24,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/discovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 運営画面の候補一覧と対象配信日の鮮度基準を取得する */
+        get: operations["getAdminDiscovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/release/proposals": {
         parameters: {
             query?: never;
@@ -97,6 +114,11 @@ export interface components {
              * @description 手動運転（shared_daily）の業務時刻（JST・ISO 8601）。
              */
             manual_now?: string;
+            /**
+             * Format: date-time
+             * @description 本人専用の手動運転でのみ返すセッションの利用期限（JST・ISO 8601）。送信期限や設定上の利用期限を表さない。省略時は推定しない。
+             */
+            session_until?: string;
             /** @description 共有日次ロジックによる手動運転か。 */
             shared_daily?: boolean;
             /** @description 手動運転（shared_daily=true）成功時のみ返す、この運転で参照する許可設定の読み取り専用スナップショット。通常運転では省略する。 */
@@ -370,6 +392,8 @@ export interface components {
         ArticleFormatRules: unknown;
         /** @description 既存の原稿項目を許容し、出典と任意の修正情報を定義する。旧記録で追えない関連付けは null とし、発見経路から根拠出典を推定しない。 */
         DeskArticle: ({
+            /** @description 掲載判断に使う原稿の対象配信日に適用する鮮度上限（時間）。旧版・事実再掲・有効な繰越の有無を反映する。掲載可否や個別の出典期限は別に確認する。 */
+            freshness_hours?: components["schemas"]["FreshnessHours"];
             /**
              * Format: date-time
              * @description 本人限定の手動運転で新たに許可した論文の審査表示に限り返す実時刻の期限（JST・秒単位）。server_now と同じ基準で、期限到来時から一覧・詳細とも表示しない。他の原稿では省略する。
@@ -647,6 +671,16 @@ export interface components {
             judge_hold: components["schemas"]["Measurement"];
             validation_hold: components["schemas"]["Measurement"];
         };
+        /** @enum {integer} */
+        FreshnessHours: 72 | 168;
+        DiscoveryReport: {
+            /** Format: date */
+            day: string;
+            /** @description 配信日の朝7時（JST）を基準とする新規候補の鮮度上限（時間）。手動運転の適用規則を反映する。日付のみの資料や繰越原稿の判定には流用せず、省略時は推定しない。 */
+            freshness_hours?: components["schemas"]["FreshnessHours"];
+        } & {
+            [key: string]: unknown;
+        };
         Discovery: {
             merged: components["schemas"]["Measurement"];
             fresh: components["schemas"]["Measurement"];
@@ -799,6 +833,54 @@ export interface operations {
                 content?: never;
             };
             /** @description 要求が不正、または運営データを取得できない */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAdminDiscovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 候補がない場合も対象配信日を返す。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryReport"];
+                };
+            };
+            /** @description 認証が必要 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 本人以外のアクセス、許可の失効、許可されていない操作 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 運転状態が変化したため再確認が必要 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 要求が不正、または候補一覧を取得できない */
             default: {
                 headers: {
                     [name: string]: unknown;

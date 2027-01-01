@@ -20,7 +20,7 @@ import { Discovery, names as routeNames, type DiscoveryReport } from "./discover
 import { CostTable, type ApiCosts } from "./api-costs";
 import { Performance, Quality, ReaderUsage, statusLabel } from "./insights";
 import { resolveReferenceNowMs } from "./insights-eval";
-import { parseSettingsSnapshot, formatSettingsUntilJst } from "./settings-snapshot";
+import { parseSettingsSnapshot, formatSettingsUntilJst, isValidJstDateTime } from "./settings-snapshot";
 import type { AdminDesk } from "./insights-model";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
@@ -954,6 +954,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                   {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
                     <Discovery
                       load={loadDiscovery}
+                      manualNow={isSharedDaily ? desk.snapshot : undefined}
                       confirmSelection={timedReview ? ask : undefined}
                       register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
@@ -1048,10 +1049,14 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                 </>
               )}
               {section === "設定" && isSharedDaily && (() => {
+                const until = !stale && "session_until" in desk ? desk.session_until : undefined;
                 const settings = parseSettingsSnapshot(desk.settings_snapshot);
                 return (
                   <section aria-label="この運転で参照する許可設定（実時刻基準）">
-                    <h2>日次配信</h2>
+                    <h2>手動運転</h2>
+                    <p><strong>手動セッションの利用期限（実時刻）　{typeof until === "string" && isValidJstDateTime(until)
+                      ? formatSettingsUntilJst(until) : "確認できません"}</strong></p>
+                    <Explanation>AIへの送信には別途許可が必要です。送信期限は資料ごとに確認してください。</Explanation>
                     <p><strong>この運転で参照する許可設定（実時刻基準）</strong></p>
                     <Explanation>
                       手動運転中は読み取り専用です。通常台帳との横断参照は行いません。設定の変更・定期起動・仮想日の変更は行えません。
@@ -1063,7 +1068,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                           設定上の利用期限　{formatSettingsUntilJst(settings.until)}
                         </p>
                         <Explanation>
-                          手動セッションの利用期限とは区別します。
+                          設定上の利用期限と手動セッションの利用期限は別です。
                         </Explanation>
                         <p>
                           設定上の1日総上限　{dollars(settings.limit_micro_usd)}

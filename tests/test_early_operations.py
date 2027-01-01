@@ -542,10 +542,11 @@ def test_one_more_morning_only(isolated, monkeypatch, decision):
         return
     assert view()["carried"] and view()["facts"]
     assert view()["approval_day"] == "2026-12-23"
+    assert view()["freshness_hours"] == 72
     clock.at = clock.at.replace(day=23, hour=6, minute=45)
     if decision == "expire":
         clock.advance(1)
-        assert view()["approval_closed"]
+        assert view()["approval_closed"] and "freshness_hours" not in view()
         with pytest.raises(Hold, match="WINDOW_CLOSED"):
             decide("approve")
     else:

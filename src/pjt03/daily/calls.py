@@ -2,15 +2,15 @@
 
 import os
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
-from pjt03.common.rehearsal import policy_day
+from pjt03.common.rehearsal import SendRefused, policy_day, rehearsal
 from pjt03.daily import early, policy
 from pjt03.daily.desk import check_news_version, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
@@ -198,7 +198,6 @@ class Calls:
         if not isinstance(getattr(getattr(store, "run", None), "base", None), Window):
             return
         from pjt03.common.clock import utc
-        from pjt03.common.rehearsal import rehearsal
         from pjt03.daily.policy import OWNER_STOP
         from pjt03.operations.releases import allowed
 
@@ -301,7 +300,24 @@ class Calls:
             return parse_paper_response(cached["text"], six=six)
         return parse_response(cached["text"], stage)
 
-    def __call__(
+    def __call__(self, event, stage, **fields):
+        # Carry only this event's limits through credential, reservation and wire checks.
+        io = rehearsal.get()
+        if io is None or not io.extended_owner():
+            return self._call(event, stage, **fields)
+        ends = [s.source.expires_at for s in event.stories if s.source.expires_at is not None]
+        # This only narrows the deadline. It cannot renew the separate news permission.
+        if rights := getattr(self, "rights", None):
+            ends.append(rights["until"])
+        if not ends:
+            return self._call(event, stage, **fields)
+        token = rehearsal.set(replace(io, source_until=EPOCH + timedelta(milliseconds=min(ends))))
+        try:
+            return self._call(event, stage, **fields)
+        finally:
+            rehearsal.reset(token)
+
+    def _call(
         self,
         event,
         stage,
@@ -595,13 +611,18 @@ class Calls:
                     raise Pause("RESERVATION_DAY_CHANGED")
         if window_shared:
             budget.consume_fresh_reservation(ticket, self.day, event.event_id, stage, fingerprint)
+        sent = False
         try:
             wire = {"stage": stage} if openai_editorial() else {}
             if stage == "select" and "topics" in fields and route.provider == "openai":
                 wire["legacy_selection"] = True
             reply = models.send_once(route, prompt, data, limits[1], api_key=key, **wire)
+            sent = True
             text, usage = models.decode_reply(route, reply)
-        except Exception:
+        except Exception as exc:
+            if window_shared and not sent and isinstance(exc, SendRefused):
+                budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
+                raise
             budget.settle(ticket, desk.now(), "UNKNOWN", reason="OUTCOME_UNKNOWN")
             raise Hold("OUTCOME_UNKNOWN") from None
         at = desk.now()

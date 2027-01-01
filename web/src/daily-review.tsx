@@ -1,3 +1,4 @@
+import { freshnessHours, freshnessLabel } from "./freshness";
 import { draftStatus, reserveLabel, slotStatus } from "./review-queue";
 import { useId, useState } from "react";
 import { canHideDamagedDraft, isSix, sixFields, sixKeys, validDraftRow, validSixText } from "./article-format";
@@ -262,6 +263,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const source = sourceUrl(item.url);
   const provenance = resolveArticleProvenance(item, sourceDisplayNames);
   const position = slotStatus(item);
+  const hours = freshnessHours(item.freshness_hours);
   const origin = item.fact_replay ? "ニュース・事実補完" : item.release_granted ? "ニュース" : "論文";
   const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit;
   const canRewrite = item.returnable === true && !audit;
@@ -319,6 +321,9 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
       )}
       {Boolean(scheduleQuestion) && (
         <p className={styles.note}>記事のみ掲載中です。審査期限内に設問を承認すると、翌朝の更新でこの記事に追加されます。</p>
+      )}
+      {hours && (
+        <p className={styles.note}>この原稿の鮮度基準　掲載時点で公開から{freshnessLabel(hours)}以内。資料ごとの条件も適用されます。</p>
       )}
       {item.approval_day && !item.approval_closed && (
         <p className={styles.note} data-tone={reserve || item.carried || item.fact_replay ? "action" : undefined}>

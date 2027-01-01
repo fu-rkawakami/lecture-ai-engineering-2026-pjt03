@@ -420,8 +420,15 @@ def dashboard(store, clock):
         day = min(day, early.LAST.date())
     binding = store.get("SETUP", "READY")
     plan = _plan(binding, now)
+    hours = early.freshness_hours(day)
     if not plan:
-        return dict(project(EMPTY, day, ()), can_register=False, window_open=False, next_at=None)
+        return dict(
+            project(EMPTY, day, ()),
+            freshness_hours=hours,
+            can_register=False,
+            window_open=False,
+            next_at=None,
+        )
 
     from .feed_rules import view
 
@@ -433,6 +440,7 @@ def dashboard(store, clock):
     report = dict(
         project(EMPTY, day, plan["routes"]),
         **view(binding),
+        freshness_hours=hours,
         window_open=opened,
         next_at=_next_start(
             day, purpose, min(permit.until, plan["until"], binding["until"], runtime.deadline())

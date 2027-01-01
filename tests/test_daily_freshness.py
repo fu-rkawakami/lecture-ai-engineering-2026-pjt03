@@ -99,6 +99,53 @@ def test_no_week_extension_without_a_valid_carry(signed):
     assert not issue(signed, 96 * 3600_000, now=tomorrow)["ids"]
 
 
+def test_approved_hours_follow_target_morning(isolated, signed, monkeypatch):
+    from pjt03.daily.desk import Desk
+
+    _, clock = isolated
+    monkeypatch.setattr(Desk, "rows", lambda self: [signed])
+
+    def hours():
+        return call(isolated, "admin/desk")["articles"][0]["freshness_hours"]
+
+    assert hours() == 168
+    clock.at = MORNING + timedelta(days=1, minutes=-20)
+    assert hours() == 168
+    signed.pop("carry_until")
+    signed["seal"] = article_seal(signed)
+    assert hours() == 72
+
+
+def test_approved_hours_after_morning_issue_is_final(isolated, signed, monkeypatch):
+    from pjt03.daily.desk import Desk
+
+    store, clock = isolated
+    monkeypatch.setattr(Desk, "rows", lambda self: [signed])
+    clock.at = MORNING + timedelta(minutes=5)
+
+    def hours():
+        return call(isolated, "admin/desk")["articles"][0]["freshness_hours"]
+
+    signed.pop("carry_until")
+    signed["seal"] = article_seal(signed)
+    assert hours() == 168
+    published, _ = prepare_issue([], {}, MORNING, signed["grant"], limit=5)
+    store.commit(published)
+    assert hours() == 72
+
+
+def test_empty_discovery_uses_issue_day(isolated):
+    from pjt03.operations.discovery import dashboard
+
+    _, clock = isolated
+    clock.at = minute(FIRST - timedelta(days=1), 15, 59)
+    before = dashboard(*isolated)
+    assert before["day"] == "2026-12-23" and before["freshness_hours"] == 72
+    clock.advance(60)
+    after = dashboard(*isolated)
+    assert after["day"] == "2026-12-24" and after["freshness_hours"] == 168
+
+
 def test_week_carry_after_the_first_purge(isolated, monkeypatch):
     store, clock = isolated
     clock.at = minute(FIRST - timedelta(days=1), 16)
@@ -116,6 +163,7 @@ def test_week_carry_after_the_first_purge(isolated, monkeypatch):
     wake(isolated)
     (draft,) = call(isolated, "admin/desk")["articles"]
     assert draft["carried"] and draft["facts"] and not draft["approval_closed"]
+    assert draft["freshness_hours"] == 168
     clock.at = minute(FIRST + timedelta(days=1), 6, 45)
     call(
         isolated,
@@ -132,7 +180,10 @@ def test_week_carry_after_the_first_purge(isolated, monkeypatch):
     assert not store.get("NEWS", row["sk"])["evidence"]["facts"]
     clock.advance(900)
     wake(isolated)
-    assert call(isolated, "v1/news")["items"][0]["date"] == str(FIRST + timedelta(days=1))
+    published = call(isolated, "v1/news")["items"][0]
+    assert published["date"] == str(FIRST + timedelta(days=1))
+    assert "freshness_hours" not in published
+    assert "freshness_hours" not in call(isolated, "admin/desk")["articles"][0]
     assert calls == ["rss", "select", "article", "check", "question"]
 
 
@@ -193,6 +244,8 @@ def test_six_decision_after_carry_cleanup(isolated, monkeypatch, repaired, actio
         )
     )
     call(isolated, "admin/decision", request)
+    reviewed = call(isolated, "admin/desk")["articles"][0]
+    assert reviewed.get("freshness_hours") == (168 if action == "approve" else None)
     assert store.get("NEWS", row["sk"])["state"] == (
         "APPROVED" if action == "approve" else "REJECTED"
     )

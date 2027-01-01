@@ -9,8 +9,11 @@ from pjt03.adapters.feed_http import Reply
 from pjt03.adapters.models import WireReply
 from pjt03.common.clock import EPOCH, JST, utc
 from pjt03.common.diagnostics import record_detail
-from pjt03.common.rehearsal import rehearsal
+from pjt03.common.rehearsal import SendRefused, rehearsal
 from pjt03.editorial.selection import Hold
+
+SEND_SECONDS = 130
+SEND_MARGIN = timedelta(seconds=SEND_SECONDS + 60)  # Include settlement.
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -20,6 +23,8 @@ class Inputs:
     until: datetime
     feeds: Mapping[str, Reply] = field(default_factory=dict)
     documents: Mapping[str, bytes] = field(default_factory=dict)
+    # Extended owner Window: the callback must bound the entire operation
+    # (connection, request and response) to 130 seconds, without retries.
     send: Callable | None = None
     material_until: datetime | None = None
     send_until: datetime | None = None
@@ -33,6 +38,7 @@ class Transport:
     store: object
     clock: object
     inputs: Inputs | None
+    source_until: datetime | None = None
 
     @property
     def policy_day(self):
@@ -72,6 +78,8 @@ class Transport:
 
     def send_deadline(self) -> datetime:
         limits = [self._session_deadline()]
+        if self.source_until is not None:
+            limits.append(self.source_until)
         permit = getattr(getattr(self.store, "run", None), "permit", None)
         if permit is not None:
             end = EPOCH + timedelta(milliseconds=permit.until)
@@ -117,19 +125,25 @@ class Transport:
         if self.inputs is not None and utc(self.store.run.clock.now()) >= self.material_deadline():
             raise Hold("PERMISSION_CHANGED")
 
-    def check_send(self):
+    def extended_owner(self):
         from pjt03.daily.policy import OWNER_STOP
-        from pjt03.operations.owner_window import check_owner_continuity, window
+        from pjt03.operations.owner_window import window
+
+        return window(self.store) is not None and utc(self.store.run.clock.now()) >= utc(OWNER_STOP)
+
+    def check_send(self):
+        from pjt03.operations.owner_window import check_owner_continuity
 
         self.check()
         end = self.send_deadline()
+        extended = self.extended_owner()
         now = utc(self.store.run.clock.now())
-        if now >= end:
+        if now >= end or extended and now + SEND_MARGIN >= end:
             raise Hold("PERMISSION_CHANGED")
-        if now >= utc(OWNER_STOP) and window(self.store) is not None:
+        if extended:
             self.store.check_openai_stops(self.clock.now())
             check_owner_continuity(self.store, now)
-            if utc(self.store.run.clock.now()) >= end:
+            if utc(self.store.run.clock.now()) + SEND_MARGIN >= end:
                 raise Hold("PERMISSION_CHANGED")
 
     def feed(self, source):
@@ -146,7 +160,7 @@ class Transport:
             return None
         return self.inputs.documents[url]
 
-    def send(self, route, payload):
+    def _check_route(self, route):
         self.check_send()
         if not self.inputs or not self.inputs.send:
             raise Hold("PERMISSION_DENIED")
@@ -155,7 +169,32 @@ class Transport:
 
         if route not in (LUNA, SOL):
             raise Hold("ROUTE_DENIED")
-        reply = self.inputs.send(route, payload)
+
+    def send(self, route, payload):
+        try:
+            self._check_route(route)
+        except Exception as exc:
+            if not self.extended_owner():
+                raise
+            raise SendRefused(
+                exc.reason if isinstance(exc, Hold) else "PERMISSION_CHANGED"
+            ) from None
+
+        clock = self.store.run.clock
+        if extended := self.extended_owner():
+            started = clock.monotonic()
+            wall_start = utc(clock.now())
+        try:
+            reply = self.inputs.send(route, payload)
+        except SendRefused:
+            # Once the callback starts, even this exception cannot prove non-delivery.
+            raise Hold("OUTCOME_UNKNOWN") from None
+        # The monotonic clock can pause during sleep, and wall time can move backwards.
+        if extended and (
+            clock.monotonic() - started > SEND_SECONDS
+            or utc(clock.now()) - wall_start > timedelta(seconds=SEND_SECONDS)
+        ):
+            raise Hold("OUTCOME_UNKNOWN")
         if not isinstance(reply, WireReply):
             raise Hold("INVALID_OUTPUT")
         return reply
