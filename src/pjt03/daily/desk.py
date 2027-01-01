@@ -893,18 +893,30 @@ class Desk:
                 return issue
         raise Hold("STORE_CONFLICT")
 
+    def _reader_rows(self):
+        """Unlike rows(), pass a row that lost its grant to the approval check, which hides it."""
+        self.check(self.now())
+        grant = self.permit.grant
+        rows = [
+            r
+            for r in self.store.query(NEWS, "")
+            if r.get("grant", grant) == grant and "archived_at" not in r
+        ]
+        self.check(self.now())
+        return rows
+
     def _reader_approved(self, row):
         """Hide only the article whose approval cannot be verified. Publication stays strict."""
-        damage = None
+        error_type = None
         try:
             if is_approved(row):
                 return True
         except (KeyError, TypeError) as exc:
-            damage = exc
+            error_type = type(exc).__name__
         if row["sk"] not in self._hidden:  # One request reads the same list more than once.
             self._hidden.add(row["sk"])
             emit_hidden_article_log(
-                damage, purpose=self.permit.purpose, target_day=row.get("listed")
+                purpose=self.permit.purpose, target_day=row.get("listed"), error_type=error_type
             )
         return False
 
@@ -948,7 +960,7 @@ class Desk:
         matches = []
         today = self.now().date().isoformat()
         visible = 0
-        for row in self.rows():
+        for row in self._reader_rows():
             if (
                 row["state"] != "PUBLISHED"
                 or not self._reader_approved(row)

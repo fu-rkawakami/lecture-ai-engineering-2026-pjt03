@@ -388,9 +388,9 @@ def emit_job_exception_log(
 
 
 def emit_hidden_article_log(
-    exc: Exception | None, *, purpose: object = None, target_day: object = None
+    *, purpose: object = None, target_day: object = None, error_type: object = None
 ) -> None:
-    """Report one published article that readers cannot open. Never identify it by its ID."""
+    """Report one published article that readers cannot open. Never identify it."""
     try:
         payload: dict[str, object] = {
             "timestamp": _utc_stamp(),
@@ -398,9 +398,8 @@ def emit_hidden_article_log(
             "target_day": target_day,
             "status": "HELD",
             "reason": "REVISION_MISMATCH",
+            "error_type": error_type,
         }
-        if exc is not None:
-            payload.update(diagnostic(exc, "pjt03.daily.desk", "_reader_approved"))
         LOGGER.warning(format_log_line(payload))
     except Exception:
         pass
