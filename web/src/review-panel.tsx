@@ -4,7 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import legacyTopics from "../../config/topics.json";
 import { lectures } from "./meta";
 import type { Draft, Question, ReviewArticle } from "./review-model";
-import { toneOfStatus } from "./review-queue";
+import { toneOfStatus, unknownDay } from "./review-queue";
 import { storySections } from "./story-sections";
 import { sixFields } from "./article-format";
 
@@ -37,9 +37,10 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
   const ready = status === "READY" || status === "CARRIED";
   const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD"].includes(status));
   const tone = toneOfStatus(status);
+  const label = status === "APPROVED" && publication === unknownDay ? "承認済み" : state[status] ?? status;
   return (
     <summary className={ui.row}>
-      <span className={ui.badge} data-tone={tone}>{state[status] ?? status}</span>
+      <span className={ui.badge} data-tone={tone}>{label}</span>
       <span className={ui.subject}>
         <strong>{title}</strong>
         <span className={ui.byline}>
