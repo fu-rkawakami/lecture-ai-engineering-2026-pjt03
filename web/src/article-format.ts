@@ -95,7 +95,7 @@ export function reapprovalOf(item: Draft): Draft["reapproval"] {
 
 // Validate only the projection. The server determines which sentences need review.
 function validWarningRows(item: Draft, rows: unknown) {
-  if (!isSix(item) || !Array.isArray(rows) || !rows.length) return false;
+  if (!isSix(item) || !Array.isArray(item.facts) || !Array.isArray(rows) || !rows.length) return false;
   const text = (s: unknown) => typeof s === "string" && !!s.trim();
   const highlights = (parts: unknown, original: string) => Array.isArray(parts) &&
     parts.every(part => text(part) && original.includes(part));

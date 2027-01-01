@@ -148,7 +148,8 @@ def check_display(browser, out, width):
     s.login()
     s.manage()
     s.count("確認待ち", 2)
-    s.count("掲載", 1)
+    s.count("掲載", 0)
+    s.count("非掲載", 1)
     expect(s.page.get_by_label("掲載状態の集計").locator("div").first).to_contain_text(
         "掲載待ち0件"
     )
@@ -229,6 +230,16 @@ def check_display(browser, out, width):
     button(row, "この版を承認").click()
     s.status_text("「初回の記事B」（原稿 v3）を承認しました。")
     assert "reapproval_confirmation" not in s.posts[1][2]
+    s.count("掲載", 2)
+    # A draft without a morning is not under 掲載. It can still be withdrawn.
+    row = s.draft("候補のない記事C", "非掲載")
+    expect(row.locator('button:has-text("承認")')).to_have_count(0)
+    row.get_by_label("判断の理由").fill("架空の理由")
+    button(row, "取り下げ").click()
+    s.status_text("更新しました。")
+    assert s.posts[2][2]["action"] == "hide" and s.posts[2][2]["id"] == C
+    expect(row.locator("summary span").first).to_have_text("取り下げ")
+    s.count("非掲載", 1)
     expect(s.page.get_by_label("掲載状態の集計").locator("div").first).to_contain_text(
         "掲載待ち2件"
     )
@@ -337,7 +348,7 @@ def check_changes(browser, out, width):
         s.close()
 
     # Somebody else approved or hid it, or it can no longer be approved.
-    for action, bucket in (("approve", "掲載"), ("hide", "非掲載"), (None, "掲載")):
+    for action, bucket in (("approve", "掲載"), ("hide", "非掲載"), (None, "非掲載")):
         s = Server(browser, out, width, [warned()])
         row = s.start("架空の記事A")
         judge(row)
@@ -494,11 +505,12 @@ def check_invalid(browser, out, width):
     s.login()
     s.manage()
     s.count("確認待ち", 0)
-    s.count("掲載", len(rows))
+    s.count("掲載", 0)
+    s.count("非掲載", len(rows))
     search = s.page.get_by_role("searchbox", name="原稿を検索")
     for n in range(len(rows)):
         search.fill(f"不正な記事{n:02}")
-        row = s.draft(f"不正な記事{n:02}", "掲載")
+        row = s.draft(f"不正な記事{n:02}", "非掲載")
         expect(row.locator("summary").first).to_contain_text("掲載候補なし")
         expect(row.get_by_role("alert")).to_contain_text(UNREADABLE)
         expect(row.locator('button:has-text("承認")')).to_have_count(0)
@@ -510,13 +522,18 @@ def check_invalid(browser, out, width):
     s.close()
 
     # On any other draft the terms mean nothing, and its own operations stay.
+    cited = dict(warning(1, "COUNT_UNIT"), citations=[dict(tag="S001", fact=0, text="X")])
+    broken = lapsed(six(A, ""), terms(warnings=[cited]))
     rows = [
         dict(six(A, "初回の記事A"), reapproval=good),
         dict(lapsed(six(B, "候補日のある記事B")), publication_day=NEXT),
         dict(lapsed(six(C, "掲載中の記事C")), state="PUBLISHED"),
         # The terms are fine, but the draft cannot be shown.
         dict(lapsed(six("d" * 64, "壊れた記事D")), claims=None),
+        dict(broken, id="e" * 64, title="根拠がnullの記事E", facts=None),
+        dict(broken, id="f" * 64, title="根拠のない記事F"),
     ]
+    del rows[-1]["facts"]
     s = Server(browser, out, width, rows)
     row = s.start("初回の記事A")
     s.count("確認待ち", 1)
@@ -529,13 +546,19 @@ def check_invalid(browser, out, width):
     row.get_by_role("checkbox").check()
     button(row, "この版を承認").click()
     s.status_text("「初回の記事A」（原稿 v3）を承認しました。")
-    for name in ("候補日のある記事B", "掲載中の記事C", "壊れた記事D"):
-        row = s.draft(name, "掲載")
+    for name, bucket in (
+        ("候補日のある記事B", "掲載"),
+        ("掲載中の記事C", "掲載"),
+        ("壊れた記事D", "非掲載"),
+        ("根拠がnullの記事E", "非掲載"),
+        ("根拠のない記事F", "非掲載"),
+    ):
+        row = s.draft(name, bucket)
         expect(row.locator('button:has-text("承認")')).to_have_count(0)
         row.get_by_label("判断の理由").fill("架空の理由")
         button(row, "取り下げ").click()
         s.idle()
-    assert [p[2]["action"] for p in s.posts] == ["approve", "hide", "hide", "hide"]
+    assert [p[2]["action"] for p in s.posts] == ["approve"] + ["hide"] * 5
     s.close()
 
 
@@ -552,7 +575,7 @@ def check_ends(browser, out, width):
         s.login()
         s.manage()
         s.count("確認待ち", int(waiting))
-        row = s.draft("架空の記事A", "確認待ち" if waiting else "掲載")
+        row = s.draft("架空の記事A", "確認待ち" if waiting else "非掲載")
         if waiting:
             row.get_by_role("checkbox").check()
             button(row, "この版を再承認").click()

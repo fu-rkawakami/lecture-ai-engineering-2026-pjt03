@@ -1234,7 +1234,7 @@ def check_long_queue(page, inbox):
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     inbox.get_by_role("button", name="条件をクリア").click()
     state_button(inbox, "published").click()
-    expect(inbox).to_contain_text("承認済みの原稿（掲載候補なしを含む）と、現在掲載中の原稿です。")
+    expect(inbox).to_contain_text("掲載前の承認済みの原稿と、現在掲載中の原稿です。")
     expect(rows.first.locator("summary span").first).to_have_text("承認済み")
     expect(rows.first.locator("summary span").first).to_have_attribute("data-tone", "approved")
     nav.get_by_role("button", name="次へ").click()

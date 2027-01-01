@@ -613,7 +613,7 @@ test("an approved draft without a morning is not waiting, and an absent day is n
   const absent = daily("c", { state: "APPROVED" });
   const rows = [dated, none, absent, daily("d", { state: "AUDIT" }), daily("e", { state: "APPROVED", expired: true })];
   assert.deepEqual(["APPROVED", "NO_CANDIDATE", "AUDIT"].map(status => countStatus(rows, status)), [2, 1, 1]);
-  assert.deepEqual([dated, none, absent].map(groupOf), ["published", "published", "published"]);
+  assert.deepEqual([dated, none, absent].map(groupOf), ["published", "history", "published"]);
   assert.equal(publicationLabel(dated.item), "掲載候補日　2027-02-10（予定）");
   assert.equal(publicationLabel(none.item), "掲載候補なし");
   assert.equal(publicationLabel(absent.item), "掲載候補日　不明");
@@ -642,7 +642,7 @@ test("a draft to approve again waits behind the first approvals and is not count
   assert.equal(slotStatus(lapsed("a", { slots }).item), "承認すると掲載枠を超え、順位で掲載が決まります。");
   // Nobody can work on these, so they do not wait for anyone.
   for (const row of [lapsed("a", { claims: null }), { ...lapsed("a"), duplicateId: true }]) {
-    assert.equal(groupOf(row), "published");
+    assert.equal(groupOf(row), "history");
     assert.equal(countStatus([row], "REAPPROVE"), 0);
   }
   for (const closed of [{ expired: true }, { publication_closed: true }]) {
@@ -669,4 +669,46 @@ test("approve_by includes its last moment and valid_until does not", () => {
   assert.deepEqual([open(by, until - 1), open(by + 1, until - 1), open(by, until)], [true, false, false]);
   const odd = [null, daily("b").item, lapsed("c", { reapproval: "x" }).item];
   assert.deepEqual(withoutClosed(odd, by + 1, until), odd);
+});
+
+test("one damaged draft never takes down the list, its counts or the drafts around it", () => {
+  const warning = { id: "1".repeat(64), code: "BARE_NUMBER", field: "summary", sentence: 0, text: "要約", reason: "理由",
+    highlights: ["要約"], citations: [{ tag: "S001", fact: 0, text: "X", highlights: ["X"] }], references: [] };
+  const fields = Object.fromEntries(["title", "summary", "detail", "explanation", "focus", "discussion"].map(k => [k, "要約"]));
+  const base = lapsed("a", { article_format: "six", ...fields, primary: 1, question: null, facts: ["X"], history: [], related: [1],
+    claims: [{ field: "summary", kind: "fact", text: "要約", verdict: "一致", reason: "理由", evidence: [0], premise_ids: [] }],
+    flags: [{ claim: 1, code: "actor" }], slots: { day: "2026-12-20", limit: 5, approved: 1 },
+    evidence_sources: [{ display_name: "架空", fact_indices: [0] }], reapproval: again({ warnings: [warning] }) }).item;
+  const places = (value, at = []) => value === null || typeof value !== "object" ? [at]
+    : [...(at.length ? [at] : []), ...Object.keys(value).flatMap(key => places(value[key], [...at, key]))];
+  const change = (at, value) => {
+    const item = structuredClone(base);
+    const owner = at.slice(0, -1).reduce((part, key) => part[key], item);
+    if (value === undefined) delete owner[at.at(-1)]; else owner[at.at(-1)] = value;
+    return item;
+  };
+  const sound = [lapsed("b").item, daily("c".repeat(64)).item];
+  const list = item => {
+    const rows = reviewRows(withoutClosed([item, ...sound], 0, 0));
+    const shown = filtered(rows, filters({ query: "summary", from: "2026-01-01" }));
+    for (const row of rows) [publicationLabel, reserveLabel, slotStatus].forEach(label => label(row.item));
+    return { waiting: shown.filter(row => groupOf(row) === "ready").length, rows, status: countStatus(rows, "REAPPROVE") };
+  };
+  assert.equal(list(base).status, 2);
+  const failed = [];
+  for (const at of places(base)) {
+    for (const value of [undefined, null, "x", 1, true, {}, [], [null]]) {
+      try {
+        assert.equal(list(change(at, value)).waiting, 2);
+      } catch (error) {
+        failed.push(`${at.join(".")} = ${JSON.stringify(value)}: ${error.message.split("\n")[0]}`);
+      }
+    }
+  }
+  assert.deepEqual(failed, []);
+  for (const facts of [undefined, null, "X", {}]) {
+    const { rows, status } = list(change(["facts"], facts));
+    assert.equal(status, 1);
+    assert.equal(groupOf(rows.find(row => row.item.id === base.id)), "history");
+  }
 });

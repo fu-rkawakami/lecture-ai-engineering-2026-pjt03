@@ -22,7 +22,7 @@ function rowRank(row: ReviewRow): number {
   if (status === "REAPPROVE") return 1;
   if (status === "HELD") return 2;
   if (status === "RECHECK" || status === "REWRITE") return 3;
-  if (status === "APPROVED" || status === "NO_CANDIDATE") return 4;
+  if (status === "APPROVED") return 4;
   if (status === "PUBLISHED") return 5;
   return 6;
 }
@@ -131,7 +131,7 @@ export const countStatus = (rows: ReviewRow[], status: string) =>
 export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
   if (["READY", "CARRIED", "REAPPROVE"].includes(state)) return "ready";
   if (state === "HELD" || state === "RECHECK" || state === "REWRITE") return "held";
-  if (["APPROVED", "NO_CANDIDATE", "PUBLISHED"].includes(state)) return "published";
+  if (state === "APPROVED" || state === "PUBLISHED") return "published";
   return "history";
 }
 
@@ -139,7 +139,6 @@ export function toneOfStatus(state: string): Exclude<Bucket, "all"> | "revising"
   if (state === "REJECTED") return "rejected";
   if (state === "RECHECK" || state === "REWRITE") return "revising";
   if (state === "APPROVED") return "approved";
-  if (state === "NO_CANDIDATE") return "history";
   return bucketOfStatus(state);
 }
 
