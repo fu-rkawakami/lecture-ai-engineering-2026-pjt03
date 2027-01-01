@@ -1065,7 +1065,7 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
                     {settings ? (
                       <>
                         <p>
-                          設定上の利用期限　{formatSettingsUntilJst(settings.until)}
+                          設定上の利用期限　{settings.until ? formatSettingsUntilJst(settings.until) : "確認できません"}
                         </p>
                         <Explanation>
                           設定上の利用期限と手動セッションの利用期限は別です。
