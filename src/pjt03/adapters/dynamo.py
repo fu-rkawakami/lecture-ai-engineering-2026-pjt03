@@ -212,12 +212,14 @@ class Store:
         active_grant: str | None = None,
         setup_revision: int | None = None,
         unchanged: tuple[tuple[str, str, int | None], ...] = (),
+        add: tuple[Row, str] | None = None,
         before_send: Callable[[], None] | None = None,
     ) -> None:
         """Use the previous revision of every changed row as a compare-and-swap.
         Unchanged rows must match the supplied revision, or be absent for None.
         For an owned operation the first item is RUN. It also checks owner and expiry
         inside that same Put, including when a worker releases its lease.
+        `add` names a row as it was read, and the one number on it to raise by one.
         `before_send` runs after every other read and check. If it raises, nothing is sent.
         """
         actions = []
@@ -278,6 +280,8 @@ class Store:
                 put["ExpressionAttributeNames"]["#who"] = "owner"
                 put["ExpressionAttributeValues"].update(pack({":who": owner, ":now": now}))
             actions.append({"Put": put})
+        if add is not None:
+            actions.append(self._raise(*add))
         actions.extend(self._extra_checks())
         if before_send is None:
             self._transact(actions)
@@ -285,6 +289,34 @@ class Store:
             self._transact(actions, before_send)
         for row in rows:
             row["revision"] = row.get("revision", 0) + 1
+
+    def _raise(self, row, field):
+        """Save a count that plain `ADD` requests may still be raising without a revision.
+
+        The revision alone would miss those, so the number that was read is a condition too.
+        """
+        read = {"revision": row.get("revision"), field: row.get(field)}
+        if any(v is not None and (type(v) is not int or v < 0) for v in read.values()):
+            raise Hold("STORE_CONFLICT")
+        raised = {name: (value or 0) + 1 for name, value in read.items()}
+        put = {
+            "TableName": self.table,
+            "Item": pack(dict(row, pk=self.partition(row["pk"]), **raised)),
+        }
+        if row.keys() <= {"pk", "sk"}:
+            return {"Put": dict(put, ConditionExpression="attribute_not_exists(pk)")}
+        # A missing value is not a zero. Each must still be exactly what was read.
+        same = [
+            f"attribute_not_exists(#{i})" if value is None else f"#{i} = :{i}"
+            for i, value in enumerate(read.values())
+        ]
+        values = pack({f":{i}": value for i, value in enumerate(read.values())})
+        put.update(
+            ConditionExpression=" AND ".join(["attribute_exists(pk)", *same]),
+            ExpressionAttributeNames={f"#{i}": name for i, name in enumerate(read)},
+            **({"ExpressionAttributeValues": values} if values else {}),
+        )
+        return {"Put": put}
 
     def _transact(self, actions, before_send=None):
         if before_send is not None:

@@ -23,6 +23,8 @@ from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Operation, Reader, Role
 
+VIEW_TRIES = 8  # Readers who open one article at the same moment take turns.
+
 
 def deny():
     raise ApiError(403, "FORBIDDEN")
@@ -106,18 +108,85 @@ def _public(desk, key):
         raise ApiError(404, "UNAVAILABLE") from None
 
 
-def _still_open(desk, clock, binding, news, row):
-    """Refuse once a receipt or the article it was graded on has ended, in real time.
+def _public_first(desk, key, respond):
+    try:
+        return respond()
+    except ApiError as exc:
+        if exc.status == 409:
+            _public(desk, key)  # An article that is gone comes first.
+        raise
+
+
+def _read_once(desk, clock, subject, role, key):
+    """One stored article, a reader limited to it, and what must still hold when it is returned."""
+    store = desk.store
+    # Read the settings before the article that relies on them. Saving at these revisions
+    # then proves that the article was public, as it was read, until that very moment.
+    binding = store.get("SETUP", "READY")
+    unchanged = ()
+    if role == "reader" and store.settings.purpose == "daily":
+        if trial.enrolled(store, subject):
+            deny()
+        unchanged += ((trial.CONFIG, trial._id(subject), None),)
+    item, news = _public(desk, key)
+    if news is not None:
+        unchanged += (("NEWS", key, news["revision"]),)
+    reader = Reader(DailyShelf(SimpleNamespace(detail=lambda _: item)), clock, lambda: Role.READER)
+    conditions = dict(
+        active_grant=desk.permit.grant, setup_revision=binding["revision"], unchanged=unchanged
+    )
+    return item, reader, conditions, partial(_still_open, desk, clock, binding, news)
+
+
+def _still_open(desk, clock, binding, news, receipt=None):
+    """Refuse once a receipt or the article it belongs to has ended, in real time.
 
     An end changes no stored row, so no condition of a write can notice it. This reads nothing.
     """
     now = clock.now()
     if (
-        int(now.timestamp()) >= row["expires_at"]
+        (receipt is not None and int(now.timestamp()) >= receipt["expires_at"])
         or closed(now, desk.permit.until, ends_at(desk.store))
         or (news is not None and not desk._usable(news, binding))
     ):
         raise ApiError(409, "OPERATION_EXPIRED")
+
+
+def _detail(desk, clock, subject, role, key, params):
+    """Return an article only together with its receipt and its view, or with neither."""
+    store = desk.store
+    bucket = desk.now().date().isoformat() + "#" + key
+    for _ in range(VIEW_TRIES):
+        _, reader, conditions, still_open = _read_once(desk, clock, subject, role, key)
+        data = reader.detail(key, **params)
+        receipts = []
+        if op := data.get("operation"):
+            secret = op["operation_id"]
+            issue = reader.issued_operation(secret)
+            expires_at = earliest(millis(issue.expires), desk.permit.until, ends_at(store)) // 1000
+            op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
+            receipts = [
+                dict(
+                    pk="OP",
+                    sk=digest(encoded([subject, secret])),
+                    entry=key,
+                    versions=list(issue.versions),
+                    expires_at=expires_at,
+                )
+            ]
+        _public(desk, key)
+        if role == "reader":
+            # Read last. Every other reader of this article changes the same row.
+            views = store.get("STATS", bucket) or dict(pk="STATS", sk=bucket)
+            conditions["add"] = (views, "views")
+        still_open = partial(still_open, *receipts)
+        try:
+            store.commit(*receipts, **conditions, before_send=still_open)
+        except Conflict:
+            continue
+        still_open()  # Once sent, a view stays counted. The article is still withheld.
+        return data
+    raise Conflict
 
 
 def _answer(desk, clock, subject, role, question, body):
@@ -126,37 +195,23 @@ def _answer(desk, clock, subject, role, question, body):
     entry, key = body["entry_id"], body["operation_id"]
     receipt = digest(encoded([subject, key]))
     bucket = desk.now().date().isoformat() + "#ANSWERS#"
-    ordinary = role == "reader" and store.settings.purpose == "daily"
     for _ in range(3):
-        # Read the settings before the article that relies on them. Saving at these revisions
-        # then proves that the article was public, as graded, until that very moment.
-        binding = store.get("SETUP", "READY")
-        if ordinary and trial.enrolled(store, subject):
-            deny()
-        item, news = _public(desk, entry)
+        item, reader, conditions, still_open = _read_once(desk, clock, subject, role, entry)
         row = store.get("OP", receipt)
         if not row:
             raise ApiError(409, "OPERATION_EXPIRED")
-        still_open = partial(_still_open, desk, clock, binding, news, row)
+        still_open = partial(still_open, row)
         still_open()
-        graded = Reader(
-            DailyShelf(SimpleNamespace(detail=lambda _, item=item: item)),
-            clock,
-            lambda: Role.READER,
-        )
         expires = datetime.fromtimestamp(row["expires_at"], JST)
-        graded.restore_operation(
+        reader.restore_operation(
             key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
         )
-        result = graded.answer(question, body)
-        unchanged = () if news is None else (("NEWS", entry, news["revision"]),)
-        if ordinary:
-            unchanged += ((trial.CONFIG, trial._id(subject), None),)
+        result = reader.answer(question, body)
         used = row.get("used", False)
         updates = []
         if used:
             # Nothing to save. The same conditions decide whether the result may be returned.
-            unchanged += (("OP", receipt, row["revision"]),)
+            conditions["unchanged"] += (("OP", receipt, row["revision"]),)
         else:
             updates.append(dict(row, used=True))
             if role == "reader":
@@ -167,13 +222,7 @@ def _answer(desk, clock, subject, role, question, body):
         _public(desk, entry)
         try:
             # Keep the receipt and its anonymous count together, even on a lost response.
-            store.commit(
-                *updates,
-                active_grant=desk.permit.grant,
-                setup_revision=binding["revision"],
-                unchanged=unchanged,
-                before_send=still_open,
-            )
+            store.commit(*updates, **conditions, before_send=still_open)
         except Conflict:
             continue
         still_open()  # Once sent, an answer stays counted. Its result is still withheld.
@@ -190,8 +239,6 @@ def reader_route(
     path,
     params,
     event,
-    *,
-    count_metric=count,
 ):
     """The desk dates editions and metrics. The request clock expires answer receipts."""
     store = desk.store
@@ -202,7 +249,7 @@ def reader_route(
     if method == "GET" and path == "news":
         result = reader.news(**list_query(params))
         if role == "reader" and store.settings.purpose == "daily" and date in WEB_DAYS:
-            count_metric(store, date, "LIST", "lists")
+            count(store, date, "LIST", "lists")
         return result
     interest = re.fullmatch(r"news/([a-f0-9]{64})/interest", path)
     if interest and method in ("GET", "POST"):
@@ -222,38 +269,16 @@ def reader_route(
     detail = re.fullmatch(r"news/([a-f0-9]{64})", path)
     if method == "GET" and detail:
         key = detail[1]
-        data = reader.detail(key, **params)
         if role == "monitor":
-            return data
-        if op := data.get("operation"):
-            secret = op["operation_id"]
-            issue = reader.issued_operation(secret)
-            expires_at = earliest(millis(issue.expires), desk.permit.until, ends_at(store)) // 1000
-            if expires_at <= int(clock.now().timestamp()):
-                raise ApiError(409, "OPERATION_EXPIRED")
-            op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
-            store.commit(
-                dict(
-                    pk="OP",
-                    sk=digest(encoded([subject, secret])),
-                    entry=key,
-                    versions=list(issue.versions),
-                    expires_at=expires_at,
-                )
-            )
-        if role == "reader":
-            count_metric(store, date, key, "views")
-        return data
+            return reader.detail(key, **params)
+        validate_query("/news/{entry_id}", params)
+        return _public_first(desk, key, partial(_detail, desk, clock, subject, role, key, params))
     question = re.fullmatch(r"practice/([a-f0-9]{64})/answers", path)
     if method == "POST" and question and not params and role != "monitor":
         body = request_body(event, 4096)
         validate("Submission", body, request=True)
-        try:
-            return _answer(desk, clock, subject, role, question[1], body)
-        except ApiError as exc:
-            if exc.status == 409:
-                _public(desk, body["entry_id"])  # An article that is gone comes first.
-            raise
+        send = partial(_answer, desk, clock, subject, role, question[1], body)
+        return _public_first(desk, body["entry_id"], send)
     raise ApiError(404, "UNAVAILABLE")
 
 
