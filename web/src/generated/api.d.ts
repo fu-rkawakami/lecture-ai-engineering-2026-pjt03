@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 自分の役割と手動運転の状態を取得する
+         * @description X-Manual-Run を照合しない唯一の経路。手動運転の停止中も取得できる。許可の取消後は取得できない。
+         */
+        get: operations["getSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/news": {
         parameters: {
             query?: never;
@@ -169,6 +189,30 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         Id: string;
+        RunId: string;
+        /** @description run_id がなければ通常配信、または手動運転の run_id が未反映。null なら有効な手動運転がなく、role 以外を返さない。 文字列なら運転中で、paused が true の間は session 以外の全要求を拒否する。 */
+        Session: {
+            /** @enum {string} */
+            role: "operator" | "reader" | "trial";
+            /** @description 現在の手動運転の識別子。始め直すたびに変わる。 */
+            run_id?: string | null;
+            /** @description 手動運転が停止中か。run_id が文字列のときだけ返す。 */
+            paused?: boolean;
+            /** @description 共有日次ロジックによる手動運転か。 */
+            shared_daily?: boolean;
+            /**
+             * Format: date
+             * @description 手動運転の業務日（JST）。
+             */
+            manual_day?: string;
+            /**
+             * Format: date-time
+             * @description 手動運転の業務時刻（JST）。
+             */
+            manual_now?: string;
+            private_features?: boolean;
+            early?: boolean;
+        } & (unknown & unknown);
         Lecture: number;
         Topic: string;
         /** @enum {integer} */
@@ -620,7 +664,7 @@ export interface components {
                 };
             };
         };
-        /** @description 版の変更または操作期限切れ */
+        /** @description 版の変更、操作期限切れ、運転の変化。RUN_CHANGED は X-Manual-Run の欠落・不一致または有効な運転なしを表し、 session から取得し直す。CHECK_REQUIRED（期限切れ・削除済みの資料を含む）と UNAVAILABLE は現在の画面を再取得する。 */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -628,7 +672,7 @@ export interface components {
             content: {
                 "application/json": {
                     /** @enum {string} */
-                    code: "STALE_QUESTION" | "OPERATION_EXPIRED" | "STALE_PRESENTATION";
+                    code: "STALE_QUESTION" | "OPERATION_EXPIRED" | "STALE_PRESENTATION" | "RUN_CHANGED" | "CHECK_REQUIRED" | "UNAVAILABLE";
                 };
             };
         };
@@ -640,6 +684,30 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 自分の役割と手動運転の状態 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            default: components["responses"]["Failure"];
+        };
+    };
     listNews: {
         parameters: {
             query?: {
@@ -649,7 +717,10 @@ export interface operations {
                 through?: string;
                 cursor?: components["schemas"]["Id"];
             };
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -668,6 +739,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["Unavailable"];
+            409: components["responses"]["Conflict"];
             default: components["responses"]["Failure"];
         };
     };
@@ -676,7 +748,10 @@ export interface operations {
             query?: {
                 via?: components["schemas"]["Id"];
             };
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path: {
                 entry_id: components["schemas"]["Id"];
             };
@@ -697,6 +772,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["Unavailable"];
+            409: components["responses"]["Conflict"];
             default: components["responses"]["Failure"];
         };
     };
@@ -705,7 +781,10 @@ export interface operations {
             query: {
                 entry_version: components["schemas"]["InterestId"];
             };
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path: {
                 entry_id: components["schemas"]["InterestId"];
             };
@@ -726,20 +805,17 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["Unavailable"];
-            /** @description 版の変更または更新競合。状態を再取得する。 */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            409: components["responses"]["Conflict"];
             default: components["responses"]["Failure"];
         };
     };
     setInterest: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path: {
                 entry_id: components["schemas"]["InterestId"];
             };
@@ -764,20 +840,17 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["Unavailable"];
-            /** @description 版の変更または更新競合。状態を再取得する。 */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            409: components["responses"]["Conflict"];
             default: components["responses"]["Failure"];
         };
     };
     answerQuestion: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED */
+                "X-Manual-Run"?: components["schemas"]["RunId"];
+            };
             path: {
                 question_id: components["schemas"]["Id"];
             };

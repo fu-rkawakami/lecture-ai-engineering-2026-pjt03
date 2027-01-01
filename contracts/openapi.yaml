@@ -6,9 +6,29 @@ info:
     通常閲覧・架空プロフィールによる復習・試読の契約。本人用デモと運営操作は別経路。
     サーバーが認証後に用途・権限・期限を照合する。利用者IDや試験番号を入力に使わない。
     全応答を private, no-store とする。版と操作の識別子はクライアントで生成・解釈しない。
+    手動運転では GET /session を除く全要求に X-Manual-Run を付ける。run_id、paused、停止中の取得、RUN_CHANGED は先行定義で、
+    サーバーの反映前は session に run_id がなく、ヘッダーを照合しない。通常配信では付けない。
 servers:
   - url: /api/v1
 paths:
+  /session:
+    get:
+      operationId: getSession
+      summary: 自分の役割と手動運転の状態を取得する
+      description: X-Manual-Run を照合しない唯一の経路。手動運転の停止中も取得できる。許可の取消後は取得できない。
+      security:
+        - Reader: []
+        - Trial: []
+      responses:
+        '200':
+          description: 自分の役割と手動運転の状態
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        default: { $ref: '#/components/responses/Failure' }
   /news:
     get:
       operationId: listNews
@@ -23,6 +43,7 @@ paths:
         - { name: since, in: query, schema: { type: string, format: date } }
         - { name: through, in: query, schema: { type: string, format: date } }
         - { name: cursor, in: query, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       responses:
         '200':
           description: 公開中の記事を配信日と掲載順位で検索する
@@ -33,6 +54,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Unavailable' }
+        '409': { $ref: '#/components/responses/Conflict' }
         default: { $ref: '#/components/responses/Failure' }
   /news/{entry_id}:
     get:
@@ -45,6 +67,7 @@ paths:
       parameters:
         - { name: entry_id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
         - { name: via, in: query, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       responses:
         '200':
           description: 指定した掲載の現在の公開版を読む
@@ -55,6 +78,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Unavailable' }
+        '409': { $ref: '#/components/responses/Conflict' }
         default: { $ref: '#/components/responses/Failure' }
   /news/{entry_id}/interest:
     get:
@@ -66,6 +90,7 @@ paths:
       parameters:
         - { name: entry_id, in: path, required: true, schema: { $ref: '#/components/schemas/InterestId' } }
         - { name: entry_version, in: query, required: true, schema: { $ref: '#/components/schemas/InterestId' } }
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       responses:
         '200':
           description: 自分の現在の状態
@@ -76,7 +101,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Unavailable' }
-        '409': { description: 版の変更または更新競合。状態を再取得する。 }
+        '409': { $ref: '#/components/responses/Conflict' }
         default: { $ref: '#/components/responses/Failure' }
     post:
       operationId: setInterest
@@ -86,6 +111,7 @@ paths:
         - Reader: []
       parameters:
         - { name: entry_id, in: path, required: true, schema: { $ref: '#/components/schemas/InterestId' } }
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       requestBody:
         required: true
         content:
@@ -101,7 +127,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/Unavailable' }
-        '409': { description: 版の変更または更新競合。状態を再取得する。 }
+        '409': { $ref: '#/components/responses/Conflict' }
         default: { $ref: '#/components/responses/Failure' }
   /practice/{question_id}/answers:
     post:
@@ -112,6 +138,7 @@ paths:
         - Review: []
       parameters:
         - { name: question_id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: X-Manual-Run, in: header, schema: { $ref: '#/components/schemas/RunId' }, description: 手動運転では必須。session の run_id を送る。ないか一致しなければ409 RUN_CHANGED }
       requestBody:
         required: true
         content:
@@ -275,7 +302,9 @@ components:
             properties:
               code: { type: string, enum: [UNAVAILABLE] }
     Conflict:
-      description: 版の変更または操作期限切れ
+      description: >-
+        版の変更、操作期限切れ、運転の変化。RUN_CHANGED は X-Manual-Run の欠落・不一致または有効な運転なしを表し、
+        session から取得し直す。CHECK_REQUIRED（期限切れ・削除済みの資料を含む）と UNAVAILABLE は現在の画面を再取得する。
       content:
         application/json:
           schema:
@@ -283,13 +312,44 @@ components:
             additionalProperties: false
             required: [code]
             properties:
-              code: { type: string, enum: [STALE_QUESTION, OPERATION_EXPIRED, STALE_PRESENTATION] }
+              code: { type: string, enum: [STALE_QUESTION, OPERATION_EXPIRED, STALE_PRESENTATION, RUN_CHANGED, CHECK_REQUIRED, UNAVAILABLE] }
   schemas:
     Id:
       type: string
       pattern: '^[A-Za-z0-9_-]+$'
       minLength: 1
       maxLength: 128
+    RunId: { type: string, pattern: '^[a-f0-9]{32}$' }
+    Session:
+      description: >-
+        run_id がなければ通常配信、または手動運転の run_id が未反映。null なら有効な手動運転がなく、role 以外を返さない。
+        文字列なら運転中で、paused が true の間は session 以外の全要求を拒否する。
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role: { type: string, enum: [operator, reader, trial] }
+        run_id:
+          description: 現在の手動運転の識別子。始め直すたびに変わる。
+          type: [string, 'null']
+          pattern: '^[a-f0-9]{32}$'
+        paused: { type: boolean, description: 手動運転が停止中か。run_id が文字列のときだけ返す。 }
+        shared_daily: { type: boolean, description: 共有日次ロジックによる手動運転か。 }
+        manual_day: { type: string, format: date, description: 手動運転の業務日（JST）。 }
+        manual_now: { type: string, format: date-time, description: 手動運転の業務時刻（JST）。 }
+        private_features: { type: boolean }
+        early: { type: boolean }
+      dependentRequired: { paused: [run_id] }
+      allOf:
+        - if: { required: [run_id], properties: { run_id: { type: 'null' } } }
+          then: { maxProperties: 2, properties: { role: { const: operator } } }
+        - if: { required: [run_id], properties: { run_id: { type: string } } }
+          then:
+            required: [paused, shared_daily, manual_day, manual_now, private_features]
+            properties:
+              role: { const: operator }
+              shared_daily: { const: true }
+              private_features: { const: true }
     Lecture: { type: integer, minimum: 1, maximum: 13 }
     Topic: { type: string, pattern: '^K(0[1-9]|1[0-5])$' }
     Index: { type: integer, enum: [0, 1, 2] }
