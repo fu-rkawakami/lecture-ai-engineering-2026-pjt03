@@ -444,6 +444,10 @@ def check_results(browser, out, width):
             if done == "again":
                 # The run changed once more before the page could read the result.
                 stored.update(reapproval=terms(3), publication_day=None)
+            # Approved, but no longer for any morning.
+            ending = "現在は掲載候補なしです。" if status == 409 else ""
+            if done == "approve_both" and ending:
+                stored["publication_day"] = None
             if status == 200:
                 s.held.pop().abort()
             else:
@@ -460,7 +464,7 @@ def check_results(browser, out, width):
             s.status_text(
                 "「設問つきの記事」（原稿 v3）"
                 + {
-                    "approve_both": "は再承認済みです。",
+                    "approve_both": "は再承認済みです。設問も承認されています。" + ending,
                     "again": "の再承認は記録されましたが、その後に状態が変わりました。",
                     None: "の再承認は、更新した時点で記録されていません。内容を",
                 }.get(done, "の再承認は、更新した時点で記録されていません。同じ版に別の操作が")
@@ -478,6 +482,89 @@ def check_results(browser, out, width):
     s.status = 400
     button(row, "記事のみ再承認").click()
     s.status_text("入力内容を確認してください。")
+    s.close()
+
+
+def check_edits(browser, out, width):
+    """A reload of the same version can end editing. What was typed can be read and discarded."""
+    both = legacy(A, "設問つきの記事", question=QUESTION, with_question=True, editable=True)
+    approved = dict(both, publication_day=NEXT)
+    del approved["reapproval"]
+
+    def start():
+        s = Server(browser, out, width, [dict(approved), six(B, "架空の記事B")])
+        s.login()
+        s.manage()
+        return s, s.draft("設問つきの記事", "掲載")
+
+    def reload(s, change):
+        s.rows[0] = dict(change)
+        s.refresh()
+        s.idle()
+        return s.draft("設問つきの記事")
+
+    for editor, field_name, typed, change in (
+        ("設問を編集", "situation", "直した状況", both),
+        ("原稿を編集", "summary", "直した要約", dict(both, editable=False)),
+    ):
+        for name, action in (("記事と設問を再承認", "approve_both"), ("取り下げ", "hide")):
+            s, row = start()
+            row.get_by_text(editor, exact=True).click()
+            form = row.locator("form:visible")
+            form.locator(f"textarea[name={field_name}]").fill(typed)
+            form.locator("textarea[name=reason]").fill("架空の理由")
+            row = reload(s, change)
+            form = row.locator("form:visible")
+            expect(form.get_by_role("alert")).to_contain_text("保存できません。")
+            expect(row.get_by_text(editor + "（未保存・保存できません）")).to_be_visible()
+            field = form.locator(f"textarea[name={field_name}]")
+            expect(field).to_have_value(typed)
+            expect(field).not_to_be_editable()
+            # Only what was typed is left, and there is no way to send it.
+            expect(form.locator("textarea")).to_have_count(2)
+            expect(button(form, "変更を保存")).to_have_count(0)
+            expect(row).to_contain_text("保存できない入力が残っています。")
+            row.get_by_role("checkbox").check()
+            row.get_by_label("判断の理由").fill("架空の理由")
+            expect(button(row, name)).to_be_disabled()
+            s.fits()
+            discard = button(form, "入力を破棄")
+            discard.focus()
+            s.page.keyboard.press("Enter")
+            expect(row.locator("form")).to_have_count(int(editor == "設問を編集"))
+            expect(row.get_by_text("保存できない")).to_have_count(0)
+            button(row, name).click()
+            s.status_text("を再承認しました。" if action != "hide" else "更新しました。")
+            assert [p[2]["action"] for p in s.posts] == [action]
+            s.close()
+
+        # An editor without any change just closes. Another version takes nothing over.
+        for latest, typed_here in ((change, False), (dict(change, version=4), True)):
+            s, row = start()
+            row.get_by_text(editor, exact=True).click()
+            if typed_here:
+                row.locator(f"form:visible textarea[name={field_name}]").fill(typed)
+            row = reload(s, latest)
+            expect(row.get_by_text("未保存")).to_have_count(0)
+            expect(row.get_by_text("保存できない")).to_have_count(0)
+            row.get_by_role("checkbox").check()
+            expect(button(row, "記事と設問を再承認")).to_be_enabled()
+            s.close()
+
+    # Nor does another run. The text that can still be edited stays as it was.
+    s, row = start()
+    row.get_by_text("原稿を編集", exact=True).click()
+    row.locator("form:visible textarea[name=summary]").fill("直した要約")
+    row = reload(s, both)
+    expect(row.get_by_text("原稿を編集（未保存）")).to_be_visible()
+    expect(button(row, "変更を保存")).to_be_enabled()
+    s.run = RUN_B
+    s.refresh()
+    s.notice(SWITCHED)
+    s.page.get_by_role("button", name="切替後の運転を開く").click()
+    row = s.draft("設問つきの記事")
+    expect(row.get_by_text("未保存")).to_have_count(0)
+    assert not s.posts
     s.close()
 
 
@@ -603,6 +690,7 @@ CHECKS = (
     check_question,
     check_changes,
     check_results,
+    check_edits,
     check_invalid,
     check_ends,
 )

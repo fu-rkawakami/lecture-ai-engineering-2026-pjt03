@@ -23,19 +23,21 @@ import ui from "./review.module.css";
 
 type FieldValues = Record<string, string | string[] | number[]>;
 
-function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWarning = false }: {
+// `closed` keeps what was typed after the draft stopped taking edits, only to read and discard it.
+function Editor({ item, send, quiz = false, setDirty, blocked, closed, unsentProposalWarning = false }: {
   item: Draft;
   send: Send;
   quiz?: boolean;
   setDirty: (dirty: boolean) => void;
   blocked: boolean;
+  closed: boolean;
   unsentProposalWarning?: boolean;
 }) {
   const labels = quiz ? questionFields : editableFields(item);
   const initial: FieldValues = Object.fromEntries(
     Object.keys(labels).map((key) => [
       key,
-      quiz ? item.question![key as keyof typeof questionFields] : item[key as keyof typeof articleFields] ?? "",
+      quiz ? item.question?.[key as keyof typeof questionFields] ?? "" : item[key as keyof typeof articleFields] ?? "",
     ]),
   );
   const [invalid, setInvalid] = useState("");
@@ -44,7 +46,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
   const title = quiz ? "設問を編集" : "原稿を編集";
   return (
     <details>
-      <summary>{title}{dirty && "（未保存）"}</summary>
+      <summary>{title}{dirty && (closed ? "（未保存・保存できません）" : "（未保存）")}</summary>
       <form
         autoComplete="off"
         onReset={() => {
@@ -54,7 +56,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
         }}
         onSubmit={(event) => {
           event.preventDefault();
-          if (blocked || !dirty) return;
+          if (blocked || closed || !dirty) return;
           const form = new FormData(event.currentTarget);
           const changes: FieldValues = {};
           for (const k of Object.keys(labels)) {
@@ -98,8 +100,13 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
             注意：直接編集を保存すると、入力中のAI修正案の採否選択・追加指示は無効になり破棄されます。
           </p>
         )}
-        {quiz && <Explanation>各選択肢と条件は3行ずつ入力してください。</Explanation>}
-        {Object.entries(labels).map(([key, label]) => {
+        {closed && (
+          <p className={styles.note} data-tone="stop" role="alert">
+            この原稿は{quiz ? "設問" : "本文"}の編集を受け付けなくなったため、保存できません。必要な内容を控えてから、入力を破棄してください。
+          </p>
+        )}
+        {quiz && !closed && <Explanation>各選択肢と条件は3行ずつ入力してください。</Explanation>}
+        {Object.entries(labels).filter(([key]) => !closed || key in values).map(([key, label]) => {
           const v = initial[key];
           const value = Array.isArray(v)
             ? v.map((n) => (key === "answer" ? Number(n) + 1 : n)).join("\n")
@@ -113,6 +120,7 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
                   rows={3}
                   required
                   disabled={blocked}
+                  readOnly={closed}
                   value={values[key] ?? value}
                   onChange={(event) => {
                     const next = { ...values, [key]: event.target.value };
@@ -132,12 +140,12 @@ function Editor({ item, send, quiz = false, setDirty, blocked, unsentProposalWar
         })}
         <label>
           変更理由
-          <textarea name="reason" maxLength={2000} rows={2} required />
+          <textarea name="reason" maxLength={2000} rows={2} required readOnly={closed} />
         </label>
         {invalid && <p role="alert">{invalid}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={!dirty || blocked}>{item.release_hold ? "修正して再照合を依頼" : "変更を保存"}</Button>
-          {dirty && <Button type="reset" variant="outline">変更を戻す</Button>}
+          {!closed && <Button type="submit" disabled={!dirty || blocked}>{item.release_hold ? "修正して再照合を依頼" : "変更を保存"}</Button>}
+          {dirty && <Button type="reset" variant="outline">{closed ? "入力を破棄" : "変更を戻す"}</Button>}
         </div>
       </form>
     </details>
@@ -293,6 +301,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const hours = freshnessHours(item.freshness_hours);
   const origin = item.fact_replay ? "ニュース・事実補完" : item.release_granted ? "ニュース" : "論文";
   const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit && !unreadable;
+  const canEditQuestion = canEdit && !!q && !again;
   const canRewrite = item.returnable === true && !audit && !again;
   const reasonLength = Array.from(reason.trim()).length;
   const rewriteTooLong = reasonLength > 300;
@@ -565,8 +574,9 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
       {canEdit && again && (
         <p className={styles.note}>本文を保存すると承認が外れ、再照合に回ります。通過後に改めて承認が必要です。</p>
       )}
-      {canEdit && (
+      {(canEdit || editingArticle) && (
         <Editor
+          closed={!canEdit}
           item={item}
           send={submit}
           setDirty={setEditingArticle}
@@ -574,11 +584,13 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
           unsentProposalWarning={unsentProposal && Boolean(correctionArticle) && item.state === "HELD"}
         />
       )}
-      {canEdit && q && !again && (
-        <Editor item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
+      {(canEditQuestion || editingQuestion) && (
+        <Editor closed={!canEditQuestion} item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
       )}
       {(editingArticle || editingQuestion) && (
-        <p className={styles.note} data-tone="action">未保存の変更があります。先に変更を保存するか、元に戻してください。</p>
+        <p className={styles.note} data-tone="action">{(editingArticle && !canEdit) || (editingQuestion && !canEditQuestion)
+          ? "保存できない入力が残っています。入力を破棄すると、ほかの操作ができます。"
+          : "未保存の変更があります。先に変更を保存するか、元に戻してください。"}</p>
       )}
       {actions.length > 0 && (
         <div className={styles.decision}>

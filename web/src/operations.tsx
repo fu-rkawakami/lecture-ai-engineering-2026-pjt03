@@ -427,7 +427,9 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
       }
       // It may have been withdrawn since, or no longer count for this run.
       return ["APPROVED", "PUBLISHED"].includes(row.state) && !row.reapproval
-        ? sent.name + "は" + sent.verb + "済みです。"
+        ? sent.name + "は" + sent.verb + "済みです。" +
+          (row.question ? row.with_question ? "設問も承認されています。" : "設問は承認されていません。" : "") +
+          (row.state === "APPROVED" && row.publication_day === null ? "現在は掲載候補なしです。" : "")
         : sent.name + "の" + sent.verb + "は記録されましたが、その後に状態が変わりました。現在の状態を確認してください。";
     });
 
