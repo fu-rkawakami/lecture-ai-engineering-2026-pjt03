@@ -709,6 +709,11 @@ run "private_manual_editor" {
 
 run "pinned_owner_ledger" {
   command = apply
+  # The default mock gives every role the same ARN, hiding a miswired reader.
+  override_resource {
+    target = aws_iam_role.runtime["web"]
+    values = { arn = "arn:aws:iam::000000000000:role/test-web" }
+  }
   variables {
     early               = true
     manual_enabled      = true
@@ -741,6 +746,44 @@ run "pinned_owner_ledger" {
       ])
     ])
     error_message = "No owner role may retain an unscoped table grant or a wildcard across old ledgers."
+  }
+  assert {
+    condition = (
+      aws_apigatewayv2_route.http["ANY /api/admin/{proxy+}"].target == "integrations/${aws_apigatewayv2_integration.http["admin"].id}" &&
+      alltrue([for path, route in aws_apigatewayv2_route.http :
+        route.target == "integrations/${aws_apigatewayv2_integration.http["web"].id}" if path != "ANY /api/admin/{proxy+}"
+      ]) &&
+      alltrue([for role in ["web", "admin"] :
+        aws_apigatewayv2_integration.http[role].integration_uri == aws_lambda_function.runtime[role].invoke_arn
+      ])
+    )
+    error_message = "The owner APIs must call the current web and admin functions directly."
+  }
+  assert {
+    condition = (
+      aws_lambda_function.runtime["web"].handler == "bootstrap.web" &&
+      aws_lambda_function.runtime["web"].role == aws_iam_role.runtime["web"].arn &&
+      alltrue([for name, policy in aws_iam_role_policy.runtime : policy.role == aws_iam_role.runtime[name].name]) &&
+      aws_iam_role_policy.editor[0].role == aws_iam_role.editor[0].name
+    )
+    error_message = "The web function must use the reader role, and each inline policy must stay on its own role."
+  }
+  # A ledger prefix alone would also permit editing articles. Check each action and key together.
+  assert {
+    condition = try(toset(flatten([
+      for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement : [
+        for pair in setproduct(rule.Action, rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) :
+        "${pair[0]} ${pair[1]}"
+      ] if rule.Effect == "Allow" && toset(rule.Action) != toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+      ])) == toset(concat(
+      ["dynamodb:GetItem MANUAL#SETUP", "dynamodb:ConditionCheckItem MANUAL#SETUP"],
+      [for pair in setproduct(
+        ["GetItem", "Query", "ConditionCheckItem"],
+        ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"]
+      ) : "dynamodb:${pair[0]} SIM#${var.editorial_ledger_id}#${pair[1]}"],
+      [for key in ["OP", "STATS"] : "dynamodb:PutItem SIM#${var.editorial_ledger_id}#${key}"]
+    )), false)
+    error_message = "The pinned reader may write only receipts and usage, and may read only the listed owner keys."
   }
 }
 
