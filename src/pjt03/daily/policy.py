@@ -46,10 +46,13 @@ def read_permit(path, purpose):
 
 NEW_ARTICLE_FORMAT = "six"
 
+# End of the original permission and start of mandatory owner continuity checks.
 OWNER_STOP = datetime(2027, 1, 1, tzinfo=JST)
 OWNER_POLICY = "owner-manual-2026-v1"
 OWNER_EXTENSION_STOP = datetime(2027, 1, 11, tzinfo=JST)
 OWNER_EXTENSION_POLICY = "owner-manual-session-extension-2027-v1"
+# Validation ceiling only. This grants no operating time.
+COURSE_DEADLINE = datetime(2027, 3, 1, 12, tzinfo=JST)
 
 
 def parse_permit(row, purpose, path=None, *, owner_window=False):
