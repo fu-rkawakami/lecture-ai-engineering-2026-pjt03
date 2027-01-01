@@ -334,9 +334,11 @@ components:
         related: { $ref: '#/components/schemas/Measurement' }
         held: { $ref: '#/components/schemas/Measurement' }
         drafts: { $ref: '#/components/schemas/Measurement' }
-        approved: { $ref: '#/components/schemas/Measurement' }
+        approved:
+          description: 掲載済みの原稿と、現在の承認が有効な未掲載の原稿の件数。固定した編集台帳では、掲載候補日のない承認済みの原稿を再承認の可否によらず含めない。掲載枠の順位だけでは除かない。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
         pending:
-          description: 現在審査可能な原稿（READY）の件数。未測定・未確定なら null。
+          description: 現在審査可能な原稿の件数。承認待ち（READY）と、再承認できる原稿（reapproval あり）を数える。未測定・未確定なら null。
           $ref: '#/components/schemas/Measurement'
         reviewed:
           description: 運営者が承認または却下した固有原稿の件数（自動失効を除く）。差し戻し後は pending と重複し得るため合算しない。未測定・未確定なら null。
@@ -366,7 +368,9 @@ components:
         features: { $ref: '#/components/schemas/Count' }
         edited: { $ref: '#/components/schemas/Measurement' }
         questions: { $ref: '#/components/schemas/Measurement' }
-        approved_questions: { $ref: '#/components/schemas/Measurement' }
+        approved_questions:
+          description: approved のうち設問も承認された原稿の件数。未測定・未確定なら null。
+          $ref: '#/components/schemas/Measurement'
         seconds: { $ref: '#/components/schemas/Measurement' }
         cost:
           description: 配信分の推定額（マイクロ米ドル）
@@ -425,6 +429,54 @@ components:
         reason_code:
           description: サーバーが許可した定型理由コード。自由文や生のエラーは返さない。該当なし・未記録なら null。
           type: [string, 'null']
+    Reapproval:
+      description: >-
+        承認済みで未掲載の稿のうち、現在の承認が使えず、今確認し直せば掲載対象になり得るものだけに付く。
+        state は APPROVED、publication_day は null のまま。この項目がある間だけ POST /decision の approve と、
+        問いのある旧稿の approve_both を、confirmation を添えて受け付ける。取り下げには不要。
+        却下・差し戻し・設問だけの追加承認は受け付けない。approve（記事のみ）を選ぶと、承認済みの設問の承認は外れる。
+        項目がない承認済みの稿や、未知の reason・不正な形式では再承認できない。本文の編集は editable に従い、保存すると承認を外して再照合する。
+        first_day・last_day・approve_by・valid_until・warnings のどれかが変われば confirmation も変わる。
+        confirmation が同じ間は warnings の id も変わらない。以前の警告の判断と最終確認は引き継がない。
+        再承認でも version は進み、edition は変わらない。history には送った version と操作（approve・approve_both）が残る。
+        応答を確認できなかったときは再送せず、取得し直した history で結果を確かめる。
+      type: object
+      additionalProperties: false
+      required: [reason, confirmation, first_day, last_day, approve_by, valid_until]
+      properties:
+        reason:
+          description: 承認したときの掲載先が記録されていないか、現在の掲載先と異なる。
+          type: string
+          enum: [TARGET_CHANGED]
+        confirmation:
+          description: 表示した条件の確認値。サーバーが再計算して照合する。値から対象や権限は決めない。
+          $ref: '#/components/schemas/LowerHex64'
+        first_day:
+          description: 今承認した場合に載り得る最初の配信日（JST）。掲載は保証しない。
+          type: string
+          format: date
+        last_day:
+          description: 今承認した場合に載り得る最後の配信日（JST）。繰越と鮮度の範囲による。掲載は保証しない。
+          type: string
+          format: date
+        approve_by:
+          description: >-
+            この版を実際に再承認できる最後の業務日時（JST）。この時刻ちょうどまで承認でき、過ぎると項目が付かない。
+            元の配信予定日（date）の06:45。翌日に繰り越せる稿でも承認待ちとみなして延長せず、first_day の06:45より後にはならない。
+            手動運転では manual_now と比べる。初回の承認待ちの approval_last とは異なる。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T06:45:00\+09:00$'
+        valid_until:
+          description: 承認の実期限（JST・秒単位）。資料の保存と利用許可の期限のうち最も早い実時刻で、秒未満は切り捨てて延ばさない。confirmation には切り捨て前の期限を含める。server_now と比べ、到来したら承認できない。業務時刻を止めていても進む。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$'
+        warnings:
+          description: 6項目の稿で確認し直す全警告。なければ省略する。再承認では warning_reviews にこの id を使う。
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/Warning' }
     LegacyApproval:
       description: POST /decision で問いのある旧稿を承認する場合に使用。表示した版の問いと注意を人が確認する。legacy は承認時だけの確認値で旧稿の応答には付かない。設問だけの追加承認や他の操作には形式確認値を送らない。
       type: object
@@ -437,7 +489,14 @@ components:
         reason: { type: string, maxLength: 2000 }
         confirmed: { type: boolean, const: true }
         confirmed_article_format: { type: string, const: legacy }
+        reapproval_confirmation: { $ref: '#/components/schemas/ReapprovalConfirmation' }
         review: { $ref: '#/components/schemas/SixApproval/properties/review' }
+    ReapprovalConfirmation:
+      description: >-
+        再承認のときだけ送る、表示した reapproval.confirmation。問いのない旧稿では confirmed_article_format を除く同じ項目で送る。
+        どの形式でも confirmed=true が必要。review の human は unknown だけを受け付け、seconds は操作時間として記録する。review の省略は未測定とする。
+        値の不一致、再承認での欠落、初回の承認への付加は409 CHECK_REQUIRED、形式の誤りは400 INVALID_INPUT。
+      $ref: '#/components/schemas/LowerHex64'
     SixApproval:
       description: POST /decision で6欄の記事を単独承認する場合に使用。表示した版の問いと注意を人が確認し、形式を照合する。
       type: object
@@ -450,6 +509,7 @@ components:
         reason: { type: string, maxLength: 2000 }
         confirmed: { type: boolean, const: true }
         confirmed_article_format: { type: string, const: six }
+        reapproval_confirmation: { $ref: '#/components/schemas/ReapprovalConfirmation' }
         warning_reviews:
           description: 表示版の全警告に各1回の確認が必要。未確認・要修正・異なる版は承認不可。警告がない場合は省略。
           type: array
@@ -586,6 +646,7 @@ components:
           description: 6項目の承認待ち稿のみ。既存の注意と独立し、改稿・版更新のたびに確認し直す。
           type: array
           items: { $ref: '#/components/schemas/Warning' }
+        reapproval: { $ref: '#/components/schemas/Reapproval' }
         previous: { $ref: '#/components/schemas/EditableArticleBody' }
         correction: { $ref: '#/components/schemas/Correction' }
         discovery_source_ids:

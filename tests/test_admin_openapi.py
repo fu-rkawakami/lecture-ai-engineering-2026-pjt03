@@ -618,3 +618,44 @@ def test_manual_run_header_and_conflicts():
             assert op["responses"]["409"] == {"$ref": "#/components/responses/Conflict"}
     codes = doc["components"]["schemas"]["ConflictError"]["properties"]["code"]["enum"]
     assert {"RUN_CHANGED", "CHECK_REQUIRED", "UNAVAILABLE"} <= set(codes)
+
+
+def test_reapproval_shapes(contract):
+    def checker(name):
+        return _validator(contract, {"$ref": "#/components/schemas/" + name})
+
+    offer = dict(
+        reason="TARGET_CHANGED",
+        confirmation="a" * 64,
+        first_day="2026-12-19",
+        last_day="2026-12-20",
+        approve_by="2026-12-19T06:45:00+09:00",
+        valid_until="2027-01-20T12:00:00+09:00",
+    )
+    shape = checker("Reapproval")
+    shape.validate(offer)
+    bad = [{k: v for k, v in offer.items() if k != key} for key in offer]
+    bad += [
+        offer | changed
+        for changed in (
+            dict(reason="EXPIRED"),
+            dict(confirmation="a" * 63),
+            dict(approve_by="2026-12-20T07:00:00+09:00"),
+            dict(valid_until="2027-01-20T12:00:00.000+09:00"),
+            dict(warnings=[]),
+            dict(target="owner"),
+        )
+    ]
+    for item in bad:
+        assert not shape.is_valid(item)
+    article = dict(discovery_source_ids=None, evidence_sources=None, state="APPROVED")
+    checker("DeskArticle").validate(dict(article, reapproval=offer))
+
+    request = dict(id="a" * 64, version=1, action="approve", reason="", confirmed=True)
+    for name, form in (("LegacyApproval", "legacy"), ("SixApproval", "six")):
+        sent = dict(request, confirmed_article_format=form)
+        form_checker = checker(name)
+        form_checker.validate(sent)
+        form_checker.validate(dict(sent, reapproval_confirmation="b" * 64))
+        assert not form_checker.is_valid(dict(sent, reapproval_confirmation="B" * 64))
+        assert not form_checker.is_valid(dict(sent, reapproval_confirmation=None))
