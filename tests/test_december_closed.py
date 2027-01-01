@@ -16,7 +16,7 @@ from test_operations import mock_services, wake
 from pjt03.common.clock import JST, FixtureClock
 from pjt03.common.config import OperationsLedger
 from pjt03.daily import early
-from pjt03.operations import watch, worker
+from pjt03.operations import runtime, watch, worker
 
 SLOTS = ((0, 0), (7, 0), (7, 5), (7, 10), (7, 15), (7, 18), (16, 0), (16, 15), (18, 0), (18, 15))
 
@@ -34,7 +34,10 @@ def sealed(monkeypatch):
     ).items():
         monkeypatch.setenv(name, value)
 
+    touches = []
+
     def touched(*args, **kwargs):
+        touches.append(args)
         pytest.fail("closed schedule touched a service")
 
     clock = FixtureClock(early.FIRST_RUN)
@@ -42,14 +45,18 @@ def sealed(monkeypatch):
         monkeypatch.setattr(module, "Clock", lambda: clock)
 
     def seal():
-        for module in (worker, watch):
+        for module in (worker, watch, runtime):
             monkeypatch.setattr(module, "client", touched)
+        # Without a secret's ARN this would fail before reaching any client.
+        monkeypatch.setattr(runtime, "credential", touched)
         for name in ("execute", "tick", "publish", "expire", "expire_news"):
             monkeypatch.setattr(worker, name, touched)
         monkeypatch.setattr(BaseClient, "_make_api_call", touched)
         monkeypatch.setattr(socket.socket, "connect", touched)
 
-    return SimpleNamespace(clock=clock, seal=seal)
+    yield SimpleNamespace(clock=clock, seal=seal)
+    # Also catch a touch whose failure the caller swallowed.
+    assert not touches
 
 
 @pytest.mark.parametrize(
