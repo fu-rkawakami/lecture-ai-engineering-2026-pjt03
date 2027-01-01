@@ -106,6 +106,19 @@ def _night(desk, day):
     key = day.isoformat()
     store = desk.store
     permit = desk.permit
+    period_mode = "period" in getattr(getattr(store, "run", None), "marker", {})
+    if period_mode:
+        from pjt03.common.rehearsal import rehearsal
+        from pjt03.operations.period_budget import active
+
+        io = rehearsal.get()
+        if not io or io.store is not store:
+            raise Hold("PERMISSION_DENIED")
+        _, _, cleared, issue = active(io)
+        if issue != key or desk.now() < minute(
+            day - timedelta(days=1), early.EDITORIAL.hour, early.EDITORIAL.minute
+        ):
+            raise Hold("WINDOW_CLOSED")
     run = store.get("NIGHT", key) or dict(pk="NIGHT", sk=key, grant=permit.grant)
     if run["grant"] != permit.grant:
         raise Hold("PERMISSION_CHANGED")
@@ -130,7 +143,11 @@ def _night(desk, day):
             )
 
         links = {}
-        if type(store.settings) is OperationsLedger:
+        if period_mode:
+            events, products, calls = cleared, [], {}
+            links = {e.event_id: ["arxiv"] for e in events}
+            binding = {}
+        elif type(store.settings) is OperationsLedger:
             from pjt03.operations.discovery import collect_releases, discover, finish_batch
 
             events = discover(desk, day, papers)
@@ -408,7 +425,7 @@ def _night(desk, day):
             finish_batch(
                 desk, day, rows, {e.event_id for e in received}, {e.event_id for e in within_age}
             )
-            if type(store.settings) is OperationsLedger
+            if type(store.settings) is OperationsLedger and not period_mode
             else 0
         )
         failures += (
@@ -454,7 +471,8 @@ def _night(desk, day):
                 store.commit(review, active_grant=permit.grant)
         from pjt03.daily.followup import save_spares
 
-        save_spares(desk, day, rows, eligible, calls)
+        if not period_mode:
+            save_spares(desk, day, rows, eligible, calls)
         run.update(
             state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
@@ -589,6 +607,8 @@ def _tick(store, clock, permit, *, scheduled_start=None):
     try:
         if now.time() >= early.opening(permit.purpose) or now.time() < time(6, 45):
             day = early.issue_date(now, permit.purpose)
+            if "period" in getattr(getattr(store, "run", None), "marker", {}):
+                return _night(desk, day)
             from pjt03.daily.followup import follow_up
 
             result = follow_up(desk, day) or recheck(desk, day) or _night(desk, day)

@@ -292,6 +292,10 @@ class Calls:
         cached = self.desk.store.get("CACHE", fingerprint)
         if not cached:
             return None
+        if "period" in getattr(getattr(self.desk.store, "run", None), "marker", {}):
+            from pjt03.operations.period_budget import check_cache
+
+            check_cache(self.desk.store, cached, fingerprint)
         if require_live and cached.get("expires_at", 0) * 1000 <= millis(self.desk.now()):
             raise Hold("RECOVERY_UNAVAILABLE")
         if digest(cached["text"].encode()) != cached["hash"]:
@@ -303,12 +307,38 @@ class Calls:
     def __call__(self, event, stage, **fields):
         # Carry only this event's limits through credential, reservation and wire checks.
         io = rehearsal.get()
+        if "period" in getattr(getattr(self.desk.store, "run", None), "marker", {}) and (
+            io is None or io.store is not self.desk.store or not io.extended_owner()
+        ):
+            raise Hold("PERMISSION_DENIED")
         if io is None or not io.extended_owner():
             return self._call(event, stage, **fields)
         ends = [s.source.expires_at for s in event.stories if s.source.expires_at is not None]
         # This only narrows the deadline. It cannot renew the separate news permission.
-        if rights := getattr(self, "rights", None):
+        if (rights := getattr(self, "rights", None)) and "period" not in io.store.run.marker:
             ends.append(rights["until"])
+        if "period" in io.store.run.marker:
+            if (
+                type(self) is not Calls
+                or not self.night_papers
+                or hasattr(self, "rights")
+                or stage not in ("select", "article", "check", "question")
+                or fields.get("repair_phase") not in (None, "initial")
+                or any(
+                    k in fields
+                    for k in (
+                        "review_version",
+                        "rewrite_version",
+                        "correction_version",
+                        "release_lease",
+                        "repair_request",
+                        "treatment",
+                        "correction",
+                    )
+                )
+            ):
+                raise Hold("ROUTE_DENIED")
+            ends.append(millis(io.retention_deadline()))
         if not ends:
             return self._call(event, stage, **fields)
         token = rehearsal.set(replace(io, source_until=EPOCH + timedelta(milliseconds=min(ends))))
@@ -437,6 +467,19 @@ class Calls:
             and (not event.routes or "arxiv" in event.routes)
         )
         six = fields.get("six", False)
+        io = rehearsal.get()
+        if io and io.extended_owner() and "period" in io.store.run.marker:
+            from pjt03.operations.period_budget import Order
+
+            if io.store is not store:
+                raise Hold("PERMISSION_DENIED")
+            from pjt03.adapters.dynamo import Store
+
+            if Store.get(store, "CACHE", fingerprint):
+                raise Hold("RECOVERY_UNAVAILABLE")
+            fingerprint = digest(encoded([store.run.marker["period"]["id"], fingerprint]))
+            io.order = Order(self.day, event, stage, fingerprint, route)
+            self.guard(event)
         cached = self.cached(
             stage,
             repair_phase,

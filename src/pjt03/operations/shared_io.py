@@ -39,6 +39,7 @@ class Transport:
     clock: object
     inputs: Inputs | None
     source_until: datetime | None = None
+    order: object = None
 
     @property
     def policy_day(self):
@@ -131,18 +132,25 @@ class Transport:
 
         return window(self.store) is not None and utc(self.store.run.clock.now()) >= utc(OWNER_STOP)
 
-    def check_send(self):
+    def check_send(self, *, sending=False):
         from pjt03.operations.owner_window import check_owner_continuity
 
         self.check()
         end = self.send_deadline()
         extended = self.extended_owner()
         now = utc(self.store.run.clock.now())
+        if not extended and "period" in getattr(self.store.run, "marker", {}):
+            raise Hold("PERMISSION_CHANGED")
         if now >= end or extended and now + SEND_MARGIN >= end:
             raise Hold("PERMISSION_CHANGED")
         if extended:
             self.store.check_openai_stops(self.clock.now())
-            check_owner_continuity(self.store, now)
+            if "period" in self.store.run.marker:
+                from .period_budget import check
+
+                check(self, sending=sending)
+            else:
+                check_owner_continuity(self.store, now)
             if utc(self.store.run.clock.now()) + SEND_MARGIN >= end:
                 raise Hold("PERMISSION_CHANGED")
 
@@ -161,7 +169,7 @@ class Transport:
         return self.inputs.documents[url]
 
     def _check_route(self, route):
-        self.check_send()
+        self.check_send(sending=True)
         if not self.inputs or not self.inputs.send:
             raise Hold("PERMISSION_DENIED")
         # Also guard tools such as Web search, which use their own transport wrapper.
@@ -169,6 +177,10 @@ class Transport:
 
         if route not in (LUNA, SOL):
             raise Hold("ROUTE_DENIED")
+        if self.order is not None:
+            if self.order.route != route:
+                raise Hold("ROUTE_DENIED")
+            self.order.sent = True
 
     def send(self, route, payload):
         try:

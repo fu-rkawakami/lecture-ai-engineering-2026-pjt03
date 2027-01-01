@@ -134,17 +134,29 @@ class Window(Store):
     def partition(self, pk):
         if pk in ("SETUP", "CONTROL"):
             return self.prefix + "OWNER_" + pk
-        if pk in (self.prefix + "SETUP", self.prefix + "CONTROL"):
+        if pk in (self.prefix + "SETUP", self.prefix + "CONTROL", self.prefix + "PERIOD"):
             return pk
         raise Hold("PURPOSE_DENIED")
 
     def _extra_checks(self):
         return list(self._pending_checks)
 
-    def commit(self, *rows, extra_checks=(), **conditions):
+    def commit(self, *rows, extra_checks=(), _period=None, **conditions):
+        from .owner_period import _LOCK, _WRITE
+
         for row in rows:
+            key = row["pk"], row["sk"]
+            if key == _LOCK or row["pk"] == self.prefix + "PERIOD":
+                if _period is not _WRITE:
+                    raise Hold("PERMISSION_DENIED")
+                continue
+            if key == ("SETUP", "OWNER_RUN") and _period is not _WRITE:
+                if row.get("period") != self.get(*key).get("period"):
+                    raise Hold("PERMISSION_DENIED")
             if row.get("pk") == "CONTROL" and row["sk"].startswith(_CONTINUITY):
                 ext = active_extension(self)
+                if self.get(*_LOCK) or "period" in self.get("SETUP", "OWNER_RUN"):
+                    raise Hold("PERMISSION_DENIED")
                 if ext is None or row != _continuity_record(
                     ext, row["cost_day"], self.get("SETUP", "OWNER_RUN")["day"]
                 ):
@@ -463,7 +475,8 @@ def confirm_owner_continuity(run, *, cost_day, costs, stops, pending, replay, dr
     until = owner_send_deadline(run)
     now = utc(run.clock.now())
     if (
-        not utc(OWNER_STOP) <= now < until
+        "period" in run.marker
+        or not utc(OWNER_STOP) <= now < until
         or cost_day != now.astimezone(JST).date().isoformat()
         or any(v is not True for v in (costs, stops, pending, replay, drafts))
     ):
@@ -481,6 +494,8 @@ def confirm_owner_continuity(run, *, cost_day, costs, stops, pending, replay, dr
 def check_owner_continuity(store, now):
     """After the normal send grant check, require today's independent attestation."""
     run = store.run
+    if "period" in run.marker or run.base.get("CONTROL", "PERIOD_LOCK"):
+        raise Hold("PERMISSION_CHANGED")
     day = now.astimezone(JST).date().isoformat()
     expected = _continuity_record(run.extension, day, run.day.isoformat())
     record = run.base.get("CONTROL", expected["sk"])
