@@ -9,6 +9,7 @@ from test_early_operations import isolated as isolated
 from test_operations import call, dispatch, mock_services
 from test_operations import env as env
 from test_operator_quality import save
+from test_six_articles import approval, script
 
 from pjt03.adapters.dynamo import Conflict, pack
 from pjt03.common.clock import JST
@@ -62,8 +63,9 @@ def reserve(budget, run, event, *, day=date(2027, 1, 13)):
     )
 
 
+@pytest.mark.parametrize("legacy", [True, False])
 @pytest.mark.parametrize("month, day", [(1, 5), (2, 10), (3, 18)])
-def test_collect_approve_publish_and_answer_on_any_date(isolated, monkeypatch, month, day):
+def test_collect_approve_publish_and_answer_on_any_date(isolated, monkeypatch, month, day, legacy):
     base, clock = isolated
     clock.at = datetime(2027, month, day, 15, tzinfo=JST)
     run = begin(isolated, monkeypatch)
@@ -72,26 +74,40 @@ def test_collect_approve_publish_and_answer_on_any_date(isolated, monkeypatch, m
     shared_run.move(run, minute(today, 18, 3))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
-    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    calls = mock_services(
+        (store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw), legacy=legacy
+    )
+    if not legacy:
+        script(monkeypatch, calls)
     assert shared_run.execute(run, inputs=inputs(run))["state"] in ("DONE", "PARTIAL")
-    assert [c for c in calls if c != "rss"] == ["select", "article", "check", "question"]
+    assert [c for c in calls if c != "rss"] == ["select", "article", "check"] + legacy * [
+        "question"
+    ]
     (draft,) = call(isolated, "admin/desk")["articles"]
+    assert draft["state"] == "READY" and draft.get("article_format") == (None if legacy else "six")
     assert not call(isolated, "v1/news")["items"]
-    assert save(isolated, draft, "approve_both")["ok"]
+    if legacy:
+        assert save(isolated, draft, "approve_both")["ok"]
+    else:
+        assert call(isolated, "admin/decision", approval(draft))["ok"]
     target = today + timedelta(days=1)
     assert shared_run.advance(run, target)["state"] == "PUBLISHED"
     assert [i["entry_id"] for i in call(isolated, "v1/news")["items"]] == [draft["id"]]
     detail = call(isolated, "v1/news/" + draft["id"])
-    answer = dict(
-        entry_id=draft["id"],
-        entry_version=detail["article"]["entry_version"],
-        question_version=detail["question"]["question_version"],
-        operation_id=detail["operation"]["operation_id"],
-        choice=0,
-        reason=1,
-    )
-    path = "v1/practice/" + detail["question"]["question_id"] + "/answers"
-    assert not call(isolated, path, answer)["already_counted"]
+    if legacy:
+        answer = dict(
+            entry_id=draft["id"],
+            entry_version=detail["article"]["entry_version"],
+            question_version=detail["question"]["question_version"],
+            operation_id=detail["operation"]["operation_id"],
+            choice=0,
+            reason=1,
+        )
+        path = "v1/practice/" + detail["question"]["question_id"] + "/answers"
+        assert not call(isolated, path, answer)["already_counted"]
+    else:  # The current format is only read. It has no quiz to answer.
+        assert detail["body"] == dict(detail=draft["detail"])
+        assert not {"question", "operation"}.intersection(detail)
     total = base.get("PROBE_DAY#" + str(today), "TOTAL")
     assert total["spent_micro_usd"] > 0 == total["reserved_micro_usd"]
     assert not list(base.query("NEWS", ""))

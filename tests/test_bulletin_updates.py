@@ -702,35 +702,101 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
     assert stored["release"]["rights"]["draft_policy"] == updates.SPLIT_POLICY
     assert stored["judge_profile"].endswith(digest(prompts[-1].encode()))
     assert stored["evidence"]["claims"][-1]["premise_ids"] == [2]
-    if mode == "repair":
+    if mode in ("repair", "manual_edit"):
         from test_operator_quality import save
 
+        before = list(calls)
         save(isolated, ready, "rewrite", human="unknown")
-        desk.clock.advance(900)
-        wake(isolated)
-        assert calls == expected + ["question", "article", "check", "question"]
+        if in_a_run:
+            run_at(18, 33)
+        else:
+            desk.clock.advance(900)
+            wake(isolated)
+        assert calls == before + ["article", "check", "question"]
         (changed,) = call(isolated, "admin/desk")["articles"]
         assert changed["state"] == "READY" and changed["title"] != ready["title"]
+        assert changed["question"]
+        ready = changed
     assert not call(isolated, "v1/news")["items"]
     if in_a_run:
         _publish_and_answer(isolated, ready, stored)
 
 
+@pytest.mark.parametrize("held", [False, True])
+def test_six_field_bulletin_is_read_from_a_january_run(isolated, monkeypatch, held):
+    from test_six_articles import edit, script
+
+    from pjt03.operations import shared_run
+
+    past = date(2027, 1, 18)
+    isolated[1].at = minute(past + timedelta(days=2), 12)
+    begin(isolated, monkeypatch, day=past, bulletins=["workers"])
+    calls = mock_services(isolated, monkeypatch, legacy=False)
+    monkeypatch.setattr("pjt03.daily.jobs.collect", Mock(side_effect=HarvestError("INVALID_FEED")))
+    script(monkeypatch, calls, fail=2 if held else 0)
+    send = models.send_once
+
+    def quoted(*args, **kwargs):
+        reply = send(*args, **kwargs)
+        if calls[-1] == "article":
+            draft = json.loads(reply.body["text"])
+            basis = [dict(ref=1, quote=FACTS[0])]
+            reply.body["text"] = json.dumps(dict(basis=basis, draft=draft), ensure_ascii=False)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", quoted)
+    documents = {
+        CURVE: encoded(
+            dict(DATA, data_through=str(past), releases=[dict(RELEASE, day="2026-11-01")])
+        ),
+        WORKERS: rss().replace(b"Wed, 23 Dec 2026", b"Mon, 18 Jan 2027"),
+    }
+
+    def run_at(hour, minute_of_hour):
+        shared_run.move(current(isolated), minute(past, hour, minute_of_hour))
+        run = current(isolated)
+        shared_run.execute(run, inputs=inputs(run, documents=documents))
+        (article,) = call(isolated, "admin/desk")["articles"]
+        return article
+
+    ready = run_at(18, 3)
+    expected = ["select", "article", "check"]
+    if held:
+        expected += ["article", "check"]
+        assert calls == expected
+        assert ready["state"] == "HELD" and ready["release_hold"]
+        edit(isolated, ready, title="人が見直した見出し")
+        ready = run_at(18, 18)
+        expected += ["check"]
+        assert ready["title"] == "人が見直した見出し"
+    assert calls == expected
+    assert (ready["state"], ready["article_format"]) == ("READY", "six")
+    assert not call(isolated, "v1/news")["items"]
+    store, _, _ = shared_run.session(current(isolated))
+    _publish_and_answer(isolated, ready, store.get("NEWS", ready["id"]))
+
+
 def _publish_and_answer(isolated, ready, stored):
     """The text keeps its real end, although the day of the run is already over."""
     from test_operator_quality import save
+    from test_six_articles import approval
 
     from pjt03.operations import shared_run
 
     clock = isolated[1]
     end = stored["retention_until"]
     assert clock.now().timestamp() < end <= (clock.now() + timedelta(days=30)).timestamp()
-    save(isolated, ready, "approve_both" if ready["question"] else "approve")
+    if ready.get("article_format") == "six":
+        call(isolated, "admin/decision", approval(ready))
+    else:
+        save(isolated, ready, "approve_both" if ready["question"] else "approve")
     run = current(isolated)
     assert shared_run.advance(run, run.day + timedelta(days=1))["state"] == "PUBLISHED"
     (item,) = call(isolated, "v1/news")["items"]
     detail = call(isolated, "v1/news/" + item["entry_id"])
     assert item["entry_id"] == ready["id"] and ("question" in detail) == bool(ready["question"])
+    assert detail["article"]["title"] == ready["title"]
+    assert detail["body"]["detail"] == ready["detail"]
     if ready["question"]:
         answer = dict(
             entry_id=ready["id"],
