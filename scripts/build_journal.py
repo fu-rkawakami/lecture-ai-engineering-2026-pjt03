@@ -102,6 +102,7 @@ def bundle(deps, out, web, *, operations=False, order_pdf=None):
 sys.path.insert(0,"/var/task/src")
 from pjt03.operations.api import web, admin
 from pjt03.operations.worker import job, morning
+from pjt03.operations.manual_job import handler as editor
 from pjt03.operations.watch import handler as watch
 """,
             )

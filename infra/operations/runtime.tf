@@ -130,9 +130,17 @@ locals {
     }] : []
   )
   # The run ID changes on every restart. The application checks the current one in MANUAL#SETUP.
-  # Only the operator's local procedure can write MANUAL# and the shared PROBE_DAY# costs.
+  # Only the operator writes MANUAL#. The editor also settles shared PROBE_DAY# costs.
   manual_run = "SIM#????????????????????????????????#"
   manual_scope = {
+    editor = [
+      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#SETUP"] },
+      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["${local.manual_run}*"] },
+      { actions = ["dynamodb:GetItem", "dynamodb:PutItem"], keys = ["PROBE_DAY#????-??-??"] },
+      { actions = ["dynamodb:PutItem"], keys = [for k in [
+        "NIGHT", "PROBE#*", "PROBE_PENDING", "PROBE_STOP", "CACHE", "NEWS", "REVIEW", "QA_HOLD", "DISCOVERY_BOARD"
+      ] : "${local.manual_run}${k}"] }
+    ]
     web = [
       { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#*"] },
       { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = [for k in ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] : "${local.manual_run}${k}"] },
@@ -153,7 +161,7 @@ locals {
         "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = e.keys }
       }
     } if var.manual_enabled
-  ] }
+  ] if role != "editor" || local.editor }
   runtime_access = {
     web = concat(local.web_access, local.december ? [local.feature_access] : [], local.shared_web_access)
     admin = concat(

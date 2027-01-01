@@ -28,6 +28,7 @@ run "default_disabled" {
       length(aws_dynamodb_table.early) == 1 &&
       aws_dynamodb_table.operations.ttl[0].attribute_name == "expires_at" &&
       aws_dynamodb_table.operations.ttl[0].enabled &&
+      length(aws_lambda_function.editor) == 0 &&
       length(aws_lambda_function.runtime) == 4 &&
       aws_lambda_function.runtime["job"].environment[0].variables["SEARCH_SECRET_ARN"] == "" &&
       aws_lambda_function.runtime["job"].environment[0].variables["LIVE_ENABLED"] == "false" &&
@@ -642,4 +643,45 @@ run "manual_cannot_share_daily_functions" {
     manual_enabled = true
   }
   expect_failures = [var.manual_enabled]
+}
+
+run "manual_editor_requires_permission" {
+  command = plan
+  variables {
+    early           = true
+    manual_enabled  = true
+    owner_sub       = "00000000-0000-0000-0000-000000000000"
+    editor_zip_path = "editor.tf"
+  }
+  expect_failures = [var.editor_zip_path]
+}
+
+run "private_manual_editor" {
+  command = plan
+  variables {
+    early             = true
+    manual_enabled    = true
+    owner_sub         = "00000000-0000-0000-0000-000000000000"
+    editor_zip_path   = "editor.tf"
+    openai_secret_arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      aws_lambda_function.editor[0].handler == "bootstrap.editor" &&
+      aws_lambda_function_event_invoke_config.editor[0].maximum_retry_attempts == 0 &&
+      aws_lambda_function.editor[0].environment[0].variables["LIVE_ENABLED"] == "false" &&
+      aws_lambda_function.runtime["job"].environment[0].variables["OPENAI_SECRET_ARN"] == "" &&
+      local.editor_secret.Condition.StringEquals["secretsmanager:VersionStage"] == "AWSCURRENT" &&
+      endswith(local.editor_secret.Condition.ArnEquals["lambda:SourceFunctionArn"], ":function:pjt03-course-operations-editor") &&
+      toset(flatten([for e in local.manual_scope.editor : e.keys if contains(e.actions, "dynamodb:PutItem")])) == setunion(
+        toset(["PROBE_DAY#????-??-??"]),
+        toset([for k in ["NIGHT", "PROBE#*", "PROBE_PENDING", "PROBE_STOP", "CACHE", "NEWS", "REVIEW", "QA_HOLD", "DISCOVERY_BOARD"] : "${local.manual_run}${k}"])
+      ) &&
+      alltrue([for e in local.manual_scope.editor : alltrue([for k in e.keys :
+        startswith(k, local.manual_run) || k == "PROBE_DAY#????-??-??" ||
+        (k == "MANUAL#SETUP" && !contains(e.actions, "dynamodb:PutItem"))
+      ])])
+    )
+    error_message = "The editor must stay isolated from the schedule and cannot grant itself permission."
+  }
 }

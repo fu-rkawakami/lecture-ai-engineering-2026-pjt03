@@ -31,6 +31,7 @@ class Inputs:
     # response) to 130 seconds, without retries.
     send: Callable | None = None
     send_until: datetime | None = None  # The owner's permission to send, for this batch only.
+    verify_send: Callable[[], None] | None = None
     material_until: datetime | None = None
     retention_until: datetime | None = None
 
@@ -73,9 +74,12 @@ class Transport:
             raise Hold("PERMISSION_DENIED")
         end = _first(self.retention_deadline(), self.inputs.send_until, self.source_until)
         self.store.check_openai_stops(self.clock.now())
-        # Read the clock last. A reply and its settlement must both fit before the end.
+        # A reply and its settlement must both fit before the end.
         if utc(self.store.run.clock.now()) + SEND_MARGIN >= end:
             raise Hold("PERMISSION_CHANGED")
+
+        if self.inputs.verify_send is not None:
+            self.inputs.verify_send()
 
     def feed(self, source):
         self.check_material()

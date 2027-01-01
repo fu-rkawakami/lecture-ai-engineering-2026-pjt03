@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date
 from http.client import HTTPException
-from threading import Timer
+from threading import Lock, Thread, Timer
 from time import monotonic
 from typing import Any
 
@@ -203,6 +203,16 @@ def response_format(route: Route, *, stage: str | None = None, legacy_selection=
     return dict(type="json_schema", name=name, strict=True, schema=schema)
 
 
+def _headers(extra: dict[str, str]) -> dict[str, str]:
+    return {
+        "Content-Type": "application/json; charset=utf-8",
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+        "User-Agent": "PJT03-Model/0.1",
+        **extra,
+    }
+
+
 def _http_request(
     route: Route,
     instruction: str,
@@ -215,18 +225,12 @@ def _http_request(
 ):
     if stage is not None and route.provider != "openai":
         raise ConfigError("ROUTE_DENIED")
-    headers = {
-        "Content-Type": "application/json; charset=utf-8",
-        "Accept": "application/json",
-        "Accept-Encoding": "identity",
-        "User-Agent": "PJT03-Model/0.1",
-    }
     if route.provider == "openai":
         fmt = response_format(route, stage=stage, legacy_selection=legacy_selection)
         dev_prompt = instruction
         if fmt["type"] == "json_object" and "json" not in dev_prompt.lower():
             dev_prompt = f"{dev_prompt}\nReturn JSON."
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers = _headers({"Authorization": f"Bearer {api_key}"})
         obj: dict[str, Any] = {
             "model": route.model,
             "input": [
@@ -240,8 +244,7 @@ def _http_request(
             "prompt_cache_options": {"mode": "explicit"},
         }
     else:
-        headers["x-goog-api-key"] = api_key
-        headers["Api-Revision"] = "2026-05-20"
+        headers = _headers({"x-goog-api-key": api_key, "Api-Revision": "2026-05-20"})
         obj = {
             "model": route.model,
             "input": user_text,
@@ -268,13 +271,63 @@ def _close_sock(sock: Any) -> None:
         sock.shutdown(socket.SHUT_RDWR)
 
 
-def _send_http(
-    route: Route, headers: dict[str, str], payload: bytes, factory: Any, *, diagnose: bool = False
-) -> WireReply:
-    from pjt03.common.rehearsal import rehearsal
+def _connect_bounded(factory: Any, host: str, timeout_s: float) -> Any:
+    """Bound DNS/TCP/TLS connect only; POST always runs on the caller thread."""
+    if timeout_s <= 0:
+        raise TimeoutError
+    make = factory or HTTPSConnection
+    gate = Lock()
+    cancelled = False
+    out: list[Any] = []
+    err: list[BaseException] = []
 
-    if io := rehearsal.get():
-        return io.send(route, payload)
+    def open_conn() -> None:
+        conn = None
+        try:
+            conn = make(host, port=443, timeout=timeout_s, context=ssl.create_default_context())
+            if hasattr(conn, "connect"):
+                conn.connect()
+            with gate:
+                if cancelled:
+                    with suppress(Exception):
+                        conn.close()
+                    return
+                out.append(conn)
+        except BaseException as exc:
+            if conn is not None and hasattr(conn, "close"):
+                with suppress(Exception):
+                    conn.close()
+            err.append(exc)
+
+    worker = Thread(target=open_conn, daemon=True)
+    worker.start()
+    worker.join(timeout=timeout_s)
+    with gate:
+        if worker.is_alive():
+            cancelled = True
+            raise TimeoutError
+    if err:
+        raise err[0]
+    if not out:
+        raise TimeoutError
+    return out[0]
+
+
+def _send_http(
+    route: Route,
+    headers: dict[str, str],
+    payload: bytes,
+    factory: Any,
+    *,
+    diagnose: bool = False,
+    direct: bool = False,
+    end_mono: float | None = None,
+) -> WireReply:
+    if not direct:
+        from pjt03.common.rehearsal import rehearsal
+
+        if io := rehearsal.get():
+            return io.send(route, payload)
 
     def uncertain(reason):
         # Opt in only for the search ledger. Never echo a provider's response or exception.
@@ -285,13 +338,22 @@ def _send_http(
     make = factory or HTTPSConnection
     conn = resp = watch = None
     try:
-        conn = make(host, port=443, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context())
-        if hasattr(conn, "connect"):
-            conn.connect()
-        deadline = monotonic() + RESPONSE_SECONDS
+        if end_mono is None:
+            conn = make(
+                host, port=443, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context()
+            )
+            if hasattr(conn, "connect"):
+                conn.connect()
+            read_timeout = RESPONSE_SECONDS
+        else:
+            conn = _connect_bounded(factory, host, min(CONNECT_TIMEOUT, end_mono - monotonic()))
+            read_timeout = min(RESPONSE_SECONDS, end_mono - monotonic())
+            if read_timeout <= 0:
+                return uncertain("TIMEOUT")
+        deadline = monotonic() + read_timeout
         if (sock := getattr(conn, "sock", None)) is not None:
-            sock.settimeout(RESPONSE_SECONDS)
-            watch = Timer(RESPONSE_SECONDS, _close_sock, args=(sock,))
+            sock.settimeout(read_timeout)
+            watch = Timer(read_timeout, _close_sock, args=(sock,))
             watch.start()
         conn.request("POST", path, body=payload, headers=headers)
         resp = conn.getresponse()
