@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Reader } from "./reader";
 import { TrialPanel } from "./trial";
@@ -44,30 +44,37 @@ export function OperationsGate() {
   const [kept, setKept] = useState(false);
   const [checkNote, setCheckNote] = useState("");
   const checks = useRef(0);
+  const found = useRef<string>(undefined);
+  // An earlier run was closed and its successor has not been opened yet.
+  const left = useRef(false);
+  const page = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState("招待されたアカウントでログインしてください。");
   function enter(session: Session, run: ReturnType<typeof parseManualRun>) {
-    setCurrentRun(run?.id);
+    found.current = run?.id;
     setSharedDaily(session.shared_daily === true);
     setManualDay(session.manual_day);
     setPrivateFeatures(session.role === "operator" && session.private_features === true);
   }
+  // Requests name a run only once its page opens, so a late one cannot read it early.
   function open() {
+    left.current = false;
+    setCurrentRun(found.current);
     setKept(true);
     setRunState("open");
   }
   async function checkRun(switched: boolean) {
     const turn = ++checks.current;
-    // Remove the old run before any request can name the new one.
-    const close = (state: RunState) => {
+    const close = () => {
+      left.current = true;
       flushSync(() => {
         setKept(false);
-        setRunState(state);
+        setRunState("checking");
       });
       setCurrentRun();
       clearPending();
       history.replaceState(null, "", "/");
     };
-    if (switched) close("checking");
+    if (switched) close();
     setCheckNote("確認しています…");
     try {
       const { session, run } = await loadSession();
@@ -75,10 +82,10 @@ export function OperationsGate() {
       // This screen cannot move to normal delivery without a new login.
       if (run === undefined) throw Error();
       const prior = currentRun();
-      if (prior && prior !== run?.id) close("checking");
+      if (prior && prior !== run?.id) close();
       enter(session, run);
       if (!run || run.paused) setRunState(run ? "paused" : "none");
-      else if (switched || (prior && prior !== run.id)) setRunState("switched");
+      else if (left.current) setRunState("switched");
       else open();
       setCheckNote("");
     } catch {
@@ -87,10 +94,20 @@ export function OperationsGate() {
       setCheckNote("状態を確認できませんでした。");
     }
   }
+  // A closed page may still have a request on the way. Its conflict needs no new check.
   useEffect(() => {
+    if (runState !== "open") return;
     onRunConflict(switched => void checkRun(switched));
     return () => onRunConflict();
-  }, []);
+  }, [runState]);
+  // A modal dialog blocks the whole window even while its page is hidden.
+  useLayoutEffect(() => {
+    if (runState !== "paused") return;
+    for (const dialog of page.current?.querySelectorAll<HTMLDialogElement>("dialog[open]") ?? []) {
+      dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      dialog.close();
+    }
+  }, [runState]);
   function end(explicit = false) {
     checks.current++;
     setKept(false);
@@ -217,7 +234,7 @@ export function OperationsGate() {
   return (
     <>
       {(runState === "open" || (runState === "paused" && kept)) && (
-        <div style={{ display: runState === "open" ? "contents" : "none" }}>{content}</div>
+        <div ref={page} style={{ display: runState === "open" ? "contents" : "none" }}>{content}</div>
       )}
       {runState !== "open" && (
         <main className="shell max-w-xl mt-[18vh]">
@@ -228,7 +245,7 @@ export function OperationsGate() {
           <div className="flex flex-wrap items-center gap-2">
             {runState === "switched"
               ? <Button onClick={open}>切替後の運転を開く</Button>
-              : <Button disabled={runState === "checking"} onClick={() => void checkRun(runState === "unknown")}>状態を確認</Button>}
+              : <Button disabled={runState === "checking"} onClick={() => void checkRun(false)}>状態を確認</Button>}
             <Button className="ml-auto" variant="ghost" onClick={() => end(true)}>ログアウト</Button>
           </div>
         </main>
