@@ -17,7 +17,7 @@ from pjt03.editorial.selection import Hold, exact
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import inspection, interests, trial
 from pjt03.operations.budget_status import daily_budget_status, provider_ceilings
-from pjt03.operations.insights import attach_visibility, insights
+from pjt03.operations.insights import attach_visibility, insights, overtaken
 from pjt03.operations.owner_window import window
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
@@ -69,7 +69,7 @@ def settings_snapshot(binding, at):
     )
 
 
-def dashboard(store, clock, *, shared_start=None, server_clock=None):
+def dashboard(store, clock, *, shared_start=None, server_clock=None, again=False):
     now = utc(clock.now()).astimezone(JST)
     real_now = now if server_clock is None else utc(server_clock.now()).astimezone(JST)
     binding = store.get("SETUP", "READY")
@@ -149,11 +149,19 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
         result["settings_snapshot"] = settings_snapshot(binding, real_now)
     if enabled:
         desk = Desk(store, clock, active(store, now))
-        admin_rows = desk.admin()
+        # One reading, so that the list and its counts agree. Before the pin there were two.
+        saved = desk.saved() if desk.target else None
+        admin_rows = desk.admin(saved)
         articles = admin_rows + quality.samples(desk)
         result["insights"] = insights(
-            store, now, desk.permit.grant, first_day=shared_start, admin_rows=admin_rows
+            store,
+            now,
+            desk.permit.grant,
+            first_day=shared_start,
+            admin_rows=admin_rows,
+            saved=saved,
         )
+        issued = result["insights"].pop("issued", None)
         desk.check(desk.now())
         result["inspection"], reviews = inspection.dashboard(desk)
         if result.get("discovery_enabled"):
@@ -175,6 +183,11 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
 
             reader = PublishedDesk(store, clock, desk.permit, os.environ["OWNER_SUB"])
         listing, _ = reader.listing()
+        if saved is not None and not again and overtaken(saved, issued, listing):
+            # Published while this answer was made. Read all of it once more, never in a loop.
+            return dashboard(
+                store, clock, shared_start=shared_start, server_clock=server_clock, again=True
+            )
         attach_visibility(result["insights"], listing)
         metrics["published"] = len(listing)
         if not early or shared_start is not None:
@@ -342,6 +355,13 @@ def route(store, clock, path, method, data):
                 if type(data["warning_reviews"]) is not list:
                     raise ValueError
                 keys += " warning_reviews"
+            if "reapproval_confirmation" in data:
+                value = data["reapproval_confirmation"]
+                if type(value) is not str or not re.fullmatch("[a-f0-9]{64}", value):
+                    raise ValueError
+                if data.get("action") not in ("approve", "approve_both"):
+                    raise Hold("REVIEW_REQUIRED")
+                keys += " reapproval_confirmation"
             exact(data, keys)
             if type(data["confirmed"]) is not bool:
                 raise ValueError

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { countStatus, draftStatus, filtered, groupOf, publicationLabel, reserveLabel, reviewRows, rowDate, slotStatus, toneOfStatus, warningCounts } from "../src/review-queue.ts";
+import { countStatus, draftStatus, filtered, groupOf, publicationLabel, reserveLabel, reviewRows, rowDate, slotStatus, toneOfStatus, warningCounts, withoutClosed } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   key: `daily:${id}:1`,
@@ -613,11 +613,102 @@ test("an approved draft without a morning is not waiting, and an absent day is n
   const absent = daily("c", { state: "APPROVED" });
   const rows = [dated, none, absent, daily("d", { state: "AUDIT" }), daily("e", { state: "APPROVED", expired: true })];
   assert.deepEqual(["APPROVED", "NO_CANDIDATE", "AUDIT"].map(status => countStatus(rows, status)), [2, 1, 1]);
-  assert.deepEqual([dated, none, absent].map(groupOf), ["published", "published", "published"]);
+  assert.deepEqual([dated, none, absent].map(groupOf), ["published", "history", "published"]);
   assert.equal(publicationLabel(dated.item), "掲載候補日　2027-02-10（予定）");
   assert.equal(publicationLabel(none.item), "掲載候補なし");
   assert.equal(publicationLabel(absent.item), "掲載候補日　不明");
   assert.equal(publicationLabel(daily("f", { publication_day: null }).item), "掲載候補なし");
   assert.equal(publicationLabel(daily("g", { state: "PUBLISHED" }).item), "");
   assert.equal(draftStatus(daily("h", { publication_day: null }).item), "READY");
+});
+
+const again = (overrides = {}) => ({
+  reason: "TARGET_CHANGED", confirmation: "f".repeat(64), first_day: "2026-12-20", last_day: "2026-12-21",
+  approve_by: "2026-12-20T06:45:00+09:00", valid_until: "2027-01-31T23:59:58+09:00", ...overrides,
+});
+const lapsed = (id, overrides = {}) => daily(id.repeat(64), {
+  state: "APPROVED", publication_day: null, reapproval: again(), ...overrides,
+});
+
+test("a draft to approve again waits behind the first approvals and is not counted as approved", () => {
+  const items = [lapsed("a"), daily("b".repeat(64)), lapsed("c", { publication_day: "2026-12-20", reapproval: undefined })]
+    .map(row => row.item);
+  const rows = reviewRows(items);
+  assert.deepEqual(rows.map(row => row.item.id[0]), ["b", "a", "c"]);
+  assert.deepEqual(rows.map(groupOf), ["ready", "ready", "published"]);
+  assert.deepEqual(["READY", "REAPPROVE", "APPROVED"].map(status => countStatus(rows, status)), [1, 1, 1]);
+  assert.equal(publicationLabel(lapsed("a").item), "掲載候補日　2026-12-20（予定）");
+  const slots = { day: "2026-12-20", limit: 5, approved: 5 };
+  assert.equal(slotStatus(lapsed("a", { slots }).item), "承認すると掲載枠を超え、順位で掲載が決まります。");
+  // Nobody can work on these, so they do not wait for anyone.
+  for (const row of [lapsed("a", { claims: null }), { ...lapsed("a"), duplicateId: true }]) {
+    assert.equal(groupOf(row), "history");
+    assert.equal(countStatus([row], "REAPPROVE"), 0);
+  }
+  for (const closed of [{ expired: true }, { publication_closed: true }]) {
+    assert.equal(groupOf(lapsed("a", closed)), "history");
+  }
+});
+
+test("terms of a new approval that the page cannot show are ignored", () => {
+  const states = values => values.map(value => draftStatus(lapsed("a", { reapproval: value }).item));
+  assert.deepEqual(states([again(), again({ last_day: "2026-12-20" })]), ["REAPPROVE", "REAPPROVE"]);
+  const bad = [null, "x", [], {}, again({ reason: "OTHER" }), again({ confirmation: "F".repeat(64) }),
+    again({ first_day: "2026-02-30" }), again({ last_day: "2026-12-19" }), again({ warnings: [] }), again({ extra: 1 }),
+    again({ approve_by: "2026-12-20T06:45:01+09:00" }), again({ valid_until: "2026-12-20T25:00:00+09:00" })];
+  assert.deepEqual(new Set(states(bad)), new Set(["NO_CANDIDATE"]));
+  assert.equal(draftStatus(lapsed("a", { state: "READY" }).item), "READY");
+  assert.equal(draftStatus(lapsed("a", { state: "PUBLISHED" }).item), "PUBLISHED");
+  assert.equal(draftStatus(lapsed("a", { publication_day: "2026-12-20" }).item), "APPROVED");
+});
+
+test("approve_by includes its last moment and valid_until does not", () => {
+  const item = lapsed("a").item;
+  const at = Date.parse, by = at(item.reapproval.approve_by), until = at(item.reapproval.valid_until);
+  const open = (business, real) => "reapproval" in withoutClosed([item], business, real)[0];
+  assert.deepEqual([open(by, until - 1), open(by + 1, until - 1), open(by, until)], [true, false, false]);
+  const odd = [null, daily("b").item, lapsed("c", { reapproval: "x" }).item];
+  assert.deepEqual(withoutClosed(odd, by + 1, until), odd);
+});
+
+test("one damaged draft never takes down the list, its counts or the drafts around it", () => {
+  const warning = { id: "1".repeat(64), code: "BARE_NUMBER", field: "summary", sentence: 0, text: "要約", reason: "理由",
+    highlights: ["要約"], citations: [{ tag: "S001", fact: 0, text: "X", highlights: ["X"] }], references: [] };
+  const fields = Object.fromEntries(["title", "summary", "detail", "explanation", "focus", "discussion"].map(k => [k, "要約"]));
+  const base = lapsed("a", { article_format: "six", ...fields, primary: 1, question: null, facts: ["X"], history: [], related: [1],
+    claims: [{ field: "summary", kind: "fact", text: "要約", verdict: "一致", reason: "理由", evidence: [0], premise_ids: [] }],
+    flags: [{ claim: 1, code: "actor" }], slots: { day: "2026-12-20", limit: 5, approved: 1 },
+    evidence_sources: [{ display_name: "架空", fact_indices: [0] }], reapproval: again({ warnings: [warning] }) }).item;
+  const places = (value, at = []) => value === null || typeof value !== "object" ? [at]
+    : [...(at.length ? [at] : []), ...Object.keys(value).flatMap(key => places(value[key], [...at, key]))];
+  const change = (at, value) => {
+    const item = structuredClone(base);
+    const owner = at.slice(0, -1).reduce((part, key) => part[key], item);
+    if (value === undefined) delete owner[at.at(-1)]; else owner[at.at(-1)] = value;
+    return item;
+  };
+  const sound = [lapsed("b").item, daily("c".repeat(64)).item];
+  const list = item => {
+    const rows = reviewRows(withoutClosed([item, ...sound], 0, 0));
+    const shown = filtered(rows, filters({ query: "summary", from: "2026-01-01" }));
+    for (const row of rows) [publicationLabel, reserveLabel, slotStatus].forEach(label => label(row.item));
+    return { waiting: shown.filter(row => groupOf(row) === "ready").length, rows, status: countStatus(rows, "REAPPROVE") };
+  };
+  assert.equal(list(base).status, 2);
+  const failed = [];
+  for (const at of places(base)) {
+    for (const value of [undefined, null, "x", 1, true, {}, [], [null]]) {
+      try {
+        assert.equal(list(change(at, value)).waiting, 2);
+      } catch (error) {
+        failed.push(`${at.join(".")} = ${JSON.stringify(value)}: ${error.message.split("\n")[0]}`);
+      }
+    }
+  }
+  assert.deepEqual(failed, []);
+  for (const facts of [undefined, null, "X", {}]) {
+    const { rows, status } = list(change(["facts"], facts));
+    assert.equal(status, 1);
+    assert.equal(groupOf(rows.find(row => row.item.id === base.id)), "history");
+  }
 });

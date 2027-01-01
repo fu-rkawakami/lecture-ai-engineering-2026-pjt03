@@ -23,6 +23,9 @@ Standalone test verifying two separate offline scenarios on the real backend pro
         post-answer match checks).
 3. Run states (`run_state_check`): the real operator procedure begins, stops, resumes, switches
    and removes the manual run while one screen stays open.
+4. Approving again for another target (`target_flow_check`, `target_change_check`): articles are
+   approved, the stopped run's ledger is pinned and another run takes it over. No operator
+   procedure changes the run on a pinned ledger yet, so that one row is written directly here.
 
 No product code, contracts, CI, or existing tests are modified.
 Zero external network access and zero real AWS usage:
@@ -64,7 +67,9 @@ _STRIP_ENV_PREFIXES = (
     "CLAUDE_",
     "PJT03_",
 )
-_STRIP_ENV_KEYS = frozenset({"SEARCH_SECRET_ARN", "FETCH_ENABLED", "OWNER_WINDOW_ID"})
+_STRIP_ENV_KEYS = frozenset(
+    {"SEARCH_SECRET_ARN", "FETCH_ENABLED", "OWNER_WINDOW_ID", "EDITORIAL_LEDGER_ID"}
+)
 for _env_key in list(os.environ):
     _upper_key = _env_key.upper()
     if _upper_key.startswith(_STRIP_ENV_PREFIXES) or _upper_key in _STRIP_ENV_KEYS:
@@ -173,6 +178,7 @@ import json  # noqa: E402
 
 from moto import mock_aws  # noqa: E402
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
+from shared_daily_reapproval_checks import _bucket_button  # noqa: E402
 
 from pjt03.adapters.dynamo import Conflict, Store, test_client  # noqa: E402
 from pjt03.adapters.models import WireReply  # noqa: E402
@@ -349,6 +355,27 @@ REAPP_QUESTION = dict(
     ],
     rationale="更新直後は見落としの大きい項目から影響を確認し、根拠が揃ってから展開する。",
     answer=[0, 0],
+)
+
+# A six-field draft with one number outside the cited fact and one shortage of evidence.
+ID_WARN = "3" * 64
+WARN_MARKER = "警告付き新稿マーカー"
+WARN_RELATION = "応用"
+WARN_ARTICLE = dict(
+    title=f"架空の質問集合の見直し（{WARN_MARKER}）",
+    summary="架空の評価で、質問の集合を見直した。",
+    detail="見直した質問は987件だった。",
+    explanation="集合を見直した前後で、同じ指標のまま比べられるかを考える。",
+    focus="集合の違いと手法の違いを分けて読む。",
+    discussion="どの条件をそろえて比べますか？",
+    article_format="six",
+)
+WARN_SOURCE = dict(
+    issuer="arXiv",
+    url="https://arxiv.org/abs/2612.90003v1",
+    version="2612.90003v1",
+    original_title="Synthetic Question Set Revision v1",
+    facts=["架空出典Dの事実1：評価に使う質問の集合を見直した。"],
 )
 
 
@@ -637,6 +664,27 @@ class _BaseOfflineHarness:
         with self.lock:
             manual.switch(self.store, self.clock, OWNER_SUB, run_id, enabled=enabled)
 
+    def pin(self) -> None:
+        """Keep the stopped run's ledger for good, as the operator procedure does."""
+        with self.lock:
+            marker = self.store.get(*CURRENT)
+            os.environ["EDITORIAL_LEDGER_ID"] = marker["run_id"]
+            shared_run.pin(self.store, self.clock, OWNER_SUB, marker["run_id"], marker["revision"])
+
+    def take_over(self, run_id: str) -> None:
+        """Put another run on the pinned ledger. No procedure does this yet."""
+        with self.lock:
+            self.store.commit(dict(self.store.get(*CURRENT), run_id=run_id))
+
+    def session(self):
+        return shared_run.session(manual.current(self.store, self.clock, OWNER_SUB))
+
+    def move(self, hour: int, minutes: int) -> None:
+        """Move the business clock forward within the day."""
+        with self.lock:
+            run = manual.current(self.store, self.clock, OWNER_SUB)
+            shared_run.move(run, minute(run.day, hour, minutes))
+
     def clear(self) -> None:
         """Return the synthetic table to the state before any run began."""
         with self.lock:
@@ -647,6 +695,7 @@ class _BaseOfflineHarness:
         raise NotImplementedError
 
     def close(self) -> None:
+        os.environ.pop("EDITORIAL_LEDGER_ID", None)
         self._mock.stop()
 
     def api(
@@ -2868,6 +2917,484 @@ def run_state_check(browser, out: Path, width: int) -> None:
         harness.close()
 
 
+def _seed_warned(run, scoped, sim_clock, permit) -> None:
+    """One six-field draft with warnings."""
+    lead = SimpleNamespace(
+        title=WARN_SOURCE["original_title"],
+        source=SimpleNamespace(source_id=early.SOURCE_ID),
+        announcement=SimpleNamespace(issuer=WARN_SOURCE["issuer"]),
+        published_at=millis(sim_clock.now() - timedelta(hours=3)),
+        facts=list(WARN_SOURCE["facts"]),
+        url=WARN_SOURCE["url"],
+        version=WARN_SOURCE["version"],
+        description_hash="c" * 64,
+    )
+
+    def claim(field, kind, verdict, reason, **values):
+        row = dict(field=field, sentence=0, kind=kind, text=WARN_ARTICLE[field])
+        return dict(row, verdict=verdict, reason=reason, evidence=[0], premise_ids=[], **values)
+
+    detail = WARN_ARTICLE["detail"]
+    start = detail.index("987件")
+    mismatch = dict(claim=1, code="NUMBER_MISMATCH", category="OUTSIDE_EVIDENCE")
+    mismatch.update(spans=[[start, start + 4]], citations=["S001"], references=[])
+    shortage = dict(claim=1, code="FACT_SHORTAGE", spans=[])
+    shortage.update(citations=["S001"], references=[])
+    record = dict(
+        status="DRAFT",
+        event_id=ID_WARN,
+        article=deepcopy(WARN_ARTICLE),
+        selection=dict(
+            primary=5,
+            relation=WARN_RELATION,
+            strength="中",
+            reason="架空選定理由（警告付き）",
+            evidence=0,
+            condition=0,
+            deadline=None,
+            deadline_evidence=None,
+            proximity="高",
+        ),
+        proof=dict(
+            reference="authored",
+            claims=[
+                claim("summary", "fact", "一致", "架空照合で確認済み"),
+                claim("detail", "fact", "不足", "件数の根拠が引用にない。"),
+            ],
+            warnings=[mismatch, shortage],
+        ),
+        question=None,
+    )
+    event = SimpleNamespace(event_id=ID_WARN, lead=lead)
+    desk = Desk(scoped, sim_clock, permit)
+    assert desk.enqueue(run.day, event, record, source_ids=["arxiv"])
+
+
+class TargetHarness(RunStateHarness):
+    """The same articles and the draft with warnings."""
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        super()._seed(run, scoped, sim_clock, permit)
+        _seed_warned(run, scoped, sim_clock, permit)
+
+
+class PairHarness(ReapprovalHarness):
+    """Two drafts: one with a question and one with warnings."""
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        super()._seed(run, scoped, sim_clock, permit)
+        _seed_warned(run, scoped, sim_clock, permit)
+
+
+class _TargetScreen:
+    """One open operator screen on the real API."""
+
+    def __init__(self, browser, out: Path, width: int, harness=TargetHarness) -> None:
+        self.harness, self.width = harness(), width
+        self.api_log: list[dict[str, Any]] = []
+        self.violations: list[str] = []
+        self.errors: list[str] = []
+        self.dialogs: list[str] = []
+        origin = "http://127.0.0.1"
+        try:
+            page = self.page = browser.new_page(
+                offline=True, viewport={"width": width, "height": 844}
+            )
+            page.set_default_timeout(8000)
+            page.on("pageerror", lambda err: self.errors.append(str(err)))
+            page.on("dialog", lambda d: (self.dialogs.append(d.message), d.accept()))
+            page.route(
+                "**/*",
+                _make_route_handler(out, self.harness, self.api_log, self.violations, origin),
+            )
+            page.goto(origin + "/")
+            page.get_by_role("button", name="ログイン →").click()
+            page.get_by_role("link", name="Confirm").click()
+            expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
+            page.get_by_role("button", name="運営画面へ").click()
+        except Exception:
+            self.harness.close()
+            raise
+
+    def draft(self, title: str):
+        row = self.page.locator('details[name="active-draft"]:visible').filter(has_text=title)
+        expect(row).to_have_count(1)
+        if row.get_attribute("open") is None:
+            row.locator("summary").first.click()
+        return row
+
+    def show(self, bucket: str) -> None:
+        _bucket_button(self.page, bucket).click()
+
+    def press(self, row, name: str) -> dict[str, Any]:
+        """Send one decision, wait until the list is read again, and return what was sent."""
+        before = len(self.decisions())
+        row.get_by_role("button", name=name, exact=True).click()
+        expect(self.page.get_by_role("button", name="更新", exact=True)).to_be_enabled()
+        sent = self.decisions()[before:]
+        assert len(sent) == 1, (name, sent)
+        assert sent[0]["status"] == 200, (name, sent[0]["data"])
+        return sent[0]["body"]
+
+    def refresh(self) -> None:
+        button = self.page.get_by_role("button", name="更新", exact=True)
+        with self.page.expect_response(lambda r: urlsplit(r.url).path == "/api/admin/desk"):
+            button.click()
+        expect(button).to_be_enabled()
+
+    def decisions(self) -> list[dict[str, Any]]:
+        return [e for e in self.api_log if e["path"] == "/api/admin/decision"]
+
+    def stored(self, entry_id: str) -> dict[str, Any]:
+        st, desk = self.harness.api("GET", "/api/admin/desk")
+        assert st == 200, f"desk status={st} body={desk}"
+        return next(a for a in desk["articles"] if a["id"] == entry_id)
+
+    def approve_all(self) -> None:
+        """First approvals, on the screen and before the ledger is pinned."""
+        row = self.draft(OTHER_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        self.press(row, "記事を承認")
+        for title in (REAPP_V1_ARTICLE["title"], TARGET_V2_ARTICLE["title"]):
+            row = self.draft(title)
+            row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+            self.press(row, "記事と設問を承認")
+        row = self.draft(WARN_ARTICLE["title"])
+        self.judge(row)
+        self.press(row, "この版を承認")
+
+    def judge(self, row) -> None:
+        for i in range(2):
+            row.get_by_role("radio", name="問題なし").nth(i).check()
+        row.get_by_role("checkbox").check()
+
+    def change_target(self) -> None:
+        """Stop, pin the ledger, put another run on it and resume, then open that run."""
+        page = self.page
+        self.harness.switch(RUN_A, enabled=False)
+        self.harness.pin()
+        self.harness.take_over(RUN_B)
+        self.harness.switch(RUN_B, enabled=True)
+        page.get_by_role("button", name="更新", exact=True).click()
+        heading = page.get_by_role("heading", name="手動運転が切り替わりました", exact=True)
+        expect(heading).to_be_visible()
+        page.get_by_role("button", name="切替後の運転を開く").click()
+        expect(page.get_by_role("button", name="更新", exact=True)).to_be_enabled()
+
+    def fits(self, stage: str) -> None:
+        assert self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+            f"{self.width}px horizontal overflow: {stage}"
+        )
+
+    def finish(self) -> None:
+        assert not self.errors, f"{self.width}px page errors: {self.errors}"
+        assert not self.violations, self.violations
+        assert not _PYTHON_NET_VIOLATIONS, _PYTHON_NET_VIOLATIONS
+        self.page.close()
+
+
+ALL_TARGETS = (ID_OTHER, ID_REAPP, ID_TARGET, ID_WARN)
+
+
+def target_flow_check(browser, out: Path, width: int) -> None:
+    """Approve, change the run, approve again on the screen, publish and read."""
+    s = _TargetScreen(browser, out, width)
+    page, harness = s.page, s.harness
+    try:
+        s.approve_all()
+        old_reviews = s.decisions()[-1]["body"]["warning_reviews"]
+        assert len(old_reviews) == 2
+        for entry_id in ALL_TARGETS:
+            item = s.stored(entry_id)
+            assert item["state"] == "APPROVED" and "reapproval" not in item
+            assert item["publication_day"], entry_id
+
+        # None of the approvals counts for the changed run. The list says so, and asks again.
+        s.change_target()
+        kept = {entry_id: s.stored(entry_id) for entry_id in ALL_TARGETS}
+        day = harness.session()[1].now().date().isoformat()
+        for entry_id, item in kept.items():
+            assert (item["state"], item["publication_day"]) == ("APPROVED", None), entry_id
+            offer = item["reapproval"]
+            assert offer["reason"] == "TARGET_CHANGED" and offer["first_day"] == day
+            assert offer["approve_by"] == f"{day}T06:45:00+09:00"
+        s.show("掲載")
+        expect(page.locator('details[name="active-draft"]:visible')).to_have_count(0)
+        s.show("確認待ち")
+        expect(page.locator('details[name="active-draft"]:visible')).to_have_count(4)
+        expect(page.get_by_text("再承認待ち", exact=True).locator("visible=true")).to_have_count(4)
+        s.fits("list")
+
+        # Every warning is judged again. The judgements sent name the new warnings.
+        row = s.draft(WARN_ARTICLE["title"])
+        expect(row).to_contain_text("もう一度承認が必要です。")
+        terms = row.get_by_role("region", name="承認する内容")
+        until = kept[ID_WARN]["reapproval"]["valid_until"]
+        for text in (
+            f"{day}（予定）",
+            f"{day} 6時45分まで",
+            f"{until[:10]} {until[11:19]}（実時刻）",
+            "未判断 2件（根拠・前提 1件、数値 1件）",
+        ):
+            expect(terms).to_contain_text(text)
+        again = row.get_by_role("button", name="この版を再承認", exact=True)
+        expect(again).to_be_disabled()
+        s.judge(row)
+        s.fits("warnings")
+        sent = s.press(row, "この版を再承認")
+        ids = [w["id"] for w in kept[ID_WARN]["reapproval"]["warnings"]]
+        assert sent["warning_reviews"] == [dict(id=i, decision="ok") for i in ids]
+        assert not set(ids) & {r["id"] for r in old_reviews}
+        assert sent["reapproval_confirmation"] == kept[ID_WARN]["reapproval"]["confirmation"]
+        assert sent["confirmed_article_format"] == "six"
+        notice = f"「{WARN_ARTICLE['title']}」（原稿 v1）を再承認しました。"
+        expect(page.get_by_text(notice)).to_be_visible()
+
+        # The article alone is approved again, so its question leaves the approval.
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        expect(row).to_contain_text("「記事のみ再承認」を選ぶと、設問の承認は外れます。")
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        sent = s.press(row, "記事のみ再承認")
+        assert (sent["action"], sent["confirmed_article_format"]) == ("approve", "legacy")
+        notice = f"「{REAPP_V1_ARTICLE['title']}」（原稿 v1）を再承認しました。"
+        expect(page.get_by_text(notice)).to_contain_text("設問は承認していません。")
+
+        # The article and its question are approved again.
+        row = s.draft(TARGET_V2_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        sent = s.press(row, "記事と設問を再承認")
+        assert sent["action"] == "approve_both"
+        notice = f"「{TARGET_V2_ARTICLE['title']}」（原稿 v2）を再承認しました。"
+        expect(page.get_by_text(notice)).to_contain_text("設問も承認しました。")
+
+        # The version advances, the edition stays, and the history holds both approvals.
+        questions = {ID_REAPP: False, ID_TARGET: True, ID_WARN: False}
+        actions = {ID_REAPP: "approve", ID_TARGET: "approve_both", ID_WARN: "approve"}
+        for entry_id, question in questions.items():
+            item, old = s.stored(entry_id), kept[entry_id]
+            assert (item["state"], item["publication_day"]) == ("APPROVED", day), entry_id
+            assert "reapproval" not in item and item["with_question"] is question
+            assert (item["version"], item["edition"]) == (old["version"] + 1, old["edition"])
+            last = item["history"][-1]
+            assert (last["version"], last["action"]) == (old["version"], actions[entry_id])
+            assert item["history"][:-1] == old["history"]
+        s.show("掲載")
+        expect(page.locator('details[name="active-draft"]:visible')).to_have_count(3)
+        s.show("確認待ち")
+        expect(page.locator('details[name="active-draft"]:visible')).to_have_count(1)
+
+        # Only what was approved again is published and read.
+        assert harness.api("GET", "/api/v1/news")[1]["items"] == []
+        assert set(harness.publish()["ids"]) == {ID_REAPP, ID_TARGET, ID_WARN}
+        page.get_by_role("button", name="← 記事一覧へ").click()
+        expect(page.locator(".story-card")).to_have_count(3)
+        titles = {ID_REAPP: REAPP_V1_ARTICLE, ID_TARGET: TARGET_V2_ARTICLE, ID_WARN: WARN_ARTICLE}
+        cards = _extract_reader_list_cards(page)
+        assert {k: (v["title"], v["summary"]) for k, v in cards.items()} == {
+            k: (v["title"], v["summary"]) for k, v in titles.items()
+        }
+        s.fits("reader list")
+        for entry_id, article in titles.items():
+            page.locator(f'a[id="link-{entry_id}"]').click()
+            expect(page.get_by_role("heading", name=article["title"])).to_be_visible()
+            expect(page.locator("main")).to_contain_text(article["summary"])
+            expect(page.locator("main")).to_contain_text(article["detail"])
+            # With a question, the commentary waits for the answer.
+            for field in ("explanation", "focus", "discussion"):
+                shown = expect(page.locator("main"))
+                if questions[entry_id]:
+                    shown.not_to_contain_text(article[field])
+                else:
+                    shown.to_contain_text(article[field])
+            choices = page.locator("main input[type=radio]")
+            expect(choices).to_have_count(6 if questions[entry_id] else 0)
+            s.fits(f"reader {entry_id[:4]}")
+            page.go_back()
+            expect(page.locator(".story-card")).to_have_count(3)
+        # The question that was not approved again is not in the answer at all.
+        st, detail = harness.api("GET", f"/api/v1/news/{ID_REAPP}")
+        assert (st, detail["kind"]) == (200, "article")
+        assert REAPP_QUESTION["situation"] not in json.dumps(detail, ensure_ascii=False)
+        assert harness.api("GET", f"/api/v1/news/{ID_TARGET}")[1]["kind"] == "exercise"
+        assert harness.api("GET", f"/api/v1/news/{ID_OTHER}")[0] == 404
+        s.finish()
+    finally:
+        harness.close()
+
+
+def target_change_check(browser, out: Path, width: int) -> None:
+    """What the real API refuses after the offer was shown, and a withdrawal while waiting."""
+    s = _TargetScreen(browser, out, width)
+    page, harness = s.page, s.harness
+    name = "この版を再承認"
+
+    def before_the_decision(change) -> None:
+        """After the screen's own last check and before the API receives the decision."""
+        page.route("**/api/admin/decision", lambda r: (change(), r.fallback()), times=1)
+
+    def issue_is_final() -> None:
+        # As if the issue of that day had been saved already, so the next day comes first.
+        scoped, clock, permit = harness.session()
+        saved = dict(grant=permit.grant, ids=[], seals=[], at=1, pending=0)
+        saved.update(pk="ISSUE", sk=str(clock.now().date()), target=scoped.target)
+        scoped.commit(saved)
+
+    try:
+        s.approve_all()
+        s.change_target()
+
+        # Changed before the button is pressed: nothing is sent.
+        row = s.draft(WARN_ARTICLE["title"])
+        s.judge(row)
+        before = s.stored(ID_WARN)
+        issue_is_final()
+        after = s.stored(ID_WARN)
+        assert after["reapproval"]["first_day"] > before["reapproval"]["first_day"]
+        sent = len(s.decisions())
+        row.get_by_role("button", name=name, exact=True).click()
+        expect(
+            page.get_by_text("再承認を送信していません。もう一度確認してください。")
+        ).to_be_visible()
+        assert len(s.decisions()) == sent and s.stored(ID_WARN) == after
+        expect(row.get_by_role("region", name="承認する内容")).to_contain_text(
+            after["reapproval"]["first_day"]
+        )
+        expect(row.get_by_role("checkbox")).not_to_be_checked()
+        expect(row.get_by_role("button", name=name, exact=True)).to_be_disabled()
+
+        # Another screen approves first, between that check and the decision: a real 409.
+        def other_screen() -> None:
+            offer = s.stored(ID_WARN)
+            body = dict(
+                id=ID_WARN,
+                version=offer["version"],
+                action="approve",
+                reason="別の画面での架空の再承認",
+                confirmed=True,
+                confirmed_article_format="six",
+                reapproval_confirmation=offer["reapproval"]["confirmation"],
+                warning_reviews=[
+                    dict(id=w["id"], decision="ok") for w in offer["reapproval"]["warnings"]
+                ],
+            )
+            assert harness.api("POST", "/api/admin/decision", body=body)[0] == 200
+
+        s.judge(row)
+        before_the_decision(other_screen)
+        row.get_by_role("button", name=name, exact=True).click()
+        conflict = "状態が変わりました。最新の情報に更新してから操作してください。"
+        expect(page.get_by_text(conflict)).to_be_visible()
+        refused = s.decisions()[-1]
+        assert (refused["status"], refused["data"]) == (409, dict(code="CHECK_REQUIRED"))
+        item = s.stored(ID_WARN)
+        assert item["version"] == after["version"] + 1 and item["publication_day"]
+        s.fits("conflict")
+
+        # Withdrawn while waiting, without judging or confirming anything again.
+        s.refresh()
+        row = s.draft(OTHER_ARTICLE["title"])
+        row.get_by_label("判断の理由").fill("架空の取り下げ理由")
+        sent_body = s.press(row, "取り下げ")
+        assert sent_body["action"] == "hide" and "reapproval_confirmation" not in sent_body
+        assert s.stored(ID_OTHER)["state"] == "HIDDEN"
+
+        # The time to approve passes between that check and the decision.
+        row = s.draft(TARGET_V2_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        before = s.stored(ID_TARGET)
+        before_the_decision(lambda: harness.move(6, 46))
+        row.get_by_role("button", name="記事と設問を再承認", exact=True).click()
+        expect(page.get_by_text(conflict)).to_be_visible()
+        assert s.decisions()[-1]["status"] == 409
+        item = s.stored(ID_TARGET)
+        assert "reapproval" not in item and item["version"] == before["version"]
+        s.refresh()
+        expect(page.get_by_role("button", name="記事と設問を再承認", exact=True)).to_have_count(0)
+        s.fits("closed")
+        s.finish()
+    finally:
+        harness.close()
+
+
+def target_counts_check(browser, out: Path, width: int) -> None:
+    """The server's counts and the two places that show them, for the same answer."""
+
+    def counts(s, drafts, approved, questions, pending, reviewed, **shown) -> None:
+        """`shown` holds the drafts in each group of the list, and the ones to be published."""
+        page = s.page
+        s.refresh()
+        desk = [e for e in s.api_log if e["path"] == "/api/admin/desk"][-1]["data"]
+        today = s.harness.session()[1].now().date().isoformat()
+        (day,) = [d for d in desk["insights"]["days"] if d["day"] == today]
+        keys = ("drafts", "approved", "approved_questions", "pending", "reviewed")
+        found = [day[k] for k in keys]
+        assert found == [drafts, approved, questions, pending, reviewed], found
+        for bucket, label in dict(
+            ready="確認待ち", published="掲載", history="非掲載", all="すべて"
+        ).items():
+            number = _bucket_button(page, label).locator("b")
+            expect(number).to_have_text(str(shown.get(bucket, 0)))
+        places = page.locator('dl[aria-label="掲載状態の集計"] > div')
+        expect(places.filter(has_text="掲載待ち")).to_contain_text(f"{shown.get('waiting', 0)}件")
+        expect(places.filter(has_text="掲載中")).to_contain_text(f"{shown.get('live', 0)}件")
+
+        menu = page.get_by_role("group", name="運営メニュー")
+        menu.get_by_role("button", name="運転実績", exact=True).click()
+        review = page.locator("#insights-stage-review dl > div")
+        for label, value in (
+            ("確認待ち", pending),
+            ("承認済み（掲載済みを含む）", approved),
+            ("この配信分の原稿", drafts),
+        ):
+            row = review.filter(has=page.get_by_text(label, exact=True))
+            expect(row.locator("dd")).to_have_text(f"{value} 件")
+        work = page.locator("#insights-ops")
+        expect(work).to_contain_text(f"確認した原稿{reviewed} 件")
+        if reviewed:
+            expect(work).to_contain_text(f"設問承認率{100 * questions:.1f}%（{questions}/1）")
+        s.fits("performance")
+        menu.get_by_role("button", name="原稿", exact=True).click()
+
+    def approve_one(s) -> None:
+        counts(s, 2, 0, 0, 2, 0, ready=2, all=2)
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        s.press(row, "記事と設問を承認")
+        counts(s, 2, 1, 1, 1, 1, ready=1, published=1, waiting=1, all=2)
+        s.change_target()
+        counts(s, 2, 0, 0, 2, 1, ready=2, all=2)
+
+    # Approved again without its question, then published.
+    s = _TargetScreen(browser, out, width, PairHarness)
+    try:
+        approve_one(s)
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        s.press(row, "記事のみ再承認")
+        counts(s, 2, 1, 0, 1, 1, ready=1, published=1, waiting=1, all=2)
+        assert s.harness.publish()["ids"] == [ID_REAPP]
+        counts(s, 2, 1, 0, 1, 1, ready=1, published=1, live=1, all=2)
+        s.finish()
+    finally:
+        s.harness.close()
+
+    # Too late to approve again: neither approved nor waiting for anyone.
+    s = _TargetScreen(browser, out, width, PairHarness)
+    try:
+        approve_one(s)
+        s.harness.move(6, 46)
+        counts(s, 2, 0, 0, 1, 1, ready=1, history=1, all=2)
+        s.show("非掲載")
+        row = s.draft(REAPP_V1_ARTICLE["title"])
+        expect(row).to_contain_text("掲載候補なし")
+        row.get_by_label("判断の理由").fill("架空の取り下げ理由")
+        s.press(row, "取り下げ")
+        counts(s, 2, 0, 0, 1, 1, ready=1, history=1, all=2)
+        s.finish()
+    finally:
+        s.harness.close()
+
+
 # ---------------------------------------------------------------------------
 # 11. Step 4: Negative self-checks (inject individual defects into snapshot copy)
 # ---------------------------------------------------------------------------
@@ -3236,6 +3763,13 @@ def main() -> int:
             for width in (320, 1180):
                 run_state_check(browser, out, width)
                 print(f"run_states_40 {width}px OK")
+            for width in (320, 1180):
+                target_flow_check(browser, out, width)
+                print(f"target_flow_40 {width}px OK")
+                target_change_check(browser, out, width)
+                print(f"target_change_40 {width}px OK")
+                target_counts_check(browser, out, width)
+                print(f"target_counts_40 {width}px OK")
         finally:
             browser.close()
 

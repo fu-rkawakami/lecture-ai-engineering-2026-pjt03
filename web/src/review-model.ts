@@ -44,6 +44,8 @@ export type Draft = Partial<StoryBody> & {
   // The morning this draft can appear. null: none under the current terms. Absent: an older server.
   publication_day?: string | null;
   approval_last?: string;
+  // An approval that no longer counts, and the terms on which it can be given again.
+  reapproval?: components["schemas"]["Reapproval"];
   approval_closed?: boolean;
   freshness_hours?: components["schemas"]["DeskArticle"]["freshness_hours"];
   carried?: boolean;
@@ -105,7 +107,7 @@ export type ReviewRecord = {
 };
 
 // The form itself shows what is approved, so this replaces the browser's confirmation.
-export type Approval = { title: string; edition: number };
+export type Approval = { title: string; edition: number; verb: "承認" | "再承認"; note?: string };
 
 export type Send = (path: string, payload: object, confirmation: string | Approval, onSaved?: () => void) => Promise<void>;
 
