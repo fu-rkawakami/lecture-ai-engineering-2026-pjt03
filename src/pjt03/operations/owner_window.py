@@ -167,8 +167,6 @@ class Window(Store):
                 if ext is None or row != _send_record(ext):
                     raise Hold("INVALID_PERMISSION")
                 continue
-            if (row.get("pk"), row.get("sk")) == ("CONTROL", "PUBLISHED_VIEW_V1"):
-                raise Hold("PERMISSION_DENIED")
             if (row.get("pk"), row.get("sk")) == EXTENSION_KEY:
                 expiry = row.get("expires_at")
                 if type(expiry) is not int or not int(OWNER_STOP.timestamp()) < expiry <= int(

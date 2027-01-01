@@ -704,8 +704,8 @@ def test_extended_publish_rechecks_deadline_and_retention_before_issue(
     monkeypatch.setattr(scoped, "commit", expire_then_commit)
     orig_usable = desk._usable
 
-    def expire_mid_publish(row, binding=None, *, at=None, published_view=False):
-        ok = orig_usable(row, binding, at=at, published_view=published_view)
+    def expire_mid_publish(row, binding=None, *, at=None):
+        ok = orig_usable(row, binding, at=at)
         if row.get("sk") == article_id:
             clock.at = ext_end
         return ok

@@ -210,8 +210,7 @@ def test_mixed_cursor_keeps_later_stories_after_withdrawal(isolated, monkeypatch
     ids = [r["id"] for r in regular]
     monkeypatch.setattr(products.Desk, "listing", lambda self, *a, **kw: (regular, ""))
 
-    def fake_detail(self, key, *, allow_published_view=True):
-        assert allow_published_view is True
+    def fake_detail(self, key):
         return next(r for r in regular if r["id"] == key)
 
     monkeypatch.setattr(products.Desk, "detail", fake_detail)
@@ -259,8 +258,7 @@ def test_private_version_is_per_article_and_invalid_grant_preserves_papers(isola
     )
     monkeypatch.setattr(products.Desk, "listing", lambda self, *a, **kw: ([paper], ""))
 
-    def fake_detail(self, key, *, allow_published_view=True):
-        assert allow_published_view is True
+    def fake_detail(self, key):
         return paper
 
     monkeypatch.setattr(products.Desk, "detail", fake_detail)
