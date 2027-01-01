@@ -538,12 +538,57 @@ def check_edits(browser, out, width):
             assert [p[2]["action"] for p in s.posts] == [action]
             s.close()
 
-        # An editor without any change just closes. Another version takes nothing over.
-        for latest, typed_here in ((change, False), (dict(change, version=4), True)):
+        # The reason alone is kept as well. It stops nothing until the editor closes.
+        for name, action in (("記事と設問を再承認", "approve_both"), ("取り下げ", "hide")):
             s, row = start()
             row.get_by_text(editor, exact=True).click()
-            if typed_here:
-                row.locator(f"form:visible textarea[name={field_name}]").fill(typed)
+            form = row.locator("form:visible")
+            form.locator("textarea[name=reason]").fill("先に書いた理由")
+            row.get_by_label("判断の理由").fill("架空の理由")
+            expect(button(form, "変更を保存")).to_be_disabled()
+            expect(button(row, "取り下げ")).to_be_enabled()
+            expect(row.get_by_text("未保存")).to_have_count(0)
+            row = reload(s, change)
+            form = row.locator("form:visible")
+            expect(form.get_by_role("alert")).to_contain_text("保存できません。")
+            expect(row.get_by_text(editor + "（未保存・保存できません）")).to_be_visible()
+            expect(form.locator("textarea")).to_have_count(1)
+            kept = form.locator("textarea[name=reason]")
+            expect(kept).to_have_value("先に書いた理由")
+            expect(kept).not_to_be_editable()
+            expect(button(form, "変更を保存")).to_have_count(0)
+            row.get_by_role("checkbox").check()
+            expect(row.get_by_label("判断の理由")).to_have_value("架空の理由")
+            expect(button(row, name)).to_be_disabled()
+            s.fits()
+            button(form, "入力を破棄").click()
+            expect(row.locator("form")).to_have_count(int(editor == "設問を編集"))
+            expect(row.get_by_text("先に書いた理由")).to_have_count(0)
+            button(row, name).click()
+            s.status_text("を再承認しました。" if action != "hide" else "更新しました。")
+            assert [(p[2]["action"], p[2]["reason"]) for p in s.posts] == [(action, "架空の理由")]
+            s.close()
+
+        # A change without a reason leaves no empty field for one.
+        s, row = start()
+        row.get_by_text(editor, exact=True).click()
+        row.locator(f"form:visible textarea[name={field_name}]").fill(typed)
+        row = reload(s, change)
+        expect(row.locator("form:visible textarea")).to_have_count(1)
+        s.close()
+
+        # An editor without any input just closes. Another version takes nothing over.
+        other = dict(change, version=4)
+        for latest, name, text in (
+            (change, None, ""),
+            (change, "reason", " \n　"),
+            (other, field_name, typed),
+            (other, "reason", "先に書いた理由"),
+        ):
+            s, row = start()
+            row.get_by_text(editor, exact=True).click()
+            if name:
+                row.locator(f"form:visible textarea[name={name}]").fill(text)
             row = reload(s, latest)
             expect(row.get_by_text("未保存")).to_have_count(0)
             expect(row.get_by_text("保存できない")).to_have_count(0)
@@ -555,6 +600,7 @@ def check_edits(browser, out, width):
     s, row = start()
     row.get_by_text("原稿を編集", exact=True).click()
     row.locator("form:visible textarea[name=summary]").fill("直した要約")
+    row.locator("form:visible textarea[name=reason]").fill("先に書いた理由")
     row = reload(s, both)
     expect(row.get_by_text("原稿を編集（未保存）")).to_be_visible()
     expect(button(row, "変更を保存")).to_be_enabled()
@@ -564,6 +610,8 @@ def check_edits(browser, out, width):
     s.page.get_by_role("button", name="切替後の運転を開く").click()
     row = s.draft("設問つきの記事")
     expect(row.get_by_text("未保存")).to_have_count(0)
+    for field in row.locator("textarea[name=reason]").all():
+        expect(field).to_have_value("")
     assert not s.posts
     s.close()
 
