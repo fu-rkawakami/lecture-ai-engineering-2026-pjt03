@@ -67,7 +67,7 @@ test("only an unambiguous published or approved version permits emergency withdr
   }
 });
 
-test("retired preview states are rejected and expired evidence retains its review path", () => {
+test("invalid draft IDs are rejected and expired evidence retains its review path", () => {
   const legacy = { ...body, version: 1, flags: [], facts: ["資料"], claims: [{kind: "fact", evidence: [0]}] };
   delete legacy.article_format;
   delete legacy.detail;

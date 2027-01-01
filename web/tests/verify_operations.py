@@ -1246,6 +1246,8 @@ def check_long_queue(page, inbox):
     assert badges.index("approved") < badges.index("published")
     state_button(inbox, "ready").click()
     nav.get_by_role("button", name="次へ").click()
+    rows.nth(1).locator("summary").first.click()
+    rows.nth(1).get_by_label("判断の理由").fill("作業中のメモ")
     rows.first.locator("summary").first.click()
     expect(rows.first.get_by_label("判断の理由")).to_have_value("編集中")
     rows.first.get_by_role("checkbox", name="議論の問いを確認しました").check()
@@ -1253,7 +1255,7 @@ def check_long_queue(page, inbox):
     expect(rows).to_have_count(1)
     expect(rows.first.locator("summary").first).to_be_focused()
     expect(rows.first).to_contain_text("架空の原稿 011")
-    expect(rows.first.get_by_label("判断の理由")).to_be_empty()
+    expect(rows.first.get_by_label("判断の理由")).to_have_value("作業中のメモ")
     page.unroute(post_path)
     # A confirmed decision and a failed reload must not discard other notes or
     # permit a second submission against the old page.
@@ -2240,6 +2242,7 @@ def check(browser, out, role, width, *, early=False, shared=False):
         page.close()
         return
     if role == "trial":
+        expect(page.locator(".sample-badge")).to_have_count(0)
         page.get_by_text("次へ", exact=True).click()
         expect(page.get_by_text("試読は終了しました。", exact=False)).to_be_visible()
         assert posts[0][1]["kind"] == "rate" and reads == ["/api/v1/session", "/api/v1/trial"]
@@ -2263,6 +2266,8 @@ def check(browser, out, role, width, *, early=False, shared=False):
         )
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
+        if role != "operator":
+            expect(page.locator(".sample-badge")).to_have_count(0)
         if role == "operator":
             check_empty_reader(page, empty)
             assert reads[:2] == ["/api/v1/session", "/api/v1/news"]

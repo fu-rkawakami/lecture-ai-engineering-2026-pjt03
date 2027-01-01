@@ -243,7 +243,7 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
 }
 
 function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, sourceDisplayNames }: {
-  desk?: Desk;
+  desk: Desk;
   send: Send;
   sendCorrection?: SendCorrection;
   pollStopped?: boolean;
@@ -252,15 +252,13 @@ function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onR
   daily: boolean;
   sourceDisplayNames?: ReadonlyMap<string, string>;
 }) {
-  const rows = reviewRows(desk?.articles ?? []);
-  const partial = !desk;
+  const rows = reviewRows(desk.articles);
   return (
     <section aria-label="原稿の確認" className={styles.queue}>
-      <h2>原稿管理{partial && <small className={styles.count}>一部のみ</small>}</h2>
-      {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
-      <ReviewList rows={rows} send={send} partial={partial}>
+      <h2>原稿管理</h2>
+      <ReviewList rows={rows} send={send}>
         {(row, submit) => (
-          <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />
+          <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />
         )}
       </ReviewList>
     </section>

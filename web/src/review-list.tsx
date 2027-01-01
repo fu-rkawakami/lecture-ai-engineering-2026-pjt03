@@ -13,8 +13,8 @@ const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to
 const pageSize = 10;
 const identity = (row: ReviewRow) => row.item.id;
 
-export function ReviewList({ rows, send, partial, children }: {
-  rows: ReviewRow[]; send: Send; partial: boolean;
+export function ReviewList({ rows, send, children }: {
+  rows: ReviewRow[]; send: Send;
   children: (row: ReviewRow, submit: Send) => ReactNode;
 }) {
   const [filter, setFilter] = useState(initial);
@@ -117,7 +117,7 @@ export function ReviewList({ rows, send, partial, children }: {
       {invalid && <p role="alert">終了日には開始日以降の日付を指定してください。</p>}
       <div className={ui.meta}>
         <span aria-live="polite">{matches.length ? (start+1) + "–" + (start+shown.length) + " / " : ""}{matches.length}件
-          {partial && "（一部のみ）"}{(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
+          {(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
         {active && <button type="button" onClick={() => update({...initial, bucket})}><X size={14} aria-hidden />条件をクリア</button>}
       </div>
       {bucket === "held" && <small>照合で指摘があり修正が必要な原稿と、改稿・再照合の完了待ちの原稿です。</small>}
@@ -131,10 +131,10 @@ export function ReviewList({ rows, send, partial, children }: {
       {bucket === "all" && <small>確認待ちから非掲載まで、すべての状態の原稿を表示します。</small>}
       {!invalid && !shown.length && (
         <div className={ui.empty}>
-          {bucket === "ready" && !active && !partial ? <>
+          {bucket === "ready" && !active ? <>
             <CheckCheck size={24} aria-hidden /><strong>確認待ちの原稿はありません</strong>
             {nextBucket && <button type="button" onClick={() => update({bucket:nextBucket})}>{tabs[nextBucket]}の{counts[nextBucket]}件を見る</button>}
-          </> : partial ? "取得できた範囲に該当する原稿はありません。" : "条件に合う原稿はありません。"}
+          </> : "条件に合う原稿はありません。"}
         </div>
       )}
       {[...shown, ...retained].map((row, i) => (
