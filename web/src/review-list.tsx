@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarDays, CheckCheck, ChevronDown, Search, X } from "lucide-react";
 import { Pager } from "./pager";
 import { filtered, groupOf, type Filters, type ReviewRow, type Bucket } from "./review-queue";
+import { validSlots } from "./article-format";
 import type { Send } from "./review-model";
 import ui from "./review-list.module.css";
 
@@ -33,7 +34,7 @@ export function ReviewList({ rows, send, partial, children }: {
   const current = Math.max(1, Math.min(page, pages));
   const start = (current - 1) * pageSize;
   const shown = matches.slice(start, start + pageSize);
-  const slots = shown.flatMap(row => row.kind === "daily" && row.item.slots ? [row.item.slots] : [])[0];
+  const slots = shown.flatMap(row => row.kind === "daily" && row.item.slots && validSlots(row.item.slots) ? [row.item.slots] : [])[0];
   const active = !!(query || from || to || kind !== "all");
   const update = (changes: Partial<Filters>) => {
     setFilter({ ...filter, ...changes });

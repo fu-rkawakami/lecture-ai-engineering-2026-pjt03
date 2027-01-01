@@ -202,6 +202,9 @@ function DamagedReview({ item, duplicateId, send }: ReviewProps) {
   const timed = canHide && !!item.judge;
   const timer = useReviewClock(timed, false);
   const title = typeof item.title === "string" ? item.title.trim() : "";
+  const id = typeof item.id === "string" ? item.id.trim() : "";
+  const version = typeof item.version === "number" ? item.version : "";
+  const place = !canHide ? "" : item.state === "PUBLISHED" ? "掲載中　" : "掲載待ち　";
   function hide() {
     if (!canHide || !reason.trim()) return;
     void send("decision", {
@@ -216,9 +219,9 @@ function DamagedReview({ item, duplicateId, send }: ReviewProps) {
         {duplicateId ? "記事IDが重複しています。" : "記事の項目や版を確認できません。"}
         {canHide ? "取り下げのみ可能です。" : "操作を停止しています。"}「更新」で再取得してください。
       </p>
+      <p className="wrap-anywhere">{place}記事ID {id || "確認できません"}　版 {version || "確認できません"}</p>
       {canHide && (
         <div className={styles.decision}>
-          <p className="wrap-anywhere">{item.state === "PUBLISHED" ? "掲載中" : "掲載待ち"}　記事ID {item.id}　版 {item.version}</p>
           <label>
             判断の理由
             <textarea autoComplete="off" maxLength={2000} required value={reason} onChange={e => setReason(e.target.value)} />

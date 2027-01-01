@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canHideDamagedDraft, validDraftFormat, validDraftRow, validReaderFormat, validSixText } from "../src/article-format.ts";
+import { canHideDamagedDraft, validDraftFormat, validDraftRow, validReaderFormat, validSixText, validSlots } from "../src/article-format.ts";
 import { editableFields } from "../src/review-model.ts";
 
 const body = {
@@ -123,6 +123,58 @@ test("unusable holds cannot mount review actions, even when six fields are compl
       {facts: null}, {facts: [null]}, {claims: [{}]}, {flags: [null]},
       {evidence_sources: [{}]}, {history: [{}]}, {findings: [null]}, {question: {}},
     ]) assert.equal(validDraftRow({...item, ...change}), false);
+  }
+});
+
+test("a value that React cannot print marks only its own draft as damaged", () => {
+  const six = { ...draft, state: "HELD", id: "b".repeat(64), version: 1, facts: [], claims: [], flags: [] };
+  const legacy = { ...six };
+  delete legacy.article_format;
+  delete legacy.detail;
+  const broken = { text: "架空" };
+  const claim = { kind: "fact", text: "主張", verdict: "一致", reason: "理由", evidence: [] };
+  const question = { situation: "状況", rationale: "解説", answer: [0, 1], choices: ["案"], conditions: ["条件"], reasons: ["理由"] };
+  const history = { version: 1, edition: 1, action: "approve", seconds: 1, human: "unknown", fields: [], at: "2027-01-01T00:00:00+09:00" };
+  const finding = { field: "title", position: 1, category: "矛盾", reason: "理由" };
+  const slots = { day: "2027-01-01", limit: 5, approved: 1, rank: 1 };
+  const source = { display_name: "架空", url: "https://example.test/", fact_indices: [] };
+  for (const item of [legacy, six]) {
+    for (const state of ["READY", "HELD", "REJECTED", "APPROVED", "PUBLISHED"]) {
+      const row = { ...item, state, claims: [claim] };
+      assert.ok(validDraftRow(row));
+      assert.ok(validDraftRow({ ...row, original_title: "審査期限終了" }));
+      for (const original_title of [broken, ["架空"], 1, true, null]) {
+        assert.equal(validDraftRow({ ...row, original_title }), false, state);
+      }
+    }
+    const shown = { primary: 4, edition: 1, related: [5], slots, claims: [claim], history: [history], findings: [finding],
+      repair_comparison: { resolved: 1, persisting: 0, added: 0 }, auto_repair: { field: "title", reason: "CONTRADICTION" },
+      evidence_sources: [source], flags: [{ claim: 1, code: "actor" }] };
+    assert.ok(validDraftRow({ ...item, ...shown }));
+    for (const key of ["state", "date", "approval_day", "approval_last", "source", "source_kind", "source_date",
+      "source_version", "url", "topic", "why", "strength", "related_note", "issue", "last_reason", "question_issue",
+      "question_scheduled_for", "question_missed_on", "primary", "edition", "slots", "repair_comparison", "auto_repair"]) {
+      assert.equal(validDraftRow({ ...item, [key]: broken, ...(key === "slots" && { slots: { ...slots, day: broken } }),
+        ...(key === "repair_comparison" && { repair_comparison: { resolved: broken } }),
+        ...(key === "auto_repair" && { auto_repair: { field: broken } }) }), false, key);
+    }
+    for (const [list, entry, keys] of [
+      ["claims", claim, ["field", "kind", "text", "verdict", "reason"]], ["history", history, ["version", "edition", "action", "human", "seconds"]],
+      ["findings", finding, ["field", "position", "category", "reason"]], ["evidence_sources", source, ["display_name"]],
+      ["flags", { claim: 1, code: "actor" }, ["claim", "code"]],
+    ]) for (const key of keys) {
+      assert.equal(validDraftRow({ ...item, ...shown, [list]: [{ ...entry, [key]: broken }] }), false, list + "." + key);
+    }
+    assert.equal(validDraftRow({ ...item, related: [broken] }), false);
+  }
+  assert.ok(validDraftRow({ ...legacy, question, previous: { title: "旧" } }));
+  assert.equal(validDraftRow({ ...legacy, previous: { title: broken } }), false);
+  for (const [key, value] of Object.entries(question)) {
+    assert.equal(validDraftRow({ ...legacy, question: { ...question, [key]: Array.isArray(value) ? [broken] : broken } }), false, key);
+  }
+  assert.ok(validSlots(slots));
+  for (const value of [null, "5", [], { ...slots, day: broken }, { ...slots, limit: broken }, { ...slots, approved: null }]) {
+    assert.equal(validSlots(value), false);
   }
 });
 
