@@ -58,7 +58,7 @@ export async function login() {
 export async function finish() {
   const params = new URLSearchParams(location.search);
   const redirect_uri = location.origin + "/";
-  history.replaceState(null, "", redirect_uri);
+  history.replaceState(history.state, "", redirect_uri);
   const pending = sessionStorage.getItem(key);
   sessionStorage.removeItem(key);
   const { state, verifier, at, target } = JSON.parse(pending || "{}");

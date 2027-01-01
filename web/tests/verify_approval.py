@@ -748,6 +748,16 @@ def check_reader(browser, out, width):
         label = f"仮想日　2026年12月{day[8:]}日"
         expect(s.page.locator("header time")).to_contain_text(label)
 
+    # Back from the first article after a login returns to the list, not to the login page.
+    for kind in ("run", "normal"):
+        s = Desk(browser, out, width, kind=kind)
+        s.login()
+        s.page.locator("#link-" + ID_SHORT).click()
+        expect(s.page.locator("#article-title")).to_be_visible()
+        s.page.go_back()
+        expect(s.page.locator("#link-" + ID_SHORT)).to_be_visible()
+        s.close()
+
     # Both virtual days differ from the real day and from the cards' own date.
     s = Desk(browser, out, width)
     s.login()
