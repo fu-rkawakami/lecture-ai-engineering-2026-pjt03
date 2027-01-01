@@ -550,8 +550,8 @@ export function Operations({ privateFeatures, sharedDaily, pilot, actions }: {
           else setDesk(d => d && {
             ...d,
             ...(sharedDaily ? { settings_snapshot: undefined } : {}),
-            articles: d.articles.filter(a => a.id !== payload.id).map(a =>
-              a.reserve_suggestion ? { ...a, reserve_suggestion: false } : a),
+            articles: d.articles.filter(a => a?.id !== payload.id).map(a =>
+              a?.reserve_suggestion ? { ...a, reserve_suggestion: false } : a),
           });
           setStale(true);
           return "保存しましたが、表示は更新前です。「更新」で最新の原稿を取得してください。";

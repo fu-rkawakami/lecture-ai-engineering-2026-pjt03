@@ -45,7 +45,7 @@ def open_desk(browser, out, width, rows):
         if u.path == "/api/admin/decision":
             body = req.post_data_json
             posts.append(body)
-            row = next(d for d in rows if d["id"] == body["id"])
+            row = next(d for d in rows if d and d["id"] == body["id"])
             assert row["version"] == body["version"]
             row.update(
                 version=row["version"] + 1,
@@ -185,6 +185,19 @@ def check_retained(page, rows, posts):
     assert not posts
 
 
+def check_failed_reload(page, rows, posts):
+    _, target, other = rows
+    row = active(page).filter(has_text=target["title"])
+    row.locator("summary").first.click()
+    row.get_by_label("判断の理由").fill("架空の理由")
+    page.route("**/api/admin/desk", lambda r: r.fulfill(status=503), times=1)
+    row.get_by_role("button", name="却下", exact=True).click()
+    expect(page.get_by_text("保存しましたが、表示は更新前です。", exact=False)).to_be_visible()
+    assert _bucket_counts(page)["すべて"] == 2
+    expect(active(page)).to_contain_text(other["title"])
+    assert [p["action"] for p in posts] == ["reject"]
+
+
 CASES = {
     "all": (
         check_all_filter,
@@ -209,6 +222,10 @@ CASES = {
             draft(2, "架空の別原稿"),
             draft(3, "架空の掲載原稿", state="PUBLISHED"),
         ],
+    ),
+    "failed_reload": (
+        check_failed_reload,
+        lambda: [None, draft(1, "架空の却下対象"), draft(2, "架空の別原稿")],
     ),
 }
 
