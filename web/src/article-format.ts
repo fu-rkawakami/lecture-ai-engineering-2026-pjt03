@@ -92,6 +92,47 @@ function validWarnings(item: Draft) {
     new Set(rows.map(w => w.id)).size === rows.length;
 }
 
+const optionalText = (v: unknown) => v == null || typeof v === "string";
+const optionalNumber = (v: unknown) => v == null || typeof v === "number";
+const shownText = [
+  "date", "approval_day", "approval_last", "source", "source_kind", "source_date", "source_version", "url",
+  "topic", "why", "strength", "related_note", "issue", "last_reason", "question_issue",
+  "question_scheduled_for", "question_missed_on",
+] as const;
+
+// The list also shows the slots above the rows, outside any single draft.
+export function validSlots(slots: unknown) {
+  return record(slots) && typeof slots.day === "string" && typeof slots.limit === "number" &&
+    typeof slots.approved === "number" && optionalNumber(slots.rank);
+}
+
+// React throws on an object child, and one such row would take down the whole list.
+// Check every value the review form prints. Absent optional values stay valid.
+function printable(item: Draft) {
+  const q = item.question;
+  return typeof item.state === "string" && shownText.every(key => optionalText(item[key])) &&
+    (item.original_title === undefined || typeof item.original_title === "string") &&
+    optionalNumber(item.primary) && optionalNumber(item.edition) &&
+    (item.related == null || item.related.every(n => typeof n === "number")) &&
+    (item.slots == null || validSlots(item.slots)) &&
+    (q == null || (optionalText(q.situation) && optionalText(q.rationale) &&
+      q.answer.every(n => typeof n === "number") &&
+      [q.choices, q.conditions, q.reasons].every(rows => rows.every(optionalText)))) &&
+    item.claims.every(c => [c.field, c.kind, c.text, c.verdict, c.reason].every(optionalText)) &&
+    item.flags.every(f => optionalNumber(f.claim)) &&
+    (item.history == null || item.history.every(h =>
+      optionalText(h.action) && optionalText(h.human) && h.fields.every(optionalText) &&
+      optionalNumber(h.version) && optionalNumber(h.edition) && optionalNumber(h.seconds))) &&
+    (item.findings == null || item.findings.every(f =>
+      optionalText(f.field) && optionalNumber(f.position) && optionalText(f.category) && optionalText(f.reason))) &&
+    (item.repair_comparison == null || (record(item.repair_comparison) &&
+      Object.values(item.repair_comparison).every(optionalNumber))) &&
+    (item.auto_repair == null || (record(item.auto_repair) &&
+      optionalText(item.auto_repair.field) && optionalText(item.auto_repair.reason))) &&
+    (item.previous == null || Object.values(item.previous).every(optionalText)) &&
+    (item.evidence_sources == null || item.evidence_sources.every(s => optionalText(s.display_name)));
+}
+
 // Validate before reading provenance or mounting the full review form.
 export function validDraftRow(item: Draft) {
   const preview = item.state === "PREVIEW" || item.state === "VERIFIED";
@@ -114,7 +155,7 @@ export function validDraftRow(item: Draft) {
     (item.discovery_source_ids == null || Array.isArray(item.discovery_source_ids)) &&
     (item.evidence_sources == null || (Array.isArray(item.evidence_sources) &&
       item.evidence_sources.every(s => record(s) && Array.isArray(s.fact_indices)))) &&
-    validWarnings(item) && validDraftFormat(item);
+    printable(item) && validWarnings(item) && validDraftFormat(item);
 }
 
 // A projected brief can also be a six-field draft missing its marker and detail.
