@@ -666,6 +666,21 @@ def test_every_version_since_the_approval_is_checked(isolated, ready):
         assert offer(isolated) is None
 
 
+def test_a_decision_hidden_behind_another_is_noticed(isolated, monkeypatch):
+    """Each one names a saved decision, and their number is right. One is never looked at."""
+    key = paper(isolated, monkeypatch)["id"]
+    decide(isolated, "approve_both", key)
+    edit_question(isolated, key)
+    edit_question(isolated, key)
+    rename_run(isolated)
+    assert offer(isolated, key)
+    row = news(isolated, key)
+    entries = row["operator_log"]
+    entries[-2]["version"] = entries[-1]["version"]
+    save(desk(isolated).store, row)
+    assert shown(isolated, key)["state"] == "APPROVED" and offer(isolated, key) is None
+
+
 def test_the_store_failing_is_not_an_answer(isolated, ready, monkeypatch):
     from botocore.exceptions import ReadTimeoutError
 
