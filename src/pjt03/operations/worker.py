@@ -51,16 +51,6 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         if lane != "morning":
             expire(store, now)
         return dict(state="DISABLED")
-    if (
-        lane == "job"
-        and store.settings.purpose == "early"
-        and event in ({"action": "supplement_garden"}, {"action": "review_garden_modes"})
-    ):
-        from .cloud_updates import supplement_garden
-
-        return supplement_garden(
-            store, clock, active(store, now), review_modes=event["action"] == "review_garden_modes"
-        )
     if set(event) != {"scheduled_at"}:
         raise ValueError
     at = datetime.fromisoformat(event["scheduled_at"])
