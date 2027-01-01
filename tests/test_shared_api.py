@@ -600,6 +600,7 @@ def test_window_desk_settings_snapshot_isolated_from_normal_ledger(isolated, mon
         events.unregister("before-parameter-build.dynamodb.*", check_no_normal_ledger)
     assert seen and "GetItem" in seen
 
+    assert win_desk["session_until"] == OWNER_STOP.isoformat()
     win_snap = win_desk["settings_snapshot"]
     assert win_desk["control"] is None
     assert set(win_snap) == {"until", "limit_micro_usd", "enabled", "live"}

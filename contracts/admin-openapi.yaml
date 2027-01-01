@@ -163,6 +163,11 @@ components:
           type: string
           format: date-time
           pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
+        session_until:
+          description: 本人専用の手動運転でのみ返すセッションの利用期限（JST・ISO 8601）。送信期限や設定上の利用期限を表さない。省略時は推定しない。
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
         shared_daily:
           description: 共有日次ロジックによる手動運転か。
           type: boolean
@@ -191,7 +196,9 @@ components:
             pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+09:00$'
       else:
         not:
-          required: [settings_snapshot]
+          anyOf:
+            - required: [settings_snapshot]
+            - required: [session_until]
     SettingsSnapshot:
       description: >-
         手動運転（shared_daily=true）成功時に表示する、この運転で参照する許可設定の読み取り専用スナップショット（server_now と同一の実時刻基準）。

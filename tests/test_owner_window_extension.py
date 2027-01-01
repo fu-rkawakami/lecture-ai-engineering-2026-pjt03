@@ -623,6 +623,10 @@ def test_five_row_migration_real_clock_no_old_draft_leak_no_409(isolated, window
     desk_resp = call(isolated, "admin/desk")
     assert desk_resp["articles"] == []
     assert desk_resp["reviews"] == []
+    assert desk_resp["session_until"] == "2027-01-11T00:00:00+09:00"
+    assert desk_resp["settings_snapshot"]["until"] == "2027-01-01T00:00:00+09:00"
+    for path in ("admin/costs", "admin/discovery", "v1/session", "v1/news"):
+        assert "session_until" not in call(isolated, path)
     assert call(isolated, "v1/news")["items"] == []
     with pytest.raises(ApiError):
         call(isolated, f"v1/news/{old_id}")

@@ -6,6 +6,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import JST
 from pjt03.daily.desk import Desk
 from pjt03.operations import api, console, manual
+from pjt03.operations.owner_window import Window
 from pjt03.operations.shared_run import session
 
 
@@ -90,6 +91,8 @@ def _route(run, store, clock, permit, subject, operator, method, path, query, ev
         api.deny()
     store.check()
     if operator and method == "GET" and path == "/api/admin/desk":
+        if isinstance(run.base, Window):
+            result["session_until"] = run.session_until.astimezone(JST).isoformat()
         # A row can expire while the rest of the dashboard is assembled.
         now = run.clock.now()
         result["articles"] = [

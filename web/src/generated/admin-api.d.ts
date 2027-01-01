@@ -97,6 +97,11 @@ export interface components {
              * @description 手動運転（shared_daily）の業務時刻（JST・ISO 8601）。
              */
             manual_now?: string;
+            /**
+             * Format: date-time
+             * @description 本人専用の手動運転でのみ返すセッションの利用期限（JST・ISO 8601）。送信期限や設定上の利用期限を表さない。省略時は推定しない。
+             */
+            session_until?: string;
             /** @description 共有日次ロジックによる手動運転か。 */
             shared_daily?: boolean;
             /** @description 手動運転（shared_daily=true）成功時のみ返す、この運転で参照する許可設定の読み取り専用スナップショット。通常運転では省略する。 */
