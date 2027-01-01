@@ -499,6 +499,13 @@ def test_the_last_moment_of_a_receipt(opened):
     assert opened.total() == 1
 
 
+def test_an_ended_receipt_comes_before_an_old_question(opened):
+    old = dict(question_version="0" * 64)
+    assert opened.refused(**old) == (409, "STALE_QUESTION")
+    opened.clock.advance(900)
+    assert opened.refused(**old) == (409, ENDED)
+
+
 def test_an_unknown_receipt_is_refused_after_the_article_is_checked(opened):
     other = dict(operation_id="x" * 32)
     assert opened.refused(**other) == (409, ENDED)
