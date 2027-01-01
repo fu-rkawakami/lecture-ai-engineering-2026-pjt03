@@ -184,7 +184,7 @@ type ReviewProps = {
   onRefresh?: () => void;
   daily: boolean;
   sharedDaily?: boolean;
-  // Changes after every approval and every reopening of the run. Each ends all confirmations.
+  // Changes after every reload, every approval and every reopening of the run.
   epoch?: number;
   sourceDisplayNames?: ReadonlyMap<string, string>;
 };
@@ -266,7 +266,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
     (item.fact_replay ? "補完稿の掲載は当日限りです。翌日に繰り越しません。" : "");
   const terms = six ? JSON.stringify([item.edition, item.date, publication, item.approval_day, item.approval_last, item.approval_closed, item.expired, item.carried,
     reserve, item.fact_replay, item.slots, position, sharedDaily, human, epoch]) : "";
-  // Only unchanged warnings from a background poll keep their identity.
+  // A reload keeps the identity of unchanged warnings.
   const initial = { key, terms, warnings: item.warnings, checked: false, lapsed: false,
     decisions: {} as Partial<Record<string, WarningReview["decision"]>> };
   const [confirmation, setConfirmation] = useState(initial);

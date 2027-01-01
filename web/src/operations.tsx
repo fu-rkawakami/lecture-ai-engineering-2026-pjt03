@@ -76,15 +76,17 @@ type LocalDeskFields = {
 
 type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
 
-// Only a background poll may reuse the warning list checked in the open review.
-function polledDesk(current: Desk | undefined, latest: Desk): Desk {
+// Keep the judged warning list while the version, text, evidence and warnings are all the same.
+const reviewed = ({ warnings, facts, claims, source_version }: Draft) =>
+  JSON.stringify([warnings, facts, claims, source_version]);
+function keepJudged(current: Desk | undefined, latest: Desk): Desk {
   if (!current) return latest;
   const prior = new Map(current.articles.filter(row => row?.warnings).map(row => [row.id, row]));
   if (!prior.size) return latest;
   const articles = latest.articles.map(row => {
     const old = row?.warnings && prior.get(row.id);
     if (!old || old.version !== row.version || !sixKeys.every(field => old[field] === row[field]) ||
-        JSON.stringify(old.warnings) !== JSON.stringify(row.warnings)) return row;
+        reviewed(old) !== reviewed(row)) return row;
     return { ...row, warnings: old.warnings };
   });
   return { ...latest, articles };
@@ -334,7 +336,12 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
   const [notice, setNotice] = useState("");
   // After an approval the list moves to the next draft. Keep the result in view.
   const [pinned, setPinned] = useState(false);
-  const [approvals, setApprovals] = useState(0);
+  // Every reload and every approval sent ends the final check of all drafts.
+  const [epoch, setEpoch] = useState(0);
+  const reload = (latest: Desk) => {
+    setEpoch(n => n + 1);
+    setDesk(current => keepJudged(current, latest));
+  };
   const unsure = useRef<{ name: string; id: unknown; version: unknown }>(undefined);
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
   const [report, setReport] = useState("");
@@ -401,7 +408,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
       }
       setStale(false);
       setPollStopped(false);
-      setDesk(latest);
+      reload(latest);
       if ((section === "運転実績" && !hasPerformance(latest)) ||
           (section === "AI評価" && !latest.insights)) setSection("原稿");
       const sent = unsure.current;
@@ -446,8 +453,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         }
         const row = (from?: Desk) => JSON.stringify(from?.articles.find(a => a?.id === id));
         if (row(latest) !== row(desk)) {
-          setApprovals(n => n + 1);
-          setDesk(latest);
+          reload(latest);
           return "内容または掲載の条件が変わったため、" + approved + "の承認を送信していません。もう一度確認してください。";
         }
       }
@@ -455,14 +461,14 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
       try {
         const r = await admin<{ ok: boolean }>(path, payload).finally(() => {
           // A repeated press must not approve the draft that takes this one's place.
-          if (approved) setApprovals(n => n + 1);
+          if (approved) setEpoch(n => n + 1);
         });
         if (!r.ok) throw Error();
         saved = true;
         setResults(undefined);
         setReport("");
         setCosts(undefined);
-        setDesk(await loadDesk());
+        reload(await loadDesk());
         if (onSaved) {
           advanced = true;
           onSaved();
@@ -524,7 +530,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         setReport("");
         setCosts(undefined);
         try {
-          setDesk(await loadDesk());
+          reload(await loadDesk());
           setNotice(
             res.status === 200 && res.outcome === "unchanged"
               ? "全案見送り・追加指示なしのため、原稿は変更されていません。"
@@ -597,7 +603,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
           const epoch = deskEpoch.current;
           try {
             const latest = await loadDesk();
-            if (!disposed && epoch === deskEpoch.current) setDesk(current => polledDesk(current, latest));
+            if (!disposed && epoch === deskEpoch.current) setDesk(current => keepJudged(current, latest));
           } catch (error) {
             if (disposed) return;
             if (epoch === deskEpoch.current) {
@@ -858,7 +864,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} epoch={approvals + opened} stopped={stopped} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={sharedDaily || !limited || !!desk.discovery_enabled} />
+                  <ReviewQueue desk={desk} epoch={epoch + opened} stopped={stopped} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={sharedDaily || !limited || !!desk.discovery_enabled} />
                 </>
               )}
               {section === "情報源" && (
