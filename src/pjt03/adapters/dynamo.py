@@ -138,9 +138,9 @@ class Store:
             ExpressionAttributeValues=pack({":rev": revision}),
         )
 
-    def absent(self, pk: str, sk: str) -> dict:
-        """A transaction item that holds only while there is no such row."""
-        return self._condition(pk, sk, "attribute_not_exists(pk)")
+    def absent(self, pk: str, sk: str, field: str = "pk") -> dict:
+        """A transaction item that holds only while there is no such row, or no such field on it."""
+        return self._condition(pk, sk, f"attribute_not_exists({field})")
 
     def get(self, pk: str, sk: str) -> Row:
         response = self.client.get_item(

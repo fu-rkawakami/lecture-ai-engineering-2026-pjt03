@@ -280,6 +280,38 @@ def test_a_pin_during_an_earlier_resume_wins(isolated, run, monkeypatch):
     assert refused.type is Conflict
 
 
+@pytest.mark.parametrize("during", [False, True])
+def test_preparing_a_run_never_follows_a_pin(isolated, run, monkeypatch, during):
+    """A terminal without the setting leaves no permission behind, whenever the pin came."""
+    base, clock = isolated
+    manual.switch(base, clock, "owner", RUN, enabled=False)
+    args = dict(permit_data=permission(base), routes=ROUTES, bulletins=[])
+    win = Window(base, NEXT)
+    transact, pinned = Store._transact, []
+
+    def pin_first(self, actions):
+        if not pinned:
+            pinned.append(None)
+            pin_elsewhere(isolated, monkeypatch, run)
+            pinned[0] = table(base)
+        transact(self, actions)
+
+    if during:
+        monkeypatch.setattr(Store, "_transact", pin_first)
+    else:
+        pin_elsewhere(isolated, monkeypatch, run)
+        pinned.append(table(base))
+    try:
+        prepare(win, clock, "owner", **args)
+    except REFUSALS as exc:
+        refused = type(exc)
+    else:
+        refused = None
+    assert table(base) == pinned[0]  # No permission row, and the pin is whole.
+    assert pinned[0][CURRENT]["ledger_id"] == RUN
+    assert refused is Conflict
+
+
 def test_a_deletion_from_before_the_pin_is_refused(isolated, run, monkeypatch):
     base, clock = isolated
     store = shared_run.session(run)[0]
@@ -465,6 +497,8 @@ def test_a_stop_while_sending_keeps_the_reservation(isolated, monkeypatch):
 
 def test_a_pinned_ledger_is_never_started_over(isolated, run, monkeypatch):
     base, clock = isolated
+    args = dict(permit_data=permission(base), routes=ROUTES, bulletins=[])
+    prepare(Window(base, NEXT), clock, "owner", **args)  # Ready before the pin.
     pin(isolated, monkeypatch, run)
     manual.switch(base, clock, "owner", RUN, enabled=False)
     before = table(base)
@@ -473,8 +507,8 @@ def test_a_pinned_ledger_is_never_started_over(isolated, run, monkeypatch):
         begin(isolated, monkeypatch, run_id=NEXT, replace=revision)
     monkeypatch.delenv("EDITORIAL_LEDGER_ID")
     with pytest.raises(ApiError, match="UNAVAILABLE"):
-        begin(isolated, monkeypatch, run_id=NEXT, replace=revision)
-    assert base.get(*CURRENT) == before[CURRENT]
+        shared_run.start(Window(base, NEXT), clock, "owner", replace=revision)
+    assert table(base) == before
     monkeypatch.setenv("EDITORIAL_LEDGER_ID", RUN)
     for pk in ("OWNER_SETUP", "OWNER_CONTROL"):  # Not even when its permission is gone.
         for key in [k for k in before if k[0] == SIM + pk]:

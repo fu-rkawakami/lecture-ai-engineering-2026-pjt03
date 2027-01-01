@@ -111,4 +111,9 @@ def prepare(store, clock, owner, *, permit_data, routes, bulletins):
     discovery.configure(binding, routes)
     for name in bulletins:
         bulletin_updates.register(binding, name, clock.now(), checked=True, owner_approved=True)
-    store.commit(binding, dict(pk="CONTROL", sk="PERMISSION", data=permit_data))
+    store.commit(
+        binding,
+        dict(pk="CONTROL", sk="PERMISSION", data=permit_data),
+        # The server may not name the ledger yet, while another terminal has pinned it.
+        extra_checks=[store.absent(*CURRENT, "ledger_id")],
+    )
