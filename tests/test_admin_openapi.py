@@ -431,6 +431,26 @@ def test_revision_request_validation(contract):
         assert not v.is_valid(bad)
 
 
+def test_optional_freshness_hours(env, contract):
+    start(env)
+    op = contract.schema["paths"]["/discovery"]["get"]
+    assert op["security"] == [{"Operator": []}]
+    report = _validator(contract, op["responses"]["200"]["content"]["application/json"]["schema"])
+    board = call(env, "admin/discovery")
+    report.validate(board)
+    assert board.pop("freshness_hours") == 168
+    article = _validator(contract, {"$ref": "#/components/schemas/DeskArticle"})
+    for schema, old in (
+        (report, board),
+        (article, dict(discovery_source_ids=None, evidence_sources=None)),
+    ):
+        schema.validate(old)
+        for value in (72, 168):
+            schema.validate(dict(old, freshness_hours=value))
+        for bad in (None, "72", 7, 169, True):
+            assert not schema.is_valid(dict(old, freshness_hours=bad))
+
+
 def test_desk_article_legacy_and_correction_shapes(contract):
     v = _validator(contract, {"$ref": "#/components/schemas/DeskArticle"})
     legacy = {"discovery_source_ids": None, "evidence_sources": None}

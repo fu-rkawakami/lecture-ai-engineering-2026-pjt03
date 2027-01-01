@@ -1479,6 +1479,7 @@ def test_owner_only_fresh_paper_review(isolated, fresh_review):
     response = call(isolated, "admin/desk")
     (item,) = response["articles"]
     assert item["owner_review_until"] == end.isoformat()
+    assert "freshness_hours" not in item
     assert item["id"] == row["sk"] and item["version"] == row["revision"]
     assert item["facts"] == row["evidence"]["facts"] and item["claims"]
     assert item["approval_closed"] and not item["editable"] and not item["returnable"]

@@ -231,6 +231,7 @@ def test_saved_fact_replay_shared_limit_no_rollover_and_no_refill(isolated, mixe
     articles = dashboard["articles"]
     assert len(articles) == 6
     assert {a["id"] for a in articles if a.get("fact_replay")} == set(ids)
+    assert all(a["freshness_hours"] == 72 for a in articles if a.get("fact_replay"))
     assert all(a["slots"] == dict(day=str(day), limit=5, approved=0) for a in articles)
     assert all(
         not a["returnable"] and a["approval_last"] == str(day)
@@ -254,7 +255,8 @@ def test_saved_fact_replay_shared_limit_no_rollover_and_no_refill(isolated, mixe
     issue = desk.publish()
     assert issue["ids"] == [a["id"] for a in ranked[:5]]
     assert issue["carry"] == 0 and issue["replay_overflow"] == 1
-    assert next(a for a in desk.admin() if a["id"] == overflow)["publication_closed"]
+    closed = next(a for a in desk.admin() if a["id"] == overflow)
+    assert closed["publication_closed"] and "freshness_hours" not in closed
     assert "fact_replay" not in desk.detail(ranked[1]["id"])
     today = call(isolated, "admin/desk")["insights"]["days"][-1]
     assert today["fact_replay"] == dict(drafts=5, approved=5, published=4)

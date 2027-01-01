@@ -26,6 +26,22 @@ paths:
         '403': { description: 本人以外のアクセス、許可の失効、許可されていない操作 }
         '409': { description: 運転状態が変化したため再確認が必要 }
         default: { description: 要求が不正、または運営データを取得できない }
+  /discovery:
+    get:
+      operationId: getAdminDiscovery
+      summary: 運営画面の候補一覧と対象配信日の鮮度基準を取得する
+      security:
+        - Operator: []
+      responses:
+        '200':
+          description: 候補がない場合も対象配信日を返す。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DiscoveryReport' }
+        '401': { description: 認証が必要 }
+        '403': { description: 本人以外のアクセス、許可の失効、許可されていない操作 }
+        '409': { description: 運転状態が変化したため再確認が必要 }
+        default: { description: 要求が不正、または候補一覧を取得できない }
   /release/proposals:
     post:
       x-implementation-status: implemented
@@ -543,6 +559,9 @@ components:
       if: { required: [correction] }
       then: { $ref: '#/components/schemas/CorrectionArticle' }
       properties:
+        freshness_hours:
+          description: 掲載判断に使う原稿の対象配信日に適用する鮮度上限（時間）。旧版・事実再掲・有効な繰越の有無を反映する。掲載可否や個別の出典期限は別に確認する。
+          $ref: '#/components/schemas/FreshnessHours'
         owner_review_until:
           description: 本人限定の手動運転で新たに許可した論文の審査表示に限り返す実時刻の期限（JST・秒単位）。server_now と同じ基準で、期限到来時から一覧・詳細とも表示しない。他の原稿では省略する。
           type: string
@@ -1044,6 +1063,18 @@ components:
         drafted: { $ref: '#/components/schemas/Measurement' }
         judge_hold: { $ref: '#/components/schemas/Measurement' }
         validation_hold: { $ref: '#/components/schemas/Measurement' }
+    FreshnessHours:
+      type: integer
+      enum: [72, 168]
+    DiscoveryReport:
+      type: object
+      additionalProperties: true
+      required: [day]
+      properties:
+        day: { type: string, format: date }
+        freshness_hours:
+          description: 配信日の朝7時（JST）を基準とする新規候補の鮮度上限（時間）。手動運転の適用規則を反映する。日付のみの資料や繰越原稿の判定には流用せず、省略時は推定しない。
+          $ref: '#/components/schemas/FreshnessHours'
     Discovery:
       type: object
       additionalProperties: false

@@ -559,6 +559,7 @@ class Desk:
                         and item["state"] == "APPROVED"
                     ):
                         item["publication_closed"] = True
+                        item.pop("freshness_hours", None)
                 continue
             limit = self.publication_limit(day)
             if limit is None:
@@ -647,6 +648,19 @@ class Desk:
                 and not any(e["action"] == "reject" for e in row.get("operator_log", []))
             ):
                 view["expired"] = True
+            if (
+                self.permit.purpose in ("early", "daily")
+                and "owner_review" not in row
+                and not view.get("expired")
+                and row["state"] in ("READY", "APPROVED")
+            ):
+                day = date.fromisoformat(view.get("approval_day", row["due"]))
+                if row["state"] == "APPROVED":
+                    # After the morning publication window an unlisted approval
+                    # can only compete in a later edition, even after evidence cleanup.
+                    day = max(day, now.date() + timedelta(days=int(now.time() >= time(7, 15))))
+                if row["state"] == "APPROVED" or now <= approval_cutoff(row):
+                    view["freshness_hours"] = early.publication_age(row, day) // 3600_000
             if "auto_repair" in row:
                 view["auto_repair"] = row["auto_repair"]
             if "previous" in row and millis(now) // 1000 < row["review_until"]:

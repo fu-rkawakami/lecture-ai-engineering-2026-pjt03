@@ -102,6 +102,7 @@ def draft(isolated, monkeypatch):
     scoped.commit(row, night)
     calls.clear()
     (item,) = call(isolated, "admin/desk")["articles"]
+    assert item["freshness_hours"] == 72  # Legacy row under a newer frozen policy.
     yield item
     assert not calls and base.get("NEWS", item["id"]) == original
     assert not list(base.query("DECISION#" + item["id"], ""))
@@ -162,6 +163,7 @@ def test_shared_discovery_is_read_only(isolated):
     shared_run.start(*isolated, "owner")
     assert call(isolated, "admin/desk")["discovery_enabled"]
     board = call(isolated, "admin/discovery")
+    assert board["day"] == "2026-12-18" and board["freshness_hours"] == 168
     assert not board["can_draft"] and not board["can_register"] and not board["next_at"]
     assert "rules_until" not in board and "draft_until" not in board
     with pytest.raises(ApiError):
@@ -316,6 +318,7 @@ def test_shared_publishes_all_eligible_without_slot_or_reserve_hints(isolated, m
     assert shared_run.execute(run)["state"] == "DONE"
     items = call(isolated, "admin/desk")["articles"]
     assert len(items) > 5
+    assert all(i["date"] == "2026-12-19" and i["freshness_hours"] == 168 for i in items)
     assert Desk(store, sim, permit).review_limit(target) == 20
     assert save(isolated, items[0], "approve_both")["ok"]
     assert all(
