@@ -210,7 +210,7 @@ def _search_snapshot(batch, plan):
 
 
 def _manual_papers_missing(store, binding, day, *, existing=None, events=None):
-    """In manual runs only, treat missing INBOX completion as uncollected, never EMPTY."""
+    """In manual runs only, trust EMPTY only when INBOX is DONE with count == 0."""
     from .owner_window import window
 
     if window(store) is None or binding.get("purpose") != "early":
@@ -222,10 +222,15 @@ def _manual_papers_missing(store, binding, day, *, existing=None, events=None):
         and run.get("grant") == binding.get("grant")
         and run.get("purpose") == "early"
         and run.get("day") == slot
+        and run.get("count") == 0
     ):
         return False
     if events is not None:
-        return not events and not getattr(events, "source_failure", "")
+        return (
+            not events
+            and not getattr(events, "held", 0)
+            and not getattr(events, "source_failure", "")
+        )
     if existing is None:
         return False
     arxiv = next(
@@ -236,6 +241,7 @@ def _manual_papers_missing(store, binding, day, *, existing=None, events=None):
         and arxiv.get("status") == "EMPTY"
         and existing.get("paper_failure") not in _PAPER_FAILURES
         and not existing.get("papers_failed")
+        and not existing.get("papers_obtained")
     )
 
 

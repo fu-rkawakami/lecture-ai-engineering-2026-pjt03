@@ -1,5 +1,7 @@
 """Persist aggregate discovery results before the candidate board expires at 06:45."""
 
+from datetime import date
+
 from pjt03.common.config import OperationsLedger, digest, encoded
 
 from . import funnel
@@ -103,7 +105,7 @@ def capture(store, run, tally=None):
                 else dict(status="PENDING")
             }
         return
-    from pjt03.operations.discovery import BOARD
+    from pjt03.operations.discovery import BOARD, _manual_papers_missing
 
     fingerprint = digest(encoded(plan))
     board = store.get(BOARD, run["sk"])
@@ -136,7 +138,10 @@ def capture(store, run, tally=None):
         ):
             run["record_counts"] = dict(counts)
         run["route_plan"] = fingerprint
-        source_outcomes.capture(run, board, binding)
+        papers_pending = _manual_papers_missing(
+            store, binding, date.fromisoformat(run["sk"]), existing=board
+        )
+        source_outcomes.capture(run, board, binding, papers_pending=papers_pending)
         funnel.capture(run, board, tally)
         if board.get("progress"):
             run["discovery_progress"] = board["progress"]
