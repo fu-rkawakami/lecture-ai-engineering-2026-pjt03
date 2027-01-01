@@ -63,9 +63,11 @@ export function draftStatus(item: Draft): string {
   return item.state;
 }
 
+export const unknownDay = "掲載候補日　不明";
+
 export function publicationLabel(item: Draft): string {
   if (!["READY", "CARRIED", "APPROVED", "NO_CANDIDATE"].includes(draftStatus(item))) return "";
-  if (item.publication_day === undefined) return "掲載候補日　不明";
+  if (item.publication_day === undefined) return unknownDay;
   return item.publication_day === null ? "掲載候補なし" : `掲載候補日　${item.publication_day}（予定）`;
 }
 
