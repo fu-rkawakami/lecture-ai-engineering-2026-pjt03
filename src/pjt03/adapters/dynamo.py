@@ -1,5 +1,7 @@
 """One DynamoDB write path for fixtures, DynamoDB Local and future deployment."""
 
+import re
+from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -211,11 +213,15 @@ class Store:
         active_grant: str | None = None,
         setup_revision: int | None = None,
         unchanged: tuple[tuple[str, str, int | None], ...] = (),
+        view: str | None = None,
+        before_send: Callable[[], None] | None = None,
     ) -> None:
         """Use the previous revision of every changed row as a compare-and-swap.
         Unchanged rows must match the supplied revision, or be absent for None.
         For an owned operation the first item is RUN. It also checks owner and expiry
         inside that same Put, including when a worker releases its lease.
+        `view` names the STATS row whose views are raised by one.
+        `before_send` runs after every other read and check. If it raises, nothing is sent.
         """
         actions = []
         if active_grant is not None:
@@ -275,12 +281,50 @@ class Store:
                 put["ExpressionAttributeNames"]["#who"] = "owner"
                 put["ExpressionAttributeValues"].update(pack({":who": owner, ":now": now}))
             actions.append({"Put": put})
+        if view is not None:
+            actions.append(self._one_more_view(view))
         actions.extend(self._extra_checks())
-        self._transact(actions)
+        if before_send is None:
+            self._transact(actions)
+        else:
+            self._transact(actions, before_send)
         for row in rows:
             row["revision"] = row.get("revision", 0) + 1
 
-    def _transact(self, actions):
+    def _one_more_view(self, sk: str) -> dict:
+        """Plain `ADD` requests may still be raising this number without a revision.
+
+        So the number that was read is a condition too. Everything else stays as it is stored.
+        """
+        key = self.key("STATS", sk)
+        read = self.client.get_item(TableName=self.table, Key=key, ConsistentRead=True)
+        item = read.get("Item")
+        if item is None:
+            first = key | pack(dict(views=1, revision=1))
+            missing = "attribute_not_exists(pk)"
+            return {"Put": dict(TableName=self.table, Item=first, ConditionExpression=missing)}
+        values = {":" + name: item[name] for name in ("views", "revision") if name in item}
+        if "views" not in item or any(
+            not re.fullmatch("[1-9][0-9]*", value.get("N", "")) for value in values.values()
+        ):
+            raise Hold("STORE_CONFLICT")
+        views, revision = (
+            int(values[":" + name]["N"]) if name in item else 0 for name in ("views", "revision")
+        )
+        same = "#revision = :revision" if revision else "attribute_not_exists(#revision)"
+        return {
+            "Put": {
+                "TableName": self.table,
+                "Item": item | pack(dict(views=views + 1, revision=revision + 1)),
+                "ConditionExpression": "#views = :views AND " + same,
+                "ExpressionAttributeNames": {"#views": "views", "#revision": "revision"},
+                "ExpressionAttributeValues": values,
+            }
+        }
+
+    def _transact(self, actions, before_send=None):
+        if before_send is not None:
+            before_send()
         try:
             self.client.transact_write_items(TransactItems=actions)
         except ClientError as exc:

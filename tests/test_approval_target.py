@@ -42,7 +42,7 @@ TARGET = dict(ledger=RUN, run=RUN, readers="owner")
 NEXT_DAY = DUE_DAY + timedelta(days=1)
 
 
-def prepare(isolated, monkeypatch, *, ends=(END, END), pinned=True):
+def prepare(isolated, monkeypatch, *, ends=(END, END), pinned=True, with_question=False):
     """Two reviewed articles on the business day's first minute. Real time is weeks later."""
     isolated[1].at = NOW
     rows = []
@@ -52,7 +52,7 @@ def prepare(isolated, monkeypatch, *, ends=(END, END), pinned=True):
             row = _build_release_article(
                 event, grant=setup["grant"], plan=setup["discovery_plan"], state="READY"
             )
-            row.update(with_question=False)
+            row.update(with_question=with_question)
             row["release"]["rights"]["until"] = millis(end)
             row["proof_binding"] = proof_binding(row)
             rows.append(row)

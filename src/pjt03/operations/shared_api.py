@@ -2,24 +2,9 @@
 
 from datetime import date
 
-from pjt03.adapters.dynamo import Conflict
 from pjt03.daily.desk import Desk
 from pjt03.operations import api, console, manual
 from pjt03.operations.shared_run import session
-
-
-def _count(store, day, article, metric):
-    # Use the scoped store's revision checks. A direct UpdateItem would bypass isolation.
-    key = day + "#" + article
-    for _ in range(3):
-        row = store.get("STATS", key) or dict(pk="STATS", sk=key)
-        row[metric] = row.get(metric, 0) + 1
-        try:
-            store.commit(row)
-            return
-        except Conflict:
-            continue
-    raise Conflict
 
 
 def _admin(store, clock, method, path, query, event, flags, *, server_clock):
@@ -104,7 +89,6 @@ def _route(run, store, clock, permit, subject, operator, method, path, query, ev
             path.removeprefix("/api/v1/"),
             query,
             event,
-            count_metric=_count,
         )
     else:
         api.deny()

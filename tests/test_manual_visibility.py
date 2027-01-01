@@ -461,13 +461,13 @@ def test_end_reached_during_a_request_blocks_operation_and_answer(isolated, monk
 
     # The request starts while the article is live. The wall clock reaches END
     # before the article is read.
-    original = Desk.detail
+    original = Desk.publication  # Desk.detail reads through it too.
 
     def cross(self, id):
         clock.at = END
         return original(self, id)
 
-    monkeypatch.setattr(Desk, "detail", cross)
+    monkeypatch.setattr(Desk, "publication", cross)
 
     # GET must fail with 404 UNAVAILABLE and issue NO new OP.
     clock.at = END - timedelta(milliseconds=1)
