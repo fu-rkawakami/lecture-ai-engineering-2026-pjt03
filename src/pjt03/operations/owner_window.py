@@ -19,6 +19,14 @@ def enabled():
     return os.environ.get("MANUAL_ENABLED") == "true"
 
 
+def ledger_id():
+    """The editorial ledger that the server names, or None before the move to one ledger."""
+    value = os.environ.get("EDITORIAL_LEDGER_ID")
+    if value is not None and not re.fullmatch("[a-f0-9]{32}", value):
+        raise Hold("CONFIG_INVALID")
+    return value
+
+
 class Window(Store):
     """Permissions and the stop switch of one run. Articles and attempts need shared_run.Scoped."""
 
@@ -34,11 +42,18 @@ class Window(Store):
         ):
             raise Hold("PURPOSE_DENIED")
         self.run_id = run_id
-        # The only place that names a run's ledger. Nothing else builds it from the run ID.
-        self.prefix = "SIM#" + run_id + "#"
+        self.ledger_id = ledger_id()
+        # The only place that names a ledger. The run ID names it only until it is pinned.
+        self.prefix = "SIM#" + (self.ledger_id or run_id) + "#"
         self._pending_checks: tuple[dict, ...] = ()
 
+    def confirm(self):
+        """Refuse every later key when the server no longer names the ledger opened here."""
+        if self.ledger_id != ledger_id():
+            raise Hold("PURPOSE_DENIED")
+
     def partition(self, pk):
+        self.confirm()
         if pk in ("SETUP", "CONTROL"):
             return self.prefix + "OWNER_" + pk
         if pk in (CURRENT[0], self.prefix + "SETUP", self.prefix + "CONTROL"):
@@ -78,6 +93,8 @@ def prepare(store, clock, owner, *, permit_data, routes, bulletins):
 
     if not isinstance(store, Window) or not owner or owner != os.environ.get("OWNER_SUB"):
         raise Hold("PERMISSION_DENIED")
+    if store.ledger_id is not None:
+        raise Hold("PURPOSE_DENIED")  # A pinned ledger is never initialized again.
     permit = runtime.permit_for(store, permit_data)
     if store.get("SETUP", "READY"):
         raise Hold("INVALID_PERMISSION")

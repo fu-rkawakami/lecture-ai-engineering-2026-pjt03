@@ -147,7 +147,7 @@ def test_a_lost_revision_is_not_a_missing_row(isolated, run, monkeypatch):
     marker = base.get(*CURRENT)
     stop = dict(pk=SIM + "PROBE_STOP", sk="openai", stopped=False)
     base.client.put_item(TableName=base.table, Item=pack(stop))
-    with pytest.raises(KeyError, match="revision"):  # Refused before anything is written.
+    with pytest.raises(Hold, match="STORE_CONFLICT"):  # Refused before anything is written.
         begin(isolated, monkeypatch, run_id="c" * 32, replace=marker["revision"])
     assert base.get(*CURRENT) == marker
 

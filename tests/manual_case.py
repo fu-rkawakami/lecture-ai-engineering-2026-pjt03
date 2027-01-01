@@ -55,6 +55,23 @@ def current(env):
     return manual.current(*env, "owner")
 
 
+def pin(env, monkeypatch, run, *, run_id=None):
+    """Move a run to the pinned ledger, as the operator would, and resume it.
+
+    With `run_id`, the current row then names another run on that same ledger. No operation does
+    this yet, but nothing may mistake the one ID for the other.
+    """
+    base, clock = env
+    ledger = run.marker["run_id"]
+    manual.switch(base, clock, "owner", ledger, enabled=False)
+    monkeypatch.setenv("EDITORIAL_LEDGER_ID", ledger)
+    run = shared_run.pin(base, clock, "owner", ledger, run.marker["revision"])
+    if run_id:
+        base.commit(dict(run.marker, run_id=run_id))
+    manual.switch(base, clock, "owner", run_id or ledger, enabled=True)
+    return current(env)
+
+
 def inputs(run, **changes):
     """A batch the owner allows to send. Model calls are replaced before the transport."""
     real = run.clock.now()

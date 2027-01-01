@@ -622,6 +622,8 @@ run "manual_has_no_end_date_and_only_its_own_keys" {
   assert {
     condition = (
       !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "MANUAL_ENABLED") &&
+      alltrue([for fn in aws_lambda_function.runtime : !contains(keys(fn.environment[0].variables), "EDITORIAL_LEDGER_ID")]) &&
+      local.manual_run == "SIM#????????????????????????????????#" &&
       alltrue([for name in ["web", "admin"] : aws_lambda_function.runtime[name].environment[0].variables["MANUAL_ENABLED"] == "true"]) &&
       toset(keys(local.manual_access)) == toset(["web", "admin"]) &&
       alltrue([for entry in flatten(values(local.manual_access)) : (
@@ -688,6 +690,7 @@ run "private_manual_editor" {
       aws_lambda_function.editor[0].handler == "bootstrap.editor" &&
       aws_lambda_function_event_invoke_config.editor[0].maximum_retry_attempts == 0 &&
       aws_lambda_function.editor[0].environment[0].variables["LIVE_ENABLED"] == "false" &&
+      !contains(keys(aws_lambda_function.editor[0].environment[0].variables), "EDITORIAL_LEDGER_ID") &&
       aws_lambda_function.runtime["job"].environment[0].variables["OPENAI_SECRET_ARN"] == "" &&
       local.editor_secret.Condition.StringEquals["secretsmanager:VersionStage"] == "AWSCURRENT" &&
       endswith(local.editor_secret.Condition.ArnEquals["lambda:SourceFunctionArn"], ":function:pjt03-course-operations-editor") &&
@@ -702,4 +705,84 @@ run "private_manual_editor" {
     )
     error_message = "The editor must stay isolated from the schedule and cannot grant itself permission."
   }
+}
+
+run "pinned_owner_ledger" {
+  command = apply
+  variables {
+    early               = true
+    manual_enabled      = true
+    owner_sub           = "00000000-0000-0000-0000-000000000000"
+    editorial_ledger_id = "0123456789abcdef0123456789abcdef"
+    editor_zip_path     = "editor.tf"
+    openai_secret_arn   = "arn:aws:secretsmanager:us-east-1:000000000000:secret:pjt03-course-editorial/openai-api-key-ABCdef"
+  }
+  assert {
+    condition = (
+      alltrue([for fn in [aws_lambda_function.runtime["web"], aws_lambda_function.runtime["admin"], aws_lambda_function.editor[0]] :
+        lookup(fn.environment[0].variables, "EDITORIAL_LEDGER_ID", "") == var.editorial_ledger_id
+      ]) &&
+      !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "EDITORIAL_LEDGER_ID") &&
+      try(toset(one(jsondecode(aws_iam_role_policy.runtime["job"].policy).Statement).Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]), false) &&
+      alltrue([for job in aws_scheduler_schedule.job : job.state == "DISABLED"])
+    )
+    error_message = "Only the three owner functions may receive the pinned ledger. The former worker must retain only logging."
+  }
+  assert {
+    condition = alltrue([for policy in [
+      aws_iam_role_policy.runtime["web"].policy, aws_iam_role_policy.runtime["admin"].policy, aws_iam_role_policy.editor[0].policy
+      ] : strcontains(policy, "SIM#${var.editorial_ledger_id}#") && alltrue([
+        for rule in jsondecode(policy).Statement : try(
+          rule.Resource == local.database && rule.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
+          alltrue([for key in rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] :
+            startswith(key, "SIM#${var.editorial_ledger_id}#") || contains(["MANUAL#SETUP", "PROBE_DAY#*", "PROBE_DAY#????-??-??"], key)
+          ]), false
+        ) if rule.Action != "secretsmanager:GetSecretValue" && !try(toset(rule.Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]), false)
+      ])
+    ])
+    error_message = "No owner role may retain an unscoped table grant or a wildcard across old ledgers."
+  }
+}
+
+run "reject_ledger_wildcard" {
+  command = plan
+  variables {
+    early               = true
+    manual_enabled      = true
+    owner_sub           = "00000000-0000-0000-0000-000000000000"
+    editorial_ledger_id = "0123456789abcdef0123456789abcde*"
+  }
+  expect_failures = [var.editorial_ledger_id]
+}
+
+run "reject_ledger_on_daily_stack" {
+  command = plan
+  variables {
+    editorial_ledger_id = "0123456789abcdef0123456789abcdef"
+  }
+  expect_failures = [var.editorial_ledger_id]
+}
+
+run "reject_ledger_during_cleanup" {
+  command = plan
+  variables {
+    early               = true
+    manual_enabled      = true
+    owner_sub           = "00000000-0000-0000-0000-000000000000"
+    editorial_ledger_id = "0123456789abcdef0123456789abcdef"
+    cleanup_start       = "2026-12-27T15:00:00Z"
+  }
+  expect_failures = [var.editorial_ledger_id]
+}
+
+run "reject_ledger_with_schedule" {
+  command = plan
+  variables {
+    early               = true
+    enabled             = true
+    manual_enabled      = true
+    owner_sub           = "00000000-0000-0000-0000-000000000000"
+    editorial_ledger_id = "0123456789abcdef0123456789abcdef"
+  }
+  expect_failures = [var.editorial_ledger_id, aws_dynamodb_table.operations]
 }

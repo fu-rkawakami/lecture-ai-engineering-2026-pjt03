@@ -276,6 +276,11 @@ class Store:
                 put["ExpressionAttributeValues"].update(pack({":who": owner, ":now": now}))
             actions.append({"Put": put})
         actions.extend(self._extra_checks())
+        self._transact(actions)
+        for row in rows:
+            row["revision"] = row.get("revision", 0) + 1
+
+    def _transact(self, actions):
         try:
             self.client.transact_write_items(TransactItems=actions)
         except ClientError as exc:
@@ -291,5 +296,13 @@ class Store:
             ):
                 raise Conflict from None
             raise
-        for row in rows:
-            row["revision"] = row.get("revision", 0) + 1
+
+    def erase(self, kind: str, request: dict) -> None:
+        """Send one conditional Delete or Update. Raise Conflict if the row has changed."""
+        send = self.client.delete_item if kind == "Delete" else self.client.update_item
+        try:
+            send(**request)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            raise Conflict from None

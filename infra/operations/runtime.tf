@@ -129,9 +129,14 @@ locals {
       Condition = merge(local.cleanup_window, local.decision_projection)
     }] : []
   )
-  # The run ID changes on every restart. The application checks the current one in MANUAL#SETUP.
-  # Only the operator writes MANUAL#. The editor also settles shared PROBE_DAY# costs.
-  manual_run = "SIM#????????????????????????????????#"
+  # Until cutover the current run selects the ledger. Afterwards IAM pins that same prefix.
+  pinned       = var.editorial_ledger_id != null
+  manual_run   = "SIM#${coalesce(var.editorial_ledger_id, "????????????????????????????????")}#"
+  manual_setup = local.pinned ? "MANUAL#SETUP" : "MANUAL#*"
+  manual_environment = merge(
+    { MANUAL_ENABLED = "true" },
+    local.pinned ? { EDITORIAL_LEDGER_ID = var.editorial_ledger_id } : {}
+  )
   manual_scope = {
     editor = [
       { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#SETUP"] },
@@ -142,12 +147,12 @@ locals {
       ] : "${local.manual_run}${k}"] }
     ]
     web = [
-      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#*"] },
+      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = [local.manual_setup] },
       { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = [for k in ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] : "${local.manual_run}${k}"] },
       { actions = ["dynamodb:PutItem"], keys = [for k in ["OP", "STATS"] : "${local.manual_run}${k}"] }
     ]
     admin = [
-      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#*"] },
+      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = [local.manual_setup] },
       { actions = ["dynamodb:GetItem"], keys = ["PROBE_DAY#*"] },
       { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["${local.manual_run}*"] },
       { actions = ["dynamodb:PutItem"], keys = [for k in ["NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
@@ -216,7 +221,7 @@ resource "aws_iam_role_policy" "runtime" {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = "${aws_cloudwatch_log_group.runtime[each.key].arn}:log-stream:*"
-    }], local.runtime_access[each.key], try(local.manual_access[each.key], []))
+    }], [for rule in local.runtime_access[each.key] : rule if !local.pinned], try(local.manual_access[each.key], []))
   })
 }
 
@@ -257,7 +262,7 @@ resource "aws_lambda_function" "runtime" {
       UNTIL   = local.stop
       PURPOSE = local.december ? "early" : "daily"
       API_ID  = aws_apigatewayv2_api.operations.id
-    }, local.runtime_environment[each.key], var.manual_enabled && contains(["web", "admin"], each.key) ? { MANUAL_ENABLED = "true" } : {}, each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
+    }, local.runtime_environment[each.key], var.manual_enabled && contains(["web", "admin"], each.key) ? local.manual_environment : {}, each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
   }
   depends_on = [aws_iam_role_policy.runtime]
 }
@@ -283,5 +288,18 @@ variable "manual_enabled" {
     # The two HTTP functions serve one purpose at a time, so daily delivery needs separate ones.
     condition     = !var.manual_enabled || (var.owner_sub != "" && local.december)
     error_message = "The manual run requires an owner and cannot share functions with daily delivery."
+  }
+}
+
+variable "editorial_ledger_id" {
+  description = "Existing editorial ledger to pin after the owner-only cutover checks. Omit before cutover."
+  type        = string
+  default     = null
+  validation {
+    condition = var.editorial_ledger_id == null || (
+      can(regex("^[a-f0-9]{32}$", var.editorial_ledger_id)) &&
+      var.manual_enabled && !var.enabled && var.cleanup_start == ""
+    )
+    error_message = "Pin only a 32-character lowercase hexadecimal owner ledger with schedules and cleanup disabled."
   }
 }

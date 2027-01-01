@@ -7,11 +7,12 @@ import json
 import logging
 import time
 from datetime import date, datetime, timedelta
+from io import BytesIO
 from threading import Event, current_thread
 from unittest.mock import Mock
 
 import pytest
-from manual_case import begin, current, inputs
+from manual_case import RUN, begin, current, inputs, pin
 from test_daily_harvest import issue
 from test_early_harvest import ir
 from test_early_operations import isolated as isolated
@@ -591,3 +592,71 @@ def test_manual_job_send_callback_posts_on_caller_thread_without_recursion(isola
         reply = send(ROUTES["select"], b'{"input":[]}')
     assert reply.status == 200
     assert events == [("connect", "api.openai.com"), ("request", "/v1/responses")]
+
+
+def _invoke_editor(run, environment):
+    """Call the operator's script with a mocked Lambda. An absent environment is None."""
+    from scripts import manual_editor
+
+    fn = dict(
+        CodeSha256="sha",
+        Handler="bootstrap.editor",
+        State="Active",
+        LastUpdateStatus="Successful",
+        **{} if environment is None else dict(Environment=environment),
+    )
+    client = Mock()
+    client.get_function_configuration.return_value = fn
+    client.invoke.return_value = dict(StatusCode=200, Payload=BytesIO(b'{"state": "DONE"}'))
+    until = run.clock.now() + timedelta(hours=1)
+
+    def act():
+        aws = Mock(client=Mock(return_value=client))
+        return manual_editor.invoke(aws, run, send_until=until, code_sha256="sha")
+
+    return client, act
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_manual_editor_sends_when_the_function_has_the_same_ledger(isolated, monkeypatch, pinned):
+    isolated[1].at = START
+    run = begin(isolated, monkeypatch)
+    if pinned:
+        run = pin(isolated, monkeypatch, run)
+    ledger = dict(EDITORIAL_LEDGER_ID=RUN) if pinned else {}
+    client, act = _invoke_editor(run, dict(Variables=dict(PURPOSE="early", **ledger)))
+    assert act() == {"state": "DONE"}
+    client.invoke.assert_called_once()
+    row = isolated[0].get("MANUAL#SETUP", "SEND")
+    token = json.loads(client.invoke.call_args.kwargs["Payload"])["token"]
+    assert row["token_hash"] == hashlib.sha256(token.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "pinned, environment",
+    [
+        (False, None),
+        (False, {}),
+        (False, dict(Error=dict(ErrorCode="AccessDeniedException"), Variables={})),
+        (False, dict(Variables=dict(EDITORIAL_LEDGER_ID=RUN))),
+        (False, dict(Variables=dict(EDITORIAL_LEDGER_ID=""))),
+        (True, None),
+        (True, dict(Error=dict(ErrorCode="x"), Variables=dict(EDITORIAL_LEDGER_ID=RUN))),
+        (True, dict(Variables={})),
+        (True, dict(Variables=dict(EDITORIAL_LEDGER_ID="c" * 32))),
+    ],
+)
+def test_manual_editor_stops_before_the_send_row(isolated, monkeypatch, pinned, environment):
+    """A function that may use another ledger gets no permission and is never called."""
+    base, clock = isolated
+    clock.at = START
+    run = begin(isolated, monkeypatch)
+    if pinned:
+        run = pin(isolated, monkeypatch, run)
+    _seed_send_row(base, run)
+    before = base.get("MANUAL#SETUP", "SEND")
+    client, act = _invoke_editor(run, environment)
+    with pytest.raises(Hold, match="REVISION_MISMATCH"):
+        act()
+    client.invoke.assert_not_called()
+    assert base.get("MANUAL#SETUP", "SEND") == before

@@ -3,13 +3,13 @@
 from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import JST, Clock, millis, utc
-from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.clock import JST, Clock, closed, millis, utc
+from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import RETENTION, rehearsal
 from pjt03.daily import early
 from pjt03.daily.desk import minute
 from pjt03.operations import runtime
-from pjt03.operations.manual import plain, rules
+from pjt03.operations.manual import Run, current, plain, rules
 from pjt03.operations.owner_window import CURRENT, Window, same_revision, without_end
 from pjt03.reader.contract import ApiError
 
@@ -56,6 +56,12 @@ class BusinessClock(Clock):
         return self.at
 
 
+def _unresolved(base, ledger):
+    """Whether any request is still being sent, is unsettled or has an unknown outcome."""
+    # Store.query uses ConsistentRead=True.
+    return any(row.get("active") for row in base.query(ledger.prefix + "PROBE_PENDING", ""))
+
+
 def start(store, clock, owner, *, day=None, replace=None):
     """Point the fixed row at a prepared run. It begins stopped, with nothing of the last run.
 
@@ -77,6 +83,9 @@ def start(store, clock, owner, *, day=None, replace=None):
         or "paused" in setup
         or "revoked" in setup
         or not early.FIRST_RUN.date() <= day <= today
+        # Starting over would empty the pinned ledger, so it waits for a later change.
+        or store.ledger_id is not None
+        or "ledger_id" in prior
     ):
         raise ApiError(409, "UNAVAILABLE")
     checks = ()
@@ -86,17 +95,16 @@ def start(store, clock, owner, *, day=None, replace=None):
         if "paused" not in last:
             raise ApiError(409, "UNAVAILABLE")
         old_base = plain(store)
-        # Store.query uses ConsistentRead=True. Never replace a run with unresolved sends.
-        if any(row.get("active") for row in old_base.query(old.prefix + "PROBE_PENDING", "")):
+        if _unresolved(old_base, old):
             raise ApiError(409, "UNAVAILABLE")
         stops = {row["sk"]: row for row in old_base.query(old.prefix + "PROBE_STOP", "")}
         if any(row.get("stopped") for row in stops.values()):
             raise ApiError(409, "UNAVAILABLE")
-        checks = [same_revision(old, ("SETUP", "READY"), last["revision"])]
+        checks = [same_revision(old, ("SETUP", "READY"), last.get("revision"))]
         for sk in ("openai", "google", "web_search", "dev_openai", "dev_google", "dev_web_search"):
             key = old.prefix + "PROBE_STOP", sk
             if sk in stops:
-                checks.append(same_revision(old_base, key, stops[sk]["revision"]))
+                checks.append(same_revision(old_base, key, stops[sk].get("revision")))
             else:
                 checks.append(old_base.absent(*key))
     marker = dict(
@@ -123,6 +131,54 @@ def start(store, clock, owner, *, day=None, replace=None):
     )
 
 
+def pin(store, clock, owner, run_id, revision):
+    """Operator only. Keep the stopped run's own ledger as the editorial ledger for good.
+
+    The server must already name it, and the current row must still be at `revision`.
+    That row is all that changes. No request, schedule or deployment calls this.
+    """
+    marker = store.get(*CURRENT)
+    if not owner or marker.get("owner") != digest(encoded(owner)):
+        raise ApiError(403, "FORBIDDEN")
+    base = Window(store, run_id)
+    if (
+        base.ledger_id != run_id
+        or marker.get("run_id") != run_id
+        or any(type(r) is not int or r < 1 for r in (revision, marker.get("revision")))
+        or marker["revision"] != revision
+        or "ledger_id" in marker
+    ):
+        raise ApiError(409, "UNAVAILABLE")
+    setup = Run(base, clock, marker).check(stopped=True)
+    own = base.prefix + "SETUP", "READY"
+    copy = base.get(*own)
+    if (
+        "paused" not in setup
+        or copy.get("grant") != setup["grant"]
+        or "revoked" in copy
+        or _unresolved(store, base)
+    ):
+        raise ApiError(409, "UNAVAILABLE")
+    checks = [
+        same_revision(base, ("SETUP", "READY"), setup["revision"]),
+        same_revision(base, own, copy.get("revision")),
+    ]
+    for purpose in ("early", "daily"):
+        other = Store(store.client, OperationsLedger(purpose))
+        row = other.get("SETUP", "READY")
+        if row and not (
+            "paused" in row or "revoked" in row or closed(clock.now(), row.get("until"))
+        ):
+            raise ApiError(409, "UNAVAILABLE")  # Two ledgers must never be in use at once.
+        checks.append(
+            other.expect("SETUP", "READY", row.get("revision"))
+            if row
+            else other.absent("SETUP", "READY")
+        )
+    base.commit(dict(marker, ledger_id=run_id), extra_checks=checks)
+    return current(store, clock, owner, stopped=True)
+
+
 class Scoped(Store):
     expiry_field = "sim_expires"
     review_limit = 20
@@ -145,6 +201,7 @@ class Scoped(Store):
         return None if event_id is None else self._source_ends.get(event_id)
 
     def partition(self, pk):
+        self.run.base.confirm()
         # The day's spending is one row for every run, so starting over never resets the limit.
         return ("" if pk.startswith("PROBE_DAY#") else self.prefix) + super().partition(pk)
 
@@ -157,9 +214,12 @@ class Scoped(Store):
     def _extra_checks(self):
         setup = self.run.check()
         return [
-            same_revision(self.run.base, CURRENT, self.run.marker["revision"]),
+            self.run.unchanged(),
             same_revision(self.run.base, ("SETUP", "READY"), setup["revision"]),
         ]
+
+    def erase(self, kind, request):
+        self._transact([{kind: request}, *self._extra_checks()])
 
     def _logical(self, row):
         """AWS TTL deletes late. Hide a text from the moment it ends, in real time."""
