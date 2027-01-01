@@ -344,7 +344,9 @@ class Scoped(Store):
         from .owner_period import _WRITE, PK, marked
 
         if _period is not _WRITE and any(
-            r["pk"] == PK or (marked(self) and r["pk"] == "INBOX#cs.IR") for r in rows
+            r["pk"] == PK
+            or (marked(self) and r["pk"] in ("INBOX#cs.IR", "OWNER_SETUP", "OWNER_CONTROL"))
+            for r in rows
         ):
             raise Hold("PERMISSION_DENIED")
         # AWS TTL runs on wall time. Virtual purge compares the original application expiry.
@@ -436,9 +438,11 @@ def move(run, at):
 def execute(run, *, inputs=None):
     store, clock, _ = session(run)
     if "period" in run.marker:
-        from .owner_period import record, state_for
+        from .period_budget import active
+        from .shared_io import isolated
 
-        record(store, state_for(store), "START")
+        with isolated(store, clock, inputs):
+            active(rehearsal.get())
     return _dispatch(store, clock, inputs)
 
 

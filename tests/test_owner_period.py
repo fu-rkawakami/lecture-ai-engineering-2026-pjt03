@@ -108,6 +108,9 @@ def test_all_extension_ttls(old, index):
 
 def test_one_way(old):
     _confirm_continuity(old)
+    legacy, _, _ = shared_run.session(old)
+    owner_window.check_owner_continuity(legacy, old.clock.now())
+    assert not list(Store.query(legacy, p.PK, "")) and not old.base.get(*p._LOCK)
     for field in ("idle", "settled"):
         with pytest.raises(Hold):
             p.prepare(old, **(dict(first_day=FIRST, idle=True, settled=True) | {field: False}))
@@ -116,6 +119,8 @@ def test_one_way(old):
     run = prepare(old)
     with pytest.raises(ApiError):
         shared_run.session(old)
+    with pytest.raises(Hold):
+        owner_window.check_owner_continuity(legacy, old.clock.now())
     with pytest.raises(Hold):
         prepare(run)
     with pytest.raises(Hold):
@@ -137,6 +142,56 @@ def test_one_way(old):
         start(run)
     assert not list(store.query("NIGHT", ""))
     assert "period" in run.marker and "period" not in old.marker
+
+
+def test_changed_step_cannot_be_sealed_during_start(old, monkeypatch):
+    run = prepare(old)
+    approve(run, p.collect_only(run, inputs(), retrieved_at=run.clock.now()))
+    save = p._save
+
+    def change(store, state, *rows):
+        step = Store.get(store, p.PK, f"STEP#{state['revision']}")
+        put(store, step, extra=1)
+        save(store, state, *rows)
+
+    monkeypatch.setattr(p, "_save", change)
+    with pytest.raises(Hold):
+        start(run)
+    store, _, _ = shared_run.session(run)
+    assert not Store.get(store, p.PK, "START")
+
+
+def test_period_records_reject_direct_writes_and_aliases(live):
+    store, _, _ = shared_run.session(live)
+    previous = p.state_for(store)
+    for target, pk, sk in (
+        (live.base, store.partition(p.PK), "STATE"),
+        (live.base, *p._LOCK),
+        (store, p.PK, "STATE"),
+        (store, p.INBOX, "RUN#" + str(manual.START)),
+        (store, "OWNER_CONTROL", "PERIOD_LOCK"),
+        (store, "OWNER_SETUP", "OWNER_RUN"),
+    ):
+        with pytest.raises(Hold, match="PERMISSION_DENIED"):
+            target.commit(dict(pk=pk, sk=sk))
+    assert p.state_for(store) == previous
+
+
+def test_prior_issue_attempt_prevents_approval(old):
+    run = prepare(old)
+    data = p.collect_only(run, inputs(), retrieved_at=run.clock.now())
+    store, _, _ = shared_run.session(run)
+    store.commit(
+        dict(
+            pk="PROBE#" + str(manual.START),
+            sk="TRY#old",
+            event_id=next(iter(data["papers"])),
+            status="SETTLED",
+        )
+    )
+    with pytest.raises(Hold):
+        approve(run, data)
+    assert not list(Store.query(store, p.PK, "PAPERS#"))
 
 
 def test_empty(old):
@@ -207,23 +262,18 @@ def test_send_period(old, monkeypatch):
     script(monkeypatch, calls)
     fake = models.send_once
     monkeypatch.setattr(runtime, "credential", credential)
-    wire = []
+    wire, replies = [], []
+
+    def callback(route, payload):
+        wire.append(route)
+        return replies.pop()
 
     def wrap(route, prompt, data, *args, **kwargs):
-        response = fake(route, prompt, data, *args, **dict(kwargs, api_key="fixture-openai"))
-
-        def callback(r, payload):
-            wire.append(r)
-            return response
-
-        io = shared_io.rehearsal.get()
-        io.inputs = replace(io.inputs, send=callback)
+        replies.append(fake(route, prompt, data, *args, **dict(kwargs, api_key="fixture-openai")))
         return send(route, prompt, data, *args, **kwargs)
 
     monkeypatch.setattr(models, "send_once", wrap)
-    res = shared_run.execute(
-        run, inputs=replace(inputs(), feeds={}, send=lambda *a: pytest.fail("unexpected"))
-    )
+    res = shared_run.execute(run, inputs=replace(inputs(), feeds={}, send=callback))
     assert calls == ["select", "article", "check"], (
         res,
         store.get("NIGHT", str(FIRST)),
@@ -433,6 +483,33 @@ def test_external_ceiling_and_attestations(old):
     assert not store.get(TOTAL, "TOTAL") and not list(store.query(PROBE, "TRY#"))
 
 
+@pytest.mark.parametrize("external", [0, 300000])
+def test_existing_daily_spend_limits_development(old, external):
+    run = ready(old)
+    store, _, _ = shared_run.session(run)
+    providers = dict(openai=dict(spent=3200000, reserved=0))
+    store.commit(
+        dict(
+            pk=TOTAL,
+            sk="TOTAL",
+            limit_micro_usd=run.permit.limit,
+            spent_micro_usd=3200000,
+            reserved_micro_usd=0,
+            providers=providers,
+            allocation=dict(daily=providers),
+        )
+    )
+    costs(run, other_limit=external, other_spent=external // 2, other_pending=external // 2)
+    sent = []
+    with pytest.raises(Pause) as error:
+        select(run, lambda *a: sent.append(1) or TEMP)
+    assert len(sent) == int(not external)
+    if external:
+        assert "BUDGET_BLOCKED" in str(error.value)
+    total = store.get(TOTAL, "TOTAL")
+    assert total["spent_micro_usd"] == 3200000 and not total["reserved_micro_usd"]
+
+
 @pytest.mark.parametrize("winner", ["prepare", "reservation"])
 def test_cutover_races_legacy_reservation(isolated, monkeypatch, winner):
     from test_owner_continuity import reserve, setup
@@ -509,3 +586,178 @@ def test_first_day_is_a_floor(old, evening):
     approve(run, data)
     start(run)
     costs(run)
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_next_issue_needs_fresh_papers_but_keeps_real_ceiling(old, started):
+    run = prepare(old)
+    approve(run, p.collect_only(run, inputs(), retrieved_at=run.clock.now()))
+    if started:
+        start(run)
+        costs(run, other_limit=700000)
+    run = next_slot(run, 3)
+    at = AT + timedelta(days=3)
+    data = p.collect_only(run, inputs(ir("2612.90002", at=at), at=at), retrieved_at=run.clock.now())
+    if not started:
+        with pytest.raises(Hold):
+            start(run)
+        approve(run, data)
+        start(run)
+        return
+    with pytest.raises(Hold):
+        costs(run)
+    approve(run, data)
+    store, sim, permit = shared_run.session(run)
+    with shared_io.isolated(store, sim, replace(inputs(at=at), feeds={}, send=no_send)):
+        (event,) = p.approved(store, sim, p.state_for(store))
+        sender = Calls(Desk(store, sim, permit), run.day + timedelta(days=1), night_papers=True)
+        with pytest.raises(Pause, match="BUDGET_BLOCKED"):
+            sender(event, "select", lectures=LECTURES)
+    assert not store.get(TOTAL, "TOTAL")
+
+
+def test_input_provenance_and_version_veto(old):
+    from pjt03.common.clock import millis
+    from pjt03.common.config import digest
+
+    run = prepare(old)
+    now = run.clock.now()
+    for retrieved in (now - timedelta(milliseconds=1), now + timedelta(milliseconds=1)):
+        with pytest.raises(Hold):
+            p.collect_only(run, inputs(), retrieved_at=retrieved)
+    with pytest.raises(Hold):
+        p.collect_only(run, inputs(at=AT + timedelta(minutes=1)), retrieved_at=now)
+    batch = inputs(
+        ir(at=AT),
+        ir(at=AT, version=2, announce_type="replace"),
+        ir("2612.90002", at=AT),
+        ir("2612.90003", at=AT, categories=("cs.CL",)),
+        ir("2612.90004", at=AT - timedelta(hours=8)),
+    )
+    data = p.collect_only(run, batch, retrieved_at=now)
+    assert data["retrieved_at"] == millis(now) and data["as_of"] == millis(AT)
+    assert data["response_hash"] == digest(batch.feeds[early.URL].payload)
+    store, _, _ = shared_run.session(run)
+    (page,) = store.query(p.INBOX, "ITEM#")
+    (item,) = page["items"]
+    assert item["version"] == "2612.90002v1" and item["fetched_at"] == millis(now)
+    with pytest.raises(Hold):
+        p.approve_papers(run, approval=data, unique_across_ledgers=False)
+    for key in data:
+        with pytest.raises(Hold):
+            approve(run, dict(data, **{key: {} if key == "papers" else "incorrect"}))
+    approve(run, data)
+    (row,) = store.query(p.PK, "PAPERS#")
+    assert item["title"] not in str(row) and item["facts"][0] not in str(row)
+    item["title"] += "!"
+    put(store, Store.get(store, page["pk"], page["sk"]), items=[item])
+    with pytest.raises(Hold):
+        start(run)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "preexisting",
+        "unregistered",
+        "search",
+        "direct",
+        "repair",
+        "rights",
+        "recheck",
+        "rewrite",
+        "correction",
+        "old_cache",
+        "old_attempt",
+        "send_until",
+    ],
+)
+def test_forbidden_routes(old, monkeypatch, target):
+    from pjt03.discovery.search import QUERIES, Search
+
+    if target == "preexisting":
+        store, _, _ = shared_run.session(old)
+        put(
+            store,
+            dict(
+                pk=p.INBOX,
+                sk="RUN#" + str(manual.START),
+                revision=1,
+                expires_at=int(OWNER_STOP.timestamp()),
+                status="DONE",
+            ),
+        )
+        run = prepare(old)
+        with pytest.raises(Hold):
+            p.collect_only(run, inputs(), retrieved_at=run.clock.now())
+        return
+    run = ready(old)
+    costs(run)
+    store, sim, permit = shared_run.session(run)
+    with shared_io.isolated(store, sim, replace(inputs(), feeds={}, send=no_send)):
+        events = p._read(store, sim, p.state_for(store))[2]
+        sender = Calls(Desk(store, sim, permit), FIRST, night_papers=True)
+        if target == "search":
+            search = Search(store, sim, FIRST, permit.grant, permit.limit, no_send, send=no_send)
+            with pytest.raises(Hold, match="PERMISSION_DENIED"):
+                search(next(iter(QUERIES)))
+        elif target == "direct":
+            with pytest.raises(Hold):
+                Budget(store, permit.limit, 1000, 1000).reserve(
+                    FIRST,
+                    sim.now(),
+                    events[0].event_id,
+                    "article",
+                    "f" * 64,
+                    route=SOL,
+                    simulated=False,
+                )
+            with pytest.raises(shared_io.SendRefused):
+                shared_io.rehearsal.get().send(SOL, {})
+        else:
+            kwargs = {
+                "repair": dict(repair_phase="repair"),
+                "recheck": dict(review_version=1),
+                "rewrite": dict(rewrite_version=1),
+                "correction": dict(correction_version=1),
+            }.get(target, {})
+            if target == "rights":
+                sender.rights = {"until": 1}
+            if target == "old_cache":
+                monkeypatch.setattr(sender, "fingerprint", lambda *a, **kw: "f" * 64)
+                store.commit(dict(pk="CACHE", sk="f" * 64, text="old"))
+            if target == "old_attempt":
+                store.commit(dict(pk=PROBE, sk="TRY#old", status="SETTLED"))
+            if target == "send_until":
+                run.clock.at = OWNER_EXTENSION_STOP - timedelta(seconds=190)
+                costs(run)
+            event = events[int(target == "unregistered")]
+            with pytest.raises(Hold):
+                sender(event, "select", lectures=LECTURES, **kwargs)
+    assert not list(store.query(PROBE, "RUN#"))
+    assert not store.get(TOTAL, "TOTAL")
+
+
+@pytest.mark.parametrize(
+    "pk,sk", [("PROBE_PENDING", "PENDING#old"), ("PROBE_STOP", "openai"), (TOTAL, "TOTAL")]
+)
+def test_expired_physical_controls_cannot_be_forgotten(old, pk, sk):
+    run = ready(old)
+    store, _, _ = shared_run.session(run)
+    put(store, dict(pk=pk, sk=sk, revision=1, expires_at=int(OWNER_STOP.timestamp())))
+    assert not store.get(pk, sk)
+    with pytest.raises(Hold):
+        costs(run)
+
+
+@pytest.mark.parametrize("key", ["PAPERS#", "COST#", "START", "STATE", "STEP#1"])
+def test_management_ttl_and_shape(live, key):
+    store, _, _ = shared_run.session(live)
+    rows = list(Store.query(store, p.PK, key))
+    for row in rows:
+        for changes in [dict(extra=1), dict(expires_at=store.expires - 1), dict(revision=True)]:
+            put(store, row, **changes)
+            with pytest.raises(Hold):
+                select(live, no_send)
+            put(store, row)
+    assert not list(store.query(PROBE, "TRY#"))

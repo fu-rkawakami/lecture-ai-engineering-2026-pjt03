@@ -81,6 +81,12 @@ def state_for(store):
     require(marked(store))
     period = store.run.marker["period"]
     require(
+        type(period) is dict
+        and set(period) == {"id", "prepared", "first", "floor"}
+        and type(period["prepared"]) is int
+        and period["prepared"] <= millis(store.run.clock.now())
+    )
+    require(
         encoded(store.run.base.get(*_LOCK))
         == encoded(
             dict(
@@ -95,16 +101,30 @@ def state_for(store):
     )
     state = _live(store, PK, "STATE")
     rev = state["revision"]
+    steps = {r["sk"]: r for r in Store.query(store, PK, "STEP#")}
+    require(state.get("period") == period["id"] and rev > 0 and len(steps) == rev)
+    history = ""
+    for version in range(1, rev):
+        step = steps.get(f"STEP#{version}")
+        require(step is not None)
+        history = fingerprint([history, step])
     require(
-        state.get("period") == period["id"]
-        and rev > 0
-        and encoded(_live(store, PK, f"STEP#{rev}")) == encoded(dict(_seal(state, rev), revision=1))
-        and not Store.get(store, PK, f"STEP#{rev + 1}")
+        state.get("history") == history
+        and encoded(steps.get(f"STEP#{rev}"))
+        == encoded(dict(_seal(state, rev), revision=1, expires_at=store.expires))
     )
+    for key in state["created"]:
+        if not key.startswith("INPUT#"):
+            record(store, state, key)
+    # Carry the verified head only in memory. Never adopt an intervening edit as history.
+    state["_next_history"] = fingerprint([history, steps[f"STEP#{rev}"]])
     return state
 
 
 def _save(store, state, *rows):
+    previous = Store.get(store, PK, f"STEP#{state['revision']}")
+    state["history"] = fingerprint([state["history"], previous])
+    require(state["history"] == state.pop("_next_history"))
     store.commit(state, _seal(state, state["revision"] + 1), *rows, _period=_WRITE)
 
 
@@ -184,7 +204,7 @@ def prepare(run, *, first_day, idle, settled):
         first=str(first_day),
         prepared=millis(run.clock.now()),
     )
-    state = dict(pk=PK, sk="STATE", period=period["id"], created={}, watch={}, seen={})
+    state = dict(pk=PK, sk="STATE", period=period["id"], created={}, watch={}, seen={}, history="")
     lock = dict(
         pk=_LOCK[0], sk=_LOCK[1], period=period, session=ext.seal, expires_at=ext.expires_at
     )
@@ -259,6 +279,8 @@ def collect_only(run, inputs, *, retrieved_at):
         io = shared_io.rehearsal.get()
         io.check_material()
         until = int(io.new_material_deadline().timestamp())
+        send_until = millis(io.send_deadline())
+        require(send_until > millis(run.clock.now()))
         as_of = millis(inputs.as_of)
         response = digest(inputs.feeds[early.URL].payload)
         require(response not in state["seen"])
@@ -300,6 +322,7 @@ def collect_only(run, inputs, *, retrieved_at):
             retrieved_at=millis(retrieved_at),
             as_of=as_of,
             response_hash=response,
+            send_until=send_until,
             until=until,
         )
         state["seen"][response] = day
@@ -347,6 +370,7 @@ def _manifest(day, snapshot, events):
         day=day,
         snapshot_hash=snapshot["snapshot_hash"],
         response_hash=snapshot["response_hash"],
+        send_until=snapshot["send_until"],
         retrieved_at=snapshot["retrieved_at"],
         as_of=snapshot["as_of"],
         papers={
@@ -383,6 +407,9 @@ def approve_papers(run, *, approval, unique_across_ledgers):
                     e.lead.version[:-2] for e in events if e.event_id in papers
                 )
             )
+    for offset in range((early.LAST.date() - early.START.date()).days + 1):
+        pk = "PROBE#" + str(early.START.date() + timedelta(days=offset))
+        require(not any(r.get("event_id") in papers for r in Store.query(store, pk, "TRY#")))
     for eid in papers:
         require(not Store.get(store, "NEWS", eid) and not Store.get(store, "REVIEW", eid))
     _attest(store, state, "PAPERS#" + day, unique_across_ledgers=True, **approval)
@@ -416,4 +443,5 @@ def start(run, *, period_id):
     require(period_id == state["period"])
     approved(store, clock, state)
     owner_send_deadline(run)
+    require(millis(run.clock.now()) < record(store, state, "PAPERS#" + day)["send_until"])
     _attest(store, state, "START", first=day)

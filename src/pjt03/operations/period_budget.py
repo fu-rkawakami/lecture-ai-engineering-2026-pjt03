@@ -147,7 +147,7 @@ class Order:
 def active(io):
     store = io.store
     state = period.state_for(store)
-    period.record(store, state, "START")
+    started = period.record(store, state, "START")
     # Let the existing unsent rollover path release the previous day's reservation.
     cost_day = (
         io.order.ticket._fresh_token.cost_day if io.order and io.order.ticket else today(store)
@@ -163,7 +163,9 @@ def active(io):
     )
     snapshot = store.get(period.INBOX, "RUN#" + window.day)
     require(
-        millis(io.inputs.as_of) == snapshot["as_of"]
+        day >= started["first"]
+        and millis(io.inputs.as_of) == snapshot["as_of"]
+        and millis(io.send_deadline()) <= snapshot["send_until"]
         and io.retention_deadline().timestamp() <= snapshot["until"]
     )
     return state, grant, events, day
@@ -173,7 +175,13 @@ def check(io, *, sending=False):
     order = io.order
     require(order is not None and not order.sent)
     state, grant, events, day = active(io)
-    require(io is rehearsal.get() and order.stage in ("select", "article", "check", "question"))
+    from pjt03.run_control.costs import editorial_route
+
+    require(
+        io is rehearsal.get()
+        and order.stage in ("select", "article", "check", "question")
+        and order.route == editorial_route(order.stage)
+    )
     require(day == str(order.day) and order.event in events)
     ticket = order.ticket
     _ledger(io.store, state, ticket=ticket)
@@ -270,7 +278,9 @@ def reserve(io, ticket, rows):
     state["tail"] = [pk, ticket.sk]
     for row in rows:
         _remember(watch, dict(row, expires_at=store.expires, revision=row.get("revision", 0) + 1))
-    if store.run.clock.now().astimezone(JST) + period.shared_io.SEND_MARGIN >= io.send_deadline():
+    end = io.send_deadline()
+    now = store.run.clock.now().astimezone(JST)
+    if str(now.date()) != grant["day"] or now + period.shared_io.SEND_MARGIN >= end:
         raise Hold("PERMISSION_CHANGED")
     period._save(store, state, *rows)
     io.order.ticket = ticket

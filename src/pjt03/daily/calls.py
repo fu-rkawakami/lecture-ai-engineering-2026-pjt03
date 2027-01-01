@@ -473,6 +473,10 @@ class Calls:
 
             if io.store is not store:
                 raise Hold("PERMISSION_DENIED")
+            from pjt03.adapters.dynamo import Store
+
+            if Store.get(store, "CACHE", fingerprint):
+                raise Hold("RECOVERY_UNAVAILABLE")
             fingerprint = digest(encoded([store.run.marker["period"]["id"], fingerprint]))
             io.order = Order(self.day, event, stage, fingerprint, route)
             self.guard(event)

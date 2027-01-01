@@ -471,7 +471,8 @@ def _night(desk, day):
                 store.commit(review, active_grant=permit.grant)
         from pjt03.daily.followup import save_spares
 
-        save_spares(desk, day, rows, eligible, calls)
+        if not period_mode:
+            save_spares(desk, day, rows, eligible, calls)
         run.update(
             state="PARTIAL" if events.held or failures else "DONE",
             counts=dict(counts),
