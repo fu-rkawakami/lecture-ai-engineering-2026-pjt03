@@ -454,6 +454,60 @@ def test_withdrawal_is_atomic_and_clears_evidence(env, monkeypatch):
     assert all(a["id"] != data["id"] for a in call(env, "admin/desk")["articles"])
 
 
+@pytest.mark.parametrize("boundary", ["grant", "route_plan", None])
+def test_recent_outcomes_across_pages(env, monkeypatch, boundary):
+    from pjt03.common.config import digest
+
+    store, _ = env
+    plan = dict(routes=["durability"])
+    binding = dict(grant="g", route_plan=digest(encoded(plan)))
+    latest = EVENING.date()
+    days = [(latest - timedelta(days=i)).isoformat() for i in range(8)]
+    for i in (1, 3, 6, 7):
+        row = dict(pk="NIGHT", sk=days[i], **binding)
+        row["route_outcomes"] = dict(durability=dict(status="DONE", count=i))
+        if boundary and i == 3:
+            row[boundary] = "changed"
+        if i >= 6:
+            row["discovery_progress"] = dict(day=days[i])
+        store.commit(row)
+    store.commit(dict(pk="NIGHT", sk=days[2] + "#other"))
+    query = store.client.query
+    pages = []
+
+    def split(**kw):
+        assert kw["ConsistentRead"] is True
+        pages.append(kw.get("ExclusiveStartKey"))
+        response = query(**kw, Limit=3)
+        response["Items"].reverse()
+        return response
+
+    monkeypatch.setattr(store.client, "query", split)
+    last, snapshot = discovery._last_outcomes(store, binding, plan, latest)
+    assert len(pages) == 2 and pages[0] is None and pages[1]
+    assert last["durability"] == dict(day=days[1], status="DONE", count=1)
+    assert snapshot.get("sk") == (None if boundary else days[6])
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "wrong_partition", "timeout"])
+def test_incomplete_history_is_not_a_result(env, monkeypatch, fault):
+    from pjt03.adapters.dynamo import Conflict, pack
+
+    store, _ = env
+    day = EVENING.date()
+    key = pack(dict(pk=store.partition("NIGHT"), sk=day.isoformat()))
+    other = pack(dict(pk="other", sk=day.isoformat()))
+    end = {
+        "duplicate": dict(Items=[key]),
+        "wrong_partition": dict(Items=[other]),
+        "timeout": TimeoutError(),
+    }
+    query = Mock(side_effect=[dict(Items=[key], LastEvaluatedKey=key), end[fault]])
+    monkeypatch.setattr(store.client, "query", query)
+    with pytest.raises(TimeoutError if fault == "timeout" else Conflict):
+        next(store.recent_days("NIGHT", day, 6))
+
+
 def test_closed_window_retains_last_outcome(env, monkeypatch):
     from datetime import date, datetime
 

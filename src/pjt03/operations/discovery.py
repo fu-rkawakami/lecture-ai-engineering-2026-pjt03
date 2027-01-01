@@ -371,22 +371,25 @@ def _next_start(day, purpose, until):
     return start.isoformat() if millis(start) < until else None
 
 
+def _recent_nights(store, previous):
+    # The latest day often suffices. Only fetch older counters if we need them.
+    if latest := store.get("NIGHT", previous.isoformat()):
+        yield latest
+    yield from store.recent_days("NIGHT", previous - timedelta(days=1), 6)
+
+
 def _last_outcomes(store, binding, plan, previous):
     # Never reopen an expired candidate board. Only use its retained counters.
     # Skip days without a run, but never cross a grant or plan change.
     fingerprint = digest(encoded(plan))
     run, snapshot = {}, {}
-    for offset in range(7):
-        key = (previous - timedelta(days=offset)).isoformat()
-        candidate = store.get("NIGHT", key)
-        if not candidate:
-            continue
+    for candidate in _recent_nights(store, previous):
         if candidate.get("grant") != binding["grant"] or candidate.get("route_plan") != fingerprint:
             break
         if not run:
             run = candidate
         progress = candidate.get("discovery_progress")
-        if isinstance(progress, dict) and progress.get("day") == key:
+        if isinstance(progress, dict) and progress.get("day") == candidate["sk"]:
             snapshot = candidate
             break
     if not run:

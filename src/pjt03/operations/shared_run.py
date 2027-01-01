@@ -266,6 +266,11 @@ class Scoped(Store):
             if logical:
                 yield logical
 
+    def recent_days(self, pk, latest, count):
+        for row in super().recent_days(pk, latest, count):
+            if logical := self._logical(row):
+                yield logical
+
     def check_openai_stops(self, at):
         for scope in ("openai", "dev_openai"):
             key = ("PROBE_STOP", scope)
