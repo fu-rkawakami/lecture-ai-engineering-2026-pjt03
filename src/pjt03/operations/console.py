@@ -149,10 +149,17 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
         result["settings_snapshot"] = settings_snapshot(binding, real_now)
     if enabled:
         desk = Desk(store, clock, active(store, now))
-        admin_rows = desk.admin()
+        # One reading, so that the list and its counts agree. Before the pin there were two.
+        saved = desk.saved() if desk.target else None
+        admin_rows = desk.admin(saved)
         articles = admin_rows + quality.samples(desk)
         result["insights"] = insights(
-            store, now, desk.permit.grant, first_day=shared_start, admin_rows=admin_rows
+            store,
+            now,
+            desk.permit.grant,
+            first_day=shared_start,
+            admin_rows=admin_rows,
+            saved=saved,
         )
         desk.check(desk.now())
         result["inspection"], reviews = inspection.dashboard(desk)

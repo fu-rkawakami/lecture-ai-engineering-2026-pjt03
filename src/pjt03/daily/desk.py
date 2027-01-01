@@ -490,16 +490,16 @@ class Desk:
         self._commit(row, *related)
         return True
 
-    def rows(self):
+    def saved(self):
+        """Every article of this grant. The archived ones only count, and are never shown."""
         self.check(self.now())
-        # Retain the original NEWS for historical metrics, duplicate checks and expiry.
-        rows = [
-            r
-            for r in self.store.query(NEWS, "")
-            if r["grant"] == self.permit.grant and "archived_at" not in r
-        ]
+        rows = [r for r in self.store.query(NEWS, "") if r["grant"] == self.permit.grant]
         self.check(self.now())
         return rows
+
+    def rows(self, saved=None):
+        # Retain the original NEWS for historical metrics, duplicate checks and expiry.
+        return [r for r in (self.saved() if saved is None else saved) if "archived_at" not in r]
 
     def can_return(self, row):
         return (
@@ -672,10 +672,10 @@ class Desk:
                     slots["rank"] = ranked[item["id"]]
                 item["slots"] = slots
 
-    def admin(self):
+    def admin(self, saved=None):
         from pjt03.daily.reapproval import propose
 
-        rows = self.rows()
+        rows = self.rows(saved)
         now = self.now()  # One instant for every date in this list.
         # The issue can become final before the morning window ends.
         closed_today = now.time() >= time(7, 15) or (

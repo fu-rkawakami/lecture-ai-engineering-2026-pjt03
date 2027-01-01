@@ -1,6 +1,7 @@
 """Operator-only counts for the seven-day dashboard and the fixed early reporting period."""
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
@@ -94,7 +95,28 @@ def _pending_ids(admin_rows):
     }
 
 
-def _day_review_metrics(rows, pending_ids, measured):
+@dataclass(frozen=True)
+class _Approvals:
+    """What the list of a pinned ledger says about its approvals. Nothing is checked twice."""
+
+    current: set  # Still leads to an issue.
+    scheduled: set  # The same for a question that is added later.
+    again: set  # Waits for another approval.
+
+
+def _approvals(admin_rows):
+    return _Approvals(
+        {
+            row["id"]
+            for row in admin_rows
+            if row["state"] == "APPROVED" and row.get("publication_day") is not None
+        },
+        {row["id"] for row in admin_rows if "question_scheduled_for" in row},
+        {row["id"] for row in admin_rows if "reapproval" in row},
+    )
+
+
+def _day_review_metrics(rows, pending_ids, measured, approvals=None):
     if not measured:
         return dict(pending=None, reviewed=None, reviewed_edited=None)
     reviewed = reviewed_edited = 0
@@ -109,6 +131,8 @@ def _day_review_metrics(rows, pending_ids, measured):
     }
     # Without an authorized list we cannot tell which READY rows are still actionable.
     pending = (None if candidates else 0) if pending_ids is None else len(candidates & pending_ids)
+    if approvals:
+        pending += sum(row["sk"] in approvals.again for row in rows)
     return dict(pending=pending, reviewed=reviewed, reviewed_edited=reviewed_edited)
 
 
@@ -152,16 +176,29 @@ def _updated_at(night, issue, monitor, rows):
     return max(stamps).isoformat() if stamps else None
 
 
-def _summary(rows):
+def _question_approved(row, approvals):
+    if row["with_question"]:
+        return True
+    if not (attachment := approved_attachment(row)):
+        return False
+    return (
+        approvals is None
+        or attachment["activated_revision"] is not None
+        or row["sk"] in approvals.scheduled
+    )
+
+
+def _summary(rows, approvals=None):
+    """What was published stays counted. With `approvals`, any other approval must still hold."""
     approved = approved_questions = questions = edited = 0
     for row in rows:
-        accepted = row["state"] in ("APPROVED", "PUBLISHED")
+        accepted = row["state"] == "PUBLISHED" or (
+            row["state"] == "APPROVED" and (approvals is None or row["sk"] in approvals.current)
+        )
         quiz = bool(row["item"].get("question"))
         approved += int(accepted)
         questions += int(quiz)
-        approved_questions += int(
-            accepted and quiz and (row["with_question"] or bool(approved_attachment(row)))
-        )
+        approved_questions += int(accepted and quiz and _question_approved(row, approvals))
         edited += int(_has_edit(row))
     return dict(
         drafts=len(rows),
@@ -332,6 +369,7 @@ def insights(
     *,
     first_day: date | None = None,
     admin_rows=None,
+    saved=None,
 ) -> dict:
     """Attribute drafts to their scheduled issue and published counts to the actual issue."""
     local = utc(now).astimezone(JST)
@@ -340,7 +378,7 @@ def insights(
     window = (last - timedelta(days=i) for i in range(6, -1, -1))
     dates = [day.isoformat() for day in window if first_day is None or day >= first_day]
 
-    return aggregate(store, dates, grant, admin_rows=admin_rows)
+    return aggregate(store, dates, grant, admin_rows=admin_rows, saved=saved)
 
 
 def search_counts(attempts, day):
@@ -369,8 +407,11 @@ def search_counts(attempts, day):
     return result
 
 
-def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
-    """Use the same labels and issue counts in both views. No client-selected dates."""
+def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
+    """Use the same labels and issue counts in both views. No client-selected dates.
+
+    `saved` are the articles that `admin_rows` was made from, if the ledger has a target.
+    """
 
     def dated(pk):
         return {
@@ -383,16 +424,17 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
         r["sk"]: r for r in store.query("MONITOR", "") if r["sk"] in nights or r["sk"] in issues
     }
 
-    def by_due(pk):
+    def by_due(pk, rows=None):
         result = defaultdict(list)
-        for row in store.query(pk, ""):
+        for row in store.query(pk, "") if rows is None else rows:
             if row.get("grant") == grant and row.get("due") in dates:
                 result[row["due"]].append(row)
         return result
 
     # Held first drafts can be scored but never approved. Keep both populations distinct.
-    drafts, scores = by_due("NEWS"), by_due("QA_SCORE")
+    drafts, scores = by_due("NEWS", saved), by_due("QA_SCORE")
     pending_ids = _pending_ids(admin_rows) if not detail else None
+    approvals = None if saved is None else _approvals(admin_rows)
 
     zeros = dict.fromkeys(_OUTCOMES.values(), 0)
     quality = dict(
@@ -413,7 +455,7 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
         skipped = night.get("skipped")
         eligible = received - skipped if type(received) is int and type(skipped) is int else None
         measured = bool(drafts[day]) or night.get("state") in ("DONE", "PARTIAL")
-        summary = _summary(drafts[day])
+        summary = _summary(drafts[day], approvals)
         if not measured:
             summary = dict.fromkeys(summary)
         monitor = monitors.get(day, {})
@@ -435,7 +477,7 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
         if not detail:
             daily["state"] = _allow(daily["state"], _STATES)
             daily["monitor"] = _allow(daily["monitor"], _MONITORS)
-            daily.update(_day_review_metrics(drafts[day], pending_ids, measured))
+            daily.update(_day_review_metrics(drafts[day], pending_ids, measured, approvals))
             daily["updated_at"] = _updated_at(night, issue, monitor, drafts[day])
             daily.update(publication_metrics(issue))
             daily["source_outcomes"] = source_outcomes.display(night)
@@ -445,7 +487,7 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None):
                 published = set(issue["ids"]) if daily["published"] is not None else None
                 daily["fact_replay"] = dict(
                     drafts=len(replay),
-                    approved=_summary(replay)["approved"],
+                    approved=_summary(replay, approvals)["approved"],
                     published=sum(row["sk"] in published for row in replay)
                     if published is not None
                     else None,
