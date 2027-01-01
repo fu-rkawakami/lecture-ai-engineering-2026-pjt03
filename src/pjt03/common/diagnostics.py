@@ -385,3 +385,21 @@ def emit_job_exception_log(
         LOGGER.error(format_log_line(payload))
     except Exception:
         pass
+
+
+def emit_hidden_article_log(
+    *, purpose: object = None, target_day: object = None, error_type: object = None
+) -> None:
+    """Report one published article that readers cannot open. Never identify it."""
+    try:
+        payload: dict[str, object] = {
+            "timestamp": _utc_stamp(),
+            "purpose": purpose,
+            "target_day": target_day,
+            "status": "HELD",
+            "reason": "REVISION_MISMATCH",
+            "error_type": error_type,
+        }
+        LOGGER.warning(format_log_line(payload))
+    except Exception:
+        pass
