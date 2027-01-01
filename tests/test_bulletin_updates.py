@@ -1,11 +1,12 @@
 """Independent bulletin grants and daily scheduling, using only synthetic articles."""
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
 from judge_reply import shift, tagged
+from manual_case import begin, current, inputs
 from test_cloud_notes import feed
 from test_discovery_pipeline import CURVE, DATA, RELEASE
 from test_early_operations import isolated as isolated
@@ -15,8 +16,9 @@ from test_operations_cloud import job as job
 
 from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict
+from pjt03.common.clock import JST
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.daily import supply
+from pjt03.daily import early, supply
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import HarvestError
 from pjt03.discovery import bulletins as feeds
@@ -95,10 +97,6 @@ def test_exact_grant_scope_and_dates(edition):
         with pytest.raises(Hold, match="PERMISSION_DENIED"):
             updates.register(binding, name, NOW, checked=checked, owner_approved=approved)
     assert not updates.scopes(binding, DAY)
-    with pytest.raises(Hold, match="INVALID_PERMISSION"):
-        updates.register(
-            binding, "workers", minute(date(2026, 12, 26), 18), checked=True, owner_approved=True
-        )
     registered = register(desk, "workers")
     assert not updates.scopes(registered, YESTERDAY)
     assert set(updates.scopes(registered, DAY)) == {"workers"}
@@ -546,13 +544,14 @@ def test_same_dated_product_and_heading_preserves_distinct_changes(edition):
     assert len({s.rights["announcement_key"] for s in senders.values()}) == 2
 
 
-def test_no_new_get_after_last_observation_day(edition):
+def test_no_new_get_after_the_permission_ends(edition):
     desk, journal = edition
     register(desk, "workers")
-    desk.clock.at = minute(updates.LAST, 0)
-    journal.runs.day = updates.LAST
-    with pytest.raises(Hold, match="WINDOW_CLOSED"):
-        updates.collect(desk, updates.LAST, journal, [])
+    end = early.STOP.date()
+    desk.clock.at = minute(end, 0)
+    journal.runs.day = end
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        updates.collect(desk, end, journal, [])
     journal.runs.get.assert_not_called()
 
 
@@ -574,14 +573,15 @@ def test_split_cache_is_verified_before_returning_any_candidate(edition, monkeyp
     assert journal.runs.get.call_count == 2
 
 
-@pytest.mark.parametrize("mode", ["repair", "edit", "repeat", "shared"])
+@pytest.mark.parametrize("mode", ["repair", "edit", "repeat", "manual", "manual_edit"])
 def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, monkeypatch, mode):
     from test_release_edit import edit
 
-    from pjt03.operations import manual, shared_run
-    from pjt03.operations.shared_io import Inputs
+    from pjt03.operations import shared_run
 
     desk, _ = job
+    in_a_run = mode.startswith("manual")
+    past = date(2027, 1, 18)  # The day of the run, two days before the real one.
     desk.clock.at = REGISTERED
     register(desk, "workers")
     calls = mock_services(isolated, monkeypatch)
@@ -595,24 +595,23 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
     )
 
     def run_at(hour, minute_of_hour=0):
-        if mode != "shared":
+        if not in_a_run:
             desk.clock.at = minute(YESTERDAY, hour, minute_of_hour)
             return wake(isolated)
-        now = minute(manual.START, hour, minute_of_hour)
-        shared_run.move(manual.current(*isolated, "owner"), now)
-        inputs = Inputs(
-            as_of=now,
-            until=minute(DAY + timedelta(days=4), 0),
+        now = minute(past, hour, minute_of_hour)
+        shared_run.move(current(isolated), now)
+        batch = inputs(
+            current(isolated),
             documents={
-                CURVE: old.replace(b"2026-12-23", b"2026-12-18"),
-                WORKERS: long_source.replace(b"Wed, 23", b"Fri, 18"),
+                CURVE: old.replace(b"2026-12-23", b"2027-01-18"),
+                WORKERS: long_source.replace(b"Wed, 23 Dec 2026", b"Mon, 18 Jan 2027"),
             },
         )
-        return shared_run.execute(manual.current(*isolated, "owner"), inputs=inputs)["state"]
+        return shared_run.execute(current(isolated), inputs=batch)["state"]
 
-    if mode == "shared":
-        desk.clock.at = minute(DAY, 12)
-        shared_run.start(*isolated, "owner")
+    if in_a_run:
+        desk.clock.at = minute(past + timedelta(days=2), 12)
+        begin(isolated, monkeypatch, day=past, bulletins=["workers"])
     else:
         monkeypatch.setattr(
             discovery, "safe_get", lambda url, *a, **kw: {CURVE: old, WORKERS: long_source}[url]
@@ -648,7 +647,7 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         elif calls[-1] == "check":
             prompts.append(prompt)
             assert "本文からの提案" in prompt
-            hold = len(prompts) == 1 or (mode == "edit" and len(prompts) == 2)
+            hold = len(prompts) == 1 or (mode.endswith("edit") and len(prompts) == 2)
             claims = []
             for part in payload["sentences"]:
                 index, field = int(part[0][1:]) - 1, part[1]
@@ -680,36 +679,136 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         assert not call(isolated, "admin/desk")["articles"]
         return
     expected = ["select", "article", "check", "article", "check"]
-    if mode == "edit":
+    if mode.endswith("edit"):
         assert calls == expected
         (held,) = call(isolated, "admin/desk")["articles"]
         assert held["state"] == "HELD" and held["editable"]
         with pytest.raises(Hold, match="DETAIL_NOT_DISTINCT"):
             edit(isolated, held, detail=held["summary"] + held["detail"])
         edit(isolated, held, explanation="質問の違いによる影響も調べよう。")
-        desk.clock.advance(900)
-        wake(isolated)
-    assert calls == expected + ["check" if mode == "edit" else "question"]
+        if in_a_run:
+            run_at(18, 18)
+        else:
+            desk.clock.advance(900)
+            wake(isolated)
+    assert calls == expected + ["check" if mode.endswith("edit") else "question"]
     (ready,) = call(isolated, "admin/desk")["articles"]
     assert ready["state"] == "READY" and ready["detail"] != ready["summary"]
     store = desk.store
-    if mode == "shared":
+    if in_a_run:
         assert not list(store.query("NEWS", ""))
-        store, _, _ = shared_run.session(manual.current(*isolated, "owner"))
-        assert ready["question"]
+        store, _, _ = shared_run.session(current(isolated))
     stored = store.get("NEWS", ready["id"])
     assert stored["release"]["rights"]["draft_policy"] == updates.SPLIT_POLICY
     assert stored["judge_profile"].endswith(digest(prompts[-1].encode()))
     assert stored["evidence"]["claims"][-1]["premise_ids"] == [2]
-    if mode == "repair":
+    if mode in ("repair", "manual_edit"):
         from test_operator_quality import save
 
+        before = list(calls)
         save(isolated, ready, "rewrite", human="unknown")
-        desk.clock.advance(900)
-        wake(isolated)
-        assert calls == expected + ["question", "article", "check", "question"]
+        if in_a_run:
+            run_at(18, 33)
+        else:
+            desk.clock.advance(900)
+            wake(isolated)
+        assert calls == before + ["article", "check", "question"]
         (changed,) = call(isolated, "admin/desk")["articles"]
         assert changed["state"] == "READY" and changed["title"] != ready["title"]
+        assert changed["question"]
+        ready = changed
+    assert not call(isolated, "v1/news")["items"]
+    if in_a_run:
+        _publish_and_answer(isolated, ready, stored)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_six_field_bulletin_is_read_from_a_january_run(isolated, monkeypatch, held):
+    from test_six_articles import edit, script
+
+    from pjt03.operations import shared_run
+
+    past = date(2027, 1, 18)
+    isolated[1].at = minute(past + timedelta(days=2), 12)
+    begin(isolated, monkeypatch, day=past, bulletins=["workers"])
+    calls = mock_services(isolated, monkeypatch, legacy=False)
+    monkeypatch.setattr("pjt03.daily.jobs.collect", Mock(side_effect=HarvestError("INVALID_FEED")))
+    script(monkeypatch, calls, fail=2 if held else 0)
+    send = models.send_once
+
+    def quoted(*args, **kwargs):
+        reply = send(*args, **kwargs)
+        if calls[-1] == "article":
+            draft = json.loads(reply.body["text"])
+            basis = [dict(ref=1, quote=FACTS[0])]
+            reply.body["text"] = json.dumps(dict(basis=basis, draft=draft), ensure_ascii=False)
+        return reply
+
+    monkeypatch.setattr(models, "send_once", quoted)
+    documents = {
+        CURVE: encoded(
+            dict(DATA, data_through=str(past), releases=[dict(RELEASE, day="2026-11-01")])
+        ),
+        WORKERS: rss().replace(b"Wed, 23 Dec 2026", b"Mon, 18 Jan 2027"),
+    }
+
+    def run_at(hour, minute_of_hour):
+        shared_run.move(current(isolated), minute(past, hour, minute_of_hour))
+        run = current(isolated)
+        shared_run.execute(run, inputs=inputs(run, documents=documents))
+        (article,) = call(isolated, "admin/desk")["articles"]
+        return article
+
+    ready = run_at(18, 3)
+    expected = ["select", "article", "check"]
+    if held:
+        expected += ["article", "check"]
+        assert calls == expected
+        assert ready["state"] == "HELD" and ready["release_hold"]
+        edit(isolated, ready, title="人が見直した見出し")
+        ready = run_at(18, 18)
+        expected += ["check"]
+        assert ready["title"] == "人が見直した見出し"
+    assert calls == expected
+    assert (ready["state"], ready["article_format"]) == ("READY", "six")
+    assert not call(isolated, "v1/news")["items"]
+    store, _, _ = shared_run.session(current(isolated))
+    _publish_and_answer(isolated, ready, store.get("NEWS", ready["id"]))
+
+
+def _publish_and_answer(isolated, ready, stored):
+    """The text keeps its real end, although the day of the run is already over."""
+    from test_operator_quality import save
+    from test_six_articles import approval
+
+    from pjt03.operations import shared_run
+
+    clock = isolated[1]
+    end = stored["retention_until"]
+    assert clock.now().timestamp() < end <= (clock.now() + timedelta(days=30)).timestamp()
+    if ready.get("article_format") == "six":
+        call(isolated, "admin/decision", approval(ready))
+    else:
+        save(isolated, ready, "approve_both" if ready["question"] else "approve")
+    run = current(isolated)
+    assert shared_run.advance(run, run.day + timedelta(days=1))["state"] == "PUBLISHED"
+    (item,) = call(isolated, "v1/news")["items"]
+    detail = call(isolated, "v1/news/" + item["entry_id"])
+    assert item["entry_id"] == ready["id"] and ("question" in detail) == bool(ready["question"])
+    assert detail["article"]["title"] == ready["title"]
+    assert detail["body"]["detail"] == ready["detail"]
+    if ready["question"]:
+        answer = dict(
+            entry_id=ready["id"],
+            entry_version=detail["article"]["entry_version"],
+            question_version=detail["question"]["question_version"],
+            operation_id=detail["operation"]["operation_id"],
+            choice=0,
+            reason=1,
+        )
+        path = "v1/practice/" + detail["question"]["question_id"] + "/answers"
+        assert not call(isolated, path, answer)["already_counted"]
+    clock.at = datetime.fromtimestamp(end, JST)
     assert not call(isolated, "v1/news")["items"]
 
 

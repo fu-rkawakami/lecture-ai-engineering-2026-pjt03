@@ -1,4 +1,8 @@
-"""Separate owner-only run. Dates and inputs cannot be set by a web request."""
+"""Owner-only run on cs.IR. Dates and inputs cannot be set by a web request.
+
+The December schedule is closed in the worker entry point. START and STOP only
+bound its records; rules carry no last day so that manual runs keep the latest ones.
+"""
 
 from datetime import date, datetime, time, timedelta
 
@@ -13,7 +17,6 @@ EMPTY_RECHECK = time(17)
 # Leave the 18:00 slot to the independent cs.CL collector.
 EDITORIAL = time(18, 3)
 FIRST_RUN = datetime.combine(START.date(), OPEN, JST)
-END_RUN = datetime.combine(LAST.date(), OPEN, JST)
 URL = "https://rss.arxiv.org/rss/cs.IR"
 SOURCE_ID = "arxiv_cs_ir"
 POLICY_ID = "arxiv-cs-ir-early-v1"
@@ -56,10 +59,10 @@ def is_fact_replay(row):
 
 def carry_limit(day, purpose, until):
     """Return seconds like review_until. Require permission through the next purge."""
-    if purpose != "early" or not CARRY_FIRST <= policy_day(day) or day >= LAST.date():
+    if purpose != "early" or policy_day(day) < CARRY_FIRST:
         return None
     limit = millis(datetime.combine(day + timedelta(days=1), time(7, 15), JST))
-    return limit // 1000 if limit < until else None
+    return limit // 1000 if until is None or limit < until else None
 
 
 def carry_deadline(row):
@@ -86,7 +89,7 @@ def _valid_carry(row, day):
     rights = row.get("release", {}).get("rights")
     max_age = intake_age(day) if row.get("freshness_version") == WEEK_VERSION else MAX_AGE
     return not (
-        limit != carry_limit(day, "early", millis(STOP))
+        limit != carry_limit(day, "early", None)
         or limit != row["review_until"] + 86400
         or (
             rights is not None
@@ -110,8 +113,6 @@ def issue_date(local: datetime, purpose: str):
 
 
 def scheduled(at: datetime) -> bool:
-    if not FIRST_RUN <= at < STOP:
-        return False
     if at.hour == 7:
         return at.minute in (0, 5, 10, 15)
     if OPEN.hour <= at.hour < EDITORIAL.hour:

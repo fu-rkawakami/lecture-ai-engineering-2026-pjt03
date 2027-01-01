@@ -7,7 +7,7 @@ from datetime import date
 from time import monotonic
 
 from pjt03.adapters.dynamo import Conflict, Store
-from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.clock import JST, Clock, closed, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.diagnostics import (
     emit_fetch_log,
@@ -16,6 +16,7 @@ from pjt03.common.diagnostics import (
     safe_elapsed_ms,
     trial_diagnostics,
 )
+from pjt03.common.rehearsal import material_end
 
 from .parsers import citations, durability, hub
 from .primary import Refused, safe_get
@@ -35,7 +36,7 @@ REQUESTS = {
 class Policy:
     route: str
     policy_id: str
-    until: int
+    until: int | None
     min_interval_s: int
 
     @property
@@ -84,8 +85,8 @@ class Runs:
         if (
             p.route not in REQUESTS
             or not p.policy_id
-            or type(p.until) is not int
-            or millis(self.clock.now()) >= p.until
+            or (p.until is not None and type(p.until) is not int)
+            or closed(self.clock.now(), p.until)
             or type(p.min_interval_s) is not int
             or p.min_interval_s < 1
             or setup.get("discovery", {}).get(p.route) != p.fingerprint
@@ -169,7 +170,7 @@ class Runs:
             policy_id=p.policy_id,
             policy=p.fingerprint,
             until=p.until,
-            expires_at=p.until // 1000,
+            expires_at=material_end(p.until) // 1000,
         )
         try:
             self.store.commit(row, cursor, active_grant=self.grant)

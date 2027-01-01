@@ -13,14 +13,12 @@ import {
   shouldPollCorrection,
 } from "./correction-model";
 import { repairLabel, type CorrectionSendResult, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
-import { reviewNow, reviewTimeLeft, type ReviewClock } from "./owner-review";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Discovery, names as routeNames, type DiscoveryReport } from "./discovery";
 import { CostTable, type ApiCosts } from "./api-costs";
 import { Performance, Quality, ReaderUsage, statusLabel } from "./insights";
 import { resolveReferenceNowMs } from "./insights-eval";
-import { parseSettingsSnapshot, formatSettingsUntilJst, isValidJstDateTime } from "./settings-snapshot";
+import { parseSettingsSnapshot } from "./settings-snapshot";
 import type { AdminDesk } from "./insights-model";
 import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
@@ -30,7 +28,6 @@ import { reportConflict } from "./manual-run";
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
-import dialogStyles from "./discovery.module.css";
 import { ExclusionCheck, type Inspection } from "./inspection";
 
 type Control = {
@@ -67,7 +64,6 @@ function ReviewLog({ label, rows }: { label: string; rows: ReviewRecord[] }) {
 
 type LocalDeskFields = {
   snapshot: number;
-  reviewStart?: ReviewClock;
   articles: Draft[];
   discovery_enabled?: boolean;
   review_count?: number;
@@ -79,17 +75,6 @@ type LocalDeskFields = {
 };
 
 type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
-
-const clock = () => ({ wall: Date.now(), monotonic: performance.now() });
-
-function currentReviewTime(desk: Desk) {
-  return desk.reviewStart ? reviewNow(desk.server_now, desk.reviewStart, clock()) : NaN;
-}
-
-function removeExpired(desk: Desk, now: number) {
-  const articles = desk.articles.filter(item => reviewTimeLeft(item, now) > 0);
-  return articles.length === desk.articles.length ? desk : { ...desk, articles };
-}
 
 // Only a background poll may reuse the warning list checked in the open review.
 function polledDesk(current: Desk | undefined, latest: Desk): Desk {
@@ -287,15 +272,6 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDai
 const tabs = ["原稿", "運転実績", "AI評価", "情報源", "試読", "設定"] as const;
 type Section = (typeof tabs)[number];
 
-type PendingConfirmation = {
-  message: string;
-  target?: Draft;
-  start: ReviewClock;
-  section: Section;
-  epoch: number;
-  resolve: (accepted: boolean) => void;
-};
-
 const sectionIcons = {
   "原稿": FilesIcon, "運転実績": ChartNoAxesCombined, "AI評価": ClipboardCheck,
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
@@ -311,8 +287,7 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
   const [batch, setBatch] = useState<FeatureBatch | null>();
   const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
-    const started = clock();
-    const snapshot = started.wall;
+    const snapshot = Date.now();
     const data = await admin<Omit<Desk, "snapshot">>(endpoint);
     // Do not mix a previous session's review controls with a different desk.
     if ((data.shared_daily === true) !== sharedDaily) throw 403;
@@ -322,45 +297,15 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
     }
     if (!sharedDaily) {
       const ref = resolveReferenceNowMs(data, snapshot);
-      return removeExpired({ ...data, snapshot: ref ?? snapshot, reviewStart: undefined }, NaN);
+      return { ...data, snapshot: ref ?? snapshot };
     }
     const virtual = Date.parse(data.manual_now ?? "");
     if (!data.manual_day || !Number.isFinite(virtual)) throw 403;
-    const latest = { ...data, snapshot: virtual, reviewStart: started };
-    return removeExpired(latest, currentReviewTime(latest));
+    return { ...data, snapshot: virtual };
   };
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
-  const timedReview = !!desk?.reviewStart && desk.articles.some(a => a && Object.hasOwn(a, "owner_review_until"));
-  // Remain active during refreshes, failures, and while another section is open.
-  useLayoutEffect(() => {
-    if (!desk || !timedReview) return;
-    let timer: number | undefined;
-    const check = () => {
-      window.clearTimeout(timer);
-      const now = currentReviewTime(desk);
-      const remaining = removeExpired(desk, now);
-      if (remaining !== desk) {
-        setDesk(current => current === desk ? remaining : current);
-        return;
-      }
-      const next = desk.articles.reduce((ms, item) => Math.min(ms, reviewTimeLeft(item, now)), Infinity);
-      // Sleep can pause timers without a focus or visibility event on resume.
-      timer = window.setTimeout(recheck, Math.min(next, 1000));
-    };
-    const recheck = () => flushSync(check);
-    check();
-    document.addEventListener("visibilitychange", recheck);
-    window.addEventListener("pageshow", recheck);
-    window.addEventListener("focus", recheck);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", recheck);
-      window.removeEventListener("pageshow", recheck);
-      window.removeEventListener("focus", recheck);
-    };
-  }, [desk, timedReview]);
   const [costs, setCosts] = useState<ApiCosts>();
   const costPanel = useRef<HTMLDivElement>(null);
   const revealCosts = useRef(false);
@@ -378,47 +323,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
   const deskEpoch = useRef(0);
   const locked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [pending, setPending] = useState<PendingConfirmation>();
-
-  // A native confirmation suspends the expiry timer. Keep the exact revision
-  // being confirmed, not the whole list: unrelated rows may expire meanwhile.
-  function ask(message: string, payload?: object): Promise<boolean> {
-    if (!desk?.reviewStart || locked.current || stale || pending) return Promise.resolve(false);
-    const start = desk.reviewStart;
-    let target: Draft | undefined;
-    if (payload) {
-      if (!("id" in payload) || !("version" in payload)) return Promise.resolve(false);
-      target = desk.articles.find(a => a?.id === payload.id && a.version === payload.version);
-      if (!target || reviewTimeLeft(target, currentReviewTime(desk)) <= 0) return Promise.resolve(false);
-    }
-    return new Promise(resolve => {
-      setPending({ message, target, start, section, epoch: deskEpoch.current, resolve });
-    });
-  }
-
-  const active = pending && !busy && !stale && pending.section === section &&
-    desk?.reviewStart === pending.start && (!pending.target || desk.articles.includes(pending.target));
-  useLayoutEffect(() => {
-    if (!pending) return;
-    const node = dialog.current;
-    if (!active || !node) {
-      pending.resolve(false);
-      setPending(undefined);
-      return;
-    }
-    node.showModal();
-    return () => {
-      node.close();
-      pending.resolve(false);
-    };
-  }, [pending, active]);
-
-  function answer(accepted: boolean) {
-    if (!pending) return;
-    pending.resolve(accepted && !!active && !locked.current && pending.epoch === deskEpoch.current);
-    setPending(undefined);
-  }
 
   async function perform(task: () => Promise<string>) {
     if (locked.current) return;
@@ -463,11 +367,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
       }
       if (sharedDaily && daily.status === "rejected" && daily.reason === 409) {
         // The gate checks for a pause or a switch. Keep unsaved edits for the same run.
-        if (run) throw 409;
-        setDesk(undefined);
-        setBatch(undefined);
-        setCosts(undefined);
-        setSection("原稿");
         throw 409;
       }
       const latest = daily.status === "fulfilled" ? daily.value : undefined;
@@ -501,21 +400,8 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
       setNotice("表示が最新ではありません。「更新」で最新の情報を取得してから登録してください。");
       return;
     }
-    if (locked.current || stale || pending) return;
-    if (!skipNativeConfirm) {
-      const confirmed = timedReview
-        ? await ask(confirmText, path === "inspection" ? undefined : payload)
-        : window.confirm(confirmText);
-      if (!confirmed || locked.current) return;
-    }
-    // Check again after the dialog resolves, even if the timer hasn't fired yet.
-    if (timedReview && path !== "inspection" && "id" in payload && "version" in payload) {
-      const item = desk.articles.find(a => a?.id === payload.id && a.version === payload.version);
-      if (!item || reviewTimeLeft(item, currentReviewTime(desk)) <= 0) {
-        setDesk(current => current && removeExpired(current, currentReviewTime(current)));
-        return;
-      }
-    }
+    if (locked.current || stale) return;
+    if (!skipNativeConfirm && !window.confirm(confirmText)) return;
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {
@@ -578,9 +464,8 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
     dispatchSend(path, payload, confirmText, onSaved, false);
 
   const sendCorrection: SendCorrection = async (path, payload, confirmText) => {
-    if (locked.current || stale || pending) return { cancelled: true };
-    const confirmed = timedReview ? await ask(confirmText, payload) : window.confirm(confirmText);
-    if (!confirmed || locked.current) return { cancelled: true };
+    if (locked.current || stale) return { cancelled: true };
+    if (!window.confirm(confirmText)) return { cancelled: true };
     deskEpoch.current += 1;
     let outcome: CorrectionSendResult = { cancelled: true };
     locked.current = true;
@@ -746,19 +631,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
   });
   return (
     <main className={"shell " + styles.page}>
-      {active && (
-        <dialog ref={dialog} className={dialogStyles.confirmDialog} aria-labelledby="action-title"
-          aria-describedby="action-message" onCancel={e => { e.preventDefault(); answer(false); }}>
-          <h2 id="action-title">操作の確認</h2>
-          <div className={dialogStyles.confirmBody}>
-            <p id="action-message" className="whitespace-pre-wrap">{pending.message}</p>
-          </div>
-          <div className={dialogStyles.confirmActions}>
-            <Button type="button" variant="outline" onClick={() => answer(false)}>キャンセル</Button>
-            <Button type="button" onClick={() => answer(true)}>確定</Button>
-          </div>
-        </dialog>
-      )}
       <div className={styles.mast}>
         <div className={styles.heading}>
           <h1 ref={heading} tabIndex={-1}>
@@ -826,18 +698,7 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                           if (costs) return setCosts(undefined);
                           void perform(async () => {
                             const startY = window.scrollY;
-                            let data: ApiCosts;
-                            try {
-                              data = await admin<ApiCosts>("costs");
-                            } catch (e) {
-                              if (!run && sharedDaily && e === 409) {
-                                setDesk(undefined);
-                                setBatch(undefined);
-                                setCosts(undefined);
-                                setSection("原稿");
-                              }
-                              throw e;
-                            }
+                            const data = await admin<ApiCosts>("costs");
                             // Compare before inserting the table changes browser scroll anchoring.
                             revealCosts.current = Math.abs(window.scrollY - startY) < 64;
                             setCosts(data);
@@ -962,7 +823,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                     <Discovery
                       load={loadDiscovery}
                       manualNow={isSharedDaily ? desk.snapshot : undefined}
-                      confirmSelection={timedReview ? ask : undefined}
                       register={(data) => dispatchSend("discovery/primary", data, "", undefined, true)}
                       manage={(data, confirmation) => send("discovery/rules", data, confirmation)}
                     />
@@ -1056,16 +916,14 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                 </>
               )}
               {section === "設定" && isSharedDaily && (() => {
-                const until = !stale && "session_until" in desk ? desk.session_until : undefined;
                 const settings = parseSettingsSnapshot(desk.settings_snapshot);
                 return (
                   <section aria-label="この運転で参照する許可設定（実時刻基準）">
                     <h2>手動運転</h2>
-                    {run && <p className="break-all">運転の識別子　{run}</p>}
-                    {run && !("session_until" in desk) ? <p><strong>終了日　なし</strong></p> : (
-                      <p><strong>手動セッションの利用期限（実時刻）　{typeof until === "string" && isValidJstDateTime(until)
-                        ? formatSettingsUntilJst(until) : "確認できません"}</strong></p>
-                    )}
+                    {run && <>
+                      <p className="break-all">運転の識別子　{run}</p>
+                      <p><strong>終了日　なし</strong></p>
+                    </>}
                     <Explanation>AIへの送信には別途許可が必要です。送信期限は資料ごとに確認してください。</Explanation>
                     <p><strong>この運転で参照する許可設定（実時刻基準）</strong></p>
                     <Explanation>
@@ -1074,14 +932,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                     {limited && <p>公開範囲　本人限定</p>}
                     {settings ? (
                       <>
-                        {(!run || settings.until) && <>
-                          <p>
-                            設定上の利用期限　{settings.until ? formatSettingsUntilJst(settings.until) : "確認できません"}
-                          </p>
-                          <Explanation>
-                            設定上の利用期限と手動セッションの利用期限は別です。
-                          </Explanation>
-                        </>}
                         <p>
                           設定上の1日総上限　{dollars(settings.limit_micro_usd)}
                         </p>
@@ -1091,25 +941,13 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                         <p>
                           許可設定の状態（取得時点）　
                           {settings.enabled
-                            ? settings.until ? "有効（一時停止・失効なし・期限内）" : "有効（停止・取消なし）"
-                            : settings.until ? "無効（一時停止・失効・または期限切れ）" : "無効（停止または取消）"}
+                            ? "有効（停止・取消なし）"
+                            : "無効（停止または取消）"}
                         </p>
                         <Explanation>
                           取得時点の状態です。定期実行の稼働状態は示しません。
                         </Explanation>
-                        {settings.live !== undefined && <>
-                          <p>
-                            定期実行の環境フラグ（LIVE_ENABLED）　
-                            {settings.live ? "有効" : "無効"}
-                          </p>
-                          <Explanation>
-                            定期実行の稼働状態は示しません。
-                          </Explanation>
-                        </>}
-                        {!run && <Button variant="outline" disabled>
-                          {settings.enabled ? "一時停止する" : "再開する"}
-                        </Button>}
-                        <Explanation>{run ? "この画面からは停止・再開できません。" : "手動運転中は停止・再開できません。"}</Explanation>
+                        <Explanation>この画面からは停止・再開できません。</Explanation>
                       </>
                     ) : (
                       <p role="status">

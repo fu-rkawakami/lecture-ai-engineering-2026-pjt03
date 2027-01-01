@@ -37,7 +37,7 @@ HOLD = dict(
 
 
 class Server:
-    """kind is normal, legacy (a manual run without run IDs) or run."""
+    """kind is normal, legacy (a server from before run IDs, seen only mid-deploy) or run."""
 
     def __init__(self, browser, out, width, kind="run", role="operator"):
         self.kind, self.role, self.run, self.paused = kind, role, RUN_A, False
@@ -71,11 +71,7 @@ class Server:
             dict(DRAFT, date=DAY, id="b" * 64, state="HELD", title=self.mark() + "・保留", **HOLD),
         ]
         desk = _make_desk(deepcopy(rows))
-        if self.kind == "run":
-            del desk["settings_snapshot"]["until"], desk["settings_snapshot"]["live"]
-        elif self.kind == "legacy":
-            desk["session_until"] = "2027-01-11T00:00:00+09:00"
-        else:
+        if self.kind == "normal":
             for key in ("shared_daily", "manual_day", "manual_now", "settings_snapshot"):
                 del desk[key]
         return desk
@@ -190,29 +186,21 @@ def check_forms(browser, out, width):
             s.manage()
         s.close()
 
-    for kind in ("legacy", "run"):
-        s = Server(browser, out, width, kind)
-        s.login()
-        s.manage()
-        menu = s.page.get_by_role("group", name="運営メニュー")
-        menu.get_by_role("button", name="設定", exact=True).click()
-        settings = s.page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
-        expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
-        stop = settings.get_by_role("button")
-        if kind == "legacy":
-            expect(settings).to_contain_text("利用期限（実時刻）　2027-01-11 00:00:00 JST")
-            expect(settings).to_contain_text("設定上の利用期限　2027-01-10 23:59:59 JST")
-            expect(settings).not_to_contain_text("終了日")
-            expect(stop).to_be_disabled()
-        else:
-            expect(settings).to_contain_text("終了日　なし")
-            expect(settings).to_contain_text(RUN_A)
-            expect(settings).to_contain_text("有効（停止・取消なし）")
-            for gone in ("利用期限", "LIVE_ENABLED", "確認できません", "期限内"):
-                expect(settings).not_to_contain_text(gone)
-            expect(stop).to_have_count(0)
-        assert s.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        s.close()
+    s = Server(browser, out, width)
+    s.login()
+    s.manage()
+    menu = s.page.get_by_role("group", name="運営メニュー")
+    menu.get_by_role("button", name="設定", exact=True).click()
+    settings = s.page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
+    expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
+    expect(settings).to_contain_text("終了日　なし")
+    expect(settings).to_contain_text(RUN_A)
+    expect(settings).to_contain_text("有効（停止・取消なし）")
+    for gone in ("利用期限", "LIVE_ENABLED", "確認できません", "期限内"):
+        expect(settings).not_to_contain_text(gone)
+    expect(settings.get_by_role("button")).to_have_count(0)
+    assert s.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    s.close()
 
     # No run: nothing but the session is requested. A started run opens directly.
     s = Server(browser, out, width)

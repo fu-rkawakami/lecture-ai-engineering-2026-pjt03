@@ -1,6 +1,7 @@
 """No network, real AWS identities, API keys, or personal material."""
 
 import json
+import os
 import re
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -54,7 +55,41 @@ def env(monkeypatch):
         yield Store(c, OperationsLedger()), FixtureClock(EVENING)
 
 
-def call(env, path, body=None, user="owner", query="", groups="[readers]"):
+def call(env, path, body=None, **kwargs):
+    """Use the API, or the code behind it where only December's own screens were closed."""
+    if env[0].settings.purpose == "early" and "MANUAL_ENABLED" not in os.environ:
+        result = december(*env, path, body, **kwargs)
+        return json.loads(json.dumps(result, ensure_ascii=False))
+    return dispatch(env, path, body, **kwargs)
+
+
+def december(store, clock, path, body, user="owner", query="", groups=None):
+    """The desk and reader code on December's ledger, without the entrance that is now closed."""
+    from pjt03.operations import console, products
+
+    method = "GET" if body is None else "POST"
+    area, _, name = path.partition("/")
+    if user != ("probe" if area == "probe" else os.environ["OWNER_SUB"]):
+        raise ApiError(403, "FORBIDDEN")
+    if area == "admin" and name.startswith("products/"):
+        name = name.removeprefix("products/")
+        return products.route(store, clock, user, method, name, body or {})
+    if area == "admin":
+        return console.route(store, clock, name, method, body or {})
+    if name == "session":
+        return dict(role="operator", private_features=True)
+    role = "monitor" if area == "probe" else "operator"
+    event = dict(headers={"content-type": "application/json"}, body=json.dumps(body))
+    subject = "" if area == "probe" else user
+    return api.browse(store, clock, subject, role, method, name, api._query(query), event)
+
+
+def dispatch(env, path, body=None, user="owner", query="", groups="[readers]", run=None):
+    headers = {"content-type": "application/json"}
+    if os.environ.get("MANUAL_ENABLED") == "true":
+        # The screens send back the run they were opened with.
+        run = run or env[0].get("MANUAL#SETUP", "OWNER_RUN").get("run_id", "")
+        headers["x-manual-run"] = run
     ctx = dict(
         apiId="example001",
         http=dict(method="GET" if body is None else "POST"),
@@ -81,7 +116,7 @@ def call(env, path, body=None, user="owner", query="", groups="[readers]"):
             requestContext=ctx,
             rawPath="/api/" + path,
             rawQueryString=query,
-            headers={"content-type": "application/json"},
+            headers=headers,
             body=json.dumps(body),
         ),
         operator=path.startswith("admin/"),
@@ -476,7 +511,7 @@ def test_operation_expiry_matches_stored_seconds_and_deployment(env, monkeypatch
     clock.at += timedelta(milliseconds=700)
     expected = MORNING + timedelta(seconds=stop_in)
     if stop_in < 900:
-        monkeypatch.setattr(api, "deadline", lambda: int(expected.timestamp()) * 1000 + 900)
+        monkeypatch.setattr(api, "ends_at", lambda store: int(expected.timestamp()) * 1000 + 900)
     detail = call(env, "v1/news/" + key, user="reader")
     op = detail["operation"]
     assert datetime.fromisoformat(op["operation_expires_at"]) == expected

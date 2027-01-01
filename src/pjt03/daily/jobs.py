@@ -6,7 +6,7 @@ from fractions import Fraction
 from uuid import uuid4
 
 from pjt03.adapters.dynamo import Conflict
-from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, millis
+from pjt03.common.clock import CANDIDATE_END, CANDIDATE_START, JST, closed, millis
 from pjt03.common.config import DailyLedger, OperationsLedger
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import (
@@ -75,8 +75,7 @@ def retryable(previous, day):
 def _product_preference(desk, day, run, calls):
     """Choose automatic releases once, after all selection checks."""
     if not (
-        desk.store.settings == OperationsLedger("early")
-        and date(2026, 12, 24) <= policy_day(day) <= early.LAST.date()
+        desk.store.settings == OperationsLedger("early") and policy_day(day) >= date(2026, 12, 24)
     ):
         return None
     automatic = {
@@ -548,7 +547,7 @@ def _tick(store, clock, permit, *, scheduled_start=None):
         or binding.get("grant") != permit.grant
     ):
         raise Hold("PERMISSION_CHANGED")
-    if millis(now) >= permit.until:
+    if closed(now, permit.until):
         if morning:
             return dict(state="EXPIRED")
         binding["revoked"] = True
@@ -581,7 +580,7 @@ def _tick(store, clock, permit, *, scheduled_start=None):
     if permit.purpose == "rehearsal" and now >= DAILY_START.replace(hour=18):
         return dict(state="IDLE")
     if permit.purpose == "early":
-        if not early.FIRST_RUN <= now < early.END_RUN:
+        if now < early.FIRST_RUN:
             return dict(state="IDLE")
     elif now < start.replace(hour=18):
         return dict(state="IDLE")

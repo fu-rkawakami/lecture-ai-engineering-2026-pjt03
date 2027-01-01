@@ -4,7 +4,7 @@ from dataclasses import asdict
 
 from pjt03.adapters.models import CONNECT_TIMEOUT, RESPONSE_SECONDS
 from pjt03.common.attribution import publisher_name
-from pjt03.common.clock import millis
+from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early, quality
 from pjt03.daily.approval import bind_draft, check_draft_version
@@ -72,11 +72,11 @@ def save_hold(desk, day, event, row, sender):
         return
     selection = saved_selection(event, row["selection"])
     draft = article(row["held_article"], selection, desk.permit.banned)
-    expiry = min(
+    expiry = earliest(
         rights["review_until"],
         (story.published_at + early.MAX_AGE) // 1000,
         rights["until"] // 1000,
-        desk.permit.until // 1000,
+        desk.permit.until and desk.permit.until // 1000,
     )
     record = dict(
         sk=event.event_id,
@@ -133,6 +133,9 @@ def _id(entry):
 
 def _entries(desk, day):
     for entry in desk.store.query("CACHE", _key(day, "")):
+        if "retention_until" in entry and "draft" in entry:
+            # In a manual run the draft ends with the entry that holds it, also after promotion.
+            entry["draft"]["retention_until"] = entry["retention_until"]
         if _active(desk, day, entry):
             yield entry
 
@@ -422,6 +425,8 @@ def recheck(desk, day):
             )
             if "repair_comparison" in row:
                 result["repair_comparison"] = row["repair_comparison"]
+            if "retention_until" in row:
+                result["retention_until"] = row["retention_until"]
             if revising:
                 entry["review"] = dict(
                     grant=row["grant"],

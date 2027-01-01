@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, closed, millis
 from pjt03.common.config import digest, encoded
 from pjt03.daily import early
 from pjt03.editorial.paper_pilot import TERMS
@@ -17,7 +17,7 @@ from pjt03.editorial.selection import ROOT, Hold, exact
 class Permit:
     purpose: str
     grant: str
-    until: int
+    until: int | None  # None only for the manual run, which has no closing date.
     excluded: frozenset[str]
     limit: int = 0
     extended: bool = False
@@ -25,7 +25,7 @@ class Permit:
     banned: tuple[str, ...] = ()
 
     def check(self, now, expected=None):
-        if millis(now) >= self.until or expected is not None and expected != self.grant:
+        if closed(now, self.until) or expected is not None and expected != self.grant:
             raise Hold("PERMISSION_CHANGED")
         if self.path is None:
             if self.purpose != "demo":
@@ -46,11 +46,8 @@ def read_permit(path, purpose):
 
 NEW_ARTICLE_FORMAT = "six"
 
-# End of the original permission and start of mandatory owner continuity checks.
-OWNER_STOP = datetime(2027, 1, 1, tzinfo=JST)
-OWNER_POLICY = "owner-manual-2026-v1"
-OWNER_EXTENSION_STOP = datetime(2027, 1, 11, tzinfo=JST)
-OWNER_EXTENSION_POLICY = "owner-manual-session-extension-2027-v1"
+# The manual run's permission names no closing date. Each text and each send has its own.
+OWNER_POLICY = "owner-manual-v1"
 # Validation ceiling only. This grants no operating time.
 COURSE_DEADLINE = datetime(2027, 3, 1, 12, tzinfo=JST)
 
@@ -58,7 +55,9 @@ COURSE_DEADLINE = datetime(2027, 3, 1, 12, tzinfo=JST)
 def parse_permit(row, purpose, path=None, *, owner_window=False):
     try:
         web = "local_web" if path is not None else "aws_web"
-        common = "policy_id purpose source basis expires_at fetch metadata excluded_event_ids"
+        common = "policy_id purpose source basis fetch metadata excluded_event_ids"
+        if not owner_window:
+            common += " expires_at"
         banned = row.get("banned", [])
         if "banned" in row:
             if (
@@ -91,7 +90,6 @@ def parse_permit(row, purpose, path=None, *, owner_window=False):
                 or path is not None
                 or row["policy_id"] != OWNER_POLICY
                 or limit > 3_500_000
-                or millis(datetime.fromisoformat(row["expires_at"])) != millis(OWNER_STOP)
             ):
                 raise ValueError
         elif purpose == "early" and (
@@ -117,7 +115,7 @@ def parse_permit(row, purpose, path=None, *, owner_window=False):
         return Permit(
             purpose,
             digest(encoded(row)),
-            millis(datetime.fromisoformat(row["expires_at"])),
+            None if owner_window else millis(datetime.fromisoformat(row["expires_at"])),
             frozenset(ids),
             limit,
             row.get("extended", False),

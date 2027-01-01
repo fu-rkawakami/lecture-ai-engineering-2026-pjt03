@@ -7,16 +7,16 @@ from contextlib import closing
 from datetime import datetime
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
-from pjt03.common.clock import JST, Clock, millis, utc
-from pjt03.common.config import PreviewArchive, digest, encoded
+from pjt03.common.clock import JST, Clock, closed, earliest, millis
+from pjt03.common.config import digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, interests, trial
-from pjt03.operations.owner_window import Window, deadline_for, session_deadline_utc, window
-from pjt03.operations.runtime import active, client, deadline, ledger
+from pjt03.operations.owner_window import enabled
+from pjt03.operations.runtime import active, client, deadline, ends_at, ledger
 from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Operation, Reader, Role
@@ -104,7 +104,6 @@ def reader_route(
     event,
     *,
     count_metric=count,
-    receipt_limit=None,
 ):
     """The desk dates editions and metrics. The request clock expires answer receipts."""
     store = desk.store
@@ -141,16 +140,7 @@ def reader_route(
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
-            if window(store) is not None:
-                session_end = session_deadline_utc(store)
-                expires_at = min(millis(issue.expires), millis(session_end)) // 1000
-            else:
-                expires_at = (
-                    min(millis(issue.expires), desk.permit.until, deadline_for(store, deadline()))
-                    // 1000
-                )
-            if receipt_limit is not None:
-                expires_at = min(expires_at, receipt_limit)
+            expires_at = earliest(millis(issue.expires), desk.permit.until, ends_at(store)) // 1000
             if expires_at <= int(clock.now().timestamp()):
                 raise ApiError(409, "OPERATION_EXPIRED")
             op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
@@ -177,11 +167,10 @@ def reader_route(
             if not row or int(clock.now().timestamp()) >= row["expires_at"]:
                 raise ApiError(409, "OPERATION_EXPIRED")
             expires = datetime.fromtimestamp(row["expires_at"], JST)
-            answer_reader = Reader(DailyShelf(desk), clock, lambda: Role.READER)
-            answer_reader.restore_operation(
+            reader.restore_operation(
                 key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
             )
-            result = answer_reader.answer(question[1], body)
+            result = reader.answer(question[1], body)
             if row.get("used"):
                 return dict(result, already_counted=True)
             row["used"] = True
@@ -206,26 +195,17 @@ def dispatch(store, clock, event, operator=False):
     ctx = event["requestContext"]
     path = event["rawPath"]
     method = ctx["http"]["method"]
-    # An IAM probe always uses its original store and deadline.
-    owner_only = bool(os.environ.get("OWNER_WINDOW_ID")) and not path.startswith("/api/probe/")
-    if owner_only:
-        store = Window(store)
-        try:
-            session_end = session_deadline_utc(store)
-        except Hold:
-            deny()
-        expired = utc(clock.now()) >= session_end
-    else:
-        expired = millis(clock.now()) >= deadline()
+    manual_only = store.settings.purpose == "early"
     if (
         ctx["apiId"] != os.environ["API_ID"]
-        or expired
+        # December's own screens are closed. Only an enabled manual run answers here.
+        or (not enabled() if manual_only else closed(clock.now(), deadline()))
         or store.settings != ledger()
         or store.table != store.settings.table
     ):
         deny()
     query = _query(event.get("rawQueryString", ""))
-    if not operator and path.startswith("/api/probe/"):
+    if not operator and not manual_only and path.startswith("/api/probe/"):
         prefix = f"arn:aws:sts::{os.environ['ACCOUNT_ID']}:assumed-role/{os.environ['PROBE_ROLE']}/"
         arn = ctx.get("authorizer", {}).get("iam", {}).get("userArn", "")
         if method != "GET" or not arn.startswith(prefix) or not arn[len(prefix) :]:
@@ -244,18 +224,10 @@ def dispatch(store, clock, event, operator=False):
             or headers.get("sec-fetch-site") == "cross-site"
         ):
             deny()
-    if role == "operator" and store.settings.purpose == "early":
-        from pjt03.operations.manual import current
+    if manual_only:
+        from pjt03.operations import shared_api
 
-        run = current(store, clock, sid)
-        if owner_only and (not run or run.marker.get("shared_daily") is not True):
-            deny()
-        if run:
-            if run.marker.get("shared_daily") is not True:
-                deny()
-            from pjt03.operations import shared_api
-
-            return shared_api.route(run, sid, operator, method, path, query, event)
+        return shared_api.route(store, clock, sid, operator, method, path, query, event)
     if operator:
         if sid != os.environ["OWNER_SUB"] or role != "operator":
             deny()
@@ -270,14 +242,7 @@ def dispatch(store, clock, event, operator=False):
             from pjt03.operations.preview import route
 
             body = request_body(event, 24000) if method == "POST" else {}
-            archive = (
-                Store(store.client, PreviewArchive())
-                if store.settings.purpose == "early"
-                else store
-            )
-            return route(
-                archive, clock, path.removeprefix("/api/admin/pilot/"), method, query, body
-            )
+            return route(store, clock, path.removeprefix("/api/admin/pilot/"), method, query, body)
         if query or not path.startswith("/api/admin/"):
             deny()
         name = path.removeprefix("/api/admin/")
@@ -288,11 +253,7 @@ def dispatch(store, clock, event, operator=False):
         deny()
     name = path.removeprefix("/api/v1/")
     if name == "session" and method == "GET" and not query:
-        return (
-            dict(role=role, private_features=True)
-            if role == "operator" and store.settings.purpose == "early"
-            else dict(role=role)
-        )
+        return dict(role=role)
     if role == "trial":
         if not query and (method, name) == ("GET", "trial"):
             return trial.step(store, clock, sid)

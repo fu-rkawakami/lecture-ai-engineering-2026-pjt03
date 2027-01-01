@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from pjt03.common.clock import closed
 from pjt03.common.config import digest, encoded
 from pjt03.daily.early import discovery_start
 from pjt03.discovery.board import token
@@ -87,7 +88,6 @@ def mark_candidates(items, batch, desk, *, day):
 
 def restore_publisher_flags(report, board, binding, permit, store, day, now):
     """Older boards lack first_seen. Reconstruct hints without modifying the board."""
-    from pjt03.common.clock import millis
     from pjt03.discovery.publishers import RESEARCH_POSTS
     from pjt03.discovery.runs import REQUESTS
 
@@ -109,7 +109,7 @@ def restore_publisher_flags(report, board, binding, permit, store, day, now):
             hit.get("change") == "NEW"
             and hit.get("grant") == permit.grant
             and hit.get("policy") == binding["discovery"]["hf_hub"]
-            and millis(now) < min(hit.get("until", 0), hit.get("expires_at", 0) * 1000)
+            and not closed(now, hit.get("until", 0), hit.get("expires_at", 0) * 1000)
             and any(
                 slot in REQUESTS["hf_hub"]
                 and RESEARCH_POSTS[official].identifies(data)

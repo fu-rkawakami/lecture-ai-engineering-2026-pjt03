@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
+from manual_case import begin, inputs
 from test_early_harvest import ir, issue
 from test_early_operations import isolated as isolated
 from test_operations import ROOT, mock_services, wake
@@ -18,9 +19,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import Desk, minute
-from pjt03.daily.policy import OWNER_POLICY, OWNER_STOP
 from pjt03.operations import discovery, manual, shared_io, shared_run
-from pjt03.operations.owner_window import Window, prepare
 from pjt03.run_control.allocations import breakdown
 from pjt03.run_control.costs import (
     LUNA,
@@ -35,7 +34,7 @@ from pjt03.run_control.costs import (
 )
 
 REAL_DAY = "2026-12-27"
-VIRTUAL_START = manual.START  # 2026-12-18
+VIRTUAL_START = date(2026, 12, 18)
 VIRTUAL_DUE = (VIRTUAL_START + timedelta(days=1)).isoformat()  # 2026-12-19
 
 
@@ -49,27 +48,8 @@ def _setup_window_shared(
 ):
     base, clock = isolated
     clock.at = real_at or datetime(2026, 12, 27, 10, 0, tzinfo=JST)
-    monkeypatch.setenv("OWNER_WINDOW_ID", "b" * 32)
-    win = Window(base)
-    data = dict(
-        base.get("CONTROL", "PERMISSION")["data"],
-        policy_id=OWNER_POLICY,
-        expires_at=OWNER_STOP.isoformat(),
-        limit_micro_usd=3_500_000,
-        google_paid=False,
-    )
-    routes = dict(
-        routes=["durability"],
-        metadata=True,
-        policy_id="test",
-        until=millis(OWNER_STOP),
-        min_interval_s=3600,
-        search_bounds_verified=False,
-    )
-    prepare(win, clock, "owner", permit_data=data, routes=routes, bulletins=[])
-    clock.at += timedelta(seconds=1)
-    shared_run.start(win, clock, "owner")
-    run = manual.current(win, clock, "owner")
+    run = begin(isolated, monkeypatch, day=VIRTUAL_START)
+    win = run.base
     if policy_override is not None:
         win.commit(dict(run.marker, policy_day=policy_override))
         run = manual.current(win, clock, "owner")
@@ -86,14 +66,12 @@ def _setup_window_shared(
     return base, clock, win, run
 
 
-def _setup_non_window_shared(isolated, *, real_at: datetime | None = None):
-    base, clock = isolated
-    clock.at = real_at or datetime(2026, 12, 26, 10, 0, tzinfo=JST)
-    shared_run.start(base, clock, "owner")
-    run = manual.current(base, clock, "owner")
-    shared_run.move(run, minute(run.day, 16, 0))
-    run = manual.current(base, clock, "owner")
-    return base, clock, run
+def execute(run):
+    return shared_run.execute(run, inputs=inputs(run))
+
+
+def sending(store, sim):
+    return shared_io.isolated(store, sim, inputs(store.run))
 
 
 def _n_papers(store_and_sim, monkeypatch, count: int):
@@ -125,7 +103,7 @@ def test_window_shared_daily_drafts_beyond_six_on_real_cost_day(isolated, monkey
     store, sim, _ = shared_run.session(run)
     calls = _n_papers((store, sim), monkeypatch, 8)
 
-    result = shared_run.execute(run)
+    result = execute(run)
     night = store.get("NIGHT", VIRTUAL_DUE)
     # Synthetic paper-only mock leaves durability board unconfirmed (DISCOVERY_PARTIAL).
     assert result["state"] == "PARTIAL"
@@ -154,7 +132,7 @@ def test_window_shared_daily_drafts_beyond_six_on_real_cost_day(isolated, monkey
         spent=expected_spend, reserved=0
     )
     assert not store.get("PROBE_DAY#" + str(VIRTUAL_START), "TOTAL")
-    assert not base.get("PROBE_DAY#" + REAL_DAY, "TOTAL")
+    assert base.get("PROBE_DAY#" + REAL_DAY, "TOTAL") == total_real
     assert not list(base.query("NEWS", ""))
 
 
@@ -163,7 +141,7 @@ def test_window_shared_daily_caps_at_20_and_refills_after_rejection(isolated, mo
     store, sim, permit = shared_run.session(run)
     calls = _n_papers((store, sim), monkeypatch, 22)
 
-    res1 = shared_run.execute(run)
+    res1 = execute(run)
     night1 = store.get("NIGHT", VIRTUAL_DUE)
     assert res1["state"] == "PARTIAL"
     assert night1["reason"] == "DISCOVERY_PARTIAL"
@@ -184,21 +162,21 @@ def test_window_shared_daily_caps_at_20_and_refills_after_rejection(isolated, mo
     shared_run.move(run, minute(run.day, 18, 18))
     run = manual.current(win, isolated[1], "owner")
     calls.clear()
-    assert shared_run.execute(run)["state"] == "PARTIAL"
+    assert execute(run)["state"] == "PARTIAL"
     assert calls == []
     assert len(store.get("CACHE", "SPARES#" + VIRTUAL_DUE)["entries"]) == 2
 
     # Reject one READY item; next wake refills rank 21 via _refill.
     first = news[0]
     store, sim, permit = shared_run.session(run)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         Desk(store, sim, permit).decide(
             first["sk"], first["revision"], "reject", "test reject", confirmed=True
         )
     shared_run.move(run, minute(run.day, 18, 33))
     run = manual.current(win, isolated[1], "owner")
     calls.clear()
-    assert shared_run.execute(run)["state"] == "DONE"
+    assert execute(run)["state"] == "DONE"
     assert {k: calls.count(k) for k in ("select", "article", "check", "question")} == dict(
         select=0, article=1, check=1, question=1
     )
@@ -210,7 +188,7 @@ def test_window_shared_daily_caps_at_20_and_refills_after_rejection(isolated, mo
 
     # Approve all 20 READY items; publication_limit is None so all 20 publish into isolated ledger.
     store2, sim2, permit2 = shared_run.session(run)
-    with shared_io.isolated(store2, sim2, None):
+    with sending(store2, sim2):
         desk = Desk(store2, sim2, permit2)
         for row in desk.store.query("NEWS", ""):
             if row["state"] == "READY":
@@ -223,7 +201,7 @@ def test_window_shared_daily_caps_at_20_and_refills_after_rejection(isolated, mo
                     confirmed_article_format="legacy",
                 )
     target = run.day + timedelta(days=1)
-    assert manual.advance(win, isolated[1], "owner", target)["state"] == "PUBLISHED"
+    assert shared_run.advance(run, target)["state"] == "PUBLISHED"
     issue_row = store2.get("ISSUE", str(target))
     assert len(issue_row["ids"]) == 20
     assert issue_row["publication_snapshot"]["publication_limit"] is None
@@ -234,11 +212,10 @@ def test_window_shared_daily_stops_on_dev_budget_and_keeps_unknown_reserved(isol
     store, sim, permit = shared_run.session(run)
     calls = _n_papers((store, sim), monkeypatch, 8)
 
-    # Seed one unresolved UNKNOWN reservation consuming nearly all of the 40% dev cap (1,400,000).
+    # Seed one unresolved UNKNOWN reservation consuming nearly all of the day's 3.50 dollars.
     # Leave room for all 8 selects + 6 draft cycles, but not the 7th article reservation.
-    with shared_io.isolated(store, sim, None):
-        dev_cap = breakdown({}, 3_500_000, day=REAL_DAY)["openai"]["development_limit"]
-    assert dev_cap == 1_400_000
+    dev_cap = breakdown({}, 3_500_000, day=REAL_DAY, manual=True)["openai"]["development_limit"]
+    assert dev_cap == 3_500_000
     per_select = LUNA.micros(300, 155)
     per_draft_cycle = per_select + SOL.micros(300, 155) * 2
     article_reserve = SOL.micros(8192, 16384)
@@ -257,7 +234,7 @@ def test_window_shared_daily_stops_on_dev_budget_and_keeps_unknown_reserved(isol
         )
     )
 
-    res = shared_run.execute(run)
+    res = execute(run)
     assert res["state"] == "WAITING"
     night = store.get("NIGHT", VIRTUAL_DUE)
     assert night["reason"] == "BUDGET_BLOCKED"
@@ -298,7 +275,7 @@ def test_window_real_day_rollover_cancels_before_send_and_settles_sent_on_origin
 
     monkeypatch.setattr(models, "send_once", rollover_before_send)
     monkeypatch.setattr(Budget, "reserve", advance_after_reserve)
-    res = shared_run.execute(run)
+    res = execute(run)
     assert res["state"] == "WAITING"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
     assert sent_count == 0
@@ -311,10 +288,10 @@ def test_window_real_day_rollover_cancels_before_send_and_settles_sent_on_origin
     monkeypatch.setattr(Budget, "reserve", orig_reserve)
     shared_run.move(run, minute(run.day, 18, 18))
     run = manual.current(win, clock, "owner")
-    res_1818 = shared_run.execute(run)
+    res_1818 = execute(run)
     shared_run.move(run, minute(run.day, 18, 33))
     run = manual.current(win, clock, "owner")
-    res_1833 = shared_run.execute(run)
+    res_1833 = execute(run)
     assert res_1818["state"] == "PARTIAL"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "DISCOVERY_PARTIAL"
     assert res_1833["state"] == "PARTIAL"
@@ -339,7 +316,7 @@ def test_window_real_day_rollover_cancels_before_send_and_settles_sent_on_origin
     clock.at = datetime(2026, 12, 27, 23, 59, 59, tzinfo=JST)
     store2, sim2, permit2 = shared_run.session(run)
     b = Budget(store2, permit2.limit, 8192, 16384)
-    with shared_io.isolated(store2, sim2, None):
+    with sending(store2, sim2):
         ticket = b.reserve(
             VIRTUAL_START + timedelta(days=1),
             sim2.now(),
@@ -388,12 +365,12 @@ def test_window_pre_send_rechecks_stop_pause_expiry_and_indeterminate_scope(
             row["paused"] = True
             win.commit(row)
         elif stop_mode == "expired":
-            clock.at = OWNER_STOP
+            clock.advance(60 * 86400)
         return ticket
 
     monkeypatch.setattr(models, "send_once", fail_if_sent)
     monkeypatch.setattr(Budget, "reserve", mutate_after_reserve)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         from pjt03.daily.desk import Desk
         from pjt03.daily.inbox import collect
         from pjt03.reader.contract import ApiError
@@ -412,7 +389,7 @@ def test_window_pre_send_rechecks_stop_pause_expiry_and_indeterminate_scope(
             with pytest.raises((Hold, ApiError)):
                 call_obj(event, "select", lectures=list(range(1, 14)), topics={})
             if stop_mode == "expired":
-                raw_total = base.get(store.prefix + "PROBE_DAY#" + REAL_DAY, "TOTAL")
+                raw_total = base.get("PROBE_DAY#" + REAL_DAY, "TOTAL")
                 assert raw_total["reserved_micro_usd"] > 0
                 assert raw_total["spent_micro_usd"] == 0
     assert send_calls == 0
@@ -425,7 +402,7 @@ def test_indeterminate_owner_window_scope_fails_closed(isolated, monkeypatch):
 
     # Wrong day inside owner_window_supply -> ROUTE_DENIED.
     b = Budget(store, permit.limit, 8192, 16384)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         with owner_window_supply(store, due, phase="initial"):
             with pytest.raises(Hold, match="ROUTE_DENIED"):
                 b.reserve(
@@ -449,7 +426,7 @@ def test_indeterminate_owner_window_scope_fails_closed(isolated, monkeypatch):
     win.commit(bad_marker)
     bad_run = manual.current(win, clock, "owner")
     bad_store, bad_sim, _ = shared_run.session(bad_run)
-    with shared_io.isolated(bad_store, bad_sim, None):
+    with sending(bad_store, bad_sim):
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             with owner_window_supply(bad_store, due, phase="initial"):
                 pass
@@ -476,11 +453,11 @@ def test_window_interruption_resume_and_concurrent_reservation_no_double_send_or
 
     with monkeypatch.context() as patch:
         patch.setattr(Calls, "__call__", pause_on_fourth_check)
-        assert shared_run.execute(run)["state"] == "WAITING"
+        assert execute(run)["state"] == "WAITING"
     assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == 4
     shared_run.move(run, minute(run.day, 18, 18))
     run = manual.current(win, clock, "owner")
-    res_resume = shared_run.execute(run)
+    res_resume = execute(run)
     night_resume = store.get("NIGHT", VIRTUAL_DUE)
     assert res_resume["state"] == "PARTIAL"
     assert night_resume["reason"] == "DISCOVERY_PARTIAL"
@@ -508,7 +485,7 @@ def test_window_interruption_resume_and_concurrent_reservation_no_double_send_or
         )
         orig_commit(*rows, **conds)
 
-    with shared_io.isolated(store2, sim2, None):
+    with sending(store2, sim2):
         with owner_window_supply(store2, due, phase="initial"):
             monkeypatch.setattr(store2, "commit", interleave_same)
             with pytest.raises(Hold, match="RESERVATION_CONFLICT"):
@@ -525,9 +502,8 @@ def test_window_interruption_resume_and_concurrent_reservation_no_double_send_or
     assert len(list(store2.query("PROBE#" + VIRTUAL_DUE, "TRY#"))) >= 1
 
     # Concurrent reservation for the LAST slot in development budget -> no overbudget.
-    with shared_io.isolated(store2, sim2, None):
-        dev_cap = breakdown({}, 3_500_000, day=REAL_DAY)["openai"]["development_limit"]
-    assert dev_cap == 1_400_000
+    dev_cap = breakdown({}, 3_500_000, day=REAL_DAY, manual=True)["openai"]["development_limit"]
+    assert dev_cap == 3_500_000
     one_res = SOL.micros(8192, 16384)
     prior_spent = dev_cap - one_res
     existing_total = store2.get("PROBE_DAY#" + REAL_DAY, "TOTAL")
@@ -556,7 +532,7 @@ def test_window_interruption_resume_and_concurrent_reservation_no_double_send_or
         )
         orig_commit(*rows, **conds)
 
-    with shared_io.isolated(store2, sim2, None):
+    with sending(store2, sim2):
         with owner_window_supply(store2, due, phase="initial"):
             monkeypatch.setattr(store2, "commit", interleave_last_budget)
             with pytest.raises(Hold, match="RESERVATION_CONFLICT"):
@@ -574,34 +550,12 @@ def test_window_interruption_resume_and_concurrent_reservation_no_double_send_or
     assert total_after["spent_micro_usd"] + total_after["reserved_micro_usd"] == dev_cap
 
 
-def test_out_of_scope_routes_keep_six_draft_limit(isolated, monkeypatch):
-    # 1. Non-Window shared_daily (policy_day=2026-12-27) keeps 6-draft cap on initial and refill.
-    base, clock, run = _setup_non_window_shared(isolated)
-    store, sim, permit = shared_run.session(run)
-    calls = _n_papers((store, sim), monkeypatch, 8)
-    assert shared_run.execute(run)["state"] == "DONE"
-    assert calls.count("article") == 6
-    news = list(store.query("NEWS", ""))
-    assert len(news) == 6
-    assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == 6
-    assert sum(r["reason"] == "DRAFT_LIMIT" for r in store.query("REVIEW", "")) == 2
-    with shared_io.isolated(store, sim, None):
-        Desk(store, sim, permit).decide(
-            news[0]["sk"], news[0]["revision"], "reject", "no", confirmed=True
-        )
-    shared_run.move(run, minute(run.day, 16, 15))
-    run = manual.current(base, clock, "owner")
-    calls.clear()
-    assert shared_run.execute(run)["state"] == "DONE"
-    assert calls.count("article") == 0
-
-
 def test_window_old_policy_day_and_direct_dev_calls_keep_six_limit(isolated, monkeypatch):
     # 2. Window shared_daily with policy_day=2026-12-24 (< SUPPLY_EDITION) stops at 6, SPARES=0.
     _, clock, win, run = _setup_window_shared(isolated, monkeypatch, policy_override="2026-12-24")
     store, sim, permit = shared_run.session(run)
     calls = _n_papers((store, sim), monkeypatch, 8)
-    assert shared_run.execute(run)["state"] == "PARTIAL"
+    assert execute(run)["state"] == "PARTIAL"
     assert store.get("NIGHT", VIRTUAL_DUE)["counts"] == {"DRAFT": 6, "DEFERRED": 2}
     assert calls.count("article") == 6
     assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == 6
@@ -610,7 +564,7 @@ def test_window_old_policy_day_and_direct_dev_calls_keep_six_limit(isolated, mon
     # 3. Direct standalone Budget.reserve outside owner_window_supply stops at 7th with DRAFT_LIMIT.
     due = VIRTUAL_START + timedelta(days=1)
     b = Budget(store, permit.limit, 8192, 16384)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         with pytest.raises(Hold, match="DRAFT_LIMIT"):
             b.reserve(
                 due,
@@ -647,7 +601,7 @@ def test_window_owner_supply_rejects_rewrite_and_simulated(isolated, monkeypatch
             review_until=millis(minute(due, 7, 15)) // 1000,
         )
     )
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         with owner_window_supply(store, due, phase="initial"):
             with pytest.raises(Hold, match="DRAFT_LIMIT"):
                 b.reserve(
@@ -741,7 +695,7 @@ def test_scheduled_retry_at_not_delayed_by_dev_stop_while_window_respects_dev_st
         dict(pk="PROBE_STOP", sk="openai", stopped=False, retry_at=win_short),
         dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=win_long),
     )
-    with shared_io.isolated(win_store, sim, None):
+    with sending(win_store, sim):
         win_desk = Desk(win_store, sim, win_permit)
         win_event = collect(win_store, sim.now(), purpose="early", grant=win_permit.grant)[0]
         win_call = Calls(win_desk, VIRTUAL_START + timedelta(days=1), night_papers=True)
@@ -783,19 +737,19 @@ def test_window_rollover_exhausts_at_three_attempts_with_terminal_hold(isolated,
     monkeypatch.setattr(Budget, "reserve", roll_each_time)
 
     # Attempt 1 (12/27 -> 12/28) and attempt 2 (12/28 -> 12/29) remain WAITING.
-    r1 = shared_run.execute(run)
+    r1 = execute(run)
     assert r1["state"] == "WAITING"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
     shared_run.move(run, minute(run.day, 18, 18))
     run = manual.current(win, clock, "owner")
-    r2 = shared_run.execute(run)
+    r2 = execute(run)
     assert r2["state"] == "WAITING"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
 
     # Attempt 3 (12/29 -> 12/30) hits ceiling -> RUN STOPPED, terminal HELD, no infinite WAITING.
     shared_run.move(run, minute(run.day, 18, 33))
     run = manual.current(win, clock, "owner")
-    r3 = shared_run.execute(run)
+    r3 = execute(run)
     assert r3["state"] in ("DONE", "PARTIAL")
     reviews = list(store.query("REVIEW", ""))
     assert len(reviews) == 1
@@ -813,7 +767,7 @@ def test_window_rollover_exhausts_at_three_attempts_with_terminal_hold(isolated,
     # A 4th wake never sends or re-enters WAITING.
     shared_run.move(run, minute(run.day, 18, 48))
     run = manual.current(win, clock, "owner")
-    r4 = shared_run.execute(run)
+    r4 = execute(run)
     assert r4["state"] in ("DONE", "PARTIAL")
     assert sent == 0 and calls == []
 
@@ -885,7 +839,7 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
         monkeypatch.setattr(BaseStore, "commit", intercept_commit)
 
     if mode in ("unapplied_exc", "applied_exc", "conflict"):
-        res1 = shared_run.execute(run)
+        res1 = execute(run)
         assert sent == 0 and calls == []
         t27 = store.get("PROBE_DAY#2026-12-27", "TOTAL")
         if mode == "applied_exc":
@@ -896,7 +850,7 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
             monkeypatch.setattr(Budget, "reserve", orig_reserve)
             shared_run.move(run, minute(run.day, 18, 18))
             run = manual.current(win, clock, "owner")
-            res2 = shared_run.execute(run)
+            res2 = execute(run)
             assert res2["state"] == "PARTIAL"
             assert sent == 4 and calls.count("select") == 1
             assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["spent_micro_usd"] > 0
@@ -909,16 +863,16 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
             assert t27["reserved_micro_usd"] > 0 and t27["spent_micro_usd"] == 0
             shared_run.move(run, minute(run.day, 18, 18))
             run = manual.current(win, clock, "owner")
-            shared_run.execute(run)
+            execute(run)
             assert sent == 0
     elif mode == "send_exc":
-        res1 = shared_run.execute(run)
+        res1 = execute(run)
         assert res1["state"] == "WAITING"
         assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
         assert sent == 0
         shared_run.move(run, minute(run.day, 18, 18))
         run = manual.current(win, clock, "owner")
-        res2 = shared_run.execute(run)
+        res2 = execute(run)
         assert res2["state"] in ("DONE", "PARTIAL")
         [review] = list(store.query("REVIEW", ""))
         assert review["state"] == "HELD" and review["reason"] == "OUTCOME_UNKNOWN"
@@ -926,12 +880,12 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
         assert store.get("PROBE_DAY#2026-12-28", "TOTAL")["reserved_micro_usd"] > 0
         shared_run.move(run, minute(run.day, 18, 33))
         run = manual.current(win, clock, "owner")
-        shared_run.execute(run)
+        execute(run)
         assert sent == 1
     elif mode == "post_initial_reserve_abort":
         crash_at = minute(run.day, 18, 3)
         with pytest.raises(RuntimeError, match="crash right after initial reserve"):
-            shared_run.execute(run)
+            execute(run)
         assert sent == 0
         crashed_night = store.get("NIGHT", VIRTUAL_DUE)
         assert crashed_night["state"] == "RUNNING"
@@ -945,7 +899,7 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
         assert millis(next_wake) >= crashed_night["until"]
         shared_run.move(run, next_wake)
         run = manual.current(win, clock, "owner")
-        res2 = shared_run.execute(run)
+        res2 = execute(run)
         assert res2["state"] in ("DONE", "PARTIAL")
         after_night = store.get("NIGHT", VIRTUAL_DUE)
         assert after_night["owner"] != crashed_night["owner"]
@@ -955,14 +909,14 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
         assert store.get("PROBE_DAY#2026-12-27", "TOTAL")["spent_micro_usd"] == 0
         assert sent == 0
     else:  # post_re_reserve_abort
-        res1 = shared_run.execute(run)
+        res1 = execute(run)
         assert res1["state"] == "WAITING"
         assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
         crash_at = minute(run.day, 18, 18)
         shared_run.move(run, crash_at)
         run = manual.current(win, clock, "owner")
         with pytest.raises(RuntimeError, match="crash right after successor reserve"):
-            shared_run.execute(run)
+            execute(run)
         assert sent == 0
         crashed_night = store.get("NIGHT", VIRTUAL_DUE)
         assert crashed_night["state"] == "RUNNING"
@@ -977,7 +931,7 @@ def test_window_rollover_commit_unknown_conflict_and_interruptions(isolated, mon
         assert millis(next_wake) >= crashed_night["until"]
         shared_run.move(run, next_wake)
         run = manual.current(win, clock, "owner")
-        res2 = shared_run.execute(run)
+        res2 = execute(run)
         assert res2["state"] in ("DONE", "PARTIAL")
         after_night = store.get("NIGHT", VIRTUAL_DUE)
         assert after_night["owner"] != crashed_night["owner"]
@@ -1015,7 +969,7 @@ def test_window_rollover_rejects_reacquired_or_forged_reservation(isolated, monk
 
     monkeypatch.setattr(models, "send_once", fail_if_sent)
     monkeypatch.setattr(Budget, "reserve", strip_fresh_token)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         desk = Desk(store, sim, permit)
         event = collect(store, sim.now(), purpose="early", grant=permit.grant)[0]
         call_obj = Calls(desk, VIRTUAL_START + timedelta(days=1), night_papers=True)
@@ -1051,7 +1005,7 @@ def test_window_rollover_successor_reserve_cas_allows_only_one(isolated, monkeyp
     due = VIRTUAL_START + timedelta(days=1)
     eid = "f" * 64
     b = Budget(store, permit.limit, 12288, 4096)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         t1 = b.reserve(due, sim.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
         clock.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
         assert (
@@ -1113,7 +1067,7 @@ def test_window_clock_rollback_stops_without_resume(isolated, monkeypatch):
         return ticket
 
     monkeypatch.setattr(Budget, "reserve", rollback_before_send)
-    res = shared_run.execute(run)
+    res = execute(run)
     assert res["state"] in ("DONE", "PARTIAL")
     [review] = list(store.query("REVIEW", ""))
     assert review["state"] == "HELD" and review["reason"] == "RESERVATION_DAY_CHANGED"
@@ -1136,7 +1090,7 @@ def test_window_clock_rollback_after_rollover_cancel_refuses_successor_reserve(
     due = VIRTUAL_START + timedelta(days=1)
     eid = "d" * 64
     b = Budget(store2, permit2.limit, 12288, 4096)
-    with shared_io.isolated(store2, sim2, None):
+    with sending(store2, sim2):
         t1 = b.reserve(due, sim2.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
         clock2.at = datetime(2026, 12, 28, 0, 0, 1, tzinfo=JST)
         assert (
@@ -1156,7 +1110,7 @@ def test_window_clock_rollback_after_rollover_cancel_refuses_successor_reserve(
             b.reserve(due, sim2.now(), eid, "select", "h" * 64, route=LUNA, simulated=False)
 
 
-def test_window_rollover_rejects_legacy_stopped_tampered_and_out_of_scope(isolated, monkeypatch):
+def test_window_rollover_rejects_stopped_and_tampered(isolated, monkeypatch):
     _, clock, win, run = _setup_window_shared(
         isolated,
         monkeypatch,
@@ -1166,7 +1120,7 @@ def test_window_rollover_rejects_legacy_stopped_tampered_and_out_of_scope(isolat
     due = VIRTUAL_START + timedelta(days=1)
     b = Budget(store, permit.limit, 12288, 4096)
 
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         # 1. Generic CANCELLED with reason RESERVATION_DAY_CHANGED leaves STOPPED -> terminal RETRY_BLOCKED.
         t_gen = b.reserve(due, sim.now(), "1" * 64, "select", "h1", route=LUNA, simulated=False)
         b.settle(t_gen, sim.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
@@ -1205,25 +1159,6 @@ def test_window_rollover_rejects_legacy_stopped_tampered_and_out_of_scope(isolat
         with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
             b.reserve(due, sim.now(), "3" * 64, "select", "h3", route=LUNA, simulated=False)
 
-    # 4. Non-Window shared_daily is rejected by cancel_day_rollover.
-    base, base_clock, non_win_run = _setup_non_window_shared(isolated)
-    nw_store, nw_sim, nw_permit = shared_run.session(non_win_run)
-    nw_b = Budget(nw_store, nw_permit.limit, 12288, 4096)
-    with shared_io.isolated(nw_store, nw_sim, None):
-        t_nw = nw_b.reserve(
-            due, nw_sim.now(), "4" * 64, "select", "h4", route=LUNA, simulated=False
-        )
-        with pytest.raises(TerminalHold, match="ROUTE_DENIED"):
-            nw_b.cancel_day_rollover(
-                t_nw,
-                nw_sim.now(),
-                day=due,
-                event_id="4" * 64,
-                stage="select",
-                request_hash="h4",
-                observed_real_day="2026-12-27",
-            )
-
 
 def test_window_rollover_new_day_budget_blocked_keeps_unknown_and_cancel_record(
     isolated, monkeypatch
@@ -1243,14 +1178,13 @@ def test_window_rollover_new_day_budget_blocked_keeps_unknown_and_cancel_record(
         return ticket
 
     monkeypatch.setattr(Budget, "reserve", roll_once)
-    res1 = shared_run.execute(run)
+    res1 = execute(run)
     assert res1["state"] == "WAITING"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
     monkeypatch.setattr(Budget, "reserve", orig_reserve)
 
     # Consume almost the entire 2026-12-28 dev cap with an UNKNOWN reservation.
-    with shared_io.isolated(store, sim, None):
-        dev_cap = breakdown({}, 3_500_000, day="2026-12-28")["openai"]["development_limit"]
+    dev_cap = breakdown({}, 3_500_000, day="2026-12-28", manual=True)["openai"]["development_limit"]
     unknown_reserved = dev_cap - 100
     store.commit(
         dict(
@@ -1265,7 +1199,7 @@ def test_window_rollover_new_day_budget_blocked_keeps_unknown_and_cancel_record(
     )
     shared_run.move(run, minute(run.day, 18, 18))
     run = manual.current(win, clock, "owner")
-    res2 = shared_run.execute(run)
+    res2 = execute(run)
     assert res2["state"] == "WAITING"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "BUDGET_BLOCKED"
     assert calls == []
@@ -1282,25 +1216,14 @@ def test_draft_slot_key_matches_budget_reserve_across_paths(isolated, monkeypatc
     _, _, _, win_run = _setup_window_shared(isolated, monkeypatch)
     w_store, w_sim, w_permit = shared_run.session(win_run)
     assert draft_slot_key(w_store, due) == "DEV_DRAFTS"
-    with shared_io.isolated(w_store, w_sim, None):
+    with sending(w_store, w_sim):
         Budget(w_store, w_permit.limit, 8192, 16384).reserve(
             due, w_sim.now(), "a" * 64, "article", "ha", route=SOL, simulated=False
         )
     assert w_store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"] == ["a" * 64]
     assert not w_store.get("PROBE#" + VIRTUAL_DUE, "DRAFTS")
 
-    # 2. Non-Window shared_daily -> DEV_DRAFTS
-    _, _, nw_run = _setup_non_window_shared(isolated)
-    nw_store, nw_sim, nw_permit = shared_run.session(nw_run)
-    assert draft_slot_key(nw_store, due) == "DEV_DRAFTS"
-    with shared_io.isolated(nw_store, nw_sim, None):
-        Budget(nw_store, nw_permit.limit, 8192, 16384).reserve(
-            due, nw_sim.now(), "b" * 64, "article", "hb", route=SOL, simulated=False
-        )
-    assert nw_store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"] == ["b" * 64]
-    assert not nw_store.get("PROBE#" + VIRTUAL_DUE, "DRAFTS")
-
-    # 3. Scheduled early -> DRAFTS
+    # 2. Scheduled early -> DRAFTS
     from pjt03.operations import runtime
 
     base, clock = isolated
@@ -1356,7 +1279,7 @@ def test_window_rollover_corrupt_cancel_record_dates_fail_closed(
 
     monkeypatch.setattr(models, "send_once", tracked_send)
     monkeypatch.setattr(Budget, "reserve", roll_once)
-    res1 = shared_run.execute(run)
+    res1 = execute(run)
     assert res1["state"] == "WAITING"
     assert store.get("NIGHT", VIRTUAL_DUE)["reason"] == "RESERVATION_DAY_CHANGED"
     monkeypatch.setattr(Budget, "reserve", orig_reserve)
@@ -1370,7 +1293,7 @@ def test_window_rollover_corrupt_cancel_record_dates_fail_closed(
     store.commit(corrupted)
 
     # Direct Budget.reserve raises TerminalHold("OUTCOME_UNKNOWN"), never KeyError/TypeError.
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         with pytest.raises(TerminalHold, match="OUTCOME_UNKNOWN"):
             Budget(store, permit.limit, 12288, 4096).reserve(
                 VIRTUAL_START + timedelta(days=1),
@@ -1385,7 +1308,7 @@ def test_window_rollover_corrupt_cancel_record_dates_fail_closed(
     # Full execute path lands in terminal HELD / OUTCOME_UNKNOWN with 0 sends and no successor.
     shared_run.move(run, minute(run.day, 18, 18))
     run = manual.current(win, clock, "owner")
-    res2 = shared_run.execute(run)
+    res2 = execute(run)
     assert res2["state"] in ("DONE", "PARTIAL")
     [review] = list(store.query("REVIEW", ""))
     assert review["state"] == "HELD" and review["reason"] == "OUTCOME_UNKNOWN"
@@ -1430,7 +1353,7 @@ def test_window_pre_send_corrupt_cost_day_fails_closed(isolated, monkeypatch, mu
 
     monkeypatch.setattr(models, "send_once", fail_if_sent)
     monkeypatch.setattr(Budget, "reserve", corrupt_cost_day_after_reserve)
-    with shared_io.isolated(store, sim, None):
+    with sending(store, sim):
         desk = Desk(store, sim, permit)
         event = collect(store, sim.now(), purpose="early", grant=permit.grant)[0]
         call_obj = Calls(desk, VIRTUAL_START + timedelta(days=1), night_papers=True)
@@ -1444,48 +1367,25 @@ def test_window_pre_send_corrupt_cost_day_fails_closed(isolated, monkeypatch, mu
 
 
 @pytest.mark.parametrize("mode", ["initial", "refill", "budget", "old", "no_send"])
-def test_extended_owner_supply_with_new_papers(isolated, monkeypatch, mode):
+def test_january_supply_with_new_papers(isolated, monkeypatch, mode):
     from test_operations import call
-    from test_owner_window_extension import (
-        _confirm_continuity,
-        _make_extension_permit,
-        _migrate_five_rows,
-    )
     from test_six_articles import script
 
-    from pjt03.daily.policy import OWNER_EXTENSION_STOP
-    from pjt03.operations.owner_window import authorize_owner_send, extend_session
-
-    base, clock, win, _ = _setup_window_shared(
+    base, clock, win, run = _setup_window_shared(
         isolated,
         monkeypatch,
-        real_at=OWNER_STOP - timedelta(days=2),
-        policy_override="2026-12-24" if mode == "old" else "2026-12-25",
+        real_at=datetime(2027, 1, 2, 2, 0, tzinfo=JST),
+        policy_override="2026-12-24" if mode == "old" else None,
     )
-    ext = extend_session(win, clock, "owner", extension_permit=_make_extension_permit(win))
-    _migrate_five_rows(win, ext)
-    clock.at = OWNER_STOP + timedelta(hours=2)
-    run = manual.current(win, clock, "owner")
-    if mode != "no_send":
-        authorize_owner_send(run, until=OWNER_EXTENSION_STOP)
-        _confirm_continuity(run)
     store, sim, _ = shared_run.session(run)
-    inputs = shared_io.Inputs(
-        as_of=sim.now(),
-        until=OWNER_EXTENSION_STOP,
-        send_until=OWNER_EXTENSION_STOP,
-        material_until=OWNER_EXTENSION_STOP,
-        retention_until=OWNER_EXTENSION_STOP,
-        newly_authorized=True,
-        send=lambda *a: pytest.fail("unexpected transport"),
-    )
+    batch = inputs(run, **(dict(send_until=None) if mode == "no_send" else {}))
     calls = _n_papers((store, sim), monkeypatch, 22 if mode == "refill" else 8)
     monkeypatch.setattr("pjt03.daily.policy.NEW_ARTICLE_FORMAT", "six")
     script(monkeypatch, calls)
     day = clock.at.date().isoformat()
     pk = "PROBE_DAY#" + day
     reserved = 0
-    cap = breakdown({}, 3_500_000, day=day)["openai"]["development_limit"]
+    cap = breakdown({}, 3_500_000, day=day, manual=True)["openai"]["development_limit"]
     if mode == "budget":
         select = LUNA.micros(300, 155)
         cycle = SOL.micros(300, 155) + select
@@ -1502,24 +1402,22 @@ def test_extended_owner_supply_with_new_papers(isolated, monkeypatch, mode):
             )
         )
     if mode == "no_send":
-        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
-            shared_run.execute(run, inputs=inputs)
+        assert shared_run.execute(run, inputs=batch)["state"] == "PARTIAL"
+        assert {r["reason"] for r in store.query("REVIEW", "")} == {"PERMISSION_DENIED"}
         assert not calls and not store.get(pk, "TOTAL") and not list(store.query("NEWS", ""))
         return
-    res = shared_run.execute(run, inputs=inputs)
+    res = shared_run.execute(run, inputs=batch)
     count = {"initial": 8, "refill": 20, "budget": 6, "old": 6}[mode]
     assert calls.count("article") == calls.count("check") == count
     assert "question" not in calls
     news = call(isolated, "admin/desk")["articles"]
-    assert len(news) == count and all(
-        i["owner_review_until"] == OWNER_EXTENSION_STOP.isoformat() for i in news
-    )
+    assert len(news) == count
     assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == count
     assert not store.get("PROBE#" + VIRTUAL_DUE, "DRAFTS")
     total = store.get(pk, "TOTAL")
     assert total["reserved_micro_usd"] == reserved
     assert total["spent_micro_usd"] + reserved <= cap
-    assert not base.get(pk, "TOTAL")
+    assert base.get(pk, "TOTAL") == total  # One row for the real day, whatever the run.
     if mode == "budget":
         assert (
             res["state"] == "WAITING"
@@ -1544,9 +1442,10 @@ def test_extended_owner_supply_with_new_papers(isolated, monkeypatch, mode):
         shared_run.move(run, minute(run.day, 18, 33))
         calls.clear()
         run = manual.current(win, clock, "owner")
-        assert shared_run.execute(run, inputs=inputs)["state"] == "DONE"
+        assert shared_run.execute(run, inputs=batch)["state"] == "DONE"
         assert calls == ["article", "check"]
         latest = call(isolated, "admin/desk")["articles"]
-        assert len(latest) == 20 and not any(i["id"] == item["id"] for i in latest)
+        assert sum(i["state"] == "READY" for i in latest) == 20
+        assert [i["id"] for i in latest if i["state"] == "REJECTED"] == [item["id"]]
         assert len(store.get("PROBE#" + VIRTUAL_DUE, "DEV_DRAFTS")["events"]) == 21
         assert len(store.get("CACHE", "SPARES#" + VIRTUAL_DUE)["entries"]) == 1

@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from pjt03.adapters.dynamo import Conflict
-from pjt03.common.clock import millis
+from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily.calls import check_input
 from pjt03.daily.desk import minute
@@ -256,7 +256,7 @@ class Journal:
         elif expected_version is not None:
             raise Hold("EVIDENCE_REQUIRED")
         else:
-            expires = min(
+            expires = earliest(
                 self.permit.until,
                 story.source.expires_at,
                 *(p.until for p in self.policies if p.route in event.routes),

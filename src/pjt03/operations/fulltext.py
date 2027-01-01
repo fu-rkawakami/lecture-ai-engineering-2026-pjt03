@@ -3,7 +3,7 @@
 import re
 from dataclasses import replace
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.discovery import bulletins
 from pjt03.discovery.fulltext import extract
@@ -66,7 +66,7 @@ def register(
             isinstance(k, str) and re.fullmatch("[a-f0-9]{64}", k) for k in (version, event_id)
         )
         or any(
-            type(v) is not int or not millis(now) < v <= binding["until"]
+            type(v) is not int or closed(now, v) or earliest(v, binding["until"]) != v
             for v in deadlines.values()
         )
         or event_id in binding.get("fulltext_grants", {})
@@ -97,6 +97,9 @@ def bind(binding, rights):
     if rights["event"] in grants:
         rule = grants[rights["event"]]
         rights["document"] = rule.get("key") if isinstance(rule, dict) else None
+        if isinstance(rule, dict) and type(rule.get("store")) is int:
+            # Every row that carries these rights ends with the permission to store the text.
+            rights["until"] = min(rights["until"], rule["store"])
 
 
 def original(rights):
@@ -150,11 +153,7 @@ def within_deadlines(store, rule, now, *, fetching=False):
     run = getattr(store, "run", None)
     if run is None:
         return True
-    # Scoped replaces the business expiry with the session end for physical storage.
-    return (
-        rule["issued"] <= millis(run.clock.now()) < end
-        and millis(store.session_until) <= rule["store"]
-    )
+    return rule["issued"] <= millis(run.clock.now()) < end
 
 
 def _live(sender, event, *, fetching=False):
@@ -219,7 +218,13 @@ def prepare(sender, event, *, restore=None):
         binding, rule = _live(sender, event, fetching=True)
         url = rule["url"]
         journal = _journal(store, desk.clock, sender.day, desk.permit, binding["discovery_plan"])
-        receipt = dict(pk="CACHE", sk=key, state="STARTED", expires_at=base["review_until"])
+        receipt = dict(
+            pk="CACHE",
+            sk=key,
+            state="STARTED",
+            expires_at=base["review_until"],
+            retention_until=rule["store"] // 1000,
+        )
         # The durable marker outlives a purged CACHE entry and prevents a second GET.
         binding["release_grants"][key] = "STARTED"
         if len(encoded(binding)) + 64 >= 340_000:

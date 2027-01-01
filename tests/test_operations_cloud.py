@@ -1,6 +1,6 @@
 """Owner-only Google release notes. The public endpoint is never called in these tests."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -475,12 +475,12 @@ def garden_job(job):
     return desk, due, journal
 
 
-def test_garden_owner_grant_expires_and_revocation_blocks_cached_draft(job):
+def test_garden_owner_grant_revocation_blocks_cached_draft(job):
     desk, due, journal = garden_job(job)
     binding = desk.store.get("SETUP", "READY")
     key = binding["garden_grant"]["rule"]
     assert not updates.garden_enabled(binding, key, due - timedelta(days=1))
-    assert not updates.garden_enabled(binding, key, early.STOP.date())
+    assert updates.garden_enabled(binding, key, date(2027, 3, 1))
     assert not updates.garden_enabled(binding, "other", due)
     (event,), calls = updates.collect(desk, due, journal)
     calls[event.event_id].guard(event)

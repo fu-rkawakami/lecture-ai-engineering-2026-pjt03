@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime
 
 import pytest
+from manual_case import RUN, begin, current, inputs
 from test_admin_openapi import contract as contract
 from test_operations import call, wake
 from test_release_edit import desk, edit, save
@@ -11,8 +12,10 @@ from test_release_edit import isolated as isolated
 from test_release_edit import review as review
 
 from pjt03.adapters import models
-from pjt03.common.config import Hold
+from pjt03.common.config import Hold, digest, encoded
+from pjt03.discovery.search import SearchPolicy
 from pjt03.operations.api import ApiError
+from pjt03.operations.owner_window import CURRENT
 
 PROPOSALS, REVISIONS = "admin/release/proposals", "admin/release/revisions"
 
@@ -216,7 +219,9 @@ def test_http_receipt_and_origin(isolated, review, monkeypatch):
     from pjt03.operations import api
 
     store, clock = isolated
-    item = review[0]
+    _, _, copy_evidence = hold_in_a_run(isolated, monkeypatch)
+    copy_evidence()
+    item = article(isolated)
     monkeypatch.setenv("LOGIN", "https://login.example.test")
     monkeypatch.setattr(api, "client", lambda _: store.client)
     monkeypatch.setattr(api, "Clock", lambda: clock)
@@ -237,7 +242,11 @@ def test_http_receipt_and_origin(isolated, review, monkeypatch):
                 }
             },
         ),
-        headers={"content-type": "application/json", "origin": "https://other.example.test"},
+        headers={
+            "content-type": "application/json",
+            "origin": "https://other.example.test",
+            "x-manual-run": RUN,
+        },
         rawPath="/api/" + PROPOSALS,
         body=json.dumps(pbody(item)),
     )
@@ -256,18 +265,16 @@ def test_readonly_manual_routing(isolated):
 
     from test_early_discovery import services
 
-    from pjt03.operations import manual, shared_run
-
     with pytest.MonkeyPatch.context() as patch:
         services(isolated, patch, empty=True)
         base, clock = isolated
         clock.at += timedelta(days=8)
-        shared_run.start(base, clock, "owner")
-        marker = base.get(*manual.KEY)
+        begin(isolated, patch)
+        marker = base.get(*CURRENT)
         for path in (PROPOSALS, REVISIONS):
             err(isolated, path, {}, 400, "INVALID_INPUT")
         err(isolated, PROPOSALS, pbody({"id": "d" * 64, "version": 1}), 409, "REVISION_MISMATCH")
-        assert base.get(*manual.KEY) == marker
+        assert base.get(*CURRENT) == marker
         assert not list(base.query("CACHE", "CORRECTION_RECEIPT#"))
 
 
@@ -414,59 +421,80 @@ def test_queued_grant_revoked_before_worker(isolated, review, monkeypatch):
     assert review[1] == before and not list(base.query("NEWS", ""))
 
 
-def test_scoped_hold_queues_only_in_its_own_ledger(isolated, review, monkeypatch):
+def hold_in_a_run(isolated, monkeypatch):
+    """Copy the held draft into a manual run. Its evidence is copied apart."""
     from datetime import timedelta
 
-    from pjt03.operations import discovery, manual, release_edit, shared_run
+    from pjt03.operations import discovery, release_edit, shared_run
 
     base, clock = isolated
     at = clock.at
-    monkeypatch.setattr(manual, "START", at.date())
     clock.at += timedelta(days=7)
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
-    shared_run.move(run, at)
-    scoped, _, _ = shared_run.session(manual.current(*isolated, "owner"))
-    marker = base.get(*manual.KEY)
+    shared_run.move(begin(isolated, monkeypatch, day=at.date()), at)
+    scoped, _, _ = shared_run.session(current(isolated))
     (entry,) = base.query("CACHE", release_edit.PREFIX)
     due = entry["draft"]["due"]
-    binding = scoped.get("SETUP", "READY")
-    for key in ("primary_approvals", "release_grants"):
-        binding[key] = base.get("SETUP", "READY")[key]
+    binding, old = scoped.get("SETUP", "READY"), base.get("SETUP", "READY")
     records = [entry, base.get("NIGHT", due), base.get(discovery.BOARD, due)]
-    for record in records:
-        record.pop("revision")
-    scoped.commit(binding, *records)
-    before = review[1][:]
-    req = pbody(article(isolated))
-    err(isolated, PROPOSALS, req, 409, "PERMISSION_CHANGED")
-    assert not list(scoped.query("CACHE", "CORRECTION_RECEIPT#"))
     evidence = [base.get("EVIDENCE#" + due, entry["draft"]["sk"])]
     for route in entry["draft"]["release"]["rights"]["routes"]:
         for prefix in ("HIT#", "RUN#"):
             evidence.extend(base.query(f"DISCOVERY#{due}#{route}", prefix))
-    for record in evidence:
+    # The same facts under the permission of this run. The draft was found by a web search, which
+    # a run cannot register, so its plan is written here. Nothing is searched.
+    plan = dict(old["discovery_plan"], until=None)
+    binding.update(
+        discovery_plan=plan,
+        web_search=SearchPolicy(131072, None, True).fingerprint,
+        discovery={p.route: p.fingerprint for p in discovery._policies(plan)},
+    )
+    text = json.dumps([records, evidence])
+    for before, after in (
+        (old["grant"], binding["grant"]),
+        (digest(encoded(old["discovery_plan"])), digest(encoded(binding["discovery_plan"]))),
+        *((old["discovery"][route], now) for route, now in binding["discovery"].items()),
+    ):
+        text = text.replace(before, after)
+    records, evidence = json.loads(text)
+    for record in records + evidence:
         record.pop("revision")
-        scoped.commit(record)
+    rights = records[0]["draft"]["release"]["rights"]
+    binding.update(
+        primary_approvals=[rights["approval"]],
+        release_grants={rights["approval"]: digest(encoded(rights))},
+    )
+    scoped.commit(binding, *records)
+    return scoped, entry, lambda: [scoped.commit(record) for record in evidence]
+
+
+def test_scoped_hold_queues_only_in_its_own_ledger(isolated, review, monkeypatch):
+    from pjt03.operations import release_edit, shared_run
+
+    base, _ = isolated
+    scoped, entry, copy_evidence = hold_in_a_run(isolated, monkeypatch)
+    due = entry["draft"]["due"]
+    marker = base.get(*CURRENT)
+    before = review[1][:]
+    req = pbody(article(isolated))
+    err(isolated, PROPOSALS, req, 409, "PERMISSION_CHANGED")
+    assert not list(scoped.query("CACHE", "CORRECTION_RECEIPT#"))
+    copy_evidence()
     resp = call(isolated, PROPOSALS, req)
     assert resp["phase"] == "PROPOSING" and resp == call(isolated, PROPOSALS, req)
     assert article(isolated)["correction"]["phase"] == "PROPOSING"
-    assert base.get(*manual.KEY) == marker and review[1] == before
+    assert base.get(*CURRENT) == marker and review[1] == before
     assert not list(base.query("CACHE", "CORRECTION_RECEIPT#"))
     from pjt03.daily.desk import Desk
     from pjt03.operations import shared_io
 
-    scoped, frozen, permit = shared_run.session(manual.current(*isolated, "owner"))
+    scoped, frozen, permit = shared_run.session(current(isolated))
     mock_send(monkeypatch, review, review[0]["title"])
-    inputs = shared_io.Inputs(
-        as_of=at, until=clock.at + timedelta(days=7), send=lambda *_: pytest.fail()
-    )
-    with shared_io.isolated(scoped, frozen, inputs):
+    with shared_io.isolated(scoped, frozen, inputs(current(isolated))):
         worker = Desk(scoped, frozen, permit)
         release_edit.recheck(worker, datetime.fromisoformat(due).date())
     result = article(isolated)
     assert result["correction"]["proposal_set"]["state"] == "READY_TO_REVIEW", result["correction"]
-    assert base.get(*manual.KEY) == marker and review[1] == before + ["article"]
+    assert base.get(*CURRENT) == marker and review[1] == before + ["article"]
     assert "proposal_set" not in base.get("CACHE", entry["sk"])["draft"]
     (proposal,) = scoped.query("PROBE#" + due, "TRY#")
     assert proposal["stage"] == "article" and proposal["route"]["model"] == "gpt-6-luna"

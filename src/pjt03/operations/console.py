@@ -6,7 +6,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from pjt03.administration.policy import public_url
-from pjt03.common.clock import JST, millis, utc
+from pjt03.common.clock import JST, closed, utc
 from pjt03.common.rehearsal import rehearsal
 from pjt03.daily import quality
 from pjt03.daily.desk import Desk
@@ -64,14 +64,8 @@ def settings_snapshot(binding, at):
     finally:
         rehearsal.reset(token)
     return dict(
-        until=datetime.fromtimestamp(binding["until"] / 1000, JST).isoformat(),
         limit_micro_usd=limit,
-        enabled=(
-            "paused" not in binding
-            and "revoked" not in binding
-            and millis(real_now) < binding["until"]
-        ),
-        live=live(),
+        enabled="paused" not in binding and "revoked" not in binding,
     )
 
 
@@ -137,7 +131,7 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None):
             result.update(preview=True, articles=_article_defaults(items))
         return result
     enabled = (
-        "paused" not in binding and "revoked" not in binding and millis(now) < binding["until"]
+        "paused" not in binding and "revoked" not in binding and not closed(now, binding["until"])
     )
     if shared_start is None:
         result["control"] = dict(
@@ -238,7 +232,9 @@ def api_costs(store, clock):
         providers=providers,
         total=total,
         incomplete=incomplete,
-        allocation=None if incomplete else breakdown(current, limit, day=cost_day),
+        allocation=None
+        if incomplete
+        else breakdown(current, limit, day=cost_day, manual=window(store) is not None),
     )
 
 
