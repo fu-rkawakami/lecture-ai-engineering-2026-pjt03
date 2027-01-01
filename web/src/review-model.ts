@@ -41,6 +41,8 @@ export type Draft = Partial<StoryBody> & {
   findings?: { field: string; position: number; category: string; reason: string }[];
   repair_comparison?: { resolved: number; persisting: number; added: number };
   approval_day?: string;
+  // The morning this draft can appear. null: none under the current terms. Absent: an older server.
+  publication_day?: string | null;
   approval_last?: string;
   approval_closed?: boolean;
   freshness_hours?: components["schemas"]["DeskArticle"]["freshness_hours"];
@@ -102,7 +104,10 @@ export type ReviewRecord = {
   auto_repair?: Repair;
 };
 
-export type Send = (path: string, payload: object, confirmText: string, onSaved?: () => void) => Promise<void>;
+// The form itself shows what is approved, so this replaces the browser's confirmation.
+export type Approval = { title: string; edition: number };
+
+export type Send = (path: string, payload: object, confirmation: string | Approval, onSaved?: () => void) => Promise<void>;
 
 export type CorrectionSendResult =
   | { cancelled: true }

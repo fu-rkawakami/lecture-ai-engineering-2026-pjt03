@@ -56,7 +56,7 @@ export function WarningPanel({ warnings, decisions, choose }: {
         <h3>警告の確認</h3>
         <span aria-live="polite">確認済み {reviewed} / {warnings.length}件　要修正 {fixes}件</span>
       </div>
-      <div className={ui.proposalReason}>強調は照合候補です。数値の意味や条件は原文で確認してください。</div>
+      <div className={ui.proposalReason}>強調は照合候補です。数値の意味や条件は原文で確認してください。判断は保存しません。版・本文・根拠・警告が変わったとき、ほかの画面や運営メニューへ移ったとき、運転の切替、ページの再読み込みで未判断に戻ります。</div>
       {warnings.map((w, i) => (
         <div className={ui.proposalCard} key={w.id}>
           <strong>警告 {i + 1}　{sixFields[w.field]}（第{w.sentence + 1}文）　{labels[w.code]}</strong>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editableFields, repairLabel } from "../src/review-model.ts";
-import { draftStatus, filtered, groupOf, reserveLabel, reviewRows, rowDate, slotStatus, toneOfStatus } from "../src/review-queue.ts";
+import { countStatus, draftStatus, filtered, groupOf, publicationLabel, reserveLabel, reviewRows, rowDate, slotStatus, toneOfStatus, warningCounts } from "../src/review-queue.ts";
 
 const daily = (id, overrides = {}) => ({
   key: `daily:${id}:1`,
@@ -597,4 +597,27 @@ test("same article ID version transitions update reviewRows key separately from 
   assert.equal(groupOf(reapprovedV2[0]), "published");
   assert.deepEqual(filtered(reapprovedV2, filters({ bucket: "published" })).map(r => r.key), [`daily:${id}:5`]);
   assert.deepEqual(filtered(reapprovedV2, filters({ bucket: "ready" })), []);
+});
+
+test("warning counts separate unjudged kinds from fixes and never skip a notation difference", () => {
+  const codes = ["FACT_SHORTAGE", "PREMISE_SHORTAGE", "NUMBER_MISMATCH", "COUNT_UNIT", "BARE_NUMBER"];
+  const warnings = codes.map((code, i) => ({ id: String(i), code }));
+  assert.deepEqual(warningCounts(warnings, {}), { open: 5, evidence: 2, numbers: 3, fix: 0 });
+  assert.deepEqual(warningCounts(warnings, { 0: "ok", 3: "fix" }), { open: 3, evidence: 1, numbers: 2, fix: 1 });
+  assert.deepEqual(warningCounts(undefined, {}), { open: 0, evidence: 0, numbers: 0, fix: 0 });
+});
+
+test("an approved draft without a morning is not waiting, and an absent day is not the same", () => {
+  const dated = daily("a", { state: "APPROVED", publication_day: "2027-02-10" });
+  const none = daily("b", { state: "APPROVED", publication_day: null });
+  const absent = daily("c", { state: "APPROVED" });
+  const rows = [dated, none, absent, daily("d", { state: "AUDIT" }), daily("e", { state: "APPROVED", expired: true })];
+  assert.deepEqual(["APPROVED", "NO_CANDIDATE", "AUDIT"].map(status => countStatus(rows, status)), [2, 1, 1]);
+  assert.deepEqual([dated, none, absent].map(groupOf), ["published", "published", "published"]);
+  assert.equal(publicationLabel(dated.item), "掲載候補日　2027-02-10（予定）");
+  assert.equal(publicationLabel(none.item), "掲載候補なし");
+  assert.equal(publicationLabel(absent.item), "掲載候補日　不明");
+  assert.equal(publicationLabel(daily("f", { publication_day: null }).item), "掲載候補なし");
+  assert.equal(publicationLabel(daily("g", { state: "PUBLISHED" }).item), "");
+  assert.equal(draftStatus(daily("h", { publication_day: null }).item), "READY");
 });

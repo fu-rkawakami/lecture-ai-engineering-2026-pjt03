@@ -131,6 +131,9 @@ const editionNotice = process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
   ? "回答数は個人を特定せずに集計します。"
   : "回答は採点のみに使い、保存・集計しません。";
 
+// A manual run never goes back a day. Keep the newest day this run has shown.
+const laterDay = (a?: string, b?: string) => !a || (b && b > a) ? b : a;
+
 function Help({ daily, personal, sharedDaily }: { daily: boolean; personal: boolean; sharedDaily: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
@@ -434,7 +437,9 @@ export function Reader({
     updateFilters(change);
   }, []);
   const [view, setView] = useState<View>({});
-  const today = manualDay ? (view.data?.issue_day ?? manualDay) : realDay;
+  // The gate unmounts this page when the run changes, so the day cannot reach another run.
+  const [issueDay, setIssueDay] = useState<string>();
+  const today = manualDay ? laterDay(manualDay, issueDay)! : realDay;
   const [stored, setStored] = useState<string[]>([]);
   const informed = useRef(false);
   const [saveNotice, setSaveNotice] = useState(false);
@@ -518,7 +523,10 @@ export function Reader({
           return;
         }
         const data = await list(filters, signal, needed, cache);
-        if (!signal.aborted) setView({ data });
+        if (!signal.aborted) {
+          setIssueDay(day => laterDay(day, data.issue_day));
+          setView({ data });
+        }
       } catch (err) {
         if (!signal.aborted) setView({ error: message(err) });
       }
@@ -630,7 +638,7 @@ export function Reader({
   );
   const editionLabel = (
     <div className="edition">
-      {edition ? captions[edition] : "端末内"}
+      {edition === "operations" && manualDay ? "本人用・手動運転" : edition ? captions[edition] : "端末内"}
       <Help sharedDaily={sharedDaily} daily={daily} personal={operator} />
     </div>
   );

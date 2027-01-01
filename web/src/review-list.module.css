@@ -77,6 +77,7 @@
 .subject strong { font-size: 16px; font-weight: 680; }
 .byline, .row time { font-size: 13px; color: var(--sub); }
 .byline { display: flex; align-items: center; flex-wrap: wrap; }
+.day small { display: block; font-size: 12px; color: var(--sub); }
 .byline b { color: #364a61; font-weight: 600; }
 .byline span::before { content: "·"; color: #78879b; margin-inline: 8px; }
 .row svg { color: var(--sub); }
@@ -155,6 +156,15 @@
   border-radius: 4px;
   font-weight: 700;
 }
+.byline .fixes {
+  margin-left: 8px;
+  color: #8c1f2c;
+  background: #fdf0f1;
+  border: 1px solid #e5b3ba;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-weight: 700;
+}
 @media (max-width: 700px) {
-  .byline .flagged, .byline .reserve { margin-left: 5px; }
+  .byline .flagged, .byline .reserve, .byline .fixes { margin-left: 5px; }
 }

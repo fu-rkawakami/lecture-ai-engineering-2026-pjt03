@@ -1,5 +1,6 @@
 """Six fields in the real FE export, with fictional API responses and a simulated approval gate."""
 
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -273,7 +274,7 @@ def verify(browser, out, width):
     page.get_by_role("button", name="運営画面へ").click()
     active = page.locator('details[name="active-draft"]:visible')
     row = active.first
-    approve = row.get_by_role("button", name="記事を承認", exact=True)
+    approve = row.get_by_role("button", name=re.compile("^(この版|記事)を承認$"))
     check = row.get_by_role("checkbox")
     refresh = page.get_by_role("button", name="更新", exact=True)
     row.locator("summary").first.click()
@@ -437,7 +438,7 @@ def verify(browser, out, width):
         good = active.last
         good.locator("summary").first.click()
         if expected_id == ID_B:
-            expect(good.get_by_role("button", name="記事を承認")).to_have_count(0)
+            expect(good.get_by_role("button", name="この版を承認")).to_have_count(0)
             expect(good.get_by_role("region", name="警告の確認")).to_have_count(0)
             expect(good).to_contain_text("事実・不足")
             expect(good).to_contain_text("事実・矛盾")
@@ -535,7 +536,7 @@ def verify_cancelled_confirmations(page):
     expect(summary).not_to_contain_text("閲覧期限")
     summary.click()
     expect(paper.get_by_text(closed["facts"][0], exact=True)).to_be_visible()
-    for name in ("記事を承認", "差し戻し"):
+    for name in ("この版を承認", "記事を承認", "差し戻し"):
         expect(paper.get_by_role("button", name=name)).to_have_count(0)
     expect(paper.locator("summary", has_text="原稿を編集")).to_have_count(0)
     reject = paper.get_by_role("button", name="却下", exact=True)
@@ -617,7 +618,7 @@ def verify_warnings(page, rows, posts):
     active = page.locator('details[name="active-draft"]:visible')
     row = active.first
     panel = row.get_by_role("region", name="警告の確認")
-    approve = row.get_by_role("button", name="記事を承認", exact=True)
+    approve = row.get_by_role("button", name="この版を承認", exact=True)
     check = row.get_by_label("指摘された主張を出典と照合し、考える問いを確認しました")
     ok = panel.get_by_role("radio", name="問題なし")
     fix = panel.get_by_role("radio", name="要修正")
@@ -661,9 +662,10 @@ def verify_warnings(page, rows, posts):
     expect(approve).to_be_disabled()
     check.check()
     expect(approve).to_be_enabled()
+    # The same material keeps its judgements, but never the final check.
     refresh.click()
-    expect(ok).not_to_be_checked()
     expect(check).not_to_be_checked()
+    expect(ok).to_be_checked()
     expect(approve).to_be_disabled()
     draft.update(warnings=[bare, premise])
     rows.append(dict(draft, id=DRAFT["id"], title="別の架空記事"))
@@ -764,10 +766,10 @@ def verify_warnings(page, rows, posts):
     expect(approve).to_be_disabled()
     ok.last.check()
     draft.update(version=34)
-    with page.expect_response(lambda res: res.url.endswith("/decision")) as stale:
-        approve.click()
-    assert stale.value.status == 409 and draft["state"] == "READY"
-    refresh.click()
+    # The page compares the draft first, so the old version is never sent.
+    approve.click()
+    expect(page.get_by_text("承認を送信していません")).to_be_visible()
+    assert len(posts) == start + 1 and draft["state"] == "READY"
     expect(row.locator("summary").first).to_contain_text("v34")
     row.locator("summary").first.click()
     expect(panel).to_contain_text("確認済み 0 / 4件")
@@ -777,7 +779,7 @@ def verify_warnings(page, rows, posts):
     check.check()
     approve.click()
     expect(ready.locator("b")).to_have_text("1")
-    assert len(posts) == start + 3
+    assert len(posts) == start + 2
     assert posts[-1]["id"] == ID_B and posts[-1]["version"] == 34
     assert posts[-1]["confirmed"] and posts[-1]["confirmed_article_format"] == "six"
 
@@ -877,7 +879,7 @@ def verify_warning_poll(page, rows):
         expect(panel).to_contain_text(original)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     check = row.get_by_role("checkbox")
-    approve = row.get_by_role("button", name="記事を承認", exact=True)
+    approve = row.get_by_role("button", name="この版を承認", exact=True)
     ok = panel.get_by_role("radio", name="問題なし")
 
     def poll(label):

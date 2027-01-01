@@ -4,7 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import legacyTopics from "../../config/topics.json";
 import { lectures } from "./meta";
 import type { Draft, Question, ReviewArticle } from "./review-model";
-import { toneOfStatus } from "./review-queue";
+import { toneOfStatus, unknownDay } from "./review-queue";
 import { storySections } from "./story-sections";
 import { sixFields } from "./article-format";
 
@@ -17,6 +17,7 @@ const state: Record<string, string> = {
   HELD: "要修正",
   EDIT_CLOSED: "修正受付終了",
   APPROVED: "掲載待ち",
+  NO_CANDIDATE: "掲載候補なし",
   PUBLISHED: "掲載中",
   HIDDEN: "取り下げ",
   REJECTED: "却下",
@@ -28,16 +29,18 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, publication, flagCount, warnings }: {
   status: string; title: string; primary: number | null; origin: string;
-  date: string; version: number; position?: string; reserve?: string; flagCount?: number;
+  date: string; version: number; position?: string; reserve?: string; publication?: string; flagCount?: number;
+  warnings?: { open: number; evidence: number; numbers: number; fix: number };
 }) {
   const ready = status === "READY" || status === "CARRIED";
   const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD"].includes(status));
   const tone = toneOfStatus(status);
+  const label = status === "APPROVED" && publication === unknownDay ? "承認済み" : state[status] ?? status;
   return (
     <summary className={ui.row}>
-      <span className={ui.badge} data-tone={tone}>{state[status] ?? status}</span>
+      <span className={ui.badge} data-tone={tone}>{label}</span>
       <span className={ui.subject}>
         <strong>{title}</strong>
         <span className={ui.byline}>
@@ -46,10 +49,12 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
           {showFlags && <b className={ui.flagged}>要照合 {flagCount}件</b>}
-          {ready && !reserve && <span>朝7時の掲載候補</span>}
+          {ready && !!warnings?.open && <b className={ui.flagged}>警告・未判断 {warnings.open}件（根拠・前提 {warnings.evidence}件、数値 {warnings.numbers}件）</b>}
+          {ready && !!warnings?.fix && <b className={ui.fixes}>警告・要修正 {warnings.fix}件</b>}
+          {publication && status !== "NO_CANDIDATE" && <span>{publication}</span>}
         </span>
       </span>
-      <time dateTime={date}>{date}</time>
+      <span className={ui.day}>{publication && <small>元の配信予定</small>}<time dateTime={date}>{date}</time></span>
       <ChevronDown size={17} aria-hidden />
     </summary>
   );
