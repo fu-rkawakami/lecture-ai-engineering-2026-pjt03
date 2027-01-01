@@ -79,8 +79,8 @@ class Server:
     def reply(self, req, path):
         if path == "/api/admin/desk":
             return self.desk()
-        if path == "/api/admin/pilot/status":
-            return dict(until=None)
+        if path.startswith(("/api/admin/pilot/", "/api/admin/products/")):
+            raise AssertionError(f"retired endpoint called: {path}")
         if path == "/api/v1/news":
             cards = [dict(c, title=f"{self.mark()}・{i}") for i, c in enumerate(_cards())]
             extra = [dict(cards[0], entry_id=f"{n:064x}", title=f"{n}番") for n in range(1, 98)]

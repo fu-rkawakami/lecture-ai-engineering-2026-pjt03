@@ -62,17 +62,17 @@ test("only an unambiguous published or approved version permits emergency withdr
       assert.equal(canHideDamagedDraft({...item, version}, false), false);
     }
   }
-  for (const state of [null, "READY", "HELD", "RECHECK", "PREVIEW", "VERIFIED", "HIDDEN", "AUDIT"]) {
+  for (const state of [null, "READY", "HELD", "RECHECK", "HIDDEN", "AUDIT"]) {
     assert.equal(canHideDamagedDraft({...row, state}, false), false);
   }
 });
 
-test("preview and expired evidence retain their normal review paths", () => {
+test("retired preview states are rejected and expired evidence retains its review path", () => {
   const legacy = { ...body, version: 1, flags: [], facts: ["資料"], claims: [{kind: "fact", evidence: [0]}] };
   delete legacy.article_format;
   delete legacy.detail;
   for (const state of ["PREVIEW", "VERIFIED"]) {
-    assert.ok(validDraftRow({ ...legacy, state, id: "preview-1" }));
+    assert.equal(validDraftRow({ ...legacy, state, id: "preview-1" }), false);
   }
   const expired = { ...legacy, id: "a".repeat(64), state: "PUBLISHED",
     original_title: "審査期限終了", facts: [], discovery_source_ids: null, evidence_sources: null };

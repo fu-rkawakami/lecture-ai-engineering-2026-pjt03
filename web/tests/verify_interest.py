@@ -56,8 +56,8 @@ def verify(browser, out, mode, width):
             return r.fulfill(json=dict(login=AUTH, client="synthetic"))
         if path == "/api/v1/session":
             return r.fulfill(json=session)
-        if path == "/api/admin/pilot/status":
-            return r.fulfill(json=dict(until=None))
+        if path.startswith(("/api/admin/pilot/", "/api/admin/products/")):
+            raise AssertionError(f"retired endpoint called: {path}")
         if path == "/api/admin/desk":
             return r.fulfill(json=desk)
         if path == NEWS:
