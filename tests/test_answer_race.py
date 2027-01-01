@@ -3,6 +3,7 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from threading import Barrier
 
 import pytest
@@ -34,6 +35,21 @@ from pjt03.reader.contract import ApiError
 from pjt03.reader.service import Reader
 
 ENDED = "OPERATION_EXPIRED"
+WAITS = [0.04, 0.08, 0.16, 0.32, 0.64, 0.64, 0.64]  # Seconds. At most 2.52 together.
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    """The longest wait that each lost race allows. No test really waits."""
+    made = []
+
+    def longest(low, high):
+        assert low == 0
+        return high
+
+    monkeypatch.setattr(api, "uniform", longest)
+    monkeypatch.setattr(api, "sleep", made.append)
+    return made
 
 
 @pytest.fixture(params=["manual", "pinned", "daily"])
@@ -127,6 +143,20 @@ def before_transaction(opened, monkeypatch, action, *, times=1):
 
     monkeypatch.setattr(client, "transact_write_items", late)
     return waiting
+
+
+def during_the_wait(opened, monkeypatch, action):
+    """Lose one race, and act while the reader waits for the next try."""
+    waited = []
+
+    def wait(seconds):
+        waited.append(seconds)
+        action()
+
+    monkeypatch.setattr(api, "sleep", wait)
+    touch = partial(change, opened.store, "SETUP", "READY", count=7)
+    before_transaction(opened, monkeypatch, touch)
+    return waited
 
 
 def after_grading(monkeypatch, action):
@@ -528,7 +558,9 @@ def test_two_answers_on_one_receipt_count_once(opened, monkeypatch, first):
 
 
 @pytest.mark.parametrize("used", [False, True])
-def test_a_change_that_keeps_the_article_public_only_repeats_the_reads(opened, monkeypatch, used):
+def test_a_change_that_keeps_the_article_public_only_repeats_the_reads(
+    opened, monkeypatch, used, waits
+):
     """A successful first answer after a race is still the first."""
     if used:
         opened.answer()
@@ -542,15 +574,55 @@ def test_a_change_that_keeps_the_article_public_only_repeats_the_reads(opened, m
             row.setdefault("published_revision", row["revision"])
             opened.store.commit(row)
 
-    waiting = before_transaction(opened, monkeypatch, touch, times=2)
+    waiting = before_transaction(opened, monkeypatch, touch, times=api.TRIES - 1)
     got = opened.answer(reason=2)
     assert got["already_counted"] is used and not waiting
-    assert opened.total() == 1
+    assert opened.total() == 1 and waits == WAITS
     assert dict(got, already_counted=True) == opened.answer(reason=2)
+    assert waits == WAITS  # A request that meets nobody does not wait.
 
 
 @pytest.mark.parametrize("used", [False, True])
-def test_the_third_lost_race_returns_no_result(opened, monkeypatch, used):
+@pytest.mark.parametrize("change", ["withdraw", "revoke"])
+def test_an_article_closed_during_the_wait_is_found_at_once(opened, monkeypatch, change, used):
+    if used:
+        opened.answer()
+    waited = during_the_wait(opened, monkeypatch, getattr(opened, change))
+    assert opened.refused() == (404, "UNAVAILABLE")
+    assert (waited, opened.total(), opened.used()) == (WAITS[:1], int(used), [used])
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_a_receipt_that_ends_during_the_wait_is_found_at_once(opened, monkeypatch, used):
+    if used:
+        opened.answer()
+    issued = opened.clock.at
+    waited = during_the_wait(opened, monkeypatch, lambda: opened.clock.advance(900))
+    assert opened.refused() == (409, ENDED)
+    opened.clock.at = issued  # An ended row is no longer listed.
+    assert (waited, opened.total(), opened.used()) == (WAITS[:1], int(used), [used])
+
+
+def test_a_receipt_used_during_the_wait_is_not_counted_again(opened, monkeypatch):
+    first = []
+    waited = during_the_wait(opened, monkeypatch, lambda: first.append(opened.answer(choice=2)))
+    assert opened.answer()["already_counted"] and not first[0]["already_counted"]
+    assert (waited, opened.total(), opened.used()) == (WAITS[:1], 1, [True])
+
+
+@pytest.mark.parametrize("opened", ["daily"], indirect=True)
+def test_an_answer_after_midnight_counts_for_the_later_day(opened, monkeypatch):
+    midnight = (MORNING + timedelta(days=1)).replace(hour=0)
+    opened.clock.at = midnight - timedelta(milliseconds=1)
+    opened.body, _ = opened.open()
+    waited = during_the_wait(opened, monkeypatch, lambda: setattr(opened.clock, "at", midnight))
+    assert not opened.answer()["already_counted"] and waited == WAITS[:1]
+    (row,) = [r for r in opened.store.query("STATS", "") if "answers" in r]
+    assert row["sk"].startswith(f"{midnight.date()}#ANSWERS#") and row["answers"] == 1
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_the_last_lost_race_returns_no_result(opened, monkeypatch, used, waits):
     if used:
         opened.answer()
     tries = []
@@ -559,16 +631,17 @@ def test_the_third_lost_race_returns_no_result(opened, monkeypatch, used):
         tries.append(1)
         change(opened.store, "SETUP", "READY", count=len(tries))
 
-    before_transaction(opened, monkeypatch, busy, times=3)
+    before_transaction(opened, monkeypatch, busy, times=api.TRIES)
     with pytest.raises(Conflict):
         opened.answer()
-    assert (len(tries), opened.total(), opened.used()) == (3, int(used), [used])
+    assert (len(tries), opened.total(), opened.used()) == (api.TRIES, int(used), [used])
+    assert waits == WAITS  # Not once more after the last try.
     assert opened.answer()["already_counted"] is used
     assert opened.total() == 1
 
 
 @pytest.mark.parametrize("saved", [False, True])
-def test_a_lost_response_is_not_sent_again(opened, monkeypatch, saved):
+def test_a_lost_response_is_not_sent_again(opened, monkeypatch, saved, waits):
     client, sent = opened.store.client, []
     write = client.transact_write_items
 
@@ -582,7 +655,7 @@ def test_a_lost_response_is_not_sent_again(opened, monkeypatch, saved):
         patch.setattr(client, "transact_write_items", lost)
         with pytest.raises(ReadTimeoutError):
             opened.answer()
-    assert (len(sent), opened.total()) == (1, int(saved))
+    assert (len(sent), opened.total()) == (1, int(saved)) and not waits
     assert opened.answer()["already_counted"] is saved
     assert opened.total() == 1
 

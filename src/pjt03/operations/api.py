@@ -25,7 +25,7 @@ from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Operation, Reader, Role
 
-VIEW_TRIES = 8  # Readers who open one article at the same moment take turns.
+TRIES = 8  # Readers who save at the same moment take turns.
 
 
 def deny():
@@ -154,10 +154,17 @@ def _still_open(desk, clock, binding, news, receipt=None):
         raise ApiError(409, "OPERATION_EXPIRED")
 
 
+def _wait(attempt):
+    """Spread out the readers who lost one race together. After the last try, give up instead."""
+    if attempt + 1 == TRIES:
+        raise Conflict from None
+    sleep(uniform(0, min(0.64, 0.04 * 2**attempt)))
+
+
 def _detail(desk, clock, subject, role, key, params):
     """Return an article only together with its receipt and its view, or with neither."""
     store = desk.store
-    for attempt in range(VIEW_TRIES):
+    for attempt in range(TRIES):
         view = desk.now().date().isoformat() + "#" + key if role == "reader" else None
         _, reader, conditions, still_open = _read_once(desk, clock, subject, role, key)
         data = reader.detail(key, **params)
@@ -181,10 +188,7 @@ def _detail(desk, clock, subject, role, key, params):
         try:
             store.commit(*receipts, **conditions, view=view, before_send=still_open)
         except Conflict:
-            if attempt + 1 == VIEW_TRIES:
-                raise
-            # Spread out the readers who lost together. Everything is read again after this.
-            sleep(uniform(0, min(0.64, 0.04 * 2**attempt)))
+            _wait(attempt)
             continue
         still_open()  # Once sent, a view stays counted. The article is still withheld.
         return data
@@ -195,8 +199,8 @@ def _answer(desk, clock, subject, role, question, body):
     store = desk.store
     entry, key = body["entry_id"], body["operation_id"]
     receipt = digest(encoded([subject, key]))
-    bucket = desk.now().date().isoformat() + "#ANSWERS#"
-    for _ in range(3):
+    for attempt in range(TRIES):
+        bucket = desk.now().date().isoformat() + "#ANSWERS#"
         item, reader, conditions, still_open = _read_once(desk, clock, subject, role, entry)
         row = store.get("OP", receipt)
         if not row:
@@ -225,10 +229,10 @@ def _answer(desk, clock, subject, role, question, body):
             # Keep the receipt and its anonymous count together, even on a lost response.
             store.commit(*updates, **conditions, before_send=still_open)
         except Conflict:
+            _wait(attempt)
             continue
         still_open()  # Once sent, an answer stays counted. Its result is still withheld.
         return dict(result, already_counted=used)
-    raise Conflict
 
 
 def reader_route(
