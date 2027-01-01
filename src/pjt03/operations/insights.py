@@ -116,6 +116,22 @@ def _approvals(admin_rows):
     )
 
 
+def overtaken(saved, issued, listing):
+    """Whether an issue took something after these articles were read.
+
+    Both are saved together, so an article can only be behind if it was read first. One that was
+    withdrawn since its publication is no longer approved, and never counts as behind.
+    """
+    published = issued["ids"] | {item["id"] for item in listing}
+    for row in saved:
+        if row["state"] == "APPROVED" and row["sk"] in published:
+            return True
+        if row["sk"] in issued["question_updates"] and (attachment := approved_attachment(row)):
+            if attachment["activated_revision"] is None:
+                return True
+    return False
+
+
 def _day_review_metrics(rows, pending_ids, measured, approvals=None):
     if not measured:
         return dict(pending=None, reviewed=None, reviewed_edited=None)
@@ -410,7 +426,8 @@ def search_counts(attempts, day):
 def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
     """Use the same labels and issue counts in both views. No client-selected dates.
 
-    `saved` are the articles that `admin_rows` was made from, if the ledger has a target.
+    `saved` are the articles that `admin_rows` was made from, if the ledger has a target. Then
+    `issued` names what the issues had taken, for the caller to compare and remove.
     """
 
     def dated(pk):
@@ -548,4 +565,16 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
             detail(daily, night, issue, monitor, attempts)
         days.append(daily)
     quality["field_counts"] = dict(sorted(quality["field_counts"].items()))
-    return dict(days=days, quality=quality)
+    result = dict(days=days, quality=quality)
+    if saved is not None:
+        result["issued"] = {
+            k: {
+                key
+                for issue in issues.values()
+                if isinstance(issue.get(k), list)
+                for key in issue[k]
+                if type(key) is str
+            }
+            for k in ("ids", "question_updates")
+        }
+    return result

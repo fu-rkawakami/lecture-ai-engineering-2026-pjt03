@@ -1,5 +1,8 @@
 """The counts of a pinned ledger follow the approvals that still hold. Synthetic articles only."""
 
+import sys
+from copy import deepcopy
+
 import pytest
 from manual_case import current, pin
 from test_admin_openapi import contract as contract
@@ -26,7 +29,7 @@ from test_operations import env as env
 from pjt03.common.config import digest, encoded
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.desk import Desk
-from pjt03.operations import shared_run
+from pjt03.operations import console, shared_run
 
 FIELDS = ("drafts", "approved", "approved_questions", "pending", "reviewed")
 
@@ -239,3 +242,141 @@ def test_a_damaged_record_leaves_the_other_counts(isolated, ready):
     row["approval"] = "x"
     save(desk(isolated).store, row)
     assert counts(isolated) == [2, 1, 1, 0, 2]
+
+
+def late_publication(monkeypatch, isolated, *actions):
+    """Run one action after each of the next readings of the articles."""
+    saved, waiting, readings = Desk.saved, list(actions), []
+
+    def then_act(self):
+        rows = saved(self)
+        if sys._getframe(1).f_code.co_name == "dashboard":
+            readings.append(1)
+            if waiting:
+                waiting.pop(0)()
+        return rows
+
+    monkeypatch.setattr(Desk, "saved", then_act)
+    return readings
+
+
+def whole(isolated, day=DUE_DAY):
+    """Everything that one answer says about that day and its articles."""
+    view = dispatch(isolated, "admin/desk")
+    (row,) = [d for d in view["insights"]["days"] if d["day"] == str(day)]
+    fields = (*FIELDS, "published", "visible")
+    supplement = row.get("fact_replay")
+    listed = {i["id"]: (i["state"], i.get("publication_day")) for i in view["articles"]}
+    return [row[k] for k in fields], supplement, listed, view["metrics"]["published"]
+
+
+@pytest.mark.parametrize("supplementary", [False, True])
+def test_an_issue_saved_after_the_articles_were_read(isolated, ready, monkeypatch, supplementary):
+    """The issue is read later than the articles, so without care it alone would be new."""
+    key = A
+    if supplementary:
+        more(isolated, ("READY", dict(replay=True)))
+        key = "0" * 64
+    decide(isolated, "approve_both", key)
+    move(isolated, 7, 5)
+    readings = late_publication(monkeypatch, isolated, lambda: desk(isolated).publish())
+    first = whole(isolated)
+    assert first[2][key] == ("PUBLISHED", None) and len(readings) == 2
+    assert first[0] == [2 + supplementary, 1, 1, 0, 1, 1, 1] and first[3] == 1
+    if supplementary:
+        assert first[1] == dict(drafts=1, approved=1, published=1)
+    assert whole(isolated) == first and len(readings) == 3
+
+
+@pytest.mark.parametrize("before_listing", [False, True])
+def test_an_article_published_and_withdrawn_meanwhile(isolated, ready, monkeypatch, before_listing):
+    """The readers' list alone can also be new. A withdrawal is never undone."""
+    decide(isolated, "approve_both")
+    move(isolated, 7, 5)
+    if before_listing:
+        readings, count = late_publication(monkeypatch, isolated), console.insights
+
+        def then_publish(*args, **kwargs):
+            result = count(*args, **kwargs)
+            monkeypatch.setattr(console, "insights", count)
+            desk(isolated).publish()
+            return result
+
+        monkeypatch.setattr(console, "insights", then_publish)
+        assert whole(isolated)[0] == [2, 1, 1, 0, 1, 1, 1] and len(readings) == 2
+        return
+
+    def publish_and_hide():
+        desk(isolated).publish()
+        decide(isolated, "hide")
+
+    readings = late_publication(monkeypatch, isolated, publish_and_hide)
+    row, _, listed, visible = whole(isolated)
+    assert row == [2, 0, 0, 0, 1, 1, 0] and len(readings) == 2
+    assert listed[A] == ("HIDDEN", None) and visible == 0
+
+
+def test_an_article_withdrawn_long_ago_is_read_once(isolated, ready, monkeypatch):
+    for key in (A, B):
+        decide(isolated, "approve_both", key)
+    publish(isolated)
+    decide(isolated, "hide")
+    readings = late_publication(monkeypatch, isolated)
+    row, _, listed, visible = whole(isolated)
+    assert row == [2, 1, 1, 0, 2, 2, 1] and len(readings) == 1
+    assert (listed[A][0], listed[B][0], visible) == ("HIDDEN", "PUBLISHED", 1)
+
+
+def test_a_permission_that_ended_meanwhile_stays_ended(isolated, ready, monkeypatch):
+    decide(isolated, "approve_both")
+    move(isolated, 7, 5)
+
+    def publish_and_withdraw():
+        desk(isolated).publish()
+        withdraw_source(isolated)
+
+    readings = late_publication(monkeypatch, isolated, publish_and_withdraw)
+    row, _, listed, visible = whole(isolated)
+    assert row == [2, 1, 1, 0, 1, 1, 0] and len(readings) == 2
+    assert A not in listed and visible == 0
+
+
+def test_a_question_published_meanwhile(isolated, ready, monkeypatch):
+    decide(isolated)
+    publish(isolated)
+    decide(isolated, "approve_question")
+    move(isolated, 7, 5, NEXT_DAY)
+    readings = late_publication(monkeypatch, isolated, lambda: desk(isolated).publish())
+    view = dispatch(isolated, "admin/desk")
+    (item,) = [i for i in view["articles"] if i["id"] == A]
+    assert item["with_question"] and "question_scheduled_for" not in item
+    assert len(readings) == 2
+    assert dispatch(isolated, "admin/desk") == view and len(readings) == 3
+
+
+def test_it_is_read_again_only_once(isolated, ready, monkeypatch):
+    """The second answer is given as it is, even if yet another issue was faster."""
+    decide(isolated, "approve_both")
+    move(isolated, 7, 5)
+    old, readings = desk(isolated).saved(), []
+    desk(isolated).publish()
+    saved = Desk.saved
+
+    def behind(self):
+        if sys._getframe(1).f_code.co_name != "dashboard":
+            return saved(self)
+        readings.append(1)
+        return deepcopy(old)
+
+    monkeypatch.setattr(Desk, "saved", behind)
+    assert whole(isolated)[2][A][0] == "APPROVED" and len(readings) == 2
+
+
+@pytest.mark.parametrize("ids", [None, "x", [None, {}, 1]])
+def test_a_damaged_issue_does_not_stop_the_answer(isolated, ready, monkeypatch, ids):
+    decide(isolated)
+    publish(isolated)
+    store = desk(isolated).store
+    store.commit(dict(store.get("ISSUE", str(DUE_DAY)), ids=ids, question_updates=ids))
+    readings = late_publication(monkeypatch, isolated)
+    assert counts(isolated) == [2, 1, 0, 0, 1] and len(readings) == 1
