@@ -6,6 +6,7 @@ from pjt03.adapters.models import CONNECT_TIMEOUT, RESPONSE_SECONDS
 from pjt03.common.attribution import publisher_name
 from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
+from pjt03.common.rehearsal import source_end
 from pjt03.daily import early, quality
 from pjt03.daily.approval import bind_draft, check_draft_version
 from pjt03.daily.calls import Pause
@@ -108,7 +109,14 @@ def save_hold(desk, day, event, row, sender):
     if "repair_comparison" in row:
         record["repair_comparison"] = row["repair_comparison"]
     bind_draft(record, 0)
-    entry = dict(pk="CACHE", sk=sk, draft=record, expires_at=expiry)
+    end = source_end(event.event_id)
+    entry = dict(
+        pk="CACHE",
+        sk=sk,
+        draft=record,
+        expires_at=expiry,
+        **({"retention_until": end} if end is not None else {}),
+    )
     if record["item"].get("article_format") == "six":
         entry["draft_format"] = "six"
     binding = desk.store.get("SETUP", "READY")

@@ -187,6 +187,11 @@ def record(desk, data):
             pk="INSPECTION",
             sk=data["day"],
             expires_at=earliest(target.get("expires_at"), material_end(desk.permit.until) // 1000),
+            **(
+                {"retention_until": target["retention_until"]}
+                if "retention_until" in target
+                else {}
+            ),
             grant=desk.permit.grant,
             event_id=target["sk"],
             reviewed_revision=data["version"],

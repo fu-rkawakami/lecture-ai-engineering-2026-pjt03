@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.discovery import bulletins
 from pjt03.discovery.fulltext import extract
 from pjt03.discovery.primary import evidence_hash
@@ -208,6 +209,7 @@ def prepare(sender, event, *, restore=None):
         ):
             raise Hold("EVIDENCE_CHANGED")
         expanded, rights = _expanded(event, base, rule, saved["body"])
+        bind_source_end(event.event_id, saved.get("retention_until"))
         if (restore is not None and rights != restore) or not permitted(
             binding, rights, desk.now()
         ):
@@ -249,6 +251,7 @@ def prepare(sender, event, *, restore=None):
         if len(encoded(binding)) > 340000:
             raise Hold("INVALID_PERMISSION")
         store.commit(binding, receipt)
+        bind_source_end(event.event_id, receipt.get("retention_until"))
     sender.expected, sender.rights = expanded, rights
     sender.validate(expanded, desk.now())
     return expanded

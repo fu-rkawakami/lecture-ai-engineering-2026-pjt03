@@ -38,3 +38,16 @@ def review_date(today):
     if not io:
         return today
     return io.store.run.clock.now().astimezone(JST).date()
+
+
+def bind_source_end(event_id, end):
+    """Record a source row's real-time retention end (epoch seconds) on the active manual store."""
+    io = rehearsal.get()
+    if io is not None and type(end) is int:
+        io.store.bound_end(event_id, end)
+
+
+def source_end(event_id):
+    """Return the shortest real-time retention end recorded for this event, or None."""
+    io = rehearsal.get()
+    return io.store.source_end(event_id) if io is not None else None

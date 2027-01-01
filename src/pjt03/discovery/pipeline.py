@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily.calls import check_input
 from pjt03.daily.desk import minute
 from pjt03.daily.early import intake_age
@@ -253,6 +254,7 @@ class Journal:
                 or pin["grant"] != self.runs.grant
             ):
                 raise Hold("EVIDENCE_CHANGED")
+            bind_source_end(event.event_id, pin.get("retention_until"))
         elif expected_version is not None:
             raise Hold("EVIDENCE_REQUIRED")
         else:
@@ -261,19 +263,18 @@ class Journal:
                 story.source.expires_at,
                 *(p.until for p in self.policies if p.route in event.routes),
             )
-            self.runs.store.commit(
-                dict(
-                    pk=pk,
-                    sk=sk,
-                    approval=approval.fingerprint,
-                    refs=sorted(approval.refs),
-                    grant=self.runs.grant,
-                    version=story.version,
-                    checksum=story.description_hash,
-                    expires_at=expires // 1000,
-                ),
-                active_grant=self.runs.grant,
+            saved_pin = dict(
+                pk=pk,
+                sk=sk,
+                approval=approval.fingerprint,
+                refs=sorted(approval.refs),
+                grant=self.runs.grant,
+                version=story.version,
+                checksum=story.description_hash,
+                expires_at=expires // 1000,
             )
+            self.runs.store.commit(saved_pin, active_grant=self.runs.grant)
+            bind_source_end(event.event_id, saved_pin.get("retention_until"))
         return event
 
     def editorial_inputs(self, event, stage, *, approval=None, **fields):

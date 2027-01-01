@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 
-from pjt03.adapters.dynamo import Store
+from pjt03.adapters.dynamo import Store, pack
 from pjt03.common.clock import JST, Clock, millis, utc
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import RETENTION, rehearsal
@@ -85,7 +85,29 @@ def start(store, clock, owner, *, day=None, replace=None):
         last = old.get("SETUP", "READY")
         if "paused" not in last:
             raise ApiError(409, "UNAVAILABLE")
-        checks = (same_revision(old, ("SETUP", "READY"), last["revision"]),)
+        old_base = plain(store)
+        stops = {row["sk"]: row for row in old_base.query(old.prefix + "PROBE_STOP", "")}
+        if any(row.get("stopped") for row in stops.values()):
+            raise ApiError(409, "UNAVAILABLE")
+        for row in old_base.query(old.prefix + "DISCOVERY_STOP", ""):
+            if row.get("blocked"):
+                raise ApiError(409, "UNAVAILABLE")
+        checks = [same_revision(old, ("SETUP", "READY"), last["revision"])]
+        for sk in ("openai", "google", "web_search", "dev_openai", "dev_google", "dev_web_search"):
+            if sk in stops:
+                checks.append(
+                    same_revision(old_base, (old.prefix + "PROBE_STOP", sk), stops[sk]["revision"])
+                )
+            else:
+                checks.append(
+                    dict(
+                        ConditionCheck=dict(
+                            TableName=old_base.table,
+                            Key=pack(dict(pk=old.prefix + "PROBE_STOP", sk=sk)),
+                            ConditionExpression="attribute_not_exists(pk)",
+                        )
+                    )
+                )
     marker = dict(
         pk=CURRENT[0],
         sk=CURRENT[1],
@@ -121,6 +143,15 @@ class Scoped(Store):
         self.prefix = run.base.prefix
         self._ends: dict[tuple[str, str], int] = {}
         self._expired: dict[tuple[str, str], int] = {}
+        self._source_ends: dict[str, int] = {}
+
+    def bound_end(self, event_id: str, end: int) -> None:
+        if type(end) is int:
+            prior = self._source_ends.get(event_id)
+            self._source_ends[event_id] = end if prior is None else min(prior, end)
+
+    def source_end(self, event_id: str | None) -> int | None:
+        return None if event_id is None else self._source_ends.get(event_id)
 
     def partition(self, pk):
         # The day's spending is one row for every run, so starting over never resets the limit.
@@ -194,6 +225,8 @@ class Scoped(Store):
             ends.append(self._ends[key])
         if "retention_until" in row:
             ends.append(row["retention_until"])
+        if row["pk"] in ("NEWS", "REVIEW") and row["sk"] in self._source_ends:
+            ends.append(self._source_ends[row["sk"]])
         if rights := row.get("release", {}).get("rights"):
             ends.append(rights["until"] // 1000)
         end = min(ends)

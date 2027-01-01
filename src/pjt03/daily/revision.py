@@ -59,6 +59,8 @@ QUIZ = dict(
 def _context(desk, row):
     now = desk.now()
     desk.check(now, row["grant"])
+    if not desk._usable(row):
+        raise Hold("PERMISSION_CHANGED")
     if desk.permit.purpose not in ("daily", "rehearsal", "early"):
         raise Hold("PURPOSE_DENIED")
     if (

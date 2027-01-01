@@ -19,9 +19,11 @@ from pjt03.daily.approval import proof_binding
 from pjt03.daily.desk import Desk, minute
 from pjt03.daily.revision import FIELDS
 from pjt03.editorial.selection import Hold
-from pjt03.operations import console, shared_run
+from pjt03.operations import console, runtime, shared_run
 from pjt03.operations.owner_window import CURRENT
 from pjt03.reader.contract import ApiError
+
+REAL_CREDENTIAL = runtime.credential
 
 DAY = date(2026, 12, 18)
 READY = ("SETUP", "READY")
@@ -423,3 +425,150 @@ def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, mon
     with pytest.raises((ApiError, Hold)):
         call(isolated, "admin/desk")
     assert calls == [change]
+
+
+def test_recheck_waits_during_retry_blocked_with_real_credential(isolated, draft, monkeypatch):
+    from pjt03.common.clock import millis
+    from pjt03.operations import runtime
+
+    changes = {key: draft[key] for key in FIELDS}
+    changes["title"] += "の検討"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=draft["id"],
+            version=draft["version"],
+            kind="article",
+            reason="事実確認",
+            changes=changes,
+            review={"seconds": 29, "human": "error"},
+        ),
+    )
+    run = current(isolated)
+    shared_run.move(run, minute(run.day, 0, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    retry_at = millis(sim.now()) + 3_600_000
+    store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=retry_at))
+    # Keep runtime.credential as the real implementation; forbid any secret/network access.
+    monkeypatch.setattr(runtime, "credential", REAL_CREDENTIAL)
+    monkeypatch.setattr(runtime, "client", lambda *a, **k: pytest.fail("unexpected AWS call"))
+    sent = []
+
+    def fake_send(route, body):
+        sent.append(route)
+        from pjt03.adapters.models import WireReply
+
+        return WireReply(200, {})
+
+    shared_run.execute(run, inputs=inputs(run, send=fake_send))
+    row = store.get("NEWS", draft["id"])
+    assert row["state"] == "RECHECK"
+    assert row["issue"] == "RETRY_BLOCKED"
+    assert row["retry_at"] >= retry_at
+    assert not sent
+    assert not list(store.query("PROBE#" + row["due"], "TRY#"))
+    # Move past cooldown (without setting stopped=True) and confirm recheck succeeds.
+    from pjt03.adapters import models
+    from pjt03.editorial.selection import ROOT
+
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    checked = []
+
+    def fake_check(route, instruction, data, max_outputs, *, api_key, stage=None, **kw):
+        assert api_key == "isolated-transport"
+        checked.append(stage)
+        payload = json.loads(data)
+        reply = dict(sample["responses"]["check"], reference=payload["reference"])
+        return models.WireReply(200, dict(text=json.dumps(reply, ensure_ascii=False)))
+
+    monkeypatch.setattr(models, "send_once", fake_check)
+    shared_run.move(run, minute(run.day, 1, 18))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    shared_run.execute(run, inputs=inputs(run))
+    assert store.get("NEWS", draft["id"])["state"] == "READY"
+    assert checked == ["check"]
+    # A real stop (stopped=True) must still hold immediately rather than wait.
+    desk_item = call(isolated, "admin/desk")["articles"][0]
+    changes2 = {key: desk_item[key] for key in FIELDS}
+    changes2["title"] += "の再確認"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=desk_item["id"],
+            version=desk_item["version"],
+            kind="article",
+            reason="再確認",
+            changes=changes2,
+            review={"seconds": 15, "human": "error"},
+        ),
+    )
+    checked.clear()
+    stop_row = store.get("PROBE_STOP", "dev_openai")
+    store.commit(dict(stop_row, stopped=True, retry_at=0))
+    shared_run.move(run, minute(run.day, 1, 33))
+    run = current(isolated)
+    shared_run.execute(run, inputs=inputs(run, send=fake_send))
+    held = store.get("NEWS", draft["id"])
+    assert held["state"] == "HELD"
+    assert held["issue"] == "ROUTE_BLOCKED"
+    assert not sent and not checked
+
+
+def test_recheck_retries_after_cooldown_and_night_draft_waits(isolated, monkeypatch):
+    from pjt03.common.clock import millis
+    from pjt03.operations import runtime
+
+    base, clock = isolated
+    clock.at = datetime(2027, 1, 20, 12, tzinfo=JST)
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 20))
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    retry_at = millis(sim.now()) + 3_600_000
+    store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=retry_at))
+    real_credential = runtime.credential
+    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    monkeypatch.setattr(runtime, "credential", real_credential)
+    res = shared_run.execute(run, inputs=inputs(run))
+    assert res["state"] == "WAITING"
+    night = store.get("NIGHT", str(run.day + timedelta(days=1)))
+    assert night["state"] == "WAITING" and night["reason"] == "RETRY_BLOCKED"
+    assert not [c for c in calls if c != "rss"]
+    assert not list(store.query("REVIEW", ""))
+    # Move simulated time past cooldown and verify night run completes.
+    from pjt03.adapters import models
+    from pjt03.editorial.selection import ROOT
+    from pjt03.run_control.costs import ROUTES
+
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    sent_stages = []
+
+    def fake_send(route, instruction, data, max_outputs, *, api_key, stage=None, **kw):
+        assert api_key == "isolated-transport"
+        payload = json.loads(data)
+        stage = stage or (
+            next(k for k in ("select", "check") if ROUTES[k] == route)
+            if route in (ROUTES["select"], ROUTES["check"])
+            else ("article" if "selection" in payload else "question")
+        )
+        sent_stages.append(stage)
+        result = sample["responses"][stage]
+        if stage == "select" and "topics" not in payload:
+            result = {
+                k: v for k, v in result.items() if k not in ("related", "topic", "nearest_topic")
+            }
+        if stage == "check":
+            result = dict(result, reference=payload["reference"])
+        return models.WireReply(200, dict(text=json.dumps(result, ensure_ascii=False)))
+
+    monkeypatch.setattr(models, "send_once", fake_send)
+    shared_run.move(run, minute(run.day, 19, 18))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    res2 = shared_run.execute(run, inputs=inputs(run))
+    assert res2["state"] in ("DONE", "PARTIAL")
+    assert "select" in sent_stages and "article" in sent_stages and "check" in sent_stages
