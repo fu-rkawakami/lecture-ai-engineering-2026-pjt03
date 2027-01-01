@@ -844,3 +844,186 @@ def test_operator_upgrade_preserves_approvals_and_existing_attempts(isolated, mo
         upgrade_search(store, clock.now(), **args)
     [audit] = store.query("RESOLUTION", "")
     assert audit["action"] == "upgrade_search" and audit["action_cap"] == 25
+
+
+def _arxiv(report):
+    return next(r for r in report["routes"] if r["id"] == "arxiv")
+
+
+def test_manual_uncollected_papers_stay_pending_and_recover_on_real_rss(isolated, monkeypatch):
+    from datetime import datetime
+
+    from manual_case import begin, current, inputs
+    from test_daily_harvest import issue
+    from test_early_harvest import ir
+
+    from pjt03.common.clock import JST
+    from pjt03.daily.desk import Desk, minute
+    from pjt03.daily.harvest import Harvest
+    from pjt03.daily.inbox import collect
+    from pjt03.operations import shared_io, shared_run
+
+    isolated[1].at = datetime(2027, 1, 20, 12, tzinfo=JST)
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 20))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, permit = shared_run.session(run)
+    due = run.day + timedelta(days=1)
+    desk = Desk(store, sim, permit)
+    batch = inputs(
+        run,
+        feeds={
+            "https://rss.arxiv.org/rss/cs.IR": issue(ir(at=sim.now()), at=sim.now()),
+        },
+        send=None,
+        send_until=None,
+    )
+    # 1. Empty return without any INBOX run must NOT finalize as EMPTY.
+    with shared_io.isolated(store, sim, batch):
+        discovery.discover(desk, due, lambda: Harvest([], 0))
+        board = store.get(discovery.BOARD, due.isoformat())
+        assert board["refresh_papers"] is True
+        assert board.get("pending_empty") is True
+        assert "papers_obtained" not in board
+        assert _arxiv(board["view"])["status"] == "PENDING"
+        assert _arxiv(discovery.dashboard(store, sim))["status"] == "PENDING"
+        assert not store.get("INBOX#cs.IR", f"RUN#{run.day}")
+
+        # 2. Subsequent legitimate 1-paper RSS recovers board, listing and counts.
+        events = discovery.discover(
+            desk,
+            due,
+            lambda: collect(store, sim.now(), purpose="early", grant=permit.grant),
+        )
+        assert len(events) == 1
+        assert store.get("INBOX#cs.IR", f"RUN#{run.day}")["count"] == 1
+        recovered = store.get(discovery.BOARD, due.isoformat())
+        assert recovered["refresh_papers"] is False
+        assert recovered["papers_obtained"] == 1
+        assert not recovered.get("pending_empty")
+        view = discovery.dashboard(store, sim)
+        assert _arxiv(view)["status"] == "DONE" and _arxiv(view)["count"] == 1
+        assert view["total"] == 1
+        assert len([i for i in view["items"] if "arxiv" in i["routes"]]) == 1
+
+
+def test_manual_existing_inconsistent_board_shows_pending_and_recovers(isolated, monkeypatch):
+    from datetime import datetime
+
+    from manual_case import begin, current, inputs
+    from test_daily_harvest import issue
+    from test_early_harvest import ir
+
+    from pjt03.common.clock import JST
+    from pjt03.daily.desk import Desk, minute
+    from pjt03.daily.harvest import Harvest
+    from pjt03.daily.inbox import collect
+    from pjt03.operations import shared_io, shared_run
+
+    isolated[1].at = datetime(2027, 1, 20, 12, tzinfo=JST)
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 20))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, permit = shared_run.session(run)
+    due = run.day + timedelta(days=1)
+    desk = Desk(store, sim, permit)
+    batch = inputs(
+        run,
+        feeds={
+            "https://rss.arxiv.org/rss/cs.IR": issue(ir(at=sim.now()), at=sim.now()),
+        },
+        send=None,
+        send_until=None,
+    )
+    with shared_io.isolated(store, sim, batch):
+        # Seed an already-inconsistent board (refresh_papers=False, EMPTY, no INBOX).
+        discovery.discover(desk, due, lambda: Harvest([], 0))
+        board = store.get(discovery.BOARD, due.isoformat())
+        board.update(refresh_papers=False, papers_obtained=0)
+        board.pop("pending_empty", None)
+        for route in board["view"]["routes"]:
+            if route["id"] == "arxiv":
+                route["status"] = "EMPTY"
+        store.commit(board)
+        before_rev = store.get(discovery.BOARD, due.isoformat())["revision"]
+        # Read-time dashboard must display PENDING without mutating the stored row.
+        assert _arxiv(discovery.dashboard(store, sim))["status"] == "PENDING"
+        assert store.get(discovery.BOARD, due.isoformat())["revision"] == before_rev
+        # Next real 1-paper RSS recovers the board and dashboard.
+        events = discovery.discover(
+            desk,
+            due,
+            lambda: collect(store, sim.now(), purpose="early", grant=permit.grant),
+        )
+        assert len(events) == 1
+        view = discovery.dashboard(store, sim)
+        assert _arxiv(view)["status"] == "DONE" and _arxiv(view)["count"] == 1
+        assert view["total"] == 1
+
+
+def test_manual_legitimate_empty_inbox_stays_empty_and_resumes(isolated, monkeypatch):
+    from datetime import datetime
+
+    from manual_case import begin, current, inputs
+    from test_daily_harvest import issue
+
+    from pjt03.common.clock import JST
+    from pjt03.daily.desk import Desk, minute
+    from pjt03.daily.harvest import Harvest
+    from pjt03.operations import shared_io, shared_run
+
+    isolated[1].at = datetime(2027, 1, 20, 12, tzinfo=JST)
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 20))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, permit = shared_run.session(run)
+    due = run.day + timedelta(days=1)
+    desk = Desk(store, sim, permit)
+    # Seed a completed empty INBOX run for this slot (legitimate empty).
+    store.commit(
+        dict(
+            pk="INBOX#cs.IR",
+            sk=f"RUN#{run.day}",
+            day=str(run.day),
+            purpose="early",
+            grant=permit.grant,
+            status="DONE",
+            count=0,
+            held=0,
+        )
+    )
+    batch = inputs(
+        run,
+        feeds={"https://rss.arxiv.org/rss/cs.IR": issue(at=sim.now())},
+        send=None,
+        send_until=None,
+    )
+    with shared_io.isolated(store, sim, batch):
+        discovery.discover(desk, due, lambda: Harvest([], 0))
+        board = store.get(discovery.BOARD, due.isoformat())
+        assert board["refresh_papers"] is False
+        assert board["papers_obtained"] == 0
+        assert not board.get("pending_empty")
+        assert _arxiv(discovery.dashboard(store, sim))["status"] == "EMPTY"
+        # Resume path returns papers() directly without rewriting the board.
+        rev = board["revision"]
+        resumed = discovery.discover(desk, due, lambda: Harvest([], 0))
+        assert resumed == []
+        assert store.get(discovery.BOARD, due.isoformat())["revision"] == rev
+
+
+def test_non_manual_empty_harvest_keeps_existing_behavior(env, monkeypatch):
+    from pjt03.daily.desk import Desk
+    from pjt03.daily.harvest import Harvest
+    from pjt03.operations import runtime
+
+    setup(env, monkeypatch)
+    store, clock = env
+    permit = runtime.active(store, clock.now())
+    due = clock.now().date() + timedelta(days=1)
+    desk = Desk(store, clock, permit)
+    discovery.discover(desk, due, lambda: Harvest([], 0))
+    board = store.get(discovery.BOARD, due.isoformat())
+    assert board["refresh_papers"] is False
+    assert board["papers_obtained"] == 0
+    assert _arxiv(board["view"])["status"] == "EMPTY"
