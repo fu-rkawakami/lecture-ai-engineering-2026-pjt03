@@ -153,6 +153,27 @@ def test_an_article_closed_while_it_was_graded_is_never_answered(
     assert opened.refused() == (404, "UNAVAILABLE")
 
 
+@pytest.mark.parametrize("read", [1, 2])
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize("change", ["withdraw", "revoke"])
+def test_a_later_revision_is_never_the_condition(opened, monkeypatch, change, used, read):
+    """It closes right after a read of the article, before anything else can be read again."""
+    if used:
+        opened.answer()
+    public, reads = Desk.publication, []
+
+    def then_close(self, key):
+        result = public(self, key)
+        reads.append(1)
+        if len(reads) == read:
+            getattr(opened, change)()
+        return result
+
+    monkeypatch.setattr(Desk, "publication", then_close)
+    assert opened.refused() == (404, "UNAVAILABLE")
+    assert len(reads) >= read and (opened.total(), opened.used()) == (int(used), [used])
+
+
 @pytest.mark.parametrize("used", [False, True])
 @pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize("late", [0, 1])
