@@ -434,10 +434,6 @@ def test_deployment_local_matches_jst(name):
     root = Path(__file__).resolve().parents[1]
     main = (root / "infra/operations/main.tf").read_text()
     lines = [line.split() for line in main.splitlines()]
-    if name != "early_stop" and not any(
-        parts and parts[0] in DEPLOYMENT_TIMES.keys() - {"early_stop"} for parts in lines
-    ):
-        pytest.skip("Awaiting the six additional deployment locals")
     expected = DEPLOYMENT_TIMES[name].astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert [name, "=", f'"{expected}"'] in lines
 
