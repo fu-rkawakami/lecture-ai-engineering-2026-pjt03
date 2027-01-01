@@ -28,7 +28,7 @@ Zero external network access and zero real AWS usage:
 - Forces AWS_EC2_METADATA_DISABLED=true, /dev/null config/credentials, and dummy keys.
 - Blocks non-loopback Python sockets from before initialization until script exit.
 - Aborts non-loopback browser requests and fails if any violation occurs.
-- Runs with LIVE_ENABLED=false after initial synthetic setup.
+- Runs with LIVE_ENABLED=false. Only the owner's manual run (MANUAL_ENABLED) is open.
 """
 
 from __future__ import annotations
@@ -180,9 +180,11 @@ from pjt03.common.config import Hold, OperationsLedger, digest, encoded  # noqa:
 from pjt03.daily import early, quality, revision  # noqa: E402
 from pjt03.daily.approval import proof_binding  # noqa: E402
 from pjt03.daily.desk import Desk, minute  # noqa: E402
+from pjt03.daily.policy import OWNER_POLICY  # noqa: E402
 from pjt03.daily.scope import exclusions  # noqa: E402
 from pjt03.editorial.paper_pilot import TERMS  # noqa: E402
 from pjt03.operations import api, manual, runtime, shared_io, shared_run  # noqa: E402
+from pjt03.operations.owner_window import CURRENT, Window, prepare  # noqa: E402
 from pjt03.reader.contract import ApiError  # noqa: E402
 from pjt03.reader.daily import DailyShelf  # noqa: E402
 from pjt03.reader.service import Reader, Role  # noqa: E402
@@ -195,6 +197,9 @@ OWNER_SUB = "synthetic-owner-40"
 API_ID = "synthetic-api-40"
 CLIENT_ID = "synthetic-client-40"
 ISSUER = "https://login.invalid"
+RUN_A, RUN_B = "a" * 32, "b" * 32
+LIMIT_MICRO_USD = 3_500_000
+SETTINGS = dict(limit_micro_usd=LIMIT_MICRO_USD, enabled=True)
 
 ID_TARGET = "1" * 64
 ID_OTHER = "2" * 64
@@ -499,12 +504,12 @@ def _env_setup(settings: OperationsLedger) -> None:
     os.environ.update(
         TABLE=settings.table,
         PURPOSE="early",
-        UNTIL=early.STOP.isoformat(),
         API_ID=API_ID,
         CLIENT_ID=CLIENT_ID,
         OWNER_SUB=OWNER_SUB,
         ISSUER=ISSUER,
         LIVE_ENABLED="false",
+        MANUAL_ENABLED="true",
         PROBE_ROLE="job",
         ACCOUNT_ID="000000000000",
     )
@@ -515,8 +520,9 @@ def _dispatch_api(
     clock: FixtureClock,
     method: str,
     path: str,
-    query: str = "",
-    body: dict[str, Any] | None = None,
+    query: str,
+    body: dict[str, Any] | None,
+    run_id: str | None,
 ) -> tuple[int, Any]:
     event = dict(
         requestContext=dict(
@@ -537,7 +543,7 @@ def _dispatch_api(
         ),
         rawPath=path,
         rawQueryString=query,
-        headers={"content-type": "application/json"},
+        headers={"content-type": "application/json"} | ({"x-manual-run": run_id} if run_id else {}),
         body=json.dumps(body, ensure_ascii=False) if body is not None else "",
     )
     operator = path.startswith("/api/admin/")
@@ -555,7 +561,7 @@ def _dispatch_api(
 class _BaseOfflineHarness:
     """Shared isolated offline moto DynamoDB + shared_run + real api.dispatch base."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, started: bool = True) -> None:
         self.lock = threading.Lock()
         self.settings = OperationsLedger("early")
         _env_setup(self.settings)
@@ -577,43 +583,47 @@ class _BaseOfflineHarness:
             )
             self.store = Store(client, self.settings)
             self.clock = FixtureClock(datetime(2026, 12, 24, 12, 0, tzinfo=JST))
-            records = dict(development=[{"canonical_url": "https://arxiv.org/abs/2612.00001"}])
-            reg = dict(
-                permit=dict(
-                    policy_id=early.POLICY_ID,
-                    purpose="early",
-                    source=early.SOURCE_ID,
-                    basis=TERMS,
-                    expires_at=early.STOP.isoformat(),
-                    fetch=True,
-                    metadata=True,
-                    retain_abstract=True,
-                    openai_paid=True,
-                    google_paid=True,
-                    aws_web=True,
-                    limit_micro_usd=4_000_000,
-                    excluded_event_ids=exclusions(records, "early")["excluded_event_ids"],
-                ),
-                prior=dict(blocked=False, active=False, next_allowed_at=0, retry_at=0),
-                exclusions=records,
-            )
-            runtime.install(self.store, self.clock.at, reg)
-            # Enable only for the single runtime.toggle setup call, then immediately disable.
-            os.environ["LIVE_ENABLED"] = "true"
-            try:
-                runtime.toggle(self.store, self.clock.at, dict(enabled=True, revision=1))
-            finally:
-                os.environ["LIVE_ENABLED"] = "false"
-            assert os.environ["LIVE_ENABLED"] == "false"
-            assert runtime.live() is False
-
-            shared_run.start(self.store, self.clock, OWNER_SUB)
-            run = manual.current(self.store, self.clock, OWNER_SUB)
-            scoped, sim_clock, permit = shared_run.session(run)
-            self._seed(run, scoped, sim_clock, permit)
+            if started:
+                self.begin(RUN_A)
         except Exception:
             self._mock.stop()
             raise
+
+    def begin(self, run_id: str) -> None:
+        """Prepare, start and resume a run as the operator procedure does, then seed it."""
+        records = dict(development=[{"canonical_url": "https://arxiv.org/abs/2612.00001"}])
+        permit_data = dict(
+            policy_id=OWNER_POLICY,
+            purpose="early",
+            source=early.SOURCE_ID,
+            basis=TERMS,
+            fetch=True,
+            metadata=True,
+            retain_abstract=True,
+            openai_paid=True,
+            google_paid=False,
+            aws_web=True,
+            limit_micro_usd=LIMIT_MICRO_USD,
+            excluded_event_ids=exclusions(records, "early")["excluded_event_ids"],
+        )
+        routes = dict(
+            routes=["durability"],
+            metadata=True,
+            policy_id="synthetic-40",
+            until=None,
+            min_interval_s=3600,
+            search_bounds_verified=False,
+        )
+        with self.lock:
+            window = Window(self.store, run_id)
+            prepare(
+                window, self.clock, OWNER_SUB, permit_data=permit_data, routes=routes, bulletins=[]
+            )
+            replace = self.store.get(*CURRENT).get("revision")
+            shared_run.start(window, self.clock, OWNER_SUB, replace=replace)
+            manual.switch(window, self.clock, OWNER_SUB, run_id, enabled=True)
+            run = manual.current(self.store, self.clock, OWNER_SUB)
+            self._seed(run, *shared_run.session(run))
 
     def _seed(self, run, scoped, sim_clock, permit) -> None:
         raise NotImplementedError
@@ -624,10 +634,21 @@ class _BaseOfflineHarness:
     def api(
         self, method: str, path: str, query: str = "", body: dict[str, Any] | None = None
     ) -> tuple[int, Any]:
+        """Call the API as a screen that shows the current run."""
+        return self.send(method, path, query, body, self.store.get(*CURRENT).get("run_id"))
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        query: str,
+        body: dict[str, Any] | None,
+        run_id: str | None,
+    ) -> tuple[int, Any]:
         with self.lock:
             assert os.environ["LIVE_ENABLED"] == "false"
             assert runtime.live() is False
-            return _dispatch_api(self.store, self.clock, method, path, query, body)
+            return _dispatch_api(self.store, self.clock, method, path, query, body, run_id)
 
     def publish(self) -> dict[str, Any]:
         with self.lock:
@@ -886,7 +907,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
     def _desk_article(self) -> dict[str, Any]:
         st, desk = self.api("GET", "/api/admin/desk")
         assert st == 200, f"desk status={st} body={desk}"
-        assert desk["settings_snapshot"]["live"] is False
+        assert desk["settings_snapshot"] == SETTINGS
         by_id = {a["id"]: a for a in desk["articles"]}
         assert set(by_id) == {ID_REAPP}, f"unexpected articles: {set(by_id)}"
         assert "edition" in by_id[ID_REAPP], "missing edition on ID_REAPP"
@@ -956,6 +977,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
                 as_of=sim_clock.now(),
                 until=self.clock.now() + timedelta(hours=1),
                 send=send_check,
+                send_until=self.clock.now() + timedelta(hours=1),
             )
             with shared_io.isolated(scoped, sim_clock, inputs):
                 result = revision.recheck(desk, run.day)
@@ -986,7 +1008,7 @@ def verify_preflight_smoke() -> None:
     try:
         st, desk = h.api("GET", "/api/admin/desk")
         assert st == 200, f"preflight desk status={st} body={desk}"
-        assert desk["settings_snapshot"]["live"] is False, "LIVE_ENABLED leaked into snapshot"
+        assert desk["settings_snapshot"] == SETTINGS
         by_id = {a["id"]: a for a in desk["articles"]}
         assert set(by_id) == {ID_TARGET, ID_OTHER}, f"unexpected articles: {set(by_id)}"
         for aid in (ID_TARGET, ID_OTHER):
@@ -1202,9 +1224,11 @@ def _make_route_handler(
             return
         if u.path.startswith("/api/"):
             body = json.loads(req.post_data) if method == "POST" and req.post_data else None
-            status, data = harness.api(method, u.path, u.query, body)
+            # Pass on exactly the run the screen named, so that the real API judges it.
+            run_id = req.headers.get("x-manual-run")
+            status, data = harness.send(method, u.path, u.query, body, run_id)
             entry: dict[str, Any] = dict(
-                method=method, path=u.path, query=u.query, status=status, data=data
+                method=method, path=u.path, query=u.query, run=run_id, status=status, data=data
             )
             if method == "POST":
                 entry["body"] = body
@@ -2198,7 +2222,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
         ) as desk_info:
             page.get_by_role("button", name="運営画面へ").click()
         desk_pre = desk_info.value.json()
-        assert desk_pre["settings_snapshot"]["live"] is False
+        assert desk_pre["settings_snapshot"] == SETTINGS
         desk_pre_by_id = {a["id"]: a for a in desk_pre["articles"]}
         for aid in (ID_TARGET, ID_OTHER):
             if "edition" not in desk_pre_by_id[aid]:
@@ -2475,7 +2499,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         ) as desk_info:
             page.get_by_role("button", name="運営画面へ").click()
         desk_pre = desk_info.value.json()
-        assert desk_pre["settings_snapshot"]["live"] is False
+        assert desk_pre["settings_snapshot"] == SETTINGS
         pre_item = next(a for a in desk_pre["articles"] if a["id"] == ID_REAPP)
         assert (pre_item["state"], pre_item["version"], pre_item["edition"]) == ("READY", 4, 2)
         assert pre_item["with_question"] is False
