@@ -1,5 +1,6 @@
 """Owner cutover using only a synthetic local ledger, feed and transport."""
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -13,15 +14,18 @@ from test_owner_window_extension import (
 )
 from test_window_shared_supply import _setup_window_shared
 
-from pjt03.adapters.dynamo import pack
+from pjt03.adapters.dynamo import Store, pack
+from pjt03.adapters.models import WireReply
 from pjt03.common.config import Hold
 from pjt03.daily import early
-from pjt03.daily.desk import minute
+from pjt03.daily.calls import Calls, Pause
+from pjt03.daily.desk import Desk, minute
 from pjt03.daily.policy import OWNER_EXTENSION_STOP, OWNER_STOP
+from pjt03.editorial.selection import LECTURES
 from pjt03.operations import manual, owner_window, shared_io, shared_run
 from pjt03.operations import owner_period as p
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.costs import SOL
+from pjt03.run_control.costs import SOL, Budget
 
 FIRST = manual.START + timedelta(days=1)
 AT = minute(manual.START, 18, 3)
@@ -145,3 +149,363 @@ def test_empty(old):
         approve(run, data)
     with pytest.raises(Hold):
         start(run)
+
+
+def costs(run, **changes):
+    from pjt03.operations.period_budget import confirm_costs, today
+
+    store, _, _ = shared_run.session(run)
+    confirm_costs(
+        run,
+        **(
+            dict(
+                cost_day=today(store),
+                stops_clear=True,
+                pending_clear=True,
+                costs_verified=True,
+                other_spent=0,
+                other_pending=0,
+                other_limit=0,
+                other_routes="stopped",
+            )
+            | changes
+        ),
+    )
+
+
+def ready(old):
+    from test_paper_pilot import SAMPLE
+
+    run = prepare(old)
+    data = p.collect_only(
+        run,
+        inputs(
+            ir(at=AT, title=SAMPLE["title"], abstract=" ".join(SAMPLE["facts"])),
+            ir("2612.90002", at=AT),
+        ),
+        retrieved_at=run.clock.now(),
+    )
+    assert len(data["papers"]) == 2
+    data["papers"].popitem()
+    approve(run, data)
+    start(run)
+    return run
+
+
+def test_send_period(old, monkeypatch):
+    from test_operations import mock_services
+    from test_six_articles import script
+
+    from pjt03.adapters import models
+    from pjt03.operations import runtime
+
+    run = ready(old)
+    costs(run, other_limit=1000, other_spent=300, other_pending=200, other_routes="enforced")
+    store, sim, _ = shared_run.session(run)
+    send, credential = models.send_once, runtime.credential
+    calls = mock_services((store, sim), monkeypatch, legacy=False)
+    script(monkeypatch, calls)
+    fake = models.send_once
+    monkeypatch.setattr(runtime, "credential", credential)
+    wire = []
+
+    def wrap(route, prompt, data, *args, **kwargs):
+        response = fake(route, prompt, data, *args, **dict(kwargs, api_key="fixture-openai"))
+
+        def callback(r, payload):
+            wire.append(r)
+            return response
+
+        io = shared_io.rehearsal.get()
+        io.inputs = replace(io.inputs, send=callback)
+        return send(route, prompt, data, *args, **kwargs)
+
+    monkeypatch.setattr(models, "send_once", wrap)
+    res = shared_run.execute(
+        run, inputs=replace(inputs(), feeds={}, send=lambda *a: pytest.fail("unexpected"))
+    )
+    assert calls == ["select", "article", "check"], (
+        res,
+        store.get("NIGHT", str(FIRST)),
+        list(store.query("PROBE#" + str(FIRST), "TRY#")),
+    )
+    assert len(wire) == 3
+    assert len(list(store.query("NEWS", ""))) == 1
+    total = store.get("PROBE_DAY#2027-01-01", "TOTAL")
+    assert total["reserved_micro_usd"] == 0 and total["spent_micro_usd"] == sum(
+        a["actual_micro_usd"] for a in store.query("PROBE#" + str(FIRST), "TRY#")
+    )
+
+
+PROBE = "PROBE#" + str(FIRST)
+TOTAL = "PROBE_DAY#2027-01-01"
+TEMP = WireReply(429, {}, "rate_limit_exceeded")
+
+
+def drop(store, pk, sk):
+    store.client.delete_item(TableName=store.table, Key=pack(dict(pk=store.partition(pk), sk=sk)))
+
+
+def put(store, row, **changes):
+    store.client.put_item(
+        TableName=store.table, Item=pack(dict(row, pk=store.partition(row["pk"]), **changes))
+    )
+
+
+@pytest.fixture
+def live(old):
+    run = ready(old)
+    costs(run)
+    return run
+
+
+def select(run, callback, **changes):
+    store, sim, permit = shared_run.session(run)
+    with shared_io.isolated(store, sim, replace(inputs(), send=callback, feeds={}, **changes)):
+        (event,) = p.approved(store, sim, p.state_for(store))
+        return Calls(Desk(store, sim, permit), FIRST, night_papers=True)(
+            event, "select", lectures=LECTURES
+        )
+
+
+def no_send(*args):
+    pytest.fail("Unexpected callback")
+
+
+def test_only_temporary_can_retry(live):
+    store, _, _ = shared_run.session(live)
+    sent = []
+
+    def temporary(*args):
+        sent.append(1)
+        return TEMP
+
+    with pytest.raises(Pause):
+        select(live, temporary)
+    shared_run.move(live, AT + timedelta(minutes=30))
+    run = current(live)
+    with pytest.raises(Pause):
+        select(run, temporary)
+    assert len(sent) == 2
+    assert store.get(TOTAL, "TOTAL")["spent_micro_usd"] == 0
+
+
+@pytest.mark.parametrize(
+    "what", ["before", "after", "unknown", "stop", "expiry", "cost", "rollover"]
+)
+def test_send_boundary(live, monkeypatch, what):
+    store, _, _ = shared_run.session(live)
+    original = Budget.reserve
+    sent = []
+
+    def change(self, *a, **kw):
+        ticket = original(self, *a, **kw)
+        if what == "before":
+            drop(store, p.PK, "STATE")
+        if what == "stop":
+            put(store, Store.get(store, "PROBE_STOP", "openai"), stopped=True)
+        if what == "rollover":
+            live.clock.advance(86400)
+        return ticket
+
+    monkeypatch.setattr(Budget, "reserve", change)
+    from pjt03.adapters import models
+
+    real = models.send_once
+
+    def wire(*a, **kw):
+        if what == "expiry":
+            live.clock.advance(10)
+        if what == "cost":
+            drop(store, p.PK, "COST#2027-01-01")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(models, "send_once", wire)
+
+    def callback(*a):
+        sent.append(1)
+        if what == "unknown":
+            raise shared_io.SendRefused("PERMISSION_CHANGED")
+        if what == "after":
+            drop(store, p.PK, "STATE")
+        return TEMP
+
+    with pytest.raises((Hold, Pause)):
+        select(
+            live,
+            callback,
+            send_until=OWNER_STOP + timedelta(seconds=200)
+            if what == "expiry"
+            else OWNER_EXTENSION_STOP,
+        )
+    (attempt,) = store.query(PROBE, "TRY#")
+    total = store.get(TOTAL, "TOTAL")
+    assert len(sent) == int(what in ("after", "unknown"))
+    if what == "unknown":
+        assert attempt["status"] == "UNKNOWN" and total["reserved_micro_usd"] > 0
+    else:
+        assert total["reserved_micro_usd"] == 0
+        assert attempt["outcome"] == ("TEMPORARY_FAILURE" if what == "after" else "CANCELLED")
+    if what == "rollover":
+        assert attempt.get("rollover_cancel_sk")
+        with pytest.raises(Hold):
+            select(live, no_send)
+        costs(live)
+        monkeypatch.setattr(Budget, "reserve", original)
+        with pytest.raises(Pause):
+            select(live, lambda *a: TEMP)
+        assert len(list(store.query(PROBE, "TRY#"))) == 2
+    else:
+        with pytest.raises((Hold, Pause)):
+            select(live, no_send)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "run",
+        "try",
+        "pending",
+        "stop",
+        "total",
+        "rollback",
+        "state",
+        "input",
+        "papers",
+        "cost",
+        "start",
+    ],
+)
+def test_loss_between_requests(live, key):
+    store, _, _ = shared_run.session(live)
+    state = Store.get(store, p.PK, "STATE")
+    with pytest.raises(Pause):
+        select(live, lambda *a: TEMP)
+    pk, sk = {
+        "run": (PROBE, "RUN#"),
+        "try": (PROBE, "TRY#"),
+        "pending": ("PROBE_PENDING", "PENDING#"),
+        "stop": ("PROBE_STOP", "dev_openai"),
+        "total": (TOTAL, "TOTAL"),
+        "rollback": (TOTAL, "TOTAL"),
+        "state": (p.PK, "STATE"),
+        "input": (p.INBOX, "ITEM#"),
+        "papers": (p.PK, "PAPERS#"),
+        "cost": (p.PK, "COST#"),
+        "start": (p.PK, "START"),
+    }[key]
+    (row,) = Store.query(store, pk, sk)
+    if key == "rollback":
+        put(store, row, revision=row["revision"] - 1)
+    elif key == "state":
+        put(store, state)
+    else:
+        drop(store, pk, row["sk"])
+    shared_run.move(live, AT + timedelta(minutes=30))
+    run = current(live)
+    with pytest.raises(Hold):
+        select(run, no_send)
+    if key == "cost":
+        with pytest.raises(Hold):
+            costs(run)
+    if key == "start":
+        with pytest.raises(Hold):
+            start(run)
+
+
+def test_external_ceiling_and_attestations(old):
+    run = ready(old)
+    for changes in [
+        dict(stops_clear=False),
+        dict(costs_verified=1),
+        dict(pending_clear=False),
+        dict(other_limit=99, other_spent=50, other_pending=50),
+        dict(other_routes="estimate"),
+    ]:
+        with pytest.raises(Hold):
+            costs(run, **changes)
+    with pytest.raises(Hold):
+        select(run, no_send)
+    costs(run, other_limit=700000, other_spent=650000, other_pending=50000)
+    with pytest.raises(Pause, match="BUDGET_BLOCKED"):
+        select(run, no_send)
+    store, _, _ = shared_run.session(run)
+    assert not store.get(TOTAL, "TOTAL") and not list(store.query(PROBE, "TRY#"))
+
+
+@pytest.mark.parametrize("winner", ["prepare", "reservation"])
+def test_cutover_races_legacy_reservation(isolated, monkeypatch, winner):
+    from test_owner_continuity import reserve, setup
+
+    from pjt03.adapters.dynamo import Conflict
+
+    run, store, clock, batch, _ = setup(isolated, monkeypatch)
+    _confirm_continuity(run)
+    original = run.base.commit
+    old_commit = store.commit
+    tickets = []
+
+    def cutover():
+        p.prepare(run, first_day=FIRST + timedelta(days=1), idle=True, settled=True)
+
+    def reserve_first(*rows, **kw):
+        tickets.append(reserve(store, clock))
+        original(*rows, **kw)
+
+    def switch_first(*rows, **kw):
+        cutover()
+        old_commit(*rows, **kw)
+
+    with shared_io.isolated(store, clock, batch):
+        if winner == "reservation":
+            monkeypatch.setattr(run.base, "commit", reserve_first)
+            with pytest.raises(Conflict):
+                cutover()
+            assert "period" not in current(run).marker
+            Budget(store, run.permit.limit, 8192, 16384).settle(
+                tickets[0], clock.now(), "CANCELLED"
+            )
+            assert store.get(TOTAL, "TOTAL")["reserved_micro_usd"] == 0
+        else:
+            monkeypatch.setattr(store, "commit", switch_first)
+            with pytest.raises((Hold, ApiError)):
+                reserve(store, clock)
+            assert current(run).marker["period"]
+            assert not list(Store.query(store, PROBE, "TRY#"))
+        assert not any(r.get("active") for r in Store.query(store, "PROBE_PENDING", ""))
+
+
+def next_slot(run, days):
+    for _ in range(days):
+        shared_run.advance(run, run.day + timedelta(days=1))
+        run = current(run)
+    shared_run.move(run, minute(run.day, 18, 3))
+    return current(run)
+
+
+@pytest.mark.parametrize("evening", [False, True])
+def test_first_day_is_a_floor(old, evening):
+    if evening:
+        shared_run.move(old, AT)
+        old = current(old)
+        p.prepare(old, first_day=FIRST + timedelta(days=1), idle=True, settled=True)
+        run = current(old)
+        with pytest.raises(Hold):
+            p.collect_only(run, inputs(), retrieved_at=run.clock.now())
+    else:
+        run = prepare(old)
+        data = p.collect_only(
+            run, inputs(ir(at=minute(manual.START, 12))), retrieved_at=run.clock.now()
+        )
+        assert not data["papers"]
+        with pytest.raises(Hold):
+            start(run)
+    run = next_slot(run, 3)
+    at = AT + timedelta(days=3)
+    data = p.collect_only(run, inputs(ir(at=at), at=at), retrieved_at=run.clock.now())
+    assert data["day"] == "2026-12-22"
+    with pytest.raises(Hold):
+        start(run)
+    approve(run, data)
+    start(run)
+    costs(run)

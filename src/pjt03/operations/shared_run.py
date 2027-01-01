@@ -384,6 +384,10 @@ class Scoped(Store):
             ):
                 saved[self.expiry_field] = min(self.run.permit.until // 1000, row_cap)
             physical.append(saved)
+        if marked(self):
+            from .period_budget import stamp_settlement
+
+            stamp_settlement(physical)
         super().commit(*physical, **conditions)
         for row, saved in zip(rows, physical, strict=True):
             row["revision"] = saved["revision"]

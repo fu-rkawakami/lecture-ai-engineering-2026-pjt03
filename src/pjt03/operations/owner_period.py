@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
-from pjt03.adapters.dynamo import Store
+from pjt03.adapters.dynamo import Store, pack
 from pjt03.common.clock import JST, millis, utc
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import early, inbox
@@ -121,10 +121,34 @@ def record(store, state, key):
     return row
 
 
+def _unchanged(store, pk, sk):
+    # Every legacy reservation writes its stop row, including the first use.
+    # Capture absence as well as a revision before scanning for pending work.
+    row = Store.get(store, pk, sk)
+    check = dict(
+        TableName=store.table,
+        Key=pack(dict(pk=store.partition(pk), sk=sk)),
+        ConditionExpression="attribute_not_exists(pk)",
+    )
+    if row:
+        require(type(row.get("revision")) is int and row["revision"] > 0)
+        check.update(
+            ConditionExpression="#rev = :rev",
+            ExpressionAttributeNames={"#rev": "revision"},
+            ExpressionAttributeValues=pack({":rev": row["revision"]}),
+        )
+    return dict(ConditionCheck=check)
+
+
 def prepare(run, *, first_day, idle, settled):
     """Caller must independently establish quiescence and settlement, including deleted rows."""
     store, clock, _ = shared_run.session(run)
     ext = _base(store)
+    checks = [
+        _unchanged(store, "PROBE_STOP", scope)
+        for scope in ("openai", "dev_openai", "google", "dev_google")
+    ]
+    checks.append(_unchanged(store, INBOX, "STATE"))
     require(
         idle is True
         and settled is True
@@ -173,7 +197,7 @@ def prepare(run, *, first_day, idle, settled):
         ),
         active_grant=run.permit.grant,
         setup_revision=shared_run._revision(run),
-        extra_checks=(extension_check(run.base, ext),),
+        extra_checks=(extension_check(run.base, ext), *checks),
         _period=_WRITE,
     )
     return period
@@ -294,7 +318,17 @@ def _read(store, clock, state):
         )
         == state["created"].get("INPUT#" + day)
     )
-    require(store.run.clock.now().timestamp() < snapshot["until"])
+    require(snapshot["retrieved_at"] <= millis(store.run.clock.now()) < snapshot["until"] * 1000)
+    pages = list(Store.query(store, INBOX, "ITEM#" + window.day + "#"))
+    require(len(pages) == (snapshot["count"] + inbox.PAGE_ITEMS - 1) // inbox.PAGE_ITEMS)
+    for i, page in enumerate(pages):
+        require(
+            page["sk"] == f"ITEM#{window.day}#{i * inbox.PAGE_ITEMS:08d}"
+            and page.get("revision") == 1
+            and page.get("sim_expires") == window.expires_ms // 1000
+            and page.get("expires_at") == snapshot["until"]
+        )
+    require(Store.get(store, INBOX, snapshot["sk"]).get("expires_at") == snapshot["until"])
     try:
         events = inbox._resume(
             store, snapshot, store.run.permit.grant, window.local, window.start, window.end
@@ -379,7 +413,7 @@ def start(run, *, period_id):
     store, clock, _ = shared_run.session(run)
     state = state_for(store)
     day = _window(store, clock)[1]
-    require(period_id == state["period"] and day == run.marker["period"]["first"])
+    require(period_id == state["period"])
     approved(store, clock, state)
     owner_send_deadline(run)
     _attest(store, state, "START", first=day)
