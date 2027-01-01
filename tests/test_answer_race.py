@@ -2,30 +2,34 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 
 import pytest
 import test_operations
 from botocore.exceptions import ReadTimeoutError
-from manual_case import RUN
+from manual_case import RUN, current
 from test_approval_target import A, B, decide, desk, prepare, publish
 from test_current_counts import withdraw_source
 from test_daily_cycle import MORNING
 from test_early_operations import isolated as isolated
 from test_interests import ONE, TWO
 from test_ledger_pin import change
-from test_manual_visibility import END, NOW
+from test_manual_visibility import DUE_DAY, END, NOW, _build_release_article
 from test_operations import call, mock_services, start, wake
 from test_operations import env as env
 from test_owner_products import BASE, ITEM, seed
+from test_reapproval import full_text, paper
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
 from pjt03.adapters.dynamo import test_client as fixture_client
-from pjt03.common.config import LOCAL_ENDPOINT, Hold, OperationsLedger
+from pjt03.common.clock import millis
+from pjt03.common.config import LOCAL_ENDPOINT, Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early
+from pjt03.daily.approval import article_seal, proof_binding
 from pjt03.daily.desk import Desk
-from pjt03.operations import manual, products, trial
+from pjt03.operations import api, manual, products, shared_run, trial
+from pjt03.reader import views
 from pjt03.reader.contract import ApiError
 from pjt03.reader.service import Reader
 
@@ -75,7 +79,9 @@ class Opened:
         return body, "v1/practice/" + detail["question"]["question_id"] + "/answers"
 
     def answer(self, *, user=None, **changes):
-        return call(self.ledger, self.path, dict(self.body, **changes), user=user or self.user)
+        base, clock = self.ledger
+        ledger = Store(base.client, base.settings), clock  # As the service does for each request.
+        return call(ledger, self.path, dict(self.body, **changes), user=user or self.user)
 
     def refused(self, **changes):
         """The status and code of a refusal. No part of the solution may come with it."""
@@ -198,15 +204,292 @@ def test_a_receipt_that_ends_while_it_is_graded_is_not_used(
     assert opened.refused() == expected
 
 
-def test_a_repeat_whose_receipt_ends_during_the_check_is_refused(opened, monkeypatch):
-    opened.answer()
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_receipt_that_ends_before_the_grading_is_done(opened, monkeypatch, hidden, used):
+    """Inside the grading, just before it looks at the clock for the last time."""
     issued = opened.clock.at
+    if used:
+        opened.answer()
+    feedback = views.feedback
 
-    def end():
+    def late(*args, **kwargs):
         opened.clock.at = issued + timedelta(minutes=15)
+        if hidden:
+            opened.withdraw()
+        return feedback(*args, **kwargs)
 
-    before_transaction(opened, monkeypatch, end)
-    assert opened.refused() == (409, ENDED)
+    with monkeypatch.context() as patch:
+        patch.setattr(views, "feedback", late)
+        assert opened.refused() == ((404, "UNAVAILABLE") if hidden else (409, ENDED))
+    opened.clock.at = issued
+    assert (opened.total(), opened.used()) == (int(used), [used])
+
+
+def at_the_write(opened, monkeypatch, moment, action):
+    """Just before the request is sent, or while the database is already working on it."""
+    if moment == "sending":
+        before_transaction(opened, monkeypatch, action)
+        return
+    kind = shared_run.Scoped if opened.manual else Store
+    write = Store._transact
+
+    def late(self, *args):
+        monkeypatch.setattr(kind, "_transact", write)
+        action()
+        return write(self, *args)
+
+    monkeypatch.setattr(kind, "_transact", late)
+
+
+def check_an_end(opened, monkeypatch, moment, used, end, expected):
+    issued = opened.clock.at
+    if used:
+        opened.answer()
+    sent, write = [], opened.store.client.transact_write_items
+
+    def count(**kwargs):
+        sent.append(1)
+        return write(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(opened.store.client, "transact_write_items", count)
+        at_the_write(opened, patch, moment, lambda: setattr(opened.clock, "at", end))
+        assert opened.refused() == expected
+    opened.clock.at = issued
+    # A saved answer stays counted once, and nobody has seen its result.
+    saved = used or moment == "sending"
+    assert len(sent) == (moment == "sending")
+    assert (opened.total(), opened.used()) == (int(saved), [saved])
+    assert opened.answer()["already_counted"] is saved
+    assert opened.total() == 1
+
+
+@pytest.mark.parametrize("moment", ["before", "sending"])
+@pytest.mark.parametrize("used", [False, True])
+def test_a_receipt_that_ends_at_the_write(opened, monkeypatch, used, moment):
+    end = opened.clock.at + timedelta(minutes=15)
+    check_an_end(opened, monkeypatch, moment, used, end, (409, ENDED))
+
+
+@pytest.mark.parametrize("moment", ["before", "sending"])
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize("minutes", [5, 15])
+@pytest.mark.parametrize("pinned", [False, True])
+def test_rights_that_end_at_the_write(isolated, monkeypatch, pinned, minutes, used, moment):
+    """They end before the receipt, or together with it. Neither end changes any row."""
+    end = NOW + timedelta(minutes=minutes)
+    prepare(isolated, monkeypatch, ends=(end, END), pinned=pinned, with_question=True)
+    decide(isolated, "approve_both")
+    publish(isolated)
+    opened = Opened(isolated, A, "owner", desk(isolated).store)
+    check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
+
+
+def only_receipt(opened, at):
+    """Open the article again at that moment. The receipt of its first opening has long ended."""
+    store = opened.store
+    for row in list(store.query("OP", "")):
+        store.client.delete_item(TableName=store.table, Key=store.key("OP", row["sk"]))
+    opened.clock.at = at
+    opened.body, opened.path = opened.open()
+
+
+@pytest.mark.parametrize("moment", ["before", "sending"])
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize("kind", ["paper", "full_text"])
+def test_other_manual_articles_that_end_at_the_write(isolated, monkeypatch, kind, used, moment):
+    """A paper ends with its storage alone, a whole page with the permission to publish it."""
+    end = NOW + timedelta(minutes=5, milliseconds=900)
+    if kind == "paper":
+        key = paper(isolated, monkeypatch)["id"]
+        move_to = current(isolated).day + timedelta(days=1)
+    else:
+        key, move_to = A, DUE_DAY
+        prepare(isolated, monkeypatch, with_question=True)
+        full_text(isolated, end)
+    decide(isolated, "approve_both", key)
+    assert key in publish(isolated, move_to)["ids"]
+    opened = Opened(isolated, key, "owner", desk(isolated).store)
+    if kind == "paper":
+        end = datetime.fromtimestamp(opened.article()["retention_until"], UTC)
+        only_receipt(opened, end - timedelta(minutes=5))
+    check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
+
+
+@pytest.mark.parametrize("opened", ["daily"], indirect=True)
+@pytest.mark.parametrize("moment", ["before", "sending"])
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize("kind", ["service", "rights", "plan"])
+def test_daily_articles_that_end_at_the_write(opened, monkeypatch, kind, used, moment):
+    """A paper ends with the service itself, an official article also with its own permissions."""
+    end = MORNING + timedelta(days=16)
+    if kind != "service":
+        end = MORNING + timedelta(minutes=5)
+        store = opened.store
+        setup = store.get("SETUP", "READY")
+        plan = dict(until=millis(end) if kind == "plan" else setup["until"])
+        row = _build_release_article(A, grant=setup["grant"], plan=plan)
+        rights = row["release"]["rights"]
+        rights["until"] = millis(end) if kind == "rights" else setup["until"]
+        row.update(state="PUBLISHED", listed=str(MORNING.date()), rank=2)
+        row["proof_binding"] = proof_binding(row)
+        row["seal"] = article_seal(row)
+        setup.update(
+            discovery_plan=plan,
+            primary_approvals=[rights["approval"]],
+            release_grants={rights["approval"]: digest(encoded(rights))},
+        )
+        store.commit(setup, row)
+        opened.key = A
+    only_receipt(opened, end - timedelta(minutes=5))
+    check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
+
+
+def test_the_last_check_neither_reads_nor_writes(opened, monkeypatch):
+    client, inside, calls = opened.store.client, [], []
+    check = api._still_open
+
+    def watched(*args):
+        inside.append(1)
+        check(*args)
+        inside.pop()
+
+    monkeypatch.setattr(api, "_still_open", watched)
+    for name in ("get_item", "query", "put_item", "update_item", "transact_write_items"):
+        send = getattr(client, name)
+
+        def record(send=send, **kwargs):
+            calls.append(bool(inside))
+            return send(**kwargs)
+
+        monkeypatch.setattr(client, name, record)
+    assert not opened.answer()["already_counted"]
+    assert opened.answer()["already_counted"]
+    assert len(calls) > 20 and not any(calls)
+
+
+@pytest.mark.parametrize("fails", ["refused", "conflict", "lost", "answered"])
+def test_a_check_ends_with_its_own_write(opened, monkeypatch, fails):
+    """On one store, neither a refusal nor a failure leaves it behind for the next write."""
+    store, checked = opened.store, []
+    store.commit(dict(pk="STATS", sk="probe"))
+
+    def check():
+        checked.append(1)
+        if fails == "refused":
+            raise ApiError(409, ENDED)
+
+    def write(**conditions):
+        row = store.get("STATS", "probe")
+        if fails == "conflict" and conditions:
+            row["revision"] += 1
+        store.commit(row, **conditions)
+
+    before = opened.store.get("STATS", "probe")["revision"]
+    with monkeypatch.context() as patch:
+        if fails == "lost":
+
+            def lost(**kwargs):
+                raise ReadTimeoutError(endpoint_url="https://dynamodb.invalid")
+
+            patch.setattr(store.client, "transact_write_items", lost)
+        if fails == "answered":
+            write(before_send=check)
+        else:
+            with pytest.raises((ApiError, Conflict, ReadTimeoutError)):
+                write(before_send=check)
+    assert checked == [1]
+    saved = before + (fails == "answered")
+    assert store.get("STATS", "probe")["revision"] == saved
+    write()
+    store.erase(
+        "Delete",
+        dict(
+            TableName=store.table,
+            Key=store.key("STATS", "probe"),
+            ConditionExpression="#rev = :rev",
+            ExpressionAttributeNames={"#rev": "revision"},
+            ExpressionAttributeValues=pack({":rev": saved + 1}),
+        ),
+    )
+    assert checked == [1] and not store.get("STATS", "probe")
+
+
+@pytest.mark.parametrize("opened", ["daily"], indirect=True)
+@pytest.mark.parametrize("used", [False, True])
+@pytest.mark.parametrize("ends_first", [False, True])
+def test_two_answers_on_one_store_keep_their_own_checks(opened, monkeypatch, used, ends_first):
+    """Only one receipt has ended when both are about to be sent, each in its own thread."""
+    issued = opened.clock.at
+    opened.clock.advance(300)
+    other, _ = opened.open(TWO)
+    if used:
+        opened.answer()
+        opened.answer(user=TWO, **other)
+    store, write = opened.ledger[0], Store._transact
+    arrived, local = Barrier(2), threading.local()
+    first_done = threading.Event()
+
+    def meet(self, *args):
+        """Both requests are inside, with their checks, before either of them goes on."""
+        if arrived.wait(timeout=10) == 0:
+            opened.clock.at = issued + timedelta(minutes=15)
+        arrived.wait(timeout=10)
+        if local.ended is not ends_first:
+            first_done.wait(timeout=10)
+        try:
+            return write(self, *args)
+        finally:
+            first_done.set()
+
+    def send(ended):
+        local.ended = ended
+        body = opened.body if ended else dict(opened.body, **other)
+        try:
+            return call((store, opened.clock), opened.path, body, user=ONE if ended else TWO)
+        except ApiError as exc:
+            return exc.status, exc.code
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
+        patch.setattr(Store, "_transact", meet)
+        late, fine = pool.map(send, [True, False])
+    assert late == (409, ENDED) and fine["already_counted"] is used
+    assert opened.total() == (2 if used else 1)
+    # A later write of the same store carries neither check.
+    store.commit(dict(pk="STATS", sk="probe"))
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_a_harmless_change_of_the_settings_is_a_conflict(opened, monkeypatch, used):
+    """The write names the settings read before the article, not any that were read since."""
+    if used:
+        opened.answer()
+    before = opened.store.get("SETUP", "READY")["revision"]
+    public, reads, named = Desk.publication, [], []
+
+    def then_change(self, key):
+        result = public(self, key)
+        reads.append(1)
+        if len(reads) == 2:
+            change(opened.store, "SETUP", "READY", count=7)
+        return result
+
+    write = opened.store.client.transact_write_items
+
+    def record(**kwargs):
+        for action in kwargs["TransactItems"]:
+            values = action.get("ConditionCheck", {}).get("ExpressionAttributeValues", {})
+            if ":setup_rev" in values:
+                named.append(int(values[":setup_rev"]["N"]))
+        return write(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(opened.store.client, "transact_write_items", record)
+        patch.setattr(Desk, "publication", then_change)
+        assert opened.answer()["already_counted"] is used
+    assert (named, len(reads)) == ([before, before + 1], 4)
+    assert (opened.total(), opened.used()) == (1, [True])
 
 
 def test_the_last_moment_of_a_receipt(opened):
