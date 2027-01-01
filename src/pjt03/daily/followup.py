@@ -135,6 +135,7 @@ def save_spares(desk, day, rows, eligible, calls):
 
 
 def _source(desk, day, row):
+    bind_source_end(row["sk"], row.get("retention_until"))
     if "release" not in row:
         return _context(desk, row), Calls(desk, day)
     from pjt03.operations import cloud_updates, discovery, fulltext
@@ -173,6 +174,7 @@ def _source(desk, day, row):
             raise Hold("EVIDENCE_REQUIRED")
     else:
         board = desk.store.get(discovery.BOARD, day.isoformat())
+        bind_source_end(eid, board.get("retention_until"))
         req = next((r for r in board.get("requests", ()) if r.get("rights") == rights), None)
         if not req or not discovery._current(board, binding, binding["discovery_plan"], desk.now()):
             raise Hold("PERMISSION_CHANGED")

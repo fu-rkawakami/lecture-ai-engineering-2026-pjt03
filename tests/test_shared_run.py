@@ -271,3 +271,175 @@ def test_draft_and_derived_copies_keep_source_retention_deadline(isolated, monke
     assert not expired_store.get("INBOX#cs.IR", f"ITEM#{run.day}#00000000")
     assert not expired_store.get("NEWS", news["sk"])
     assert not Desk(expired_store, expired_sim, expired_permit).admin()
+
+
+@pytest.mark.parametrize("left,allowed", [(191, True), (190, False), (1, False)])
+def test_initial_draft_blocks_reserve_and_send_within_190s_of_retention(
+    isolated, monkeypatch, left, allowed
+):
+    from pjt03.adapters import models
+    from pjt03.operations import runtime
+
+    real_credential = runtime.credential
+    real_send_once = models.send_once
+    real_start = datetime(2027, 1, 5, 12, tzinfo=JST)
+    isolated[1].at = real_start
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 5))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert shared_run.execute(run, inputs=inputs(run, send=None, send_until=None))["state"] in (
+        "WAITING",
+        "PARTIAL",
+    )
+    # Restore real credential & send_once; record any call reaching Inputs.send.
+    monkeypatch.setattr(runtime, "credential", real_credential)
+    monkeypatch.setattr(models, "send_once", real_send_once)
+    isolated[1].at = real_start + RETENTION - timedelta(seconds=left)
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    spy_calls = []
+
+    def spy(route, payload):
+        spy_calls.append(route)
+        return models.WireReply(429, {})
+
+    shared_run.execute(run, inputs=inputs(run, send=spy))
+    tries = list(store.query("PROBE#" + str(run.day + timedelta(days=1)), "TRY#"))
+    if allowed:
+        assert spy_calls
+        assert tries
+    else:
+        assert not spy_calls
+        assert not tries
+
+
+def test_separate_session_edit_recheck_rewrite_keep_retention_and_margin(isolated, monkeypatch):
+    from pjt03.adapters import models
+    from pjt03.daily.desk import Desk
+    from pjt03.daily.revision import FIELDS, edit
+    from pjt03.editorial.selection import ROOT
+    from pjt03.operations import runtime
+
+    real_credential = runtime.credential
+    real_send_once = models.send_once
+    real_start = datetime(2027, 1, 5, 12, tzinfo=JST)
+    isolated[1].at = real_start
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 5))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert shared_run.execute(run, inputs=inputs(run, send=None, send_until=None))["state"] in (
+        "WAITING",
+        "PARTIAL",
+    )
+    end = int((real_start + RETENTION).timestamp())
+    # Create initial draft on day 1.
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    shared_run.execute(run, inputs=inputs(run))
+    (news,) = list(store.query("NEWS", ""))
+    assert raw(store, "NEWS", news["sk"])["expires_at"] == end
+    # Jump real time to 25 days later in a brand new session; edit -> DECISION keeps end.
+    isolated[1].at = real_start + timedelta(days=25)
+    run = current(isolated)
+    s2, sim2, p2 = shared_run.session(run)
+    desk2 = Desk(s2, sim2, p2)
+    changes = {k: news["item"][k] for k in FIELDS}
+    changes["title"] += "の検討"
+    edit(desk2, news["sk"], news["revision"], "article", changes, "事実確認")
+    assert raw(s2, "NEWS", news["sk"])["expires_at"] == end
+    for drow in s2.query("DECISION#" + news["sk"], ""):
+        assert raw(s2, "DECISION#" + news["sk"], drow["sk"])["expires_at"] == end
+    # Jump to exactly 190s left in a fresh session: recheck must NOT reserve or send.
+    monkeypatch.setattr(runtime, "credential", real_credential)
+    monkeypatch.setattr(models, "send_once", real_send_once)
+    isolated[1].at = real_start + RETENTION - timedelta(seconds=190)
+    shared_run.move(run, minute(run.day, 18, 18))
+    run = current(isolated)
+    s3, _, _ = shared_run.session(run)
+    spy_calls = []
+
+    def spy(route, payload):
+        spy_calls.append(route)
+        return models.WireReply(429, {})
+
+    tries_before = list(s3.query("PROBE#" + news["due"], "TRY#"))
+    shared_run.execute(run, inputs=inputs(run, send=spy))
+    assert not spy_calls
+    assert list(s3.query("PROBE#" + news["due"], "TRY#")) == tries_before
+    # Step back to 191s left in a fresh session: recheck reaches send, and derived CACHE keeps end.
+    import json
+
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+
+    isolated[1].at = real_start + RETENTION - timedelta(seconds=191)
+    shared_run.move(run, minute(run.day, 18, 33))
+    run = current(isolated)
+    s4, _, _ = shared_run.session(run)
+    # Reset retry_at on the RECHECK row so this fresh session runs check immediately.
+    recheck_row = s4.get("NEWS", news["sk"])
+    recheck_row.update(state="RECHECK", retry_at=0)
+    s4.commit(recheck_row)
+
+    def ok_check(route, payload):
+        spy_calls.append(route)
+        data = json.loads(payload)
+        reply = dict(sample["responses"]["check"], reference=data["reference"])
+        return models.WireReply(200, dict(text=json.dumps(reply, ensure_ascii=False)))
+
+    # Clear cached entries so check writes a fresh CACHE row in this session.
+    shared_run.execute(run, inputs=inputs(run, send=ok_check))
+    assert spy_calls
+    for crow in s4.query("CACHE", ""):
+        assert raw(s4, "CACHE", crow["sk"])["expires_at"] == end
+    # Request a rewrite in a fresh session and verify its DECISION keeps end.
+    s5, sim5, p5 = shared_run.session(current(isolated))
+    desk5 = Desk(s5, sim5, p5)
+    latest = s5.get("NEWS", news["sk"])
+    desk5.decide(latest["sk"], latest["revision"], "rewrite", "表現見直し", confirmed=True)
+    for drow in s5.query("DECISION#" + news["sk"], ""):
+        assert raw(s5, "DECISION#" + news["sk"], drow["sk"])["expires_at"] == end
+
+
+def test_time_slip_into_190s_margin_before_send_cancels_without_sending(isolated, monkeypatch):
+    from pjt03.adapters import models
+    from pjt03.operations import runtime
+    from pjt03.run_control.costs import Budget
+
+    real_credential = runtime.credential
+    real_send_once = models.send_once
+    orig_reserve = Budget.reserve
+    real_start = datetime(2027, 1, 5, 12, tzinfo=JST)
+    isolated[1].at = real_start
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 5))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert shared_run.execute(run, inputs=inputs(run, send=None, send_until=None))["state"] in (
+        "WAITING",
+        "PARTIAL",
+    )
+    monkeypatch.setattr(runtime, "credential", real_credential)
+    monkeypatch.setattr(models, "send_once", real_send_once)
+    isolated[1].at = real_start + RETENTION - timedelta(seconds=191)
+
+    def slip_after_reserve(self, *args, **kwargs):
+        ticket = orig_reserve(self, *args, **kwargs)
+        isolated[1].at = real_start + RETENTION - timedelta(seconds=190)
+        return ticket
+
+    monkeypatch.setattr(Budget, "reserve", slip_after_reserve)
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    spy_calls = []
+    shared_run.execute(run, inputs=inputs(run, send=lambda r, p: spy_calls.append(r)))
+    assert not spy_calls
+    day_key = str(isolated[1].at.astimezone(JST).date())
+    total = store.get("PROBE_DAY#" + day_key, "TOTAL")
+    assert total["spent_micro_usd"] == 0 and total["reserved_micro_usd"] == 0

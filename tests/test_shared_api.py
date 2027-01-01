@@ -572,3 +572,70 @@ def test_recheck_retries_after_cooldown_and_night_draft_waits(isolated, monkeypa
     res2 = shared_run.execute(run, inputs=inputs(run))
     assert res2["state"] in ("DONE", "PARTIAL")
     assert "select" in sent_stages and "article" in sent_stages and "check" in sent_stages
+
+
+@pytest.mark.parametrize("stage", ["post_reserve_guard", "before_send"])
+def test_post_reserve_retry_blocked_cancel_holds_immediately(isolated, draft, monkeypatch, stage):
+    from pjt03.adapters import models
+    from pjt03.common.clock import millis
+    from pjt03.operations import shared_io
+    from pjt03.run_control.costs import Budget
+
+    changes = {key: draft[key] for key in FIELDS}
+    changes["title"] += "の検討"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=draft["id"],
+            version=draft["version"],
+            kind="article",
+            reason="事実確認",
+            changes=changes,
+            review={"seconds": 29, "human": "error"},
+        ),
+    )
+    run = current(isolated)
+    shared_run.move(run, minute(run.day, 0, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    retry_at = millis(sim.now()) + 3_600_000
+    store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=0))
+    monkeypatch.setattr(runtime, "credential", REAL_CREDENTIAL)
+    monkeypatch.setattr(runtime, "client", lambda *a, **k: pytest.fail("unexpected AWS call"))
+    real_send_once = models.send_once
+    orig_reserve = Budget.reserve
+    sent = []
+
+    def set_cooldown():
+        stop = store.get("PROBE_STOP", "dev_openai")
+        store.commit(dict(stop, retry_at=retry_at))
+
+    if stage == "post_reserve_guard":
+
+        def reserve_then_cooldown(self, *args, **kwargs):
+            ticket = orig_reserve(self, *args, **kwargs)
+            set_cooldown()
+            return ticket
+
+        monkeypatch.setattr(Budget, "reserve", reserve_then_cooldown)
+        monkeypatch.setattr(models, "send_once", real_send_once)
+    else:
+
+        def cooldown_before_send(route, *args, **kwargs):
+            set_cooldown()
+            return shared_io.rehearsal.get().send(route, {})
+
+        monkeypatch.setattr(models, "send_once", cooldown_before_send)
+
+    shared_run.execute(run, inputs=inputs(run, send=lambda r, p: sent.append(r)))
+    row = store.get("NEWS", draft["id"])
+    assert not sent
+    assert row["state"] == "HELD"
+    assert row["issue"] == "RETRY_BLOCKED"
+    total = store.get("PROBE_DAY#" + str(run.clock.now().astimezone(JST).date()), "TOTAL")
+    assert total["spent_micro_usd"] == 0 and total["reserved_micro_usd"] == 0
+    (attempt_row,) = list(store.query("PROBE#" + row["due"], "TRY#"))
+    assert attempt_row["status"] == "SETTLED" and attempt_row["outcome"] == "CANCELLED"
+    (run_row,) = list(store.query("PROBE#" + row["due"], "RUN#"))
+    assert run_row["status"] == "STOPPED"
