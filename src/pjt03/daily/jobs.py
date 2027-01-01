@@ -500,9 +500,11 @@ def _monitor(desk):
     check = desk.store.get("WEB_CHECK", key)
     items, _ = desk.listing()
     ids = [item["id"] for item in items if item["date"] == key]
+    if issue.get("target") != desk.target:
+        issue, ids = {}, []  # Another run published these. They stay readable but do not count.
     if (now.hour, now.minute) != (7, 15):
         reason = "MONITOR_LATE"
-    elif not issue or issue.get("target") != desk.target:
+    elif not issue:
         reason = "MISSING_ISSUE"
     elif confirmed_at(issue, check) is None:
         reason = check.get("reason") or "WEB_UNCONFIRMED"

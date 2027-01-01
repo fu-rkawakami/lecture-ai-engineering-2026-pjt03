@@ -3,7 +3,6 @@
 from pjt03.common.clock import millis, morning_times
 from pjt03.daily import early
 from pjt03.daily.approval import proof_binding
-from pjt03.daily.publication import prepare_issue
 from pjt03.daily.retention import _can_extend
 
 
@@ -47,7 +46,7 @@ def suggest_reserve(desk, rows, items):
         and row["approved_at"] <= millis(now)
         and desk._usable(row, at=release)
     ]
-    preview, _ = prepare_issue(approved, {}, release, desk.permit.grant, limit=limit)
+    preview, _ = desk.select(approved, {}, release, limit)
     if not preview["ids"]:
         return
 

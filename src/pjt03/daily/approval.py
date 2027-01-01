@@ -122,8 +122,10 @@ def in_force(approval, target, at):
 
 def applies(approval, target, day, at):
     """Whether the issue of this day may newly carry what was approved."""
-    if target is None or not in_force(approval, target, at):
-        return in_force(approval, target, at)
+    if not in_force(approval, target, at):
+        return False
+    if target is None:
+        return True
     first, last = (approval["approval"].get(k) for k in ("first", "last"))
     return type(first) is type(last) is str and "" < first <= day <= last
 

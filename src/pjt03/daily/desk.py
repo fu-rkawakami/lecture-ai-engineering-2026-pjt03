@@ -292,7 +292,7 @@ class Desk:
             and allowed(binding, rights, at or self.now())
         )
 
-    def _commit(self, *rows) -> bool:
+    def _commit(self, *rows, unchanged=()) -> bool:
         """Return False only when a pending issue needs a fresh selection before writing."""
         self.check(self.now())
         if self.target and rows[0]["pk"] == ISSUE:
@@ -303,6 +303,8 @@ class Desk:
                     return False  # It ended after the selection. Keep the others.
         grant = self.permit.grant if self.permit.purpose != "demo" else None
         conditions = dict(active_grant=grant)
+        if unchanged:
+            conditions["unchanged"] = unchanged
         protected = [
             r
             for r in rows
@@ -549,6 +551,14 @@ class Desk:
             pass  # A damaged record cannot be published. Keep the rest of the list.
         return None
 
+    def _next_issue(self, row, now, binding):
+        """The next open issue for this article. Saving the decision must find it still open."""
+        mornings = list(self._mornings(now, now.time() >= time(7, 15)))
+        day = self._publication_day(row, now, mornings, binding)
+        if not day:
+            raise Hold("WINDOW_CLOSED")
+        return day
+
     def _approval(self, row, now, *, question_day=None):
         """Name the target, its issues and the real end of an approval given now."""
         if not self.target:
@@ -558,10 +568,7 @@ class Desk:
         binding = self.store.get("SETUP", "READY")
         first = last = question_day
         if not question_day:
-            mornings = list(self._mornings(now, now.time() >= time(7, 15)))
-            first = last = self._publication_day(row, now, mornings, binding)
-            if not first:
-                raise Hold("WINDOW_CLOSED")
+            first = last = self._next_issue(row, now, binding)
             following = date.fromisoformat(first) + timedelta(days=1)
             while in_issue(row, morning_times(following)[0], millis(now)):
                 last = following.isoformat()
@@ -638,7 +645,7 @@ class Desk:
                 for row in rows
                 if row["state"] == "APPROVED" and row["due"] <= key and self._usable(row, at=at)
             ]
-            preview, _ = prepare_issue(approved, {}, at, self.permit.grant, limit=len(approved))
+            preview, _ = self.select(approved, {}, at, len(approved))
             ranked = {eid: rank for rank, eid in enumerate(preview["ids"], 1)}
             for item in items:
                 if item["state"] not in ("READY", "APPROVED") or item.get("approval_closed"):
@@ -824,6 +831,7 @@ class Desk:
         ):
             raise Hold("INVALID_ACTION")
         schedule = action == "approve_question" and row["state"] == "PUBLISHED"
+        day = None  # The first issue that a new approval is for.
         if "release" in row and action.startswith("approve"):
             if not schedule and now > approval_cutoff(row):
                 raise Hold("WINDOW_CLOSED")
@@ -866,6 +874,8 @@ class Desk:
                 or millis(now) // 1000 >= row["review_until"]
             ):
                 raise Hold("WINDOW_CLOSED")
+            if self.target:
+                day = self._next_issue(row, now, self.store.get("SETUP", "READY"))
             row.update(with_question=True, approved_at=millis(now))
             row["seal"] = article_seal(row)
         elif row["state"] == "HELD" and action == "reject":
@@ -888,6 +898,7 @@ class Desk:
                 raise Hold("NO_QUESTION")
             if approval := self._approval(row, now):
                 row["approval"] = approval
+                day = approval["first"]
             row.pop("proof_binding")
             row.update(
                 state="APPROVED", approved_at=millis(now), with_question=action == "approve_both"
@@ -924,7 +935,48 @@ class Desk:
             if action == "reject":
                 check_news_version(self.store, row)
             bind_draft(row)
-        self._commit(row, log, *related)
+        still_open = ((ISSUE, day, None),) if self.target and day else ()
+        self._commit(row, log, *related, unchanged=still_open)
+
+    def select(self, rows, night, at, limit):
+        """Choose an issue, or preview one, by the same rules."""
+        return prepare_issue(
+            rows,
+            night,
+            at,
+            self.permit.grant,
+            limit=limit,
+            target=self.target,
+            real_at=self._real_at(),
+        )
+
+    def _undecided(self, rows, changes, now):
+        """Pin what an approval, saved after this selection, could still add to the issue."""
+        if not self.target:
+            return ()
+        _, cutoff = morning_times(now.date())
+        opened = cutoff - timedelta(days=1) + timedelta(milliseconds=1)
+        chosen = {row["sk"] for row in changes}
+        pins = []
+        for row in rows:
+            try:
+                if row["state"] in ("READY", "APPROVED"):
+                    wanted = in_issue(row, now, millis(cutoff)) and not self._approval_closed(
+                        row, opened
+                    )
+                else:  # A question for an article of the day before.
+                    wanted = (
+                        row["state"] == "PUBLISHED"
+                        and row.get("listed") == opened.date().isoformat()
+                        and "question_approval" not in row
+                        and not row["with_question"]
+                        and bool(row["item"].get("question"))
+                    )
+                if wanted and row["sk"] not in chosen:
+                    pins.append((NEWS, row["sk"], row["revision"]))
+            except KeyError, TypeError, ValueError, AttributeError:
+                pass  # A damaged record cannot be approved either.
+        return tuple(pins)
 
     def publish(self):
         now = self.now()
@@ -939,7 +991,8 @@ class Desk:
             if existing.get("target") != self.target:
                 raise Hold("STORE_CONFLICT")  # The day is final, but not for this target.
             return existing
-        eligible = [row for row in self.rows() if self._usable(row)]
+        rows = self.rows()
+        eligible = [row for row in rows if self._usable(row)]
         night = self.store.get("NIGHT", key)
         # Each row can enter and then leave its time window at most once.
         # Rebuild from untouched snapshots before any writes take place.
@@ -947,16 +1000,8 @@ class Desk:
             now = self.now()
             if now.date() != day:
                 raise Hold("PERMISSION_CHANGED")
-            issue, changes = prepare_issue(
-                eligible,
-                night,
-                now,
-                self.permit.grant,
-                limit=self.publication_limit(day),
-                target=self.target,
-                real_at=self._real_at(),
-            )
-            if self._commit(issue, *changes):
+            issue, changes = self.select(eligible, night, now, self.publication_limit(day))
+            if self._commit(issue, *changes, unchanged=self._undecided(rows, changes, now)):
                 return issue
         raise Hold("STORE_CONFLICT")
 

@@ -18,7 +18,7 @@ from pjt03.adapters.dynamo import Conflict, pack
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import desk as desk_module
-from pjt03.daily import jobs
+from pjt03.daily import early, jobs, reserve
 from pjt03.daily.approval import (
     applies,
     approved_attachment,
@@ -251,7 +251,7 @@ def test_nothing_is_approved_after_its_real_end(isolated, monkeypatch):
     with pytest.raises(Hold):
         decide(isolated, version=version)
     isolated[1].at = NOW
-    # Some ends are read nowhere else, such as the permission to publish from a full text.
+    # This check stands alone. Most ends are also read elsewhere, but against the business clock.
     monkeypatch.setattr(releases, "publication_end", lambda *a: millis(NOW))
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         decide(isolated)
@@ -394,13 +394,21 @@ def test_another_run_never_receives_the_same_days_success(isolated, ready):
     assert len(dispatch(isolated, "v1/news")["items"]) == 2
 
 
-def test_the_days_check_counts_only_this_targets_issue(isolated, ready):
+@pytest.mark.parametrize("before_pin", [False, True])
+def test_the_days_check_counts_only_this_targets_issue(isolated, monkeypatch, before_pin):
+    prepare(isolated, monkeypatch, pinned=not before_pin)
     decide(isolated)
     publish(isolated)
     move(isolated, 7, 15)
-    rename_run(isolated)
+    if before_pin:
+        pin(isolated, monkeypatch, current(isolated))
+    else:
+        rename_run(isolated)
     result = jobs._monitor(desk(isolated))
-    assert (result["reason"], result["target"]) == ("MISSING_ISSUE", dict(TARGET, run=NEXT))
+    target = dict(TARGET, run=RUN if before_pin else NEXT)
+    assert (result["reason"], result["target"]) == ("MISSING_ISSUE", target)
+    assert result["published"] == 0
+    assert [i["entry_id"] for i in dispatch(isolated, "v1/news")["items"]] == [A]
 
 
 def test_the_row_and_the_server_must_name_the_same_ledger(isolated, ready):
@@ -465,6 +473,144 @@ def test_a_withdrawal_and_a_publication_never_both_win(isolated, ready, monkeypa
         assert desk(isolated).publish()["ids"] == [B]
         with pytest.raises(Hold, match="REVISION_MISMATCH"):
             decide(isolated, "hide", B, version)  # The publication won this one.
+
+
+def before_write(monkeypatch, action):
+    """Run one other operation between the last read and the write of the next transaction."""
+    write = shared_run.Scoped._transact
+
+    def late(self, actions):
+        monkeypatch.setattr(shared_run.Scoped, "_transact", write)
+        action()
+        write(self, actions)
+
+    monkeypatch.setattr(shared_run.Scoped, "_transact", late)
+
+
+def publisher(isolated, day=DUE_DAY):
+    """The desk of a move to that morning, which publishes before it saves the new time."""
+    store, sim, permit = shared_run.session(current(isolated))
+    sim.at = minute(day, 7)
+    return Desk(store, sim, permit)
+
+
+def decisions(isolated):
+    return [row["action"] for key, row in table(isolated[0]).items() if "#DECISION#" in key[0]]
+
+
+def set_deadline(isolated, key, at):
+    store = desk(isolated).store
+    row = store.get("NEWS", key)
+    row["deadline"] = at
+    row["proof_binding"] = proof_binding(row)
+    store.commit(row)
+
+
+def test_an_approval_never_names_an_issue_that_just_became_final(isolated, ready, monkeypatch):
+    set_deadline(isolated, A, millis(minute(DUE_DAY, 8)))  # Only this morning can carry it.
+    move(isolated, 20, day=DUE_DAY - timedelta(days=1))
+    before = news(isolated)
+    published = []
+    before_write(monkeypatch, lambda: published.append(publisher(isolated).publish()))
+    with pytest.raises(Conflict):
+        decide(isolated)
+    assert published[0]["ids"] == [] and news(isolated) == before and not decisions(isolated)
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        decide(isolated)
+    assert news(isolated) == before and not decisions(isolated)
+
+
+def test_an_approval_after_the_selection_is_not_left_out(isolated, ready, monkeypatch):
+    """The other order. The publication selects again and finds the new approval."""
+    decide(isolated, key=B)
+    set_deadline(isolated, A, millis(minute(DUE_DAY, 8)))
+    target = publisher(isolated)
+    before_write(monkeypatch, lambda: decide(isolated))
+    with pytest.raises(Conflict):
+        target.publish()
+    assert not desk(isolated).store.get("ISSUE", str(DUE_DAY))
+    assert sorted(target.publish()["ids"]) == [A, B]
+
+
+def test_moving_on_includes_an_approval_saved_meanwhile(isolated, ready, monkeypatch):
+    """Through the scheduled job, whose slot runs only once."""
+    move(isolated, 20, day=DUE_DAY - timedelta(days=1))
+    select = Desk.select
+
+    def approve_first(self, *args):
+        monkeypatch.setattr(Desk, "select", select)
+        result = select(self, *args)
+        before_write(monkeypatch, lambda: decide(isolated))
+        return result
+
+    monkeypatch.setattr(Desk, "select", approve_first)
+    shared_run.advance(current(isolated), DUE_DAY)
+    assert desk(isolated).store.get("ISSUE", str(DUE_DAY))["ids"] == [A]
+
+
+@pytest.mark.parametrize("published_first", [True, False])
+def test_a_question_and_its_issue_never_miss_each_other(
+    isolated, ready, monkeypatch, published_first
+):
+    decide(isolated)
+    publish(isolated)
+    target = publisher(isolated, NEXT_DAY)
+    if published_first:
+        before = news(isolated)
+        before_write(monkeypatch, lambda: target.publish())
+        with pytest.raises(Conflict):
+            decide(isolated, "approve_question")
+        assert news(isolated) == before and decisions(isolated) == ["approve"]
+    else:
+        before_write(monkeypatch, lambda: decide(isolated, "approve_question"))
+        with pytest.raises(Conflict):
+            target.publish()
+        assert target.publish()["question_updates"] == [A]
+
+
+def test_a_question_for_an_approved_article_needs_an_issue_to_come(isolated, ready, monkeypatch):
+    """The article missed its only issue, so neither part can be published any more."""
+    set_deadline(isolated, A, millis(minute(DUE_DAY, 8)))
+    decide(isolated)
+    before = news(isolated)
+    empty = dict(pk="ISSUE", sk=str(DUE_DAY), grant=before["grant"], ids=[], seals=[])
+    store = desk(isolated).store
+    before_write(monkeypatch, lambda: store.commit(dict(empty, target=TARGET)))
+    with pytest.raises(Conflict):
+        decide(isolated, "approve_question")
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        decide(isolated, "approve_question")
+    assert news(isolated) == before and decisions(isolated) == ["approve"]
+
+
+def test_every_preview_ranks_only_what_this_target_can_publish(isolated, ready, monkeypatch):
+    """With a limit, the previews and the issue share one rule."""
+    for key in (A, B):
+        decide(isolated, key=key)
+    store = desk(isolated).store
+    row = store.get("NEWS", A)
+    row["approval"]["target"] = dict(TARGET, run=NEXT)
+    row["seal"] = article_seal(row)
+    store.commit(row)
+    monkeypatch.setattr(Desk, "publication_limit", lambda self, day: 1)
+    target = desk(isolated)
+    items = [dict(id=key, state="APPROVED", date=str(DUE_DAY), fact_replay=True) for key in (A, B)]
+    target._replay_slots(target.rows(), items)
+    assert "rank" not in items[0].get("slots", {})
+    assert items[1]["slots"] == dict(day=str(DUE_DAY), limit=1, approved=1, rank=1)
+
+    # A spare is suggested only while something else can fill the issue.
+    spare = dict(row, sk="d" * 64, state="READY")
+    monkeypatch.setattr(early, "carry_limit", lambda *a: 1)
+    monkeypatch.setattr(early, "carry_deadline", lambda r: r["sk"] == spare["sk"])
+    monkeypatch.setattr(reserve, "_can_extend", lambda *a: True)
+    spare.update(carry_until=1, proof_binding=proof_binding(spare))
+    for other, suggested in ((A, False), (B, True)):
+        rows = [target.store.get("NEWS", other), spare]
+        shown = [dict(id=r["sk"]) for r in rows]
+        reserve.suggest_reserve(target, rows, shown)
+        assert ("reserve_suggestion" in shown[1]) is suggested
+    assert publish(isolated)["ids"] == [B]
 
 
 def test_a_question_joins_only_its_articles_target(isolated, ready):
