@@ -569,6 +569,13 @@ components:
         freshness_hours:
           description: 掲載判断に使う原稿の対象配信日に適用する鮮度上限（時間）。旧版・事実再掲・有効な繰越の有無を反映する。掲載可否や個別の出典期限は別に確認する。
           $ref: '#/components/schemas/FreshnessHours'
+        publication_day:
+          description: >-
+            次に掲載され得る配信日（JST）。確認待ちは表示中の版を今承認した場合、承認済みは現在の承認による。
+            鮮度・期限・許可を掲載時と同じ条件で判定した予定であり、掲載は保証しない。枠の順位は含まない。
+            候補日がなければ null。確認待ちと承認済み以外の原稿や、未対応のサーバーでは省略する。
+          type: [string, 'null']
+          format: date
         owner_review_until:
           description: 本人限定の手動運転で新たに許可した論文の審査表示に限り返す実時刻の期限（JST・秒単位）。server_now と同じ基準で、期限到来時から一覧・詳細とも表示しない。他の原稿では省略する。
           type: string
