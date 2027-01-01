@@ -1,27 +1,14 @@
-import type { Draft, Question, ReviewArticle } from "./review-model";
+import type { Draft } from "./review-model";
 
-// Only the operator endpoint returns the full article, answer and rationale.
-type FeatureDraft = {
-  id: string;
-  state: "READY" | "APPROVED" | "PUBLISHED" | "REJECTED" | "HIDDEN";
-  date: string;
-  primary: number;
-  route: string;
-  sources: Record<string, string>;
-  article: ReviewArticle;
-  q: Question;
-};
-export type FeatureBatch = { items: FeatureDraft[]; version: number };
-export type FeatureRow = { kind: "feature"; key: string; item: FeatureDraft; batchVersion: number };
-export type ReviewRow = FeatureRow | { kind: "daily"; key: string; item: Draft; duplicateId: boolean };
+export type ReviewRow = { kind: "daily"; key: string; item: Draft; duplicateId: boolean };
 
 function statusOf(row: ReviewRow): string {
-  return row.kind === "daily" ? draftStatus(row.item) : row.item.state;
+  return draftStatus(row.item);
 }
 
 function rowRank(row: ReviewRow): number {
   const status = statusOf(row);
-  if (status === "READY" || status === "PREVIEW" || status === "CARRIED") return 0;
+  if (status === "READY" || status === "CARRIED") return 0;
   if (status === "HELD") return 1;
   if (status === "RECHECK" || status === "REWRITE") return 2;
   if (status === "APPROVED") return 3;
@@ -29,8 +16,8 @@ function rowRank(row: ReviewRow): number {
   return 5;
 }
 
-export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): ReviewRow[] {
-  // Check the full desk before filtering or paging. Features use a different endpoint.
+export function reviewRows(drafts: Draft[]): ReviewRow[] {
+  // Check the full desk before filtering or paging.
   const counts = new Map<string, number>();
   for (const item of drafts) {
     if (item?.id) counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
@@ -41,12 +28,7 @@ export function reviewRows(drafts: Draft[], batch?: FeatureBatch | null): Review
       ? `daily:${item.id}:${item.version}` : `invalid:${index}`;
     return { kind: "daily", key, item: item ?? {}, duplicateId };
   });
-  if (batch) {
-    for (const item of batch.items) {
-      rows.push({ kind: "feature", key: `feature:${item.id}:${batch.version}`, item, batchVersion: batch.version });
-    }
-  }
-  // Preserve each API's order within a state. Keep HELD before REWRITE/RECHECK and APPROVED before PUBLISHED.
+  // Preserve the API's order within a state. Keep HELD before REWRITE/RECHECK and APPROVED before PUBLISHED.
   return rows.sort((a, b) => rowRank(a) - rowRank(b));
 }
 
@@ -100,7 +82,7 @@ export function slotStatus(item: Draft): string {
 }
 
 export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
-  if (state === "READY" || state === "PREVIEW" || state === "CARRIED") return "ready";
+  if (state === "READY" || state === "CARRIED") return "ready";
   if (state === "HELD" || state === "RECHECK" || state === "REWRITE") return "held";
   if (state === "APPROVED" || state === "PUBLISHED") return "published";
   return "history";
@@ -118,7 +100,7 @@ export function groupOf(row: ReviewRow): Exclude<Bucket, "all"> {
 }
 
 export function rowDate(row: ReviewRow): string {
-  if (row.kind === "daily" && !row.item.approval_closed && row.item.approval_day) {
+  if (!row.item.approval_closed && row.item.approval_day) {
     return row.item.approval_day;
   }
   return row.item.date;
@@ -140,7 +122,7 @@ export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {
     // The daily desk sets release_granted for a NEWS row with a release.
     // Unmatched product holds are a separate log, never a reviewable paper.
     if (filters.kind !== "all") {
-      const isProduct = row.kind === "feature" || Boolean(row.item.release_granted);
+      const isProduct = Boolean(row.item.release_granted);
       if (filters.kind === "product" ? !isProduct : isProduct) {
         return false;
       }
@@ -151,8 +133,7 @@ export function filtered(rows: ReviewRow[], filters: Filters): ReviewRow[] {
       if (to && (!date || date > to)) return false;
     }
     if (terms.length > 0) {
-      const article = row.kind === "feature" ? row.item.article : row.item;
-      const text = `${normalizeQuery(article.title ?? "")}\n${normalizeQuery(article.summary ?? "")}`;
+      const text = `${normalizeQuery(row.item.title ?? "")}\n${normalizeQuery(row.item.summary ?? "")}`;
       if (!terms.every(term => text.includes(term))) {
         return false;
       }

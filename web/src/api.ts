@@ -23,28 +23,9 @@ export class Failure extends Error {
   }
 }
 
-let preview = false;
-
-export function setPreview(enabled: boolean) {
-  preview = enabled;
-}
-
-export async function ownerPreview() {
-  const response = await fetch("/api/admin/pilot/status", {
-    cache: "no-store", credentials: "omit", redirect: "error",
-    signal: AbortSignal.timeout(15000), headers: ownerHeaders(),
-  });
-  if (!response.ok) throw Error();
-  const { until } = await response.json();
-  return typeof until === "number" && until > 0 ? until * 1000 : 0;
-}
-
 async function fetchReader(path: string, signal: AbortSignal, body?: object) {
-  const base = preview && (path.startsWith("/news") || path.startsWith("/practice/"))
-    ? "/api/admin/pilot"
-    : "/api/v1";
   const headers = path === "/session" ? sessionHeaders() : ownerHeaders();
-  const response = await fetch(base + path, {
+  const response = await fetch("/api/v1" + path, {
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
@@ -106,7 +87,6 @@ export function answer(id: string, body: Submission, signal: AbortSignal) {
 }
 
 export async function interest({ entry_id, entry_version }: Card, signal: AbortSignal, interested?: boolean) {
-  if (preview) throw new Failure(403, "UNAVAILABLE");
   const path = "/news/" + encodeURIComponent(entry_id) + "/interest";
   const body: Models["InterestRequest"] | undefined =
     interested === undefined ? undefined : { entry_version, interested };

@@ -2,8 +2,8 @@
 
 import { ReviewList } from "./review-list";
 import { sixKeys } from "./article-format";
-import { reviewRows, type FeatureBatch } from "./review-queue";
-import { Explanation, FeatureReview } from "./review-panel";
+import { reviewRows } from "./review-queue";
+import { Explanation } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import {
   CORRECTION_POLL_MS,
@@ -242,9 +242,8 @@ function SourceEditor({ source, send }: { source?: Source; send: Send }) {
   );
 }
 
-function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, sourceDisplayNames }: {
+function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, sourceDisplayNames }: {
   desk?: Desk;
-  batch?: FeatureBatch | null;
   send: Send;
   sendCorrection?: SendCorrection;
   pollStopped?: boolean;
@@ -253,17 +252,16 @@ function ReviewQueue({ desk, batch, send, sendCorrection, pollStopped, sharedDai
   daily: boolean;
   sourceDisplayNames?: ReadonlyMap<string, string>;
 }) {
-  const rows = reviewRows(desk?.articles ?? [], batch);
-  const partial = !desk || batch === null;
+  const rows = reviewRows(desk?.articles ?? []);
+  const partial = !desk;
   return (
     <section aria-label="原稿の確認" className={styles.queue}>
       <h2>原稿管理{partial && <small className={styles.count}>一部のみ</small>}</h2>
       {!desk && <p role="alert">日次原稿を取得できませんでした。「更新」で再確認してください。</p>}
-      {batch === null && <p role="alert">ニュース特集を取得できませんでした。「更新」で再確認してください。</p>}
       <ReviewList rows={rows} send={send} partial={partial}>
-        {(row, submit) => row.kind === "feature"
-          ? <FeatureReview row={row} send={submit} />
-          : <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />}
+        {(row, submit) => (
+          <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk?.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} sourceDisplayNames={sourceDisplayNames} />
+        )}
       </ReviewList>
     </section>
   );
@@ -277,21 +275,17 @@ const sectionIcons = {
   "情報源": Rss, "試読": BookOpenCheck, "設定": Settings2,
 };
 
-export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }: {
-  run?: string; privateFeatures: boolean; sharedDaily: boolean; pilot: boolean; actions: ReactNode;
+export function Operations({ run, privateFeatures, sharedDaily, actions }: {
+  run?: string; privateFeatures: boolean; sharedDaily: boolean; actions: ReactNode;
 }) {
-  const archive = privateFeatures && pilot;
-  const withFeatures = privateFeatures && !pilot && !sharedDaily;
   const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [batch, setBatch] = useState<FeatureBatch | null>();
-  const endpoint = archive ? "pilot/desk" : "desk";
   const loadDesk = async (): Promise<Desk> => {
     const snapshot = Date.now();
-    const data = await admin<Omit<Desk, "snapshot">>(endpoint);
+    const data = await admin<Omit<Desk, "snapshot">>("desk");
     // Do not mix a previous session's review controls with a different desk.
     if ((data.shared_daily === true) !== sharedDaily) throw 403;
-    if (pilot || data.preview || (!sharedDaily && data.manual_day) ||
+    if ((!sharedDaily && data.manual_day) ||
         data.interests?.scope !== (sharedDaily ? "manual" : "daily")) {
       delete data.interests;
     }
@@ -334,7 +328,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
     } catch (e) {
       if (e === 401 || e === 403) {
         setDesk(undefined);
-        setBatch(undefined);
         setCosts(undefined);
       }
       setNotice(
@@ -358,32 +351,32 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
       setResults(undefined);
       setReport("");
       setCosts(undefined);
-      const [daily, features] = await Promise.allSettled([
-        loadDesk(),
-        withFeatures ? admin<FeatureBatch>("products/desk") : undefined,
-      ]);
-      for (const result of [daily, features]) {
-        if (result.status === "rejected" && [401, 403].includes(result.reason)) throw result.reason;
-      }
-      if (sharedDaily && daily.status === "rejected" && daily.reason === 409) {
-        // The gate checks for a pause or a switch. Keep unsaved edits for the same run.
-        throw 409;
-      }
-      const latest = daily.status === "fulfilled" ? daily.value : undefined;
-      const special = features.status === "fulfilled" ? features.value : null;
-      if (stale && (!latest || special === null)) {
-        if (sharedDaily && !latest) {
-          setDesk(current => current && { ...current, settings_snapshot: undefined });
+      let latest: Desk;
+      try {
+        latest = await loadDesk();
+      } catch (error) {
+        if (error === 401 || error === 403) throw error;
+        if (sharedDaily && error === 409) {
+          // The gate checks for a pause or a switch. Keep unsaved edits for the same run.
+          throw 409;
         }
-        return "再取得できませんでした。原稿を更新するまで操作を停止しています。";
+        if (stale) {
+          if (sharedDaily) {
+            setDesk(current => current && { ...current, settings_snapshot: undefined });
+          }
+          return "再取得できませんでした。原稿を更新するまで操作を停止しています。";
+        }
+        setStale(false);
+        setPollStopped(false);
+        setDesk(undefined);
+        setSection("原稿");
+        return "原稿を取得できませんでした。「更新」で再確認してください。";
       }
       setStale(false);
       setPollStopped(false);
       setDesk(latest);
-      setBatch(special);
-      if (!latest || (section === "運転実績" && !hasPerformance(latest)) ||
+      if ((section === "運転実績" && !hasPerformance(latest)) ||
           (section === "AI評価" && !latest.insights)) setSection("原稿");
-      if (!latest && !special) return "原稿を取得できませんでした。「更新」で再確認してください。";
       return "";
     });
 
@@ -405,26 +398,15 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {
-      const feature = path === "products/decision";
       let saved = false;
       try {
         const r = await admin<{ ok: boolean }>(path, payload);
         if (!r.ok) throw Error();
         saved = true;
-        if (feature) {
-          setBatch(await admin<FeatureBatch>("products/desk"));
-          const updated = await loadDesk().catch(error => {
-            if (error === 401 || error === 403) throw error;
-            return undefined;
-          });
-          if (!updated) return "判断を保存しました。掲載件数を再取得できなかったため、「更新」で確認してください。";
-          setDesk(updated);
-        } else {
-          setResults(undefined);
-          setReport("");
-          setCosts(undefined);
-          setDesk(await loadDesk());
-        }
+        setResults(undefined);
+        setReport("");
+        setCosts(undefined);
+        setDesk(await loadDesk());
         if (onSaved) {
           advanced = true;
           onSaved();
@@ -432,15 +414,13 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
         return "更新しました。";
       } catch (error) {
         if (saved && (error === 401 || error === 403)) {
-          setBatch(undefined);
           setDesk(undefined);
           return "保存しました。最新の情報を確認するにはログインし直してください。";
         }
         // Do not remount unrelated edits after a confirmed save followed by a failed read.
         // Remove the affected row and block writes until the next successful refresh.
-        if (saved && (feature || path === "decision") && "id" in payload) {
-          if (feature) setBatch(null);
-          else setDesk(d => d && {
+        if (saved && path === "decision" && "id" in payload) {
+          setDesk(d => d && {
             ...d,
             ...(sharedDaily ? { settings_snapshot: undefined } : {}),
             articles: d.articles.filter(a => a?.id !== payload.id).map(a =>
@@ -449,7 +429,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
           setStale(true);
           return "保存しましたが、表示は更新前です。「更新」で最新の原稿を取得してください。";
         }
-        if (feature) setBatch(null);
         if (saved) {
           setDesk(undefined);
           return "保存しましたが、再取得できませんでした。「更新」で確認してください。";
@@ -490,7 +469,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
         } catch (readError) {
           if (readError === 401 || readError === 403) {
             setDesk(undefined);
-            setBatch(undefined);
             setNotice("受付しました。最新の情報を確認するにはログインし直してください。");
           } else {
             setStale(true);
@@ -502,7 +480,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
       } else {
         if (res.status === 401 || res.status === 403) {
           setDesk(undefined);
-          setBatch(undefined);
           setPollStopped(true);
           setNotice("操作権限を確認できません。ログインし直してください。");
         } else if (res.status === 409) {
@@ -532,7 +509,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
   const isSharedDaily = sharedDaily || desk?.shared_daily === true;
   const pollingActive =
     !isSharedDaily &&
-    !archive &&
     section === "原稿" &&
     !stale &&
     !pollStopped &&
@@ -561,7 +537,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
             if (epoch === deskEpoch.current) {
               if (error === 401 || error === 403) {
                 setDesk(undefined);
-                setBatch(undefined);
                 setPollStopped(true);
                 setNotice("操作権限を確認できません。ログインし直してください。");
                 return;
@@ -625,9 +600,9 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
     if (t === "原稿") return true;
     if (t === "運転実績") return hasPerformance(desk);
     if (t === "AI評価") return !!desk?.insights;
-    if (t === "情報源") return !limited || (desk?.discovery_enabled && !archive && !desk.preview);
+    if (t === "情報源") return !limited || !!desk?.discovery_enabled;
     if (t === "試読") return !sharedDaily && !limited;
-    return !limited || !archive;
+    return true;
   });
   return (
     <main className={"shell " + styles.page}>
@@ -646,11 +621,6 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
       <div role="status" aria-live="polite">
         {busy ? "確認しています…" : notice}
       </div>
-      {!desk && batch && !busy && (
-        <fieldset disabled={busy || stale}>
-          <ReviewQueue batch={batch} send={send} daily={false} />
-        </fieldset>
-      )}
       {desk && (
         <fieldset disabled={busy || stale}>
           <legend className="sr-only">記事と配信の管理</legend>
@@ -676,7 +646,7 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                   <dt>現在公開中</dt>
                   <dd>{desk.metrics.published} 件</dd>
                 </div>
-                {control && !archive && !desk.preview && (
+                {control && (
                   <div>
                     <dt>定期実行</dt>
                     <dd>{control.enabled && control.live ? "有効" : "停止中"}</dd>
@@ -688,7 +658,7 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                 </div>
                 <div>
                   <dt>
-                    {(control || sharedDaily) && !archive && !desk.preview ? (
+                    {control || sharedDaily ? (
                       <button
                         type="button"
                         className={styles.costToggle}
@@ -760,10 +730,8 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
               })}
             </div>
             <div className={styles.mainPanel}>
-              <div id="api-costs" ref={costPanel} className={styles.costPanel}>{!archive && !desk.preview && costs && <CostTable data={costs} sharedDaily={isSharedDaily} />}</div>
-              {desk.manual_day ? null : desk.preview ? (
-                <p className={styles.note}>過去の原稿のプレビューです。日次配信には反映されません。</p>
-              ) : !control ? (
+              <div id="api-costs" ref={costPanel} className={styles.costPanel}>{costs && <CostTable data={costs} sharedDaily={isSharedDaily} />}</div>
+              {desk.manual_day ? null : !control ? (
                 <p className={styles.note} data-tone={limited ? undefined : "action"}>{limited ? "記事の準備中です。" : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}</p>
               ) : (!control.enabled || !control.live) && (
                 <p role="alert" className={styles.runAlert}>
@@ -788,7 +756,7 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
               )}
               {section === "AI評価" && desk.insights && (
                 <>
-                  {desk.inspection?.entries && !desk.preview && <ExclusionCheck data={desk.inspection} send={send} busy={busy} />}
+                  {desk.inspection?.entries && <ExclusionCheck data={desk.inspection} send={send} busy={busy} />}
                   {(desk.reviews.length > 0 || !!desk.product_holds?.length) && (
                     <section aria-label="選定・照合の履歴">
                       <h2>選定・照合の履歴</h2>
@@ -814,12 +782,12 @@ export function Operations({ run, privateFeatures, sharedDaily, pilot, actions }
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} batch={batch} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={(sharedDaily || !limited || !!desk.discovery_enabled) && !desk.preview} />
+                  <ReviewQueue desk={desk} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={sharedDaily || !limited || !!desk.discovery_enabled} />
                 </>
               )}
               {section === "情報源" && (
                 <>
-                  {(!limited || desk.discovery_enabled) && !pilot && !desk.preview && !busy && (
+                  {(!limited || desk.discovery_enabled) && !busy && (
                     <Discovery
                       load={loadDiscovery}
                       manualNow={isSharedDaily ? desk.snapshot : undefined}

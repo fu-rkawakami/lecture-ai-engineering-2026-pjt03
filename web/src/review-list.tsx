@@ -72,7 +72,7 @@ export function ReviewList({ rows, send, partial, children }: {
 
   function submission(row: ReviewRow): Send {
     return (path, payload, prompt) => {
-      const move = groupOf(row) === "ready" && (path === "decision" || path === "products/decision") &&
+      const move = groupOf(row) === "ready" && path === "decision" &&
         "action" in payload && ["approve", "approve_both", "reject"].includes(String(payload.action));
       const index = matches.indexOf(row);
       const following = [...matches.slice(index + 1), ...matches.slice(0, index)]
@@ -112,7 +112,7 @@ export function ReviewList({ rows, send, partial, children }: {
       <div id="review-dates" hidden={!calendar} className={ui.calendar}>
         <label>開始日<input type="date" value={from} onChange={e => update({from:e.target.value})} /></label>
         <label>終了日<input type="date" value={to} onChange={e => update({to:e.target.value})} /></label>
-        <small>日次・手動運転の原稿は配信日、ニュース特集は発表日で絞り込みます。</small>
+        <small>日次・手動運転の原稿は配信日で絞り込みます。</small>
       </div>
       {invalid && <p role="alert">終了日には開始日以降の日付を指定してください。</p>}
       <div className={ui.meta}>

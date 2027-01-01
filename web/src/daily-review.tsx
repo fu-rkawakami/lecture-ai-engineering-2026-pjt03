@@ -297,8 +297,6 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
     !item.question_scheduled_for && !item.with_question && q && item.facts?.length;
   if (scheduleQuestion) actions.push(["approve_question", "設問を承認して翌朝に追加"]);
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
-  if (item.state === "PREVIEW") actions.push(["verify", "確認済みにする"], ["remove", "取り下げ"]);
-  if (item.state === "VERIFIED") actions.push(["remove", "取り下げ"]);
   const timed = !!item.judge && (actions.length > 0 || canEdit);
   const timer = useReviewClock(timed, false);
   const reserve = reserveLabel(item);
@@ -532,14 +530,12 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
       )}
       {actions.length > 0 && (
         <div className={styles.decision}>
-          {(item.state === "PREVIEW" || (needsCheck && item.state === "READY")) && (
+          {needsCheck && item.state === "READY" && (
             <label>
               <input type="checkbox" checked={checked} onChange={(e) => setConfirmation({ ...confirmation, checked: e.target.checked })} />
-              {item.state === "PREVIEW"
-                ? "主張と設問を出典に照らして確認しました"
-                : discussion
-                  ? `${item.flags.length ? "指摘された主張を出典と照合し、" : ""}${six ? "考える問い" : "議論の問い"}を確認しました`
-                  : "指摘された主張を出典と照合しました"}
+              {discussion
+                ? `${item.flags.length ? "指摘された主張を出典と照合し、" : ""}${six ? "考える問い" : "議論の問い"}を確認しました`
+                : "指摘された主張を出典と照合しました"}
             </label>
           )}
           <label>
@@ -569,17 +565,16 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
             {actions.map(([action, label]) => (
               <Button
                 key={action}
-                variant={action.startsWith("approve") || action === "verify" || audit ? "default" : "outline"}
+                variant={action.startsWith("approve") || audit ? "default" : "outline"}
                 disabled={
                   malformedCorrection || editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
                   (action === "rewrite" && rewriteTooLong) ||
-                  (action === "verify" && !checked) ||
                   (audit && human === "unknown") ||
                   (action.startsWith("approve") && item.state === "READY" && (blocked || (needsCheck && !checked)))
                 }
                 onClick={() =>
                   void submit(
-                    action === "verify" || action === "remove" ? "pilot/decision" : "decision",
+                    "decision",
                     {
                       id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked,
                       ...(action === "approve" && item.warnings && !blocked
