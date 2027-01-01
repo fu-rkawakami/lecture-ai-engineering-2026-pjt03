@@ -86,6 +86,9 @@ def start(store, clock, owner, *, day=None, replace=None):
         if "paused" not in last:
             raise ApiError(409, "UNAVAILABLE")
         old_base = plain(store)
+        # Store.query uses ConsistentRead=True. Never replace a run with unresolved sends.
+        if any(row.get("active") for row in old_base.query(old.prefix + "PROBE_PENDING", "")):
+            raise ApiError(409, "UNAVAILABLE")
         stops = {row["sk"]: row for row in old_base.query(old.prefix + "PROBE_STOP", "")}
         if any(row.get("stopped") for row in stops.values()):
             raise ApiError(409, "UNAVAILABLE")

@@ -385,6 +385,10 @@ def test_midnight_during_a_reservation_saves_nothing(isolated, started, monkeypa
 
 
 def test_starting_over_keeps_the_day_total(isolated, started, monkeypatch):
+    from pjt03.daily.recovery import resolve
+    from pjt03.operations import manual
+    from pjt03.run_control.policy import LEASE_MS
+
     base, clock = isolated
     store, sim, permit = shared_run.session(started)
     with shared_io.isolated(store, sim, inputs(started)):
@@ -395,14 +399,45 @@ def test_starting_over_keeps_the_day_total(isolated, started, monkeypatch):
     used = base.get("PROBE_DAY#2027-01-12", "TOTAL")
     assert used["reserved_micro_usd"] == AMOUNT and "expires_at" not in used
     stop(started)
-    run = begin(isolated, monkeypatch, run_id=NEXT, replace=started.marker["revision"])
+    # 1. While UNKNOWN (active PROBE_PENDING) remains, restart is refused and reservation stays.
+    with pytest.raises(ApiError) as exc:
+        begin(isolated, monkeypatch, run_id=NEXT, replace=started.marker["revision"])
+    assert exc.value.status == 409
+    assert base.get("PROBE_DAY#2027-01-12", "TOTAL")["reserved_micro_usd"] == AMOUNT
+    # 2. Settle as charged with explicit evidence, then restart and verify totals carry over.
+    manual.switch(started.base, started.clock, "owner", started.marker["run_id"], enabled=True)
+    active = current(isolated)
+    store, sim, _ = shared_run.session(active)
+    shared_run.move(active, sim.now() + timedelta(milliseconds=LEASE_MS))
+    active = current(isolated)
+    store, sim, _ = shared_run.session(active)
+    attempt = store.get(ticket.pk, ticket.sk)
+    actual = SOL.micros(300, 100)
+    with shared_io.isolated(store, sim, None):
+        resolve(
+            store,
+            sim.now(),
+            dict(
+                action="charged",
+                day="2027-01-13",
+                attempt=ticket.sk,
+                revision=attempt["revision"],
+                evidence="e" * 64,
+                usage=dict(inputs=300, visible=100, thinking=0, cache_read=0, cache_write=0),
+            ),
+        )
+    settled = base.get("PROBE_DAY#2027-01-12", "TOTAL")
+    assert settled["spent_micro_usd"] == actual and settled["reserved_micro_usd"] == 0
+    stop(active)
+    run = begin(isolated, monkeypatch, run_id="e" * 32, replace=active.marker["revision"])
     costs = call(isolated, "admin/costs")
-    assert costs["total"]["reserved"] == AMOUNT
-    assert costs["allocation"]["openai"]["development_available"] == 3_500_000 - AMOUNT
+    assert costs["total"]["today"] == actual and costs["total"]["reserved"] == 0
+    assert costs["allocation"]["openai"]["development_available"] == 3_500_000 - actual
     store, sim, permit = shared_run.session(run)
     with shared_io.isolated(store, sim, inputs(run)):
         reserve(Budget(store, permit.limit, 8192, 16384), run, "5" * 64)
-    assert base.get("PROBE_DAY#2027-01-12", "TOTAL")["reserved_micro_usd"] == 2 * AMOUNT
+    combined = base.get("PROBE_DAY#2027-01-12", "TOTAL")
+    assert combined["spent_micro_usd"] == actual and combined["reserved_micro_usd"] == AMOUNT
 
 
 def test_other_development_work_keeps_its_small_share():

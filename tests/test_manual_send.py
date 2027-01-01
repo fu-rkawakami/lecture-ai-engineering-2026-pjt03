@@ -439,3 +439,76 @@ def test_restart_refuses_unresolved_provider_stop_and_ignores_december(
     assert not list(new_store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
     assert not list(new_store.query("PROBE_STOP", ""))
     assert isinstance(new_run.base, Window)
+
+
+def test_restart_refuses_active_pending_after_stop_during_send_and_date_change(
+    isolated, monkeypatch
+):
+    from manual_case import begin
+
+    from pjt03.daily.recovery import resolve
+    from pjt03.operations import runtime
+    from pjt03.operations.owner_window import Window
+    from pjt03.reader.contract import ApiError
+    from pjt03.run_control.policy import LEASE_MS
+
+    real_credential = runtime.credential
+    real_send_once = models.send_once
+    run, store, sim, batch, calls = setup(isolated, monkeypatch)
+    monkeypatch.setattr(runtime, "credential", real_credential)
+    monkeypatch.setattr(models, "send_once", real_send_once)
+    stop_error = []
+
+    def stop_during_send(route, payload):
+        # Stop the run mid-send, then return an auth error so settlement cannot write PROBE_STOP.
+        manual.switch(run.base, run.clock, "owner", run.marker["run_id"], enabled=False)
+        return models.WireReply(401, dict(code="invalid_api_key"))
+
+    try:
+        shared_run.execute(run, inputs=inputs(run, send=stop_during_send))
+    except Hold as exc:
+        stop_error.append(exc.reason)
+    # Use plain store to inspect the paused run's ledger directly.
+    base = manual.plain(run.base)
+    pending = list(base.query(run.base.prefix + "PROBE_PENDING", ""))
+    assert any(row.get("active") for row in pending)
+    rev = manual.current(*isolated, "owner", stopped=True).marker["revision"]
+    # 1. Restart must be rejected with 409 while PROBE_PENDING remains active.
+    with pytest.raises(ApiError) as exc:
+        begin(isolated, monkeypatch, run_id="c" * 32, day=run.day, replace=rev)
+    assert exc.value.status == 409
+    # 2. Advancing the real date while unresolved must still reject restart with 409.
+    isolated[1].at += timedelta(days=5)
+    with pytest.raises(ApiError) as exc2:
+        begin(isolated, monkeypatch, run_id="e" * 32, day=isolated[1].at.date(), replace=rev)
+    assert exc2.value.status == 409
+    # 3. After resolving via the existing explicit recovery path, restart succeeds.
+    (attempt,) = list(base.query(run.base.prefix + "PROBE#" + VIRTUAL_DUE, "TRY#"))
+    manual.switch(run.base, run.clock, "owner", run.marker["run_id"], enabled=True)
+    active_run = current(isolated)
+    active_store, active_sim, _ = shared_run.session(active_run)
+    shared_run.move(active_run, active_sim.now() + timedelta(milliseconds=LEASE_MS))
+    active_run = current(isolated)
+    active_store, active_sim, _ = shared_run.session(active_run)
+    with shared_io.isolated(active_store, active_sim, None):
+        resolve(
+            active_store,
+            active_sim.now(),
+            dict(
+                action="no_charge",
+                day=VIRTUAL_DUE,
+                attempt=attempt["sk"],
+                revision=attempt["revision"],
+                evidence="a" * 64,
+            ),
+        )
+    assert not any(r.get("active") for r in active_store.query("PROBE_PENDING", ""))
+    manual.switch(
+        active_run.base, active_run.clock, "owner", active_run.marker["run_id"], enabled=False
+    )
+    rev = manual.current(*isolated, "owner", stopped=True).marker["revision"]
+    new_run = begin(isolated, monkeypatch, run_id="d" * 32, day=active_run.day, replace=rev)
+    new_store, _, _ = shared_run.session(new_run)
+    assert not list(new_store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+    assert not list(new_store.query("PROBE_PENDING", ""))
+    assert isinstance(new_run.base, Window)
