@@ -1,7 +1,7 @@
 """Independent bulletin grants and daily scheduling, using only synthetic articles."""
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -16,6 +16,7 @@ from test_operations_cloud import job as job
 
 from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict
+from pjt03.common.clock import JST
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import early, supply
 from pjt03.daily.desk import minute
@@ -572,13 +573,15 @@ def test_split_cache_is_verified_before_returning_any_candidate(edition, monkeyp
     assert journal.runs.get.call_count == 2
 
 
-@pytest.mark.parametrize("mode", ["repair", "edit", "repeat", "shared"])
+@pytest.mark.parametrize("mode", ["repair", "edit", "repeat", "manual", "manual_edit"])
 def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, monkeypatch, mode):
     from test_release_edit import edit
 
     from pjt03.operations import shared_run
 
     desk, _ = job
+    in_a_run = mode.startswith("manual")
+    past = date(2027, 1, 18)  # The day of the run, two days before the real one.
     desk.clock.at = REGISTERED
     register(desk, "workers")
     calls = mock_services(isolated, monkeypatch)
@@ -592,23 +595,23 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
     )
 
     def run_at(hour, minute_of_hour=0):
-        if mode != "shared":
+        if not in_a_run:
             desk.clock.at = minute(YESTERDAY, hour, minute_of_hour)
             return wake(isolated)
-        now = minute(date(2026, 12, 18), hour, minute_of_hour)
+        now = minute(past, hour, minute_of_hour)
         shared_run.move(current(isolated), now)
         batch = inputs(
             current(isolated),
             documents={
-                CURVE: old.replace(b"2026-12-23", b"2026-12-18"),
-                WORKERS: long_source.replace(b"Wed, 23", b"Fri, 18"),
+                CURVE: old.replace(b"2026-12-23", b"2027-01-18"),
+                WORKERS: long_source.replace(b"Wed, 23 Dec 2026", b"Mon, 18 Jan 2027"),
             },
         )
         return shared_run.execute(current(isolated), inputs=batch)["state"]
 
-    if mode == "shared":
-        desk.clock.at = minute(DAY, 12)
-        begin(isolated, monkeypatch, day=date(2026, 12, 18), bulletins=["workers"])
+    if in_a_run:
+        desk.clock.at = minute(past + timedelta(days=2), 12)
+        begin(isolated, monkeypatch, day=past, bulletins=["workers"])
     else:
         monkeypatch.setattr(
             discovery, "safe_get", lambda url, *a, **kw: {CURVE: old, WORKERS: long_source}[url]
@@ -644,7 +647,7 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         elif calls[-1] == "check":
             prompts.append(prompt)
             assert "本文からの提案" in prompt
-            hold = len(prompts) == 1 or (mode == "edit" and len(prompts) == 2)
+            hold = len(prompts) == 1 or (mode.endswith("edit") and len(prompts) == 2)
             claims = []
             for part in payload["sentences"]:
                 index, field = int(part[0][1:]) - 1, part[1]
@@ -676,23 +679,25 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         assert not call(isolated, "admin/desk")["articles"]
         return
     expected = ["select", "article", "check", "article", "check"]
-    if mode == "edit":
+    if mode.endswith("edit"):
         assert calls == expected
         (held,) = call(isolated, "admin/desk")["articles"]
         assert held["state"] == "HELD" and held["editable"]
         with pytest.raises(Hold, match="DETAIL_NOT_DISTINCT"):
             edit(isolated, held, detail=held["summary"] + held["detail"])
         edit(isolated, held, explanation="質問の違いによる影響も調べよう。")
-        desk.clock.advance(900)
-        wake(isolated)
-    assert calls == expected + ["check" if mode == "edit" else "question"]
+        if in_a_run:
+            run_at(18, 18)
+        else:
+            desk.clock.advance(900)
+            wake(isolated)
+    assert calls == expected + ["check" if mode.endswith("edit") else "question"]
     (ready,) = call(isolated, "admin/desk")["articles"]
     assert ready["state"] == "READY" and ready["detail"] != ready["summary"]
     store = desk.store
-    if mode == "shared":
+    if in_a_run:
         assert not list(store.query("NEWS", ""))
         store, _, _ = shared_run.session(current(isolated))
-        assert ready["question"]
     stored = store.get("NEWS", ready["id"])
     assert stored["release"]["rights"]["draft_policy"] == updates.SPLIT_POLICY
     assert stored["judge_profile"].endswith(digest(prompts[-1].encode()))
@@ -706,6 +711,38 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         assert calls == expected + ["question", "article", "check", "question"]
         (changed,) = call(isolated, "admin/desk")["articles"]
         assert changed["state"] == "READY" and changed["title"] != ready["title"]
+    assert not call(isolated, "v1/news")["items"]
+    if in_a_run:
+        _publish_and_answer(isolated, ready, stored)
+
+
+def _publish_and_answer(isolated, ready, stored):
+    """The text keeps its real end, although the day of the run is already over."""
+    from test_operator_quality import save
+
+    from pjt03.operations import shared_run
+
+    clock = isolated[1]
+    end = stored["retention_until"]
+    assert clock.now().timestamp() < end <= (clock.now() + timedelta(days=30)).timestamp()
+    save(isolated, ready, "approve_both" if ready["question"] else "approve")
+    run = current(isolated)
+    assert shared_run.advance(run, run.day + timedelta(days=1))["state"] == "PUBLISHED"
+    (item,) = call(isolated, "v1/news")["items"]
+    detail = call(isolated, "v1/news/" + item["entry_id"])
+    assert item["entry_id"] == ready["id"] and ("question" in detail) == bool(ready["question"])
+    if ready["question"]:
+        answer = dict(
+            entry_id=ready["id"],
+            entry_version=detail["article"]["entry_version"],
+            question_version=detail["question"]["question_version"],
+            operation_id=detail["operation"]["operation_id"],
+            choice=0,
+            reason=1,
+        )
+        path = "v1/practice/" + detail["question"]["question_id"] + "/answers"
+        assert not call(isolated, path, answer)["already_counted"]
+    clock.at = datetime.fromtimestamp(end, JST)
     assert not call(isolated, "v1/news")["items"]
 
 

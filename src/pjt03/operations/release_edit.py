@@ -133,6 +133,9 @@ def _id(entry):
 
 def _entries(desk, day):
     for entry in desk.store.query("CACHE", _key(day, "")):
+        if "retention_until" in entry and "draft" in entry:
+            # In a manual run the draft ends with the entry that holds it, also after promotion.
+            entry["draft"]["retention_until"] = entry["retention_until"]
         if _active(desk, day, entry):
             yield entry
 
@@ -422,8 +425,8 @@ def recheck(desk, day):
             )
             if "repair_comparison" in row:
                 result["repair_comparison"] = row["repair_comparison"]
-            if "retention_until" in entry:
-                result["retention_until"] = entry["retention_until"]
+            if "retention_until" in row:
+                result["retention_until"] = row["retention_until"]
             if revising:
                 entry["review"] = dict(
                     grant=row["grant"],
