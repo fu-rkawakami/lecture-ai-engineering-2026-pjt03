@@ -176,6 +176,7 @@ run "separate_owner_bundle" {
     early          = true
     owner_sub      = "00000000-0000-0000-0000-000000000000"
     owner_zip_path = "runtime.tf"
+    manual_enabled = true
   }
   assert {
     condition = (
@@ -213,34 +214,30 @@ run "course_deadline_is_only_a_ceiling" {
       local.watch_start == "2027-02-07T09:00:00Z" &&
       local.search_stop == "2027-02-20T21:45:00Z" &&
       local.watch_stop == "2027-02-20T22:21:00Z" &&
-      alltrue([for role in ["web", "admin"] : length(local.owner_access[role]) == 0]) &&
+      alltrue([for role in ["web", "admin"] : length(local.manual_access[role]) == 0]) &&
       !local.search_active && !var.enabled
     )
     error_message = "The submission deadline cannot extend search, watch or owner access."
   }
 }
 
-run "course_ceiling_cannot_extend_manual_permissions" {
+run "manual_does_not_extend_the_december_grants" {
   command = plan
   variables {
-    early                    = true
-    owner_sub                = "00000000-0000-0000-0000-000000000000"
-    owner_window_id          = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    extended_owner_window_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    until                    = "2027-03-01T03:00:00Z"
+    early          = true
+    owner_sub      = "00000000-0000-0000-0000-000000000000"
+    manual_enabled = true
+    until          = "2027-03-01T03:00:00Z"
   }
   assert {
     condition = (
       local.stop == "2026-12-27T15:00:00Z" &&
       local.secret_window.DateLessThan["aws:CurrentTime"] == local.stop &&
-      alltrue([for role in ["web", "admin"] :
-        length(local.owner_access[role]) == 2 &&
-        alltrue([for entry in local.owner_access[role] :
-          entry.Condition.DateLessThan["aws:CurrentTime"] == "2027-01-10T15:00:00Z"
-        ])
+      alltrue([for entry in concat(local.runtime_access.web, local.runtime_access.admin, local.runtime_access.job) :
+        entry.Condition.DateLessThan["aws:CurrentTime"] == local.stop
       ])
     )
-    error_message = "The early schedule, secrets and the owner's grant have separate deadlines."
+    error_message = "The December schedule, secrets and ordinary grants keep their own deadline."
   }
 }
 
@@ -581,68 +578,68 @@ run "reject_cleanup_with_live_job" {
   expect_failures = [var.cleanup_start]
 }
 
-run "owner_window_is_not_a_schedule_extension" {
+run "manual_is_off_by_default" {
   command = plan
   variables {
-    owner_sub       = "00000000-0000-0000-0000-000000000000"
-    early           = true
-    until           = "2026-12-27T15:00:00Z"
-    owner_window_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    early     = true
+    owner_sub = "00000000-0000-0000-0000-000000000000"
   }
   assert {
     condition = (
-      !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "OWNER_WINDOW_ID") &&
-      alltrue([for name in ["web", "admin"] :
-        aws_lambda_function.runtime[name].environment[0].variables["OWNER_WINDOW_ID"] == var.owner_window_id &&
-        alltrue([for entry in local.owner_access[name] :
-          entry.Condition.DateLessThan["aws:CurrentTime"] == "2026-12-31T15:00:00Z" &&
-          alltrue([for k in entry.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] : startswith(k, "SIM#${var.owner_window_id}#")])
-        ])
-      ]) &&
-      alltrue([for suffix in ["QA_HOLD", "QA_SCORE"] : contains(local.owner_scope.admin[1].keys, suffix)]) &&
-      local.stop == "2026-12-27T15:00:00Z" &&
-      local.secret_window.DateLessThan["aws:CurrentTime"] == local.stop
+      alltrue([for fn in aws_lambda_function.runtime : !contains(keys(fn.environment[0].variables), "MANUAL_ENABLED")]) &&
+      alltrue([for entries in values(local.manual_access) : length(entries) == 0])
     )
-    error_message = "Only the two HTTP roles can access the one manual ledger past the early window."
+    error_message = "The manual run needs an explicit opt-in."
   }
 }
 
-run "explicit_extension_is_only_for_the_confirmed_owner_window" {
+run "manual_has_no_end_date_and_only_its_own_keys" {
   command = plan
   variables {
-    owner_sub                = "00000000-0000-0000-0000-000000000000"
-    early                    = true
-    until                    = "2026-12-27T15:00:00Z"
-    extended_owner_window_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    owner_window_id          = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    early          = true
+    owner_sub      = "00000000-0000-0000-0000-000000000000"
+    manual_enabled = true
   }
   assert {
     condition = (
-      !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "OWNER_WINDOW_ID") &&
-      alltrue([for name in ["web", "admin"] :
-        aws_lambda_function.runtime[name].environment[0].variables["OWNER_WINDOW_ID"] == var.owner_window_id &&
-        length(local.owner_access[name]) == 2 &&
-        alltrue([for entry in local.owner_access[name] :
-          entry.Condition.DateLessThan["aws:CurrentTime"] == "2027-01-10T15:00:00Z" &&
-          alltrue([for k in entry.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] : startswith(k, "SIM#${var.owner_window_id}#")])
+      !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "MANUAL_ENABLED") &&
+      alltrue([for name in ["web", "admin"] : aws_lambda_function.runtime[name].environment[0].variables["MANUAL_ENABLED"] == "true"]) &&
+      toset(keys(local.manual_access)) == toset(["web", "admin"]) &&
+      alltrue([for entry in flatten(values(local.manual_access)) : (
+        toset(keys(entry.Condition)) == toset(["Null", "ForAllValues:StringLike"]) &&
+        entry.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
+        alltrue([for action in entry.Action : contains(["GetItem", "Query", "ConditionCheckItem", "PutItem"], trimprefix(action, "dynamodb:"))]) &&
+        alltrue([for key in entry.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] :
+          startswith(key, local.manual_run) || (!contains(entry.Action, "dynamodb:PutItem") && contains(["MANUAL#*", "PROBE_DAY#*"], key))
         ])
-      ]) &&
-      alltrue([for suffix in ["QA_HOLD", "QA_SCORE"] : contains(local.owner_scope.admin[1].keys, suffix)]) &&
-      local.stop == "2026-12-27T15:00:00Z" &&
-      local.secret_window.DateLessThan["aws:CurrentTime"] == local.stop
+      )])
     )
-    error_message = "Only the two HTTP roles can access the one manual ledger past the early window."
+    error_message = "The two HTTP roles can write only inside a run, never the current-run or cost rows."
+  }
+  assert {
+    condition = (
+      toset(flatten([for e in local.manual_scope.web : e.keys if contains(e.actions, "dynamodb:PutItem")])) == toset([for k in ["OP", "STATS"] : "${local.manual_run}${k}"]) &&
+      !contains(flatten(local.manual_scope.web[*].keys), "PROBE_DAY#*") &&
+      alltrue([for k in ["QA_HOLD", "QA_SCORE"] : contains(local.manual_scope.admin[3].keys, "${local.manual_run}${k}")])
+    )
+    error_message = "The reader role writes only answers and usage, and cannot read costs."
   }
 }
 
-run "cannot_extend_another_window" {
+run "manual_requires_an_owner" {
   command = plan
   variables {
-    owner_sub                = "00000000-0000-0000-0000-000000000000"
-    early                    = true
-    until                    = "2026-12-27T15:00:00Z"
-    owner_window_id          = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-    extended_owner_window_id = "cccccccccccccccccccccccccccccccc"
+    early          = true
+    manual_enabled = true
   }
-  expect_failures = [var.extended_owner_window_id]
+  expect_failures = [var.manual_enabled, aws_dynamodb_table.early]
+}
+
+run "manual_cannot_share_daily_functions" {
+  command = plan
+  variables {
+    owner_sub      = "00000000-0000-0000-0000-000000000000"
+    manual_enabled = true
+  }
+  expect_failures = [var.manual_enabled]
 }

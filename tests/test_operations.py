@@ -393,8 +393,6 @@ def test_costs_scoped_to_reservation_month(env):
 
 DEPLOYMENT_TIMES = {
     "early_stop": datetime(2026, 12, 28, tzinfo=JST),
-    "owner_stop": datetime(2027, 1, 1, tzinfo=JST),
-    "owner_extension_stop": datetime(2027, 1, 11, tzinfo=JST),
     "daily_start": datetime(2027, 2, 7, 18, tzinfo=JST),
     "search_end": datetime(2027, 2, 21, 6, 45, tzinfo=JST),
     "daily_watch_end": datetime(2027, 2, 21, 7, 21, tzinfo=JST),
@@ -413,8 +411,6 @@ def test_deployment_boundary_matches_authorized_owner_window():
     last = start + timedelta(days=14)
     times = (
         early.STOP,
-        policy.OWNER_STOP,
-        policy.OWNER_EXTENSION_STOP,
         start,
         last.replace(hour=6, minute=45),
         last.replace(hour=7, minute=21),

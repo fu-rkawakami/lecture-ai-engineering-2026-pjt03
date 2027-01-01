@@ -136,7 +136,7 @@ terraform -chdir=infra/operations plan -out="$WORK/operations.tfplan"
 
 ## 通常配信への切替時に確認すること
 
-手動運転の終了を確認し、`owner_window_id` と `extended_owner_window_id` を空にする。切替計画で本人用DB権限と `OWNER_WINDOW_ID` が外れることを確認する。
+手動運転を停止し、`manual_enabled=false` にする。切替計画で `MANUAL_ENABLED` と手動運転用のDB権限（`SIM#`・`MANUAL#`・`PROBE_DAY#`）が外れることを確認する。通常配信と手動運転は同じ関数で同時に使えない。
 
 1. 新しい許可の期限と `early=false`、`enabled=false` で切り替える。[時刻設定](schedule.tf)は日本時間。`ticks` は18時から翌6時45分まで15分ごとに `bootstrap.job` を起動する。6時45分以降は新しい編集を行わない。`morning` は7時から17時45分まで15分ごと、`catchup` は7時5分・10分に `bootstrap.morning` を起動する。
 2. 朝の2枠のグループと起動ロールが夜と別で、呼び出せる関数は掲載用だけであることを読み戻す。掲載関数の実行ロールから検索・編集用の鍵を取得できず、編集関数も起動できないことを確認する。`web` の `PROBE_ROLE` は通常配信では掲載用、先行運転では従来の `job` を指す。

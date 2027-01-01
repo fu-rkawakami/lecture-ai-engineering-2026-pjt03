@@ -24,7 +24,7 @@ variable "zip_path" {
 }
 
 variable "owner_zip_path" {
-  description = "Optional web/admin bundle. Never replaces the scheduled worker."
+  description = "Optional web/admin bundle for the manual run. Never replaces the scheduled worker."
   type        = string
   default     = null
 }
@@ -139,12 +139,10 @@ variable "search_secret_arn" {
 # UTC mirrors of the Python boundaries, checked by tests/test_operations.py.
 # The course deadline limits var.until only. It grants no access by itself.
 locals {
-  owner_stop           = "2026-12-31T15:00:00Z"
-  owner_extension_stop = "2027-01-10T15:00:00Z"
-  daily_start          = "2027-02-07T09:00:00Z"
-  search_end           = "2027-02-20T21:45:00Z"
-  daily_watch_end      = "2027-02-20T22:21:00Z"
-  course_deadline      = "2027-03-01T03:00:00Z"
+  daily_start     = "2027-02-07T09:00:00Z"
+  search_end      = "2027-02-20T21:45:00Z"
+  daily_watch_end = "2027-02-20T22:21:00Z"
+  course_deadline = "2027-03-01T03:00:00Z"
 }
 
 locals {
