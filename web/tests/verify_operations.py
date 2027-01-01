@@ -1644,6 +1644,9 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     settings = page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
     expect(settings).to_be_visible()
     expect(settings).to_contain_text("この運転で参照する許可設定（実時刻基準）")
+    session = settings.locator("strong").first
+    expect(session).to_have_text("手動セッションの利用期限（実時刻）　2027-01-11 00:00:00 JST")
+    expect(settings).to_contain_text("AIへの送信には別途許可が必要です。")
     expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
     expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
     expect(settings).to_contain_text("有効（一時停止・失効なし・期限内）")
@@ -1669,12 +1672,26 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
     if compact.is_visible() and compact.get_attribute("aria-expanded") == "true":
         compact.click()
+    # Missing or malformed session times must never fall back to the settings deadline.
+    saved_until = early_desk.pop("session_until")
+    refresh = page.get_by_role("button", name="更新", exact=True)
+    refresh.click()
+    expect(session).to_contain_text("確認できません")
+    expect(settings).not_to_contain_text("2027-01-11")
+    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
+    early_desk["session_until"] = "2027-02-30T12:00:00+09:00"
+    with page.expect_response(HOME + "api/admin/desk"):
+        refresh.click()
+    expect(refresh).to_be_enabled()
+    expect(session).to_contain_text("確認できません")
+    early_desk["session_until"] = saved_until
     # Legacy API response omitting settings_snapshot never reuses previous values
     saved_snapshot = early_desk.pop("settings_snapshot")
     page.get_by_role("button", name="更新", exact=True).click()
     expect(settings).to_contain_text("取得できませんでした（未対応のAPI応答または未記録）")
     expect(settings).not_to_contain_text("$3.500000")
     expect(settings).not_to_contain_text("2026-12-28")
+    expect(session).to_contain_text("2027-01-11 00:00:00 JST")
     early_desk["settings_snapshot"] = saved_snapshot
     # Restore normal response and confirm values reappear before testing 409 denial
     page.get_by_role("button", name="更新", exact=True).click()
@@ -1898,6 +1915,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
             **flags,
             manual_now="2026-12-19T18:03:00+09:00",
             control=None,
+            session_until="2027-01-11T00:00:00+09:00",
             settings_snapshot=dict(
                 until="2026-12-28T00:00:00+09:00",
                 limit_micro_usd=3_500_000,
