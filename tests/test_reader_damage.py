@@ -106,20 +106,21 @@ def route(request, monkeypatch):
 
 
 DAMAGE = {
-    "altered_title": (lambda r: r["item"].update(title=SECRET + "の改変"), "REVISION_MISMATCH"),
-    "altered_facts": (lambda r: r["evidence"].update(facts=["改変"]), "REVISION_MISMATCH"),
-    "other_edition": (lambda r: r.update(due="2027-02-09"), "REVISION_MISMATCH"),
-    "no_seal": (lambda r: r.pop("seal"), "REVISION_MISMATCH"),
-    "bad_supplement": (lambda r: r.update(supplement="x"), "REVISION_MISMATCH"),
+    "altered_title": (lambda r: r["item"].update(title=SECRET + "の改変"), None),
+    "altered_facts": (lambda r: r["evidence"].update(facts=["改変"]), None),
+    "other_edition": (lambda r: r.update(due="2027-02-09"), None),
+    "no_seal": (lambda r: r.pop("seal"), None),
+    "bad_supplement": (lambda r: r.update(supplement="x"), None),
     "no_facts": (lambda r: r["evidence"].pop("facts"), "KeyError"),
+    "no_grant": (lambda r: r.pop("grant"), "KeyError"),
     "no_due": (lambda r: r.pop("due"), "KeyError"),
     "no_evidence": (lambda r: r.pop("evidence"), "KeyError"),
     "text_evidence": (lambda r: r.update(evidence=SECRET), "TypeError"),
 }
 
 
-@pytest.mark.parametrize("damage, reason", DAMAGE.values(), ids=DAMAGE)
-def test_only_the_damaged_article_disappears(route, caplog, damage, reason):
+@pytest.mark.parametrize("damage, error_type", DAMAGE.values(), ids=DAMAGE)
+def test_only_the_damaged_article_disappears(route, caplog, damage, error_type):
     before = {item["entry_id"]: item for item in route.get()["items"]}
     assert set(before) == {GOOD, BAD}
     opened = route.get("/" + BAD)
@@ -162,18 +163,13 @@ def test_only_the_damaged_article_disappears(route, caplog, damage, reason):
     (line,) = [r.getMessage() for r in caplog.records if r.name == "pjt03.common.diagnostics"]
     entry = json.loads(line)
     expected = dict(
-        purpose="daily" if route.name == "daily" else "early", status="HELD", target_day=str(DAY)
+        purpose="daily" if route.name == "daily" else "early",
+        status="HELD",
+        reason="REVISION_MISMATCH",
+        target_day=str(DAY),
     )
-    if reason == "REVISION_MISMATCH":
-        expected.update(reason=reason)
-    else:
-        assert type(entry.pop("line")) is int
-        expected.update(
-            reason="UNEXPECTED",
-            error_type=reason,
-            module="pjt03.daily.approval",
-            function="article_seal",
-        )
+    if error_type:
+        expected.update(error_type=error_type)
     assert entry.pop("timestamp") and entry == expected
     for private in (BAD, GOOD, SECRET, "改変", "facts", "evidence", "example.org", route.user):
         assert private not in caplog.text
@@ -185,6 +181,13 @@ def test_only_the_damaged_article_disappears(route, caplog, damage, reason):
         "interested"
     ]
     assert "correct" in route.post(answers, answer)
+
+
+def test_publication_keeps_the_strict_rows(route):
+    route.damage(DAMAGE["no_grant"][0])
+    assert route.desk().listing()[0][0]["id"] == GOOD
+    with pytest.raises(KeyError, match="grant"):
+        route.desk().rows()
 
 
 def test_an_intact_list_writes_no_log(route, caplog):
