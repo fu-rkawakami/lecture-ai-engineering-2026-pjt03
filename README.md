@@ -212,7 +212,20 @@ Pythonの依存関係は [pyproject.toml](pyproject.toml) と [uv.lock](uv.lock)
 
 開発者が方針を決め、PMが仕様と受入条件をまとめる。開発リーダーが画面とサーバーの作業を分け、各担当はGit worktreeで並行して実装・試験する。権限、費用、掲載判定などに関わる変更は独立レビューを経て、PMが差分とCIの結果を確認してから統合する。
 
-[開発者向けガイド](docs/development.md) · [ブランチの分岐と統合例](docs/images/development-branches.png)
+<details>
+<summary>開発体制とブランチの分け方を見る（2026年12月の例）</summary>
+
+この時期は、PMにGPT-6.3 Astra High、画面（FE）とサーバー（BE）の各担当にAntigravityのOrchestratorを使った。Neonが計画、Heliumが実装と試験を担当し、Claude Opus 5.6 Highが仕様案と変更差分を独立して確認した。
+
+![開発者の方針を受け、PMがFEとBEに作業を分ける。仕様案と実装を独立レビューし、PMが各PRの差分とCIを確認する。](docs/images/development-team.png)
+
+FEは `fe/*`、BEは `be/*` で作業する。各担当が指摘に対応して再試験した後、PMが依存関係に合わせてプルリクエスト（PR）を一つずつ `main` に統合する。
+
+![mainからFEとBEの作業ブランチが分かれ、実装・試験とレビューを経てFE、BEの順で合流する例。](docs/images/development-branches.png)
+
+</details>
+
+[開発者向けガイド](docs/development.md)
 
 <a name="versioning"></a>
 
