@@ -936,6 +936,7 @@ def check_empty_reader(page, empty):
         label = results.locator("> span > span")
         expect(label).to_have_text(text)
         expect(heading).to_have_text(title)
+        expect(results.locator("time")).to_be_visible()
         assert label.evaluate("el => el.getClientRects().length") == 1, text
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     empty["updated_at"] = None
