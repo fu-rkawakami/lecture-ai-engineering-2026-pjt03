@@ -11,10 +11,10 @@ const tabs: Record<Bucket, string> = {
 };
 const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
 const pageSize = 10;
-const identity = (row: ReviewRow) => row.kind + ":" + row.item.id;
+const identity = (row: ReviewRow) => row.item.id;
 
-export function ReviewList({ rows, send, partial, children }: {
-  rows: ReviewRow[]; send: Send; partial: boolean;
+export function ReviewList({ rows, send, children }: {
+  rows: ReviewRow[]; send: Send;
   children: (row: ReviewRow, submit: Send) => ReactNode;
 }) {
   const [filter, setFilter] = useState(initial);
@@ -34,7 +34,7 @@ export function ReviewList({ rows, send, partial, children }: {
   const current = Math.max(1, Math.min(page, pages));
   const start = (current - 1) * pageSize;
   const shown = matches.slice(start, start + pageSize);
-  const slots = shown.flatMap(row => row.kind === "daily" && row.item.slots && validSlots(row.item.slots) ? [row.item.slots] : [])[0];
+  const slots = shown.flatMap(row => row.item.slots && validSlots(row.item.slots) ? [row.item.slots] : [])[0];
   const active = !!(query || from || to || kind !== "all");
   const update = (changes: Partial<Filters>) => {
     setFilter({ ...filter, ...changes });
@@ -72,7 +72,7 @@ export function ReviewList({ rows, send, partial, children }: {
 
   function submission(row: ReviewRow): Send {
     return (path, payload, prompt) => {
-      const move = groupOf(row) === "ready" && (path === "decision" || path === "products/decision") &&
+      const move = groupOf(row) === "ready" && path === "decision" &&
         "action" in payload && ["approve", "approve_both", "reject"].includes(String(payload.action));
       const index = matches.indexOf(row);
       const following = [...matches.slice(index + 1), ...matches.slice(0, index)]
@@ -112,12 +112,12 @@ export function ReviewList({ rows, send, partial, children }: {
       <div id="review-dates" hidden={!calendar} className={ui.calendar}>
         <label>開始日<input type="date" value={from} onChange={e => update({from:e.target.value})} /></label>
         <label>終了日<input type="date" value={to} onChange={e => update({to:e.target.value})} /></label>
-        <small>日次・手動運転の原稿は配信日、ニュース特集は発表日で絞り込みます。</small>
+        <small>日次・手動運転の原稿は配信日で絞り込みます。</small>
       </div>
       {invalid && <p role="alert">終了日には開始日以降の日付を指定してください。</p>}
       <div className={ui.meta}>
         <span aria-live="polite">{matches.length ? (start+1) + "–" + (start+shown.length) + " / " : ""}{matches.length}件
-          {partial && "（一部のみ）"}{(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
+          {(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
         {active && <button type="button" onClick={() => update({...initial, bucket})}><X size={14} aria-hidden />条件をクリア</button>}
       </div>
       {bucket === "held" && <small>照合で指摘があり修正が必要な原稿と、改稿・再照合の完了待ちの原稿です。</small>}
@@ -131,10 +131,10 @@ export function ReviewList({ rows, send, partial, children }: {
       {bucket === "all" && <small>確認待ちから非掲載まで、すべての状態の原稿を表示します。</small>}
       {!invalid && !shown.length && (
         <div className={ui.empty}>
-          {bucket === "ready" && !active && !partial ? <>
+          {bucket === "ready" && !active ? <>
             <CheckCheck size={24} aria-hidden /><strong>確認待ちの原稿はありません</strong>
             {nextBucket && <button type="button" onClick={() => update({bucket:nextBucket})}>{tabs[nextBucket]}の{counts[nextBucket]}件を見る</button>}
-          </> : partial ? "取得できた範囲に該当する原稿はありません。" : "条件に合う原稿はありません。"}
+          </> : "条件に合う原稿はありません。"}
         </div>
       )}
       {[...shown, ...retained].map((row, i) => (
