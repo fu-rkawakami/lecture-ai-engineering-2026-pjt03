@@ -209,6 +209,48 @@ def _search_snapshot(batch, plan):
     )
 
 
+def _manual_papers_missing(store, binding, day, *, existing=None, events=None):
+    """In manual runs only, trust EMPTY only when INBOX is DONE with count == 0."""
+    from .owner_window import window
+
+    if window(store) is None or binding.get("purpose") != "early":
+        return False
+    slot = (day - timedelta(days=1)).isoformat()
+    run = store.get("INBOX#cs.IR", "RUN#" + slot)
+    if (
+        run.get("status") == "DONE"
+        and run.get("grant") == binding.get("grant")
+        and run.get("purpose") == "early"
+        and run.get("day") == slot
+        and run.get("count") == 0
+    ):
+        return False
+    if events is not None:
+        return (
+            not events
+            and not getattr(events, "held", 0)
+            and not getattr(events, "source_failure", "")
+        )
+    if existing is None:
+        return False
+    arxiv = next(
+        (r for r in existing.get("view", {}).get("routes", ()) if r.get("id") == "arxiv"), None
+    )
+    return bool(
+        arxiv
+        and arxiv.get("status") == "EMPTY"
+        and existing.get("paper_failure") not in _PAPER_FAILURES
+        and not existing.get("papers_failed")
+        and not existing.get("papers_obtained")
+    )
+
+
+def _mark_arxiv_pending(routes):
+    return [
+        dict(route, status="PENDING") if route.get("id") == "arxiv" else route for route in routes
+    ]
+
+
 def discover(desk, day, papers):
     from .bulletin_updates import scopes as bulletin_scopes
     from .cloud_updates import scope as cloud_scope
@@ -219,7 +261,8 @@ def discover(desk, day, papers):
     if not plan:
         return papers()
     existing = store.get(BOARD, day.isoformat())
-    if existing and not existing.get("refresh_papers"):
+    stale_papers = _manual_papers_missing(store, binding, day, existing=existing)
+    if existing and not existing.get("refresh_papers") and not stale_papers:
         if existing.get("paper_failure") in _PAPER_FAILURES:
             if not _current(existing, binding, plan, desk.now()):
                 raise Hold("PERMISSION_CHANGED")
@@ -257,6 +300,9 @@ def discover(desk, day, papers):
     all_items = view["items"]
     view["items"] = [dict(item) for item in all_items[:100]]
     refs = {token(ref): list(ref) for ref in batch.held}
+    missing_papers = error is None and _manual_papers_missing(store, binding, day, events=events)
+    if missing_papers:
+        view["routes"] = _mark_arxiv_pending(view["routes"])
     row = dict(
         pk=BOARD,
         sk=day.isoformat(),
@@ -265,11 +311,11 @@ def discover(desk, day, papers):
         requests=[],
         grant=desk.permit.grant,
         plan=digest(encoded(plan)),
-        refresh_papers=bool(error),
+        refresh_papers=bool(error) or missing_papers,
         expires_at=earliest(plan["until"], millis(minute(day, 6, 45))) // 1000,
         **_search_snapshot(batch, plan),
     )
-    if not error:
+    if not error and not missing_papers:
         row.update(papers_obtained=len(events), papers_held=getattr(events, "held", 0))
         failure = getattr(events, "source_failure", "")
         if failure in _PAPER_FAILURES:
@@ -305,7 +351,7 @@ def discover(desk, day, papers):
         row["record_counts"] = existing["record_counts"]
     if existing.get("record_versions"):
         row["record_versions"] = existing["record_versions"]
-    if error and error.reason == "EMPTY_UNCONFIRMED":
+    if (error and error.reason == "EMPTY_UNCONFIRMED") or missing_papers:
         row["pending_empty"] = True
     if existing.get("requests"):
         # The product board stays open while the empty paper feed is retried.
@@ -453,8 +499,12 @@ def dashboard(store, clock):
     if opened:
         row = store.get(BOARD, day.isoformat())
         if _current(row, binding, plan, now):
+            routes = row["view"]["routes"]
+            if _manual_papers_missing(store, binding, day, existing=row):
+                routes = _mark_arxiv_pending(routes)
             report.update(
-                {key: row["view"][key] for key in ("items", "routes", "total")},
+                {key: row["view"][key] for key in ("items", "total")},
+                routes=routes,
                 draft_until=_deadline(day, purpose).isoformat(),
                 can_draft=now < _deadline(day, purpose) and not row.get("ranked"),
                 can_register=(not row["refresh_papers"] or bool(row.get("pending_empty")))

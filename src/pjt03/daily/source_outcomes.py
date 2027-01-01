@@ -137,14 +137,14 @@ def papers(count, failure="", held=0):
     return _entry("DONE" if count else "EMPTY", count)
 
 
-def capture(run, board, binding):
+def capture(run, board, binding, *, papers_pending=False):
     """Write run['source_outcomes'] after route_outcomes.capture validated board."""
     day = date.fromisoformat(run["sk"])
     planned = binding["discovery_plan"]["routes"]
     routes = board.get("view", {}).get("routes", [])
     index = {r["id"]: r for r in routes if isinstance(r, dict) and isinstance(r.get("id"), str)}
     outcomes = {"arxiv": _from_route(index.get("arxiv"))}
-    if board.get("pending_empty"):
+    if papers_pending or board.get("pending_empty"):
         outcomes["arxiv"] = _entry("PENDING")
     elif board.get("paper_failure"):
         outcomes["arxiv"] = papers(0, board["paper_failure"])
