@@ -1246,6 +1246,8 @@ def check_long_queue(page, inbox):
     assert badges.index("approved") < badges.index("published")
     state_button(inbox, "ready").click()
     nav.get_by_role("button", name="次へ").click()
+    rows.nth(1).locator("summary").first.click()
+    rows.nth(1).get_by_label("判断の理由").fill("作業中のメモ")
     rows.first.locator("summary").first.click()
     expect(rows.first.get_by_label("判断の理由")).to_have_value("編集中")
     rows.first.get_by_role("checkbox", name="議論の問いを確認しました").check()
@@ -1253,7 +1255,7 @@ def check_long_queue(page, inbox):
     expect(rows).to_have_count(1)
     expect(rows.first.locator("summary").first).to_be_focused()
     expect(rows.first).to_contain_text("架空の原稿 011")
-    expect(rows.first.get_by_label("判断の理由")).to_be_empty()
+    expect(rows.first.get_by_label("判断の理由")).to_have_value("作業中のメモ")
     page.unroute(post_path)
     # A confirmed decision and a failed reload must not discard other notes or
     # permit a second submission against the old page.
@@ -1359,83 +1361,26 @@ def check_product_held(page, inbox):
     expect(inbox).to_contain_text(DRAFT["title"])
 
 
-def check_review_failures(page, feature, lesson, marks):
+def check_daily_desk_failure(page):
     inbox = page.get_by_role("region", name="原稿の確認")
     daily = inbox.locator('details[name="active-draft"]').filter(has_text=DRAFT["title"])
-    special = inbox.locator('details[name="active-draft"]').filter(
-        has_text=feature["article"]["title"]
-    )
     refresh = page.get_by_role("button", name="更新", exact=True)
-    path = "**/api/admin/products/desk"
     daily_path = "**/api/admin/desk"
 
-    page.route(path, lambda r: r.fulfill(status=503))
-    refresh.click()
-    expect(inbox.get_by_role("alert")).to_contain_text("ニュース特集")
-    expect(inbox.get_by_role("alert")).to_contain_text("「更新」で再確認してください。")
-    expect(special).to_have_count(0)
-    expect(daily).to_be_visible()
-    expect(inbox).to_contain_text("一部のみ")
-    expect(state_button(inbox, "ready")).to_contain_text("1")
-    page.unroute(path)
     page.route(daily_path, lambda r: r.fulfill(status=503))
     refresh.click()
-    expect(inbox.get_by_role("alert")).to_contain_text("日次原稿")
-    expect(daily).to_have_count(0)
-    state_button(inbox, "published").click()
-    expect(special).to_be_visible()
+    expect(
+        page.get_by_text("原稿を取得できませんでした。「更新」で再確認してください。")
+    ).to_be_visible()
+    expect(inbox).to_have_count(0)
     page.unroute(daily_path)
-
-    record = dict(
-        feature,
-        article={**feature["article"], **lesson, **STORY},
-        q={**feature["q"], **marks},
-        state="PUBLISHED",
-    )
-    version = 8
-    actions = []
-
-    def decision(route):
-        nonlocal version
-        data = route.request.post_data_json
-        action = data["action"]
-        assert data == dict(id=record["id"], action=action, version=version, confirmed=True)
-        actions.append(action)
-        version += 1
-        if len(actions) == 2:
-            return route.fulfill(status=409)
-        record["state"] = {"withdraw": "HIDDEN", "reject": "REJECTED"}[action]
-        route.fulfill(json=dict(ok=True))
-
-    write_path = "**/api/admin/products/decision"
-    page.route(path, lambda r: r.fulfill(json=dict(items=[record], version=version)))
-    page.route(write_path, decision)
     refresh.click()
     expect(daily).to_be_visible()
-    state_button(inbox, "all").click()
-    special.locator("summary").first.click()
-    special.get_by_role("button", name="取り下げ").click()
-    expect(special.locator("summary").first).to_contain_text("取り下げ")
-    record["state"] = "READY"
-    refresh.click()
-    expect(special.locator("summary").first).to_contain_text("確認待ち")
-    special.locator("summary").first.click()
-    special.get_by_role("button", name="却下").click()
-    expect(page.get_by_text("状態が変わりました。", exact=False)).to_be_visible()
-    expect(special).to_have_count(0)
-    expect(daily).to_be_visible()
-    refresh.click()
-    special.locator("summary").first.click()
-    special.get_by_role("button", name="却下").click()
-    expect(special.locator("summary").first).to_contain_text("却下")
-    assert actions == ["withdraw", "reject", "reject"]
-    page.unroute(write_path)
-    page.unroute(path)
-    page.route(path, lambda r: r.fulfill(status=403))
+    page.route(daily_path, lambda r: r.fulfill(status=403))
     refresh.click()
     expect(page.get_by_text("ログインし直してください。", exact=False)).to_be_visible()
     expect(inbox).to_have_count(0)
-    page.unroute(path)
+    page.unroute(daily_path)
     refresh.click()
     expect(inbox).to_be_visible()
 
@@ -1822,7 +1767,7 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(page.locator(".mast time")).to_have_attribute("datetime", "2026-12-19")
 
 
-def check(browser, out, role, width, *, early=False, preview=False, shared=False):
+def check(browser, out, role, width, *, early=False, shared=False):
     page = browser.new_page(offline=True, viewport={"width": width, "height": 800})
     page.set_default_timeout(4500)
     errors, posts, reads = [], [], []
@@ -1835,7 +1780,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
 
     page.on("dialog", accept)
 
-    discovery_enabled = early and not preview
+    discovery_enabled = early
     early_desk = dict(
         DESK,
         early=True,
@@ -1861,13 +1806,6 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
     inspection["entries"] = [dict(day=inspection["day"], item=inspection["item"], result=None)]
     inspection.update(day="2026-12-22", status="waiting", item=None, selection_alert=None)
     early_desk["inspection"] = inspection
-    archive = dict(
-        DESK,
-        preview=True,
-        insights=None,
-        articles=[dict(DRAFT, state="PREVIEW", editable=False, title="過去の原稿")],
-        control=None,
-    )
     empty = dict(items=[], status="EMPTY", next_cursor=None, updated_at=None)
     product = dict(
         DRAFT,
@@ -2059,24 +1997,8 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                     early_desk["metrics"]["answers"] += 1
                 elif path.endswith(feature["id"]):
                     early_desk["metrics"]["views"] += 1
-            if path.startswith("/api/admin/products/"):
-                assert role == "operator" and early
-                action = path.split("/")[-1]
-                if action == "decision":
-                    assert req.post_data_json == dict(
-                        id="f" * 64, version=1, action="approve", confirmed=True
-                    )
-                    published.append(feature)
-                    return r.fulfill(json=dict(ok=True))
-                if action == "desk":
-                    draft = dict(
-                        feature,
-                        state="PUBLISHED" if published else "READY",
-                        article={**feature["article"], **lesson, **STORY},
-                        q={**feature["q"], **marks},
-                    )
-                    return r.fulfill(json=dict(version=1 + len(published), items=[draft]))
-                raise AssertionError("Private administration must not serve reader requests")
+            if path.startswith(("/api/admin/products/", "/api/admin/pilot/")):
+                raise AssertionError(f"Retired endpoint must not be called: {path}")
             if published and early and role == "operator":
                 card = dict(
                     feature["article"],
@@ -2193,7 +2115,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                     )
                 )
             if path == DISCOVERY:
-                assert role == "operator" and not preview
+                assert role == "operator"
                 if discovery_enabled:
                     return r.fulfill(json=dict(CANDIDATES, draft_until="2026-12-18T18:00:00+09:00"))
                 if reads.count(path) == 1:
@@ -2297,10 +2219,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                         sources=[dict(issuer="研究所", url=HOME)],
                         record_events=False,
                     ),
-                    "/api/admin/pilot/status": dict(until=4102444800 if preview else None),
-                    "/api/admin/pilot/news": dict(empty, status="PENDING"),
-                    "/api/admin/pilot/desk": archive,
-                    "/api/admin/desk": early_desk if early else archive if preview else daily_desk,
+                    "/api/admin/desk": early_desk if early else daily_desk,
                     "/api/admin/costs": COSTS,
                     "/api/admin/results": dict(version="v1", closed=False),
                     "/api/v1/trial": dict(
@@ -2323,6 +2242,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
         page.close()
         return
     if role == "trial":
+        expect(page.locator(".sample-badge")).to_have_count(0)
         page.get_by_text("次へ", exact=True).click()
         expect(page.get_by_text("試読は終了しました。", exact=False)).to_be_visible()
         assert posts[0][1]["kind"] == "rate" and reads == ["/api/v1/session", "/api/v1/trial"]
@@ -2346,29 +2266,25 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
         )
         expect(footer.get_by_role("button", name="ログアウト")).to_be_visible()
         expect(page.get_by_role("button", name="ログアウト")).to_have_count(1)
-        if role == "operator" and not (preview and not early):
-            check_empty_reader(page, empty)
-        else:
+        if role != "operator":
             expect(page.locator(".sample-badge")).to_have_count(0)
         if role == "operator":
-            assert reads[:3] == ["/api/v1/session", "/api/admin/pilot/status", "/api/v1/news"]
+            check_empty_reader(page, empty)
+            assert reads[:2] == ["/api/v1/session", "/api/v1/news"]
+            expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
             if early:
                 expect(page.get_by_text("先行運転", exact=False)).to_have_count(0)
-            if not preview:
-                expect(footer.get_by_role("button", name="過去の原稿へ")).to_have_count(0)
-            if early:
-                expect(footer.get_by_role("button", name="製品ニュース", exact=True)).to_have_count(
-                    0
-                )
+                expect(page.get_by_role("button", name="製品ニュース", exact=True)).to_have_count(0)
                 footer.get_by_role("button", name="運営画面へ").click()
                 expect(page.get_by_role("button", name="製品ニュース", exact=True)).to_have_count(0)
                 inbox = page.get_by_role("region", name="原稿の確認")
                 rows = inbox.locator('details[name="active-draft"]')
-                expect(rows).to_have_count(2)
+                expect(rows).to_have_count(1)
                 expect(inbox.locator('option[value="product"]')).to_have_text("ニュース")
                 expect(inbox.locator('option[value="retrospective"]')).to_have_count(0)
-                expect(inbox).to_contain_text("ニュース特集は発表日で絞り込みます。")
-                expect(state_button(inbox, "ready")).to_contain_text("2")
+                expect(inbox).not_to_contain_text("ニュース特集")
+                expect(inbox).to_contain_text("日次・手動運転の原稿は配信日で絞り込みます。")
+                expect(state_button(inbox, "ready")).to_contain_text("1")
                 expect(page.get_by_text("選定結果はまだ")).to_have_count(0)
                 expect(page.get_by_role("region", name="AIが見送った論文の確認")).to_have_count(0)
                 expect(page.get_by_role("region", name="選定・照合の履歴")).to_have_count(0)
@@ -2408,7 +2324,6 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 if width <= 700:
                     compact.click()
                 daily_row = rows.filter(has_text=DRAFT["title"])
-                member = rows.filter(has_text=feature["article"]["title"])
                 daily_row.locator("summary").first.click()
                 expect(daily_row.get_by_role("heading", name="関連する講義回")).to_be_visible()
                 for label in (
@@ -2425,55 +2340,9 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 expect(daily_row.get_by_role("heading", name="要約", exact=True)).to_be_visible()
                 expect(daily_row.get_by_role("heading", name="詳しい内容")).to_have_count(0)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                daily_row.get_by_label("判断の理由").fill("作業中のメモ")
-                member.locator("summary").first.click()
-                expect(daily_row.get_by_label("判断の理由")).to_be_hidden()
-                expect(member.locator("summary").first).to_contain_text("承認後すぐ")
-                expect(member).to_contain_text("ニュース · 特集")
-                expect(member.get_by_role("heading", name="関連する講義回")).to_be_visible()
-                expect(member.get_by_text("第6回　外部連携", exact=True)).to_be_visible()
-                expect(member.get_by_text("選定理由", exact=True)).to_have_count(0)
-                copy = member.get_by_role("heading", name="要約", exact=True).locator("..")
-                headings = copy.get_by_role("heading", level=3)
-                expect(headings).to_have_text(
-                    [
-                        "要約",
-                        "詳しい内容",
-                        "活用のイメージ架空の例",
-                        "注目する理由と注意点",
-                        "解説",
-                        "議論の問い",
-                        "着眼点",
-                    ]
-                )
-                expect(copy.locator("p")).to_have_text(
-                    [
-                        feature["article"]["summary"],
-                        *STORY.values(),
-                        lesson["explanation"],
-                        lesson["discussion"],
-                        lesson["focus"],
-                    ]
-                )
-                for heading in headings.all():
-                    expect(heading).to_have_css("font-size", "18px")
-                    expect(heading).to_have_css("font-weight", "700")
-                for paragraph in copy.locator("p").all():
-                    expect(paragraph).to_have_css("font-size", "16px")
-                    expect(paragraph).to_have_css("line-height", "28px")
-                member.get_by_text("設問と解答", exact=True).click()
-                expect(member.get_by_text(marks["rationale"])).to_be_visible()
-                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                check_attribution(member, CLOUD_PAGE)
-                member.get_by_role("button", name="承認してすぐ掲載").click()
-                expect(state_button(inbox, "ready")).to_contain_text("1")
-                expect(state_button(inbox, "published")).to_contain_text("1")
-                expect(member).to_have_count(0)
-                expect(daily_row.locator("summary").first).to_be_focused()
-                expect(daily_row.get_by_label("判断の理由")).to_have_value("作業中のメモ")
-                assert "すぐ掲載" in confirmations[-1]
                 if width == 1180:
-                    check_review_failures(page, feature, lesson, marks)
+                    check_daily_desk_failure(page)
+                published.append(feature)
                 page.get_by_role("button", name="← 記事一覧へ").click()
                 expect(page.locator(".result-count")).to_contain_text("全2 件")
                 expect(page.locator(".result-count")).to_contain_text("本日配信済み")
@@ -2917,26 +2786,6 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 usage = page.get_by_role("region", name="読者の利用状況（全期間）")
                 expect(usage.locator("dd")).to_have_text(["5 回", "2 回"])
                 page.get_by_role("button", name="原稿", exact=True).click()
-            if early and preview:
-                page.get_by_role("button", name="← 記事一覧へ").click()
-                footer.get_by_role("button", name="過去の原稿へ").click()
-                expect(page.get_by_text("本人限定・実論文プレビュー")).to_be_visible()
-                expect(page.get_by_text("表示できる原稿がありません")).to_be_visible()
-                assert reads[-1] == "/api/admin/pilot/news"
-                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                footer.get_by_role("button", name="運営画面へ").click()
-                page.locator("summary").filter(has_text="過去の原稿").click()
-                expect(page.get_by_role("button", name="設定", exact=True)).to_have_count(0)
-                page.get_by_label("判断の理由").fill("出典を確認")
-                page.get_by_role("checkbox").check()
-                page.get_by_role("button", name="確認済みにする").click()
-                expect(page.get_by_text("更新しました。")).to_be_visible()
-                assert posts[-1][0] == "/api/admin/pilot/decision"
-                assert reads[-1] == "/api/admin/pilot/desk"
-                page.get_by_role("button", name="← 記事一覧へ").click()
-                footer.get_by_role("button", name="日次記事へ").click()
-                expect(page.get_by_text("本日の新着なし")).to_be_visible()
-                assert reads[-1] == "/api/v1/news"
         else:
             assert reads == ["/api/v1/session", "/api/v1/news"]
             check_filters(page)
@@ -3062,7 +2911,7 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
             expect(link.nth(1)).to_contain_text("公開記録を開く（")
             expect(link.nth(1)).to_have_attribute("href", product["url"])
             expect(link.nth(1)).to_have_attribute("rel", "noopener noreferrer")
-    if preview or role != "operator":
+    if role != "operator":
         assert DISCOVERY not in reads
     elif discovery_enabled:
         assert DISCOVERY in reads
@@ -3263,8 +3112,8 @@ def check_issue11_corrections(chrome, out, width):
                     next_cursor=None,
                 )
             )
-        if url.path == "/api/admin/pilot/status":
-            return route.fulfill(json=dict(until=None))
+        if url.path.startswith(("/api/admin/pilot/", "/api/admin/products/")):
+            raise AssertionError(f"Retired endpoint must not be called: {url.path}")
         if url.path == "/api/admin/desk":
             return fulfill_desk(route)
         if url.path == "/api/admin/release/proposals":
@@ -3643,11 +3492,9 @@ if __name__ == "__main__":
         ]:
             check(chrome, Path(sys.argv[1]).resolve(), role, width)
             print(role, width, "OK")
-        for width, preview in [(320, True), (390, False), (1180, True)]:
-            check(
-                chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True, preview=preview
-            )
-            print("early", width, preview, "OK")
+        for width in (320, 390, 1180):
+            check(chrome, Path(sys.argv[1]).resolve(), "operator", width, early=True)
+            print("early", width, "OK")
         if len(sys.argv) > 2:
             check_public_non_exposure(chrome, Path(sys.argv[2]).resolve())
             print("public_non_exposure OK")

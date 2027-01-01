@@ -3,14 +3,10 @@ import ui from "./review-list.module.css";
 import { Fragment, type ReactNode } from "react";
 import legacyTopics from "../../config/topics.json";
 import { lectures } from "./meta";
-import type { Draft, Question, ReviewArticle, Send } from "./review-model";
-import { toneOfStatus, type FeatureRow } from "./review-queue";
+import type { Draft, Question, ReviewArticle } from "./review-model";
+import { toneOfStatus } from "./review-queue";
 import { storySections } from "./story-sections";
 import { sixFields } from "./article-format";
-import { CloudAttribution } from "./cloud-notes";
-import { sourceUrl } from "./source-url";
-import { Button } from "./ui/button";
-import styles from "./operations.module.css";
 
 const state: Record<string, string> = {
   READY: "確認待ち",
@@ -26,21 +22,18 @@ const state: Record<string, string> = {
   REJECTED: "却下",
   RECHECK: "再照合待ち",
   REWRITE: "改稿待ち",
-  PREVIEW: "確認前",
-  VERIFIED: "確認済み",
-  REMOVED: "取り下げ",
 };
 
 export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount, feature = false }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount }: {
   status: string; title: string; primary: number | null; origin: string;
-  date: string; version: number; position?: string; reserve?: string; flagCount?: number; feature?: boolean;
+  date: string; version: number; position?: string; reserve?: string; flagCount?: number;
 }) {
   const ready = status === "READY" || status === "CARRIED";
-  const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD", "PREVIEW"].includes(status));
+  const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD"].includes(status));
   const tone = toneOfStatus(status);
   return (
     <summary className={ui.row}>
@@ -49,14 +42,14 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
         <strong>{title}</strong>
         <span className={ui.byline}>
           <b>{origin}</b>{primary != null && <span>第{primary}回</span>}
-          {!feature && <span>原稿 v{version}</span>}
+          <span>原稿 v{version}</span>
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
           {showFlags && <b className={ui.flagged}>要照合 {flagCount}件</b>}
-          {ready && !reserve && <span>{feature ? "承認後すぐに本人用に掲載" : "朝7時の掲載候補"}</span>}
+          {ready && !reserve && <span>朝7時の掲載候補</span>}
         </span>
       </span>
-      <time dateTime={date}>{feature && "発表日 "}{date}</time>
+      <time dateTime={date}>{date}</time>
       <ChevronDown size={17} aria-hidden />
     </summary>
   );
@@ -144,56 +137,5 @@ export function ReviewContent({ article, question: q, primary, selection }: {
         </details>
       )}
     </>
-  );
-}
-
-export function FeatureReview({ row, send }: { row: FeatureRow; send: Send }) {
-  const { item, batchVersion } = row;
-  const ready = item.state === "READY";
-  const published = item.state === "PUBLISHED";
-  const urls = Object.values(item.sources);
-  function decide(action: "approve" | "reject" | "withdraw") {
-    const message = {
-      approve: "承認し、本人用の記事一覧にすぐ掲載しますか？",
-      reject: "却下しますか？",
-      withdraw: "本人用の記事一覧から取り下げますか？",
-    }[action];
-    void send("products/decision", {
-      id: item.id, version: batchVersion, action, confirmed: true,
-    }, `「${item.article.title}」の記事と設問を${message}`);
-  }
-  return (
-    <details className={styles.story} name="active-draft">
-      <ReviewSummary status={item.state} title={item.article.title} primary={item.primary}
-        origin="ニュース · 特集" date={item.date} version={batchVersion} feature />
-      <div className={styles.columns}>
-        <section>
-          <ReviewContent article={item.article} question={item.q} primary={item.primary} />
-        </section>
-        <section>
-          <h3>出典と照合</h3>
-          <p>見つけた経路　{item.route}</p>
-          {Object.entries(item.sources).map(([name, url]) => {
-            const link = sourceUrl(url);
-            return link && (
-              <p key={name}><a className="text-accent underline underline-offset-4" href={link.href}
-                target="_blank" rel="noopener noreferrer">{name} ↗</a></p>
-            );
-          })}
-          <CloudAttribution urls={urls} />
-        </section>
-      </div>
-      {(ready || published) && (
-        <div className={styles.decision}>
-          {ready ? <>
-            <p>出典と設問を確認してください。承認すると、記事と設問が本人用の記事一覧にすぐ掲載されます。</p>
-            <div className="flex gap-2 flex-wrap">
-              <Button onClick={() => decide("approve")}>承認してすぐ掲載</Button>
-              <Button variant="outline" onClick={() => decide("reject")}>却下</Button>
-            </div>
-          </> : <Button variant="outline" onClick={() => decide("withdraw")}>取り下げ</Button>}
-        </div>
-      )}
-    </details>
   );
 }

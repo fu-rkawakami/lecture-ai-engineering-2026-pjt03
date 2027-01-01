@@ -6,7 +6,7 @@ import { Reader } from "./reader";
 import { TrialPanel } from "./trial";
 import { Operations } from "./operations";
 import { login, finish, logout } from "./owner";
-import { ownerPreview, request, setPreview } from "./api";
+import { request } from "./api";
 import { currentRun, onRunConflict, parseManualRun, setCurrentRun } from "./manual-run";
 import { clearPending } from "./pending-answer";
 import type { components } from "./generated/api";
@@ -33,10 +33,8 @@ async function loadSession() {
 export function OperationsGate() {
   const [role, setRole] = useState<Role>();
   const [privateFeatures, setPrivateFeatures] = useState(false);
-  const [canSwitch, setCanSwitch] = useState(false);
   const [sharedDaily, setSharedDaily] = useState(false);
   const [manualDay, setManualDay] = useState<string>();
-  const [pilot, setPilot] = useState(false);
   const [manage, setManage] = useState(false);
   const [working, setWorking] = useState(false);
   const [runState, setRunState] = useState<RunState>("open");
@@ -112,12 +110,9 @@ export function OperationsGate() {
     checks.current++;
     setKept(false);
     setRunState("open");
-    setPreview(false);
     setPrivateFeatures(false);
     setManualDay(undefined);
     setSharedDaily(false);
-    setCanSwitch(false);
-    setPilot(false);
     setRole(undefined);
     setManage(false);
     setWorking(true);
@@ -139,19 +134,11 @@ export function OperationsGate() {
         const { session, run } = await loadSession();
         const { role, private_features, manual_day, shared_daily } = session;
         if (!["operator", "reader", "trial"].includes(role) || Date.now() >= until) throw Error();
-        setPreview(false);
         enter(session, run);
         if (run === null || run?.paused) setRunState(run ? "paused" : "none");
         else open();
-        if (role === "operator" && run !== null) {
-          const live = private_features === true;
-          if (shared_daily && (!manual_day || !live)) throw Error();
-          const stop = manual_day ? 0 : live ? await ownerPreview().catch(() => 0) : await ownerPreview();
-          const available = stop > Date.now();
-          if (available) until = Math.min(until, stop);
-          setCanSwitch(live && available);
-          setPreview(!live && available);
-          setPilot(!live && available);
+        if (role === "operator" && run !== null && shared_daily && (!manual_day || private_features !== true)) {
+          throw Error();
         }
         if (Date.now() >= until) throw Error();
         setTimeout(end, until - Date.now());
@@ -202,19 +189,6 @@ export function OperationsGate() {
           {manage ? "← 記事一覧へ" : "運営画面へ"}
         </Button>
       )}
-      {!manage && canSwitch && (
-        <Button
-          variant="ghost"
-          onClick={() => {
-            history.replaceState(null, "", "/");
-            setPreview(!pilot);
-            setPilot(!pilot);
-            window.scrollTo(0, 0);
-          }}
-        >
-          {pilot ? "日次記事へ" : "過去の原稿へ"}
-        </Button>
-      )}
       <Button className="ml-auto" variant="ghost" onClick={() => end(true)}>
         ログアウト
       </Button>
@@ -229,8 +203,8 @@ export function OperationsGate() {
     );
   }
   const content = manage
-    ? <Operations run={currentRun()} sharedDaily={sharedDaily} privateFeatures={privateFeatures} pilot={pilot} actions={actions} />
-    : <Reader sharedDaily={sharedDaily} manualDay={manualDay} key={pilot ? "archive" : "daily"} actions={actions} pilot={pilot} operator={role === "operator"} />;
+    ? <Operations run={currentRun()} sharedDaily={sharedDaily} privateFeatures={privateFeatures} actions={actions} />
+    : <Reader sharedDaily={sharedDaily} manualDay={manualDay} actions={actions} operator={role === "operator"} />;
   return (
     <>
       {(runState === "open" || (runState === "paused" && kept)) && (

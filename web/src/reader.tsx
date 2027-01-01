@@ -410,17 +410,15 @@ export function Reader({
   manualDay,
   sharedDaily = false,
   actions,
-  pilot = false,
   operator = false,
 }: {
   manualDay?: string;
   sharedDaily?: boolean;
   actions?: React.ReactNode;
-  pilot?: boolean;
   operator?: boolean;
 }) {
   const [edition, setEdition] = useState<Edition | null>(null);
-  const daily = !pilot && (edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal");
+  const daily = edition === "operations" || edition === "owner" || edition === "daily" || edition === "rehearsal";
   const realDay = useToday();
   const [location, setLocation] = useState<Location | null>(null);
   const [filters, updateFilters] = useState<Filter>({});
@@ -632,8 +630,8 @@ export function Reader({
   );
   const editionLabel = (
     <div className="edition">
-      {pilot ? "本人限定・実論文プレビュー" : edition ? captions[edition] : "端末内"}
-      <Help sharedDaily={sharedDaily} daily={daily} personal={pilot || operator} />
+      {edition ? captions[edition] : "端末内"}
+      <Help sharedDaily={sharedDaily} daily={daily} personal={operator} />
     </div>
   );
   return (
@@ -787,7 +785,7 @@ export function Reader({
                   <Button variant="outline" onClick={() => home(false)}>
                     記事一覧へ
                   </Button>
-                ) : daily || pilot ? (
+                ) : daily ? (
                   <Button variant="outline" onClick={reload}>
                     再読み込み
                   </Button>

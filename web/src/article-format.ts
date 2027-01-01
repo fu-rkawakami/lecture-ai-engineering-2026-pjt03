@@ -135,11 +135,10 @@ function printable(item: Draft) {
 
 // Validate before reading provenance or mounting the full review form.
 export function validDraftRow(item: Draft) {
-  const preview = item.state === "PREVIEW" || item.state === "VERIFIED";
   const q = item.question;
   if (q != null && (!Array.isArray(q.answer) || !Array.isArray(q.choices) ||
       !Array.isArray(q.conditions) || !Array.isArray(q.reasons))) return false;
-  return (preview ? typeof item.id === "string" && !!item.id.trim() : validDailyId(item.id)) &&
+  return validDailyId(item.id) &&
     validVersion(item.version) &&
     typeof item.title === "string" && !!item.title.trim() && typeof item.summary === "string" &&
     typeof item.explanation === "string" && typeof item.focus === "string" &&
@@ -169,8 +168,7 @@ export function validDraftFormat(item: Draft) {
   if (!validSixBody(item) || !lecture(item.primary) ||
       (prior !== undefined && !validSixBody(prior)) ||
       item.with_question !== false || item.can_schedule_question ||
-      item.question_scheduled_for !== undefined || item.question_missed_on !== undefined ||
-      item.state === "PREVIEW" || item.state === "VERIFIED") return false;
+      item.question_scheduled_for !== undefined || item.question_missed_on !== undefined) return false;
   return Array.isArray(item.claims) && (item.state !== "READY" || item.claims.length > 0) &&
     item.claims.every(c => c && (c.field === undefined ||
       (Object.hasOwn(sixFields, c.field) && c.field !== "discussion"))) &&
