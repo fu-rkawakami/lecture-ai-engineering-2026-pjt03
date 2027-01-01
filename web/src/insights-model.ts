@@ -130,6 +130,21 @@ export function hasDayActivity(d: AdminDay): boolean {
   return DAY_ACTIVITY_CHECK_LIST.some((check) => check(d));
 }
 
+type IssueRecord = Pick<AdminDay, "published"> & { publication_integrity?: string | null };
+type TrendRow = Pick<AdminDay, TrendMetricKey> & IssueRecord;
+
+// Without an issue both are null. One in the older format has its count, but no integrity.
+export const hasIssue = (d: IssueRecord) =>
+  d.published != null || !!d.publication_integrity;
+
+/** The issue was recorded, but this count of it cannot be confirmed. */
+export const isUnconfirmed = (d: IssueRecord & Partial<TrendRow>, key: TrendMetricKey) =>
+  (key === "published" || key === "visible") && d[key] == null && hasIssue(d);
+
+/** zero_reason explains the morning only, not why nothing is public now. */
+export const morningZeroReason = (d: Pick<AdminDay, "published" | "zero_reason">) =>
+  (d.published === 0 && d.zero_reason) || undefined;
+
 export function hasMetricData(
   days: readonly Pick<AdminDay, TrendMetricKey>[],
   key: TrendMetricKey,
@@ -143,8 +158,13 @@ export function initialTrendMetric(
   return TREND_METRIC_KEYS.find((k) => hasMetricData(days, k)) ?? "visible";
 }
 
-export function hasTrendData(days: readonly Pick<AdminDay, TrendMetricKey>[]): boolean {
-  return TREND_METRIC_KEYS.some((k) => hasMetricData(days, k));
+// An unconfirmed count is a record, too.
+export function hasTrendRecord(days: readonly TrendRow[], key: TrendMetricKey): boolean {
+  return hasMetricData(days, key) || days.some((d) => isUnconfirmed(d, key));
+}
+
+export function hasTrendData(days: readonly TrendRow[]): boolean {
+  return TREND_METRIC_KEYS.some((k) => hasTrendRecord(days, k));
 }
 
 export function isInitialEmptySharedDay(
@@ -157,7 +177,7 @@ export function isInitialEmptySharedDay(
 }
 
 export function shouldShowTrend(
-  days: readonly Pick<AdminDay, TrendMetricKey>[],
+  days: readonly TrendRow[],
   sharedDaily?: boolean,
 ): boolean {
   return !sharedDaily ? days.length > 0 : days.length > 0 && hasTrendData(days);

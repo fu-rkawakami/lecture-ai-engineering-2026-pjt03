@@ -6,6 +6,7 @@ import type {
   AdminSourceOutcome,
   TrendMetricKey,
 } from "./insights-model";
+import { hasIssue, isUnconfirmed } from "./insights-model.ts";
 
 export type DayState = AdminDay["state"];
 export type MonitorState = AdminDay["monitor"];
@@ -335,10 +336,6 @@ export function resolveReferenceNowMs(
     : null;
 }
 
-// Without an issue both are null. One in the older format has its count, but no integrity.
-export const hasIssue = (d: Pick<InsightsEvalDay, "published" | "publication_integrity">) =>
-  d.published !== null || !!d.publication_integrity;
-
 export function evaluateSchedule(
   day: string,
   referenceNowMs: number | null,
@@ -374,7 +371,10 @@ export function evaluateSchedule(
   const isBeforeMonitor = hasClock && referenceNowMs < monitorMs;
   const isMissingConfirmed = hasClock && referenceNowMs >= missingMs;
 
-  const publicationUnconfirmed = published === null && !!integrity;
+  const publicationUnconfirmed = isUnconfirmed(
+    { published, publication_integrity: integrity },
+    "published",
+  );
   const publicationMissing =
     !isBeforeOperationStart && published === null && !publicationUnconfirmed &&
     (isMissingConfirmed || monitor !== null);
@@ -1318,6 +1318,19 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
   };
 }
 
+/** Why nothing is counted as public now, in the same cases as classifyTrendCell. */
+export function missingVisibleLabel(
+  d: Pick<InsightsEvalDay, "published" | "publication_integrity">,
+  schedule: ScheduleEvaluation,
+): string {
+  if (hasIssue(d)) return "未確定";
+  // Without a start or a clock, no time-based label.
+  const untimed =
+    schedule.isBeforeOperationStart ||
+    (schedule.editionRole === "unknown" && !schedule.publicationMissing);
+  return untimed ? "配信・追加なし" : schedule.publicationLabel;
+}
+
 export function classifyTrendCell(
   d: Pick<InsightsEvalDay, "day" | "monitor" | "publication_integrity" | TrendMetricKey>,
   key: TrendMetricKey,
@@ -1328,20 +1341,17 @@ export function classifyTrendCell(
   if (value != null) {
     return { kind: "value", value };
   }
-  if ((key === "published" || key === "visible") && hasIssue(d)) {
+  if (isUnconfirmed(d, key)) {
     return { kind: "unconfirmed", label: "未確定" };
   }
   if (isBeforeStart(d.day, operationStartDay)) {
     return { kind: "unmeasured", label: "—" };
   }
-  if (key === "published" && d.monitor != null) {
+  const isPublication = key === "published" || key === "visible";
+  if (isPublication && d.monitor != null) {
     return { kind: "missing", label: "欠測" };
   }
-  if (
-    (key === "published" || key === "visible") &&
-    referenceNowMs !== null &&
-    Number.isFinite(referenceNowMs)
-  ) {
+  if (isPublication && referenceNowMs !== null && Number.isFinite(referenceNowMs)) {
     const releaseMs = parseDayBoundaryMs(d.day, "07:00:00");
     const missingMs = parseDayBoundaryMs(d.day, "07:18:00");
     if (releaseMs !== null && missingMs !== null) {

@@ -15,6 +15,7 @@ import {
   isOfficialSevenDayFeed,
   isStaleUpdate,
   jstDateKey,
+  missingVisibleLabel,
   normalizeSourceOutcomes,
   orderSourceOutcomesForDisplay,
   resolveArticleProvenance,
@@ -241,6 +242,36 @@ test("operationStartDay excludes pre-operation days from monitor rate, alerts, a
     classifyTrendCell(baseDay("2026-12-23", { published: 0, visible: null, monitor: "OK" }), "visible", ref),
     { kind: "unconfirmed", label: "未確定" },
   );
+});
+
+test("現在公開中 without a count reads the same in the detail and the trend", () => {
+  const day = "2026-12-23";
+  const words = {
+    unconfirmed: ["未確定"],
+    missing: ["記録なし"],
+    before: ["掲載前", "締切済み・掲載待ち"],
+    waiting: ["結果待ち"],
+    unmeasured: ["配信・追加なし"],
+  };
+  for (const clock of [null, "06:30:00", "06:59:59", "07:00:00", "07:15:00", "07:18:00"]) {
+    for (const monitor of [null, "OK", "CHECK_REQUIRED"]) {
+      for (const publication_integrity of [null, "UNKNOWN"]) {
+        for (const start of [null, "2026-12-24"]) {
+          const ref = clock && jst(day, clock);
+          const d = baseDay(day, { monitor, publication_integrity });
+          const { schedule } = evaluateDaySummary(d, liveOpts(ref, { operationStartDay: start }));
+          const { kind } = classifyTrendCell(d, "visible", ref, start);
+          const name = [clock, monitor, publication_integrity, start].join(" ");
+          assert.ok(words[kind].includes(missingVisibleLabel(d, schedule)), name);
+          assert.equal(classifyTrendCell(d, "published", ref, start).kind, kind, name);
+        }
+      }
+    }
+  }
+  // No issue, but the monitor ran: 07:15 and an unknown clock are both a missing record.
+  for (const ref of [jst(day, "07:15:00"), null]) {
+    assert.equal(classifyTrendCell(baseDay(day), "visible", ref).kind, "missing");
+  }
 });
 
 test("an issue without a confirmed count is 未確定 in the summary, schedule and trend, and keeps its warning", () => {

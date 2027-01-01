@@ -1705,6 +1705,95 @@ def check_shared_daily_insights(page, early_desk, posts=None):
                         f"{day}　{metric}　{text}"
                     )
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 7. 号の記録だけがある1日: どの数値もなくても、推移に「未確定」を出す
+        early_desk.update(
+            manual_day="2026-12-18",
+            manual_now="2026-12-18T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 0,
+                "days": [empty_shared_day("2026-12-18", publication_integrity="UNKNOWN")],
+            },
+        )
+        refresh.click()
+        trend = page.get_by_role("region", name="配信日の推移")
+        for metric in ("現在公開中", "朝の掲載"):
+            trend.get_by_role("button", name=metric, exact=True).click()
+            expect(
+                trend.get_by_role("button", name=f"2026-12-18 {metric} 未確定", exact=True)
+            ).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 8. 号がなく監視の記録だけがある日: 07:15 でも詳細と推移が「記録なし」でそろう
+        early_desk.update(
+            manual_now="2026-12-18T07:15:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 1,
+                "days": [
+                    empty_shared_day("2026-12-17", monitor="OK", published=1, visible=1),
+                    empty_shared_day("2026-12-18", state="DONE", monitor="OK"),
+                ],
+            },
+        )
+        refresh.click()
+        for label, metric in (("07:00 朝の掲載", "朝の掲載"), ("現在公開中", "現在公開中")):
+            expect(value(publish, label)).to_have_text("記録なし")
+            trend.get_by_role("button", name=metric, exact=True).click()
+            expect(
+                trend.get_by_role("button", name=f"2026-12-18 {metric} 欠測（記録なし）")
+            ).to_have_text(re.compile("^欠測"))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 9. 朝の0件の理由: 朝が0件と確定した日だけ、朝の理由と分かる形で出す
+        reason = "締切までに承認が完了しなかった原稿が1件ありました。"
+        early_desk.update(
+            manual_day="2026-12-21",
+            manual_now="2026-12-21T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 1,
+                "days": [
+                    empty_shared_day(
+                        f"2026-12-{18 + i}",
+                        state="DONE",
+                        monitor="OK",
+                        publication_integrity=integrity,
+                        published=published,
+                        visible=visible,
+                        features=features,
+                        zero_reason=reason,
+                    )
+                    for i, (integrity, published, visible, features) in enumerate(
+                        [("UNKNOWN", None, 0, 0), ("OK", 2, 0, 0), ("OK", 0, 1, 1), ("OK", 0, 0, 0)]
+                    )
+                ],
+            },
+        )
+        refresh.click()
+        notes = trend.locator('[aria-live="polite"]')
+        for day, shown in (
+            ("2026-12-18", False),
+            ("2026-12-19", False),
+            ("2026-12-20", True),
+            ("2026-12-21", True),
+        ):
+            picker.select_option(day)
+            expect(result.get_by_text(reason)).to_have_count(int(shown))
+            for metric, zeros in (
+                ("現在公開中", ["12/21"]),
+                ("朝の掲載", ["12/20", "12/21"]),
+            ):
+                trend.get_by_role("button", name=metric, exact=True).click()
+                expect(notes.get_by_text(reason)).to_have_text(
+                    [f"{zero}（朝の掲載0件）：{reason}" for zero in zeros]
+                )
+                trend.get_by_role("button", name=f"{day} {metric}").click()
+                expect(notes.get_by_text(reason)).to_have_text(
+                    [f"朝の掲載0件の理由：{reason}"] if shown else []
+                )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if posts_before is not None:
             assert len(posts) == posts_before
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)

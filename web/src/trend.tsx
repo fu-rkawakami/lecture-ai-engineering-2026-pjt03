@@ -2,8 +2,9 @@
 import { useState } from "react";
 import { classifyTrendCell } from "./insights-eval";
 import {
-  hasMetricData,
+  hasTrendRecord,
   initialTrendMetric,
+  morningZeroReason,
   type AdminDay,
   type TrendMetricKey,
 } from "./insights-model";
@@ -13,8 +14,8 @@ type Key = TrendMetricKey;
 
 type TrendDay = Pick<
   AdminDay,
-  "day" | "monitor" | "visible" | "features" | "received" | "published" | "publication_integrity" | "seconds" | "cost"
-> & { zero_reason?: string | null };
+  "day" | "monitor" | "visible" | "features" | "received" | "published" | "publication_integrity" | "seconds" | "cost" | "zero_reason"
+>;
 
 const count = (v: number) => `${v.toLocaleString("ja-JP")}件`;
 const shortCount = (v: number) => (v >= 1e4 ? `${Math.round(v / 1e3)}k` : `${v}`);
@@ -90,15 +91,14 @@ export function Trend({
   const compact = !!sharedDaily && list.length < 7;
   const refMs = referenceNowMs ?? null;
   const cellOf = (d: TrendDay) => classifyTrendCell(d, key, refMs, operationStartDay);
-  // An unconfirmed count is a record, too.
-  const hasValues = hasMetricData(list, key) || list.some(d => cellOf(d).kind === "unconfirmed");
+  const hasValues = hasTrendRecord(list, key);
   const max = list.reduce((a, d) => Math.max(a, d[key] ?? 0), 0);
   const selected = hover !== null && hover < list.length ? list[hover] : null;
   const isPub = key === "visible" || key === "published";
   const selectedCell = selected ? cellOf(selected) : null;
   const selectedDetail = selected ? breakdown(selected, key) : "";
   const zeroNotes = isPub && selected === null
-    ? list.filter((d) => d.zero_reason && !d[key] && cellOf(d).kind !== "unconfirmed")
+    ? list.filter((d) => morningZeroReason(d) && !d[key])
     : [];
 
   return (
@@ -148,12 +148,12 @@ export function Trend({
                     : missingDetail(key, selectedCell.kind)) +
                   (selectedDetail ? `（${selectedDetail}）` : "")}
             </p>
-            {selected && isPub && selected.zero_reason && selectedCell?.kind !== "unconfirmed" && (
-              <p className={ui.note}>{selected.zero_reason}</p>
+            {selected && isPub && morningZeroReason(selected) && (
+              <p className={ui.note}>朝の掲載0件の理由：{morningZeroReason(selected)}</p>
             )}
             {zeroNotes.map((d) => (
               <p key={d.day} className={ui.note}>
-                {md(d.day)}（0件）：{d.zero_reason}
+                {md(d.day)}（朝の掲載0件）：{morningZeroReason(d)}
               </p>
             ))}
           </>

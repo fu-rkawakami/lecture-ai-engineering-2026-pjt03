@@ -296,8 +296,10 @@ import {
   DISCOVERY_STOP_KEYS,
   hasDayActivity,
   hasMetricData,
+  hasTrendRecord,
   hasTrendData,
   initialTrendMetric,
+  morningZeroReason,
   isInitialEmptySharedDay,
   shouldShowTrend,
   validDiscoveryStops,
@@ -471,6 +473,26 @@ test("sharedDaily empty-day and empty-trend helpers distinguish initial empty st
   assert.equal(initialTrendMetric([emptyDay("2026-12-18", { published: 0, received: 5 })]), "published");
   assert.equal(initialTrendMetric([emptyDay("2026-12-18", { seconds: 10, cost: 5 })]), "seconds");
   assert.equal(initialTrendMetric([emptyDay("2026-12-18", { cost: 0 })]), "cost");
+
+  // An issue whose counts are all unconfirmed still has a trend to show.
+  for (const publication_integrity of ["UNKNOWN", "MISSING", "UNAPPROVED", "MISMATCH"]) {
+    const day = emptyDay("2026-12-18", { publication_integrity });
+    assert.equal(hasMetricData([day], "published"), false);
+    for (const key of ["visible", "published"]) assert.equal(hasTrendRecord([day], key), true, key);
+    for (const key of ["received", "seconds", "cost"]) assert.equal(hasTrendRecord([day], key), false, key);
+    assert.equal(shouldShowTrend([day], true), true);
+    assert.equal(initialTrendMetric([day]), "visible");
+  }
+
+  // The reason is about the morning. It needs a confirmed zero.
+  const zero_reason = "承認なし";
+  for (const visible of [null, 0, 1]) {
+    assert.equal(morningZeroReason({ published: 0, visible, zero_reason }), zero_reason);
+    for (const published of [null, 2]) {
+      assert.equal(morningZeroReason({ published, visible, zero_reason }), undefined);
+    }
+  }
+  assert.equal(morningZeroReason({ published: 0 }), undefined);
 
   assert.equal(shouldShowTrend([], false), false);
   assert.equal(shouldShowTrend([base], false), true);

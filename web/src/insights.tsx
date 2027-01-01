@@ -13,8 +13,8 @@ import {
   formatSourceDatedText,
   formatSourceReason,
   formatSourcesSummaryLabel,
-  hasIssue,
   jstDateKey,
+  missingVisibleLabel,
   orderSourceOutcomesForDisplay,
   summarizeInitialReachedSources,
   summarizeMonitorRate,
@@ -27,6 +27,7 @@ import {
 } from "./insights-eval";
 import {
   isInitialEmptySharedDay,
+  morningZeroReason,
   shouldShowTrend,
   validDiscoveryStops,
   type AdminDay,
@@ -88,13 +89,7 @@ const ratio = (n: number | null | undefined, d: number | null | undefined) =>
   n == null || !d ? "未測定" : (100 * n / d).toFixed(1) + "%（" + n + "/" + d + "）";
 const money = (n: number | null | undefined) => (n == null ? "未確定" : "$" + (n / 1e6).toFixed(6));
 const visibleSummary = (d: Day, schedule: ScheduleEvaluation) => {
-  if (d.visible == null) {
-    if (hasIssue(d)) return "未確定";
-    // The same cases as the trend: without a start or a clock, no time-based label.
-    const untimed = schedule.isBeforeOperationStart ||
-      (schedule.editionRole === "unknown" && !schedule.publicationMissing);
-    return untimed ? "配信・追加なし" : schedule.publicationLabel;
-  }
+  if (d.visible == null) return missingVisibleLabel(d, schedule);
   const total = d.visible.toLocaleString("ja-JP") + " 件";
   if (!d.features) return total;
   const regular = Math.max(0, d.visible - d.features).toLocaleString("ja-JP");
@@ -692,8 +687,8 @@ export function Performance({
   const asOfClock = snapshotClock(snapshot);
 
   const unconfirmed = summary.schedule.publicationUnconfirmed;
-  const explain = unconfirmed ? undefined :
-    d.zero_reason || (d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
+  const explain = morningZeroReason(d) ||
+    (!unconfirmed && d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
 
   const jumpTo = (target: AttentionTarget) => {
     if (target === "review") {
