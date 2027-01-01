@@ -69,11 +69,33 @@ export function canHideDamagedDraft(item: Draft, duplicateId: boolean) {
     validDailyId(item.id) && validVersion(item.version);
 }
 
-// Validate only the projection. The server determines which sentences need review.
 function validWarnings(item: Draft) {
-  if (!("warnings" in item)) return true;
-  const rows = item.warnings;
-  if (!isSix(item) || item.state !== "READY" || !Array.isArray(rows) || !rows.length) return false;
+  return !("warnings" in item) || (item.state === "READY" && validWarningRows(item, item.warnings));
+}
+
+const validDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
+const reapprovalKeys = ["reason", "confirmation", "first_day", "last_day", "approve_by", "valid_until", "warnings"];
+
+// The terms of a new approval, only if this page can show all of them. An unknown reason or
+// field may ask for a check that it does not show. Everything else on the draft still works.
+export function reapprovalOf(item: Draft): Draft["reapproval"] {
+  const again: unknown = item.reapproval;
+  const valid = record(again) && item.state === "APPROVED" && item.publication_day === null &&
+    Object.keys(again).every(key => reapprovalKeys.includes(key)) &&
+    again.reason === "TARGET_CHANGED" && validDailyId(again.confirmation as string) &&
+    validDay(again.first_day) && validDay(again.last_day) && again.first_day <= again.last_day &&
+    [again.approve_by, again.valid_until].every(at => typeof at === "string" &&
+      /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d\+09:00$/.test(at) && validDay(at.slice(0, 10))) &&
+    (again.approve_by as string).slice(11, 19) === "06:45:00" &&
+    (!isSix(item) || item.claims?.length > 0) &&
+    (!("warnings" in again) || validWarningRows(item, again.warnings));
+  return valid ? item.reapproval : undefined;
+}
+
+// Validate only the projection. The server determines which sentences need review.
+function validWarningRows(item: Draft, rows: unknown) {
+  if (!isSix(item) || !Array.isArray(rows) || !rows.length) return false;
   const text = (s: unknown) => typeof s === "string" && !!s.trim();
   const highlights = (parts: unknown, original: string) => Array.isArray(parts) &&
     parts.every(part => text(part) && original.includes(part));

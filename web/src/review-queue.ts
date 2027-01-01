@@ -1,19 +1,30 @@
 import type { Draft, WarningReview } from "./review-model";
+import { reapprovalOf, validDraftRow } from "./article-format.ts";
+import { hasMalformedCorrection } from "./correction-model.ts";
 
 export type ReviewRow = { key: string; item: Draft; duplicateId: boolean };
 
+// Only hiding is left for such a row, if anything.
+export function damaged({ item, duplicateId }: Pick<ReviewRow, "item" | "duplicateId">): boolean {
+  return duplicateId || !validDraftRow(item) ||
+    ((item.state === "APPROVED" || item.state === "PUBLISHED") && hasMalformedCorrection(item));
+}
+
 function statusOf(row: ReviewRow): string {
-  return draftStatus(row.item);
+  const status = draftStatus(row.item);
+  // Nobody can approve a damaged row again, so it is not waiting for anyone.
+  return status === "REAPPROVE" && damaged(row) ? "NO_CANDIDATE" : status;
 }
 
 function rowRank(row: ReviewRow): number {
   const status = statusOf(row);
   if (status === "READY" || status === "CARRIED") return 0;
-  if (status === "HELD") return 1;
-  if (status === "RECHECK" || status === "REWRITE") return 2;
-  if (status === "APPROVED" || status === "NO_CANDIDATE") return 3;
-  if (status === "PUBLISHED") return 4;
-  return 5;
+  if (status === "REAPPROVE") return 1;
+  if (status === "HELD") return 2;
+  if (status === "RECHECK" || status === "REWRITE") return 3;
+  if (status === "APPROVED" || status === "NO_CANDIDATE") return 4;
+  if (status === "PUBLISHED") return 5;
+  return 6;
 }
 
 export function reviewRows(drafts: Draft[]): ReviewRow[] {
@@ -59,13 +70,26 @@ export function draftStatus(item: Draft): string {
       : item.editable === false && !item.returnable;
     if (closed) return "EDIT_CLOSED";
   }
+  if (reapprovalOf(item)) return "REAPPROVE";
   if (item.state === "APPROVED" && item.publication_day === null) return "NO_CANDIDATE";
   return item.state;
+}
+
+// Both ends are judged once, by the clocks of the same response. The last moment of
+// approve_by still counts. That of valid_until does not.
+export function withoutClosed(drafts: Draft[], business: number, real: number): Draft[] {
+  return drafts.map(item => {
+    const again = item?.reapproval;
+    if (!again || !(Date.parse(again.approve_by) < business || Date.parse(again.valid_until) <= real)) return item;
+    const { reapproval: _, ...rest } = item;
+    return rest;
+  });
 }
 
 export const unknownDay = "掲載候補日　不明";
 
 export function publicationLabel(item: Draft): string {
+  if (draftStatus(item) === "REAPPROVE") return `掲載候補日　${item.reapproval!.first_day}（予定）`;
   if (!["READY", "CARRIED", "APPROVED", "NO_CANDIDATE"].includes(draftStatus(item))) return "";
   if (item.publication_day === undefined) return unknownDay;
   return item.publication_day === null ? "掲載候補なし" : `掲載候補日　${item.publication_day}（予定）`;
@@ -82,7 +106,7 @@ export function slotStatus(item: Draft): string {
   if (item.publication_closed) return "当日の掲載は見送りました。翌日には繰り越しません。";
   const slots = item.slots;
   if (!slots) return "";
-  if (item.state === "APPROVED") {
+  if (item.state === "APPROVED" && !reapprovalOf(item)) {
     if (!slots.rank) return "現在の掲載条件を満たしていません。";
     const position = slots.rank <= slots.limit ? "枠内" : "枠外";
     return `現在の順位は${slots.rank}位（${position}）です。`;
@@ -105,7 +129,7 @@ export const countStatus = (rows: ReviewRow[], status: string) =>
   rows.filter(row => statusOf(row) === status).length;
 
 export function bucketOfStatus(state: string): Exclude<Bucket, "all"> {
-  if (state === "READY" || state === "CARRIED") return "ready";
+  if (["READY", "CARRIED", "REAPPROVE"].includes(state)) return "ready";
   if (state === "HELD" || state === "RECHECK" || state === "REWRITE") return "held";
   if (["APPROVED", "NO_CANDIDATE", "PUBLISHED"].includes(state)) return "published";
   return "history";

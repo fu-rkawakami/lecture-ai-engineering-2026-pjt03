@@ -2,7 +2,7 @@
 
 import { ReviewList } from "./review-list";
 import { sixKeys } from "./article-format";
-import { countStatus, draftStatus, reviewRows } from "./review-queue";
+import { countStatus, draftStatus, reviewRows, withoutClosed } from "./review-queue";
 import { Explanation } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import {
@@ -77,17 +77,18 @@ type LocalDeskFields = {
 type Desk = Omit<AdminDesk, keyof LocalDeskFields> & LocalDeskFields;
 
 // Keep the judged warning list while the version, text, evidence and warnings are all the same.
-const reviewed = ({ warnings, facts, claims, source_version }: Draft) =>
-  JSON.stringify([warnings, facts, claims, source_version]);
+const reviewed = ({ warnings, reapproval, facts, claims, source_version }: Draft) =>
+  JSON.stringify([warnings, reapproval, facts, claims, source_version]);
 function keepJudged(current: Desk | undefined, latest: Desk): Desk {
   if (!current) return latest;
-  const prior = new Map(current.articles.filter(row => row?.warnings).map(row => [row.id, row]));
+  const prior = new Map(current.articles.filter(row => row?.warnings || row?.reapproval).map(row => [row.id, row]));
   if (!prior.size) return latest;
   const articles = latest.articles.map(row => {
-    const old = row?.warnings && prior.get(row.id);
+    const old = prior.get(row?.id);
     if (!old || old.version !== row.version || !sixKeys.every(field => old[field] === row[field]) ||
         reviewed(old) !== reviewed(row)) return row;
-    return { ...row, warnings: old.warnings };
+    return { ...row, ...(old.warnings && { warnings: old.warnings }),
+      ...(old.reapproval && { reapproval: old.reapproval }) };
   });
   return { ...latest, articles };
 }
@@ -313,13 +314,14 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         data.interests?.scope !== (sharedDaily ? "manual" : "daily")) {
       delete data.interests;
     }
+    const real = Date.parse(data.server_now ?? "") || snapshot;
     if (!sharedDaily) {
-      const ref = resolveReferenceNowMs(data, snapshot);
-      return { ...data, snapshot: ref ?? snapshot };
+      const ref = resolveReferenceNowMs(data, snapshot) ?? snapshot;
+      return { ...data, articles: withoutClosed(data.articles, ref, real), snapshot: ref };
     }
     const virtual = Date.parse(data.manual_now ?? "");
     if (!data.manual_day || !Number.isFinite(virtual)) throw 403;
-    return { ...data, snapshot: virtual };
+    return { ...data, articles: withoutClosed(data.articles, virtual, real), snapshot: virtual };
   };
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
@@ -342,7 +344,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
     setEpoch(n => n + 1);
     setDesk(current => keepJudged(current, latest));
   };
-  const unsure = useRef<{ name: string; id: unknown; version: unknown }>(undefined);
+  const unsure = useRef<{ name: string; verb: string; id: unknown; version: unknown; action: unknown }>(undefined);
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
   const [report, setReport] = useState("");
   const [busy, setBusy] = useState(false);
@@ -415,11 +417,18 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
       unsure.current = undefined;
       if (!sent) return "";
       const row = latest.articles.find(a => a?.id === sent.id);
-      if (!row) return sent.name + "は一覧にありません。承認の結果を確認できません。";
+      if (!row) return sent.name + "は一覧にありません。" + sent.verb + "の結果を確認できません。";
       // The version also changes for other reasons. Only the history shows this approval.
-      return Array.isArray(row.history) && row.history.some(h => h?.version === sent.version && h.action === "approve")
-        ? sent.name + "は承認済みです。"
-        : sent.name + "の承認は、更新した時点で記録されていません。内容を確認してから操作してください。";
+      const actions = Array.isArray(row.history)
+        ? row.history.filter(h => h?.version === sent.version).map(h => h.action) : [];
+      if (!actions.includes(sent.action as string)) {
+        return sent.name + "の" + sent.verb + "は、更新した時点で記録されていません。" +
+          (actions.length ? "同じ版に別の操作が記録されています。" : "") + "内容を確認してから操作してください。";
+      }
+      // It may have been withdrawn since, or no longer count for this run.
+      return ["APPROVED", "PUBLISHED"].includes(row.state) && !row.reapproval
+        ? sent.name + "は" + sent.verb + "済みです。"
+        : sent.name + "の" + sent.verb + "は記録されましたが、その後に状態が変わりました。現在の状態を確認してください。";
     });
 
   const dispatchSend = async (
@@ -437,11 +446,12 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
     }
     if (locked.current || stale) return;
     const approved = typeof confirmation === "string" ? "" : `「${shortTitle(confirmation.title)}」（原稿 v${confirmation.edition}）`;
+    const { verb, note = "" } = typeof confirmation === "string" ? { verb: "" } : confirmation;
     if (typeof confirmation === "string" && !skipNativeConfirm && !window.confirm(confirmation)) return;
     deskEpoch.current += 1;
     let advanced = false;
     await perform(async () => {
-      const { id, version } = { id: undefined, version: undefined, ...payload };
+      const { id, version, action } = { id: undefined, version: undefined, action: undefined, ...payload };
       if (approved) {
         // The server accepts an approval after the day or other terms change. Compare them first.
         let latest: Desk;
@@ -449,14 +459,15 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
           latest = await loadDesk();
         } catch (error) {
           if (error === 401 || error === 403 || error === 409) throw error;
-          return "最新の内容を確認できないため、" + approved + "の承認を送信していません。もう一度お試しください。";
+          return "最新の内容を確認できないため、" + approved + "の" + verb + "を送信していません。もう一度お試しください。";
         }
         const row = (from?: Desk) => JSON.stringify(from?.articles.find(a => a?.id === id));
         if (row(latest) !== row(desk)) {
           reload(latest);
-          return "内容または掲載の条件が変わったため、" + approved + "の承認を送信していません。もう一度確認してください。";
+          return "内容または掲載の条件が変わったため、" + approved + "の" + verb + "を送信していません。もう一度確認してください。";
         }
       }
+      const done = approved + "を" + verb + "しました。" + note;
       let saved = false;
       try {
         const r = await admin<{ ok: boolean }>(path, payload).finally(() => {
@@ -474,19 +485,19 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
           onSaved();
         }
         setPinned(!!approved);
-        return approved ? approved + "を承認しました。" : "更新しました。";
+        return approved ? done : "更新しました。";
       } catch (error) {
         if (approved && !saved && ![400, 401, 403].includes(error as number)) {
           // The approval may have taken effect, even after a conflict. Only a successful refresh can tell.
-          unsure.current = { name: approved, id, version };
+          unsure.current = { name: approved, verb, id, version, action };
           setStale(true);
           return error === 409
-            ? "状態が変わりました。最新の情報に更新してから操作してください。" + approved + "が承認済みかどうかも、「更新」で確認できます。"
-            : approved + "を承認できたか確認できません。再送せず「更新」で確認してください。更新に成功するまで操作を停止しています。";
+            ? "状態が変わりました。最新の情報に更新してから操作してください。" + approved + "が" + verb + "済みかどうかも、「更新」で確認できます。"
+            : approved + "を" + verb + "できたか確認できません。再送せず「更新」で確認してください。更新に成功するまで操作を停止しています。";
         }
         if (saved && (error === 401 || error === 403)) {
           setDesk(undefined);
-          return (approved ? approved + "を承認しました。" : "保存しました。") + "最新の情報を確認するにはログインし直してください。";
+          return (approved ? done : "保存しました。") + "最新の情報を確認するにはログインし直してください。";
         }
         // Do not remount unrelated edits after a confirmed save followed by a failed read.
         // Remove the affected row and block writes until the next successful refresh.
@@ -498,7 +509,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
               a?.reserve_suggestion ? { ...a, reserve_suggestion: false } : a),
           });
           setStale(true);
-          return (approved ? approved + "を承認しましたが、" : "保存しましたが、") + "表示は更新前です。「更新」で最新の原稿を取得してください。";
+          return (approved ? approved + "を" + verb + "しましたが、" : "保存しましたが、") + "表示は更新前です。「更新」で最新の原稿を取得してください。";
         }
         if (saved) {
           setDesk(undefined);

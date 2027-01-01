@@ -1,7 +1,7 @@
 import { freshnessHours, freshnessLabel } from "./freshness";
-import { draftStatus, publicationLabel, reserveLabel, slotStatus, warningCounts } from "./review-queue";
+import { damaged, draftStatus, publicationLabel, reserveLabel, slotStatus, warningCounts } from "./review-queue";
 import { useId, useState } from "react";
-import { canHideDamagedDraft, isSix, sixFields, sixKeys, validDraftRow, validSixText } from "./article-format";
+import { canHideDamagedDraft, isSix, reapprovalOf, sixFields, sixKeys, validSixText } from "./article-format";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
 import {
@@ -190,12 +190,7 @@ type ReviewProps = {
 };
 
 export function DailyReview(props: ReviewProps) {
-  const { item, duplicateId } = props;
-  if (duplicateId || !validDraftRow(item) ||
-      ((item.state === "APPROVED" || item.state === "PUBLISHED") && hasMalformedCorrection(item))) {
-    return <DamagedReview {...props} />;
-  }
-  return <ReviewForm {...props} />;
+  return damaged(props) ? <DamagedReview {...props} /> : <ReviewForm {...props} />;
 }
 
 function DamagedReview({ item, duplicateId, send }: ReviewProps) {
@@ -206,7 +201,7 @@ function DamagedReview({ item, duplicateId, send }: ReviewProps) {
   const title = typeof item.title === "string" ? item.title.trim() : "";
   const id = typeof item.id === "string" ? item.id.trim() : "";
   const version = typeof item.version === "number" ? item.version : "";
-  const place = !canHide ? "" : item.state === "PUBLISHED" ? "掲載中　" : "掲載待ち　";
+  const place = !canHide ? "" : item.state === "PUBLISHED" ? "掲載中　" : item.publication_day === null ? "掲載候補なし　" : "掲載待ち　";
   function hide() {
     if (!canHide || !reason.trim()) return;
     void send("decision", {
@@ -241,12 +236,17 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const [reason, setReason] = useState("");
   const six = isSix(item);
   const fields: Record<string, string> = six ? sixFields : articleFields;
-  const discussion = item.state === "READY" && Boolean(item.discussion?.trim());
-  const needsCheck = discussion || Boolean(item.flags.length);
+  // The earlier approval does not count here. Everything is confirmed once more.
+  const again = draftStatus(item) === "REAPPROVE" ? reapprovalOf(item) : undefined;
+  const unreadable = item.state === "APPROVED" && item.reapproval !== undefined && !reapprovalOf(item);
+  const waiting = item.state === "READY" || !!again;
+  const warnings = again ? again.warnings : item.warnings;
+  const discussion = waiting && Boolean(item.discussion?.trim());
+  const needsCheck = !!again || discussion || Boolean(item.flags.length);
   // Same-version refreshes can also replace a question or warning. Do not revive
   // a previous check if the original projection later returns.
   const flags = item.flags.map(f => [f.claim, f.code, item.claims[f.claim - 1]?.text]);
-  const key = JSON.stringify([item.id, item.version, item.state, six,
+  const key = JSON.stringify([item.id, item.version, item.state, again?.confirmation, six,
     six ? sixKeys.map(field => item[field]) : item.discussion, flags]);
   const [human, setHuman] = useState("unknown");
   // Everything else the operator approves. The server does not recheck most of it.
@@ -254,8 +254,10 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const position = slotStatus(item);
   const reserve = reserveLabel(item);
   const publication = publicationLabel(item);
-  const publicationNote = item.publication_day
-    ? `候補日は、当日の再判定${sharedDaily ? "" : "や掲載枠"}によって変わることがあります。`
+  const publicationDay = again ? again.first_day : item.publication_day;
+  const publicationNote = publicationDay
+    ? `候補日は、当日の再判定${sharedDaily ? "" : "や掲載枠"}によって変わることがあります。` +
+      (again && again.last_day > again.first_day ? `載らなかった場合は、最長で ${again.last_day} の朝刊まで候補になります。` : "")
     : item.publication_day === undefined ? "掲載できるかどうかも確認できません。"
     : item.state === "READY" ? "今承認しても、掲載できる朝刊はありません。" : "今の条件で掲載できる朝刊はありません。";
   const slots = item.slots
@@ -264,18 +266,18 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const carry = (item.carried ? "前回の締切から繰り越した原稿です。" : "") +
     (reserve && `翌日への繰越候補です。${item.approval_day}分には別の承認済み原稿があります。`) +
     (item.fact_replay ? "補完稿の掲載は当日限りです。翌日に繰り越しません。" : "");
-  const terms = six ? JSON.stringify([item.edition, item.date, publication, item.approval_day, item.approval_last, item.approval_closed, item.expired, item.carried,
+  const terms = six || again ? JSON.stringify([item.edition, item.date, publication, item.approval_day, item.approval_last, item.approval_closed, item.expired, item.carried,
     reserve, item.fact_replay, item.slots, position, sharedDaily, human, epoch]) : "";
   // A reload keeps the identity of unchanged warnings.
-  const initial = { key, terms, warnings: item.warnings, checked: false, lapsed: false,
+  const initial = { key, terms, warnings, checked: false, lapsed: false,
     decisions: {} as Partial<Record<string, WarningReview["decision"]>> };
   const [confirmation, setConfirmation] = useState(initial);
   const lapsed = confirmation.lapsed || confirmation.checked;
-  if (confirmation.key !== key || confirmation.warnings !== item.warnings) setConfirmation({ ...initial, lapsed });
+  if (confirmation.key !== key || confirmation.warnings !== warnings) setConfirmation({ ...initial, lapsed });
   else if (confirmation.terms !== terms) setConfirmation({ ...confirmation, terms, checked: false, lapsed });
   const { checked, decisions } = confirmation;
-  const blocked = item.warnings?.some(w => decisions[w.id] !== "ok");
-  const counts = warningCounts(item.warnings, decisions);
+  const blocked = warnings?.some(w => decisions[w.id] !== "ok");
+  const counts = warningCounts(warnings, decisions);
   const [editingArticle, setEditingArticle] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(false);
   const [unsentProposal, setUnsentProposal] = useState(false);
@@ -290,8 +292,8 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const provenance = resolveArticleProvenance(item, sourceDisplayNames);
   const hours = freshnessHours(item.freshness_hours);
   const origin = item.fact_replay ? "ニュース・事実補完" : item.release_granted ? "ニュース" : "論文";
-  const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit;
-  const canRewrite = item.returnable === true && !audit;
+  const canEdit = !malformedCorrection && canDirectEditHold(item) && !audit && !unreadable;
+  const canRewrite = item.returnable === true && !audit && !again;
   const reasonLength = Array.from(reason.trim()).length;
   const rewriteTooLong = reasonLength > 300;
   function openClaim(claimNumber: number) {
@@ -311,9 +313,14 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
     actions.push(["approve", six ? "この版を承認" : q ? "記事のみ承認" : "記事を承認"]);
     if (q) actions.push(["approve_both", "記事と設問を承認"]);
   }
+  if (again) {
+    actions.push(["approve", six ? "この版を再承認" : q ? "記事のみ再承認" : "記事を再承認"]);
+    if (q) actions.push(["approve_both", "記事と設問を再承認"]);
+  }
   if (item.state === "READY" || (item.state === "HELD" && !item.release_hold)) actions.push(["reject", "却下"]);
   if (canRewrite) actions.push(["rewrite", item.state === "REJECTED" ? "却下を取り消して差し戻し" : "差し戻し"]);
-  if (item.state === "APPROVED" && !item.publication_closed && q && !item.with_question && (!daily || item.facts?.length))
+  // Without a morning to appear in, the question has nothing to join.
+  if (item.state === "APPROVED" && item.publication_day !== null && !item.publication_closed && q && !item.with_question && (!daily || item.facts?.length))
     actions.push(["approve_question", "設問を追加承認"]);
   const scheduleQuestion = item.state === "PUBLISHED" && item.can_schedule_question === true &&
     !item.question_scheduled_for && !item.with_question && q && item.facts?.length;
@@ -321,7 +328,8 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   if (["PUBLISHED", "APPROVED"].includes(item.state)) actions.push(["hide", "取り下げ"]);
   const timed = !!item.judge && (actions.length > 0 || canEdit);
   const timer = useReviewClock(timed, false);
-  const approving = six && actions.some(([action]) => action === "approve");
+  const approving = (six || !!again) && actions.some(([action]) => action === "approve");
+  const verb = again ? "再承認" : "承認";
   const edition = item.edition ?? item.version;
   const submit: Send = (path, payload, confirmation) => send(
     path,
@@ -332,7 +340,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
     <details className={styles.story} name="active-draft" onToggle={e => {
       timer.onToggle(e);
       // Opening another draft closes this one. Keep its judgements and edits, not its final check.
-      if (six && checked && e.target === e.currentTarget && !e.currentTarget.open)
+      if (approving && checked && e.target === e.currentTarget && !e.currentTarget.open)
         setConfirmation(prev => ({ ...prev, checked: false, lapsed: true }));
     }}>
       <ReviewSummary
@@ -341,8 +349,17 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
         warnings={counts}
         date={publication || item.approval_closed ? item.date : item.approval_day ?? item.date} version={edition}
       />
-      {position && (item.state === "READY" || item.publication_closed) && <p className={styles.note} data-tone="action">{position}</p>}
-      {item.state === "APPROVED" && publication && (
+      {position && (waiting || item.publication_closed) && <p className={styles.note} data-tone="action">{position}</p>}
+      {again && (
+        <p className={styles.note} data-tone="action">
+          <strong>もう一度承認が必要です。</strong><br />
+          この承認は、現在の運転と掲載先に対するものと確認できないため、掲載に使えません。内容を確認し直して承認してください。以前の警告の判断と確認は引き継ぎません。
+        </p>
+      )}
+      {unreadable && (
+        <p className={styles.note} data-tone="stop" role="alert">再承認の情報の形式を確認できないため、再承認できません。「更新」で再取得してください。</p>
+      )}
+      {item.state === "APPROVED" && publication && !again && (
         <p className={styles.note} data-tone={item.publication_day === null ? "action" : undefined}>{publication}　{publicationNote}</p>
       )}
       {item.state === "PUBLISHED" && item.question_scheduled_for && (
@@ -512,8 +529,8 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
           if (!nextOpen) setSelected(null);
         }}
       />
-      {item.warnings && (
-        <WarningPanel warnings={item.warnings} decisions={decisions}
+      {warnings && (
+        <WarningPanel warnings={warnings} decisions={decisions}
           choose={({ id, decision }) => setConfirmation(prev => ({
             ...prev, decisions: { ...prev.decisions, [id]: decision },
           }))} />
@@ -545,6 +562,9 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
             : "承認・却下や編集とは別に集計します。"}</Explanation>
         </div>
       )}
+      {canEdit && again && (
+        <p className={styles.note}>本文を保存すると承認が外れ、再照合に回ります。通過後に改めて承認が必要です。</p>
+      )}
       {canEdit && (
         <Editor
           item={item}
@@ -554,7 +574,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
           unsentProposalWarning={unsentProposal && Boolean(correctionArticle) && item.state === "HELD"}
         />
       )}
-      {canEdit && q && (
+      {canEdit && q && !again && (
         <Editor item={item} send={submit} quiz setDirty={setEditingQuestion} blocked={editingArticle} />
       )}
       {(editingArticle || editingQuestion) && (
@@ -571,10 +591,17 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
                 <div><dt>掲載先</dt><dd>{sharedDaily ? "本人用・手動運転の読者画面" : "日次配信の読者画面"}</dd></div>
                 <div><dt>元の配信予定日</dt><dd>{item.date}</dd></div>
                 <div><dt>掲載候補日</dt><dd>
-                  <b>{item.publication_day ? `${item.publication_day}（予定）` : item.publication_day === null ? "掲載候補なし" : "不明"}</b>　{publicationNote}
+                  <b>{publicationDay ? `${publicationDay}（予定）` : publicationDay === null ? "掲載候補なし" : "不明"}</b>　{publicationNote}
                 </dd></div>
+                {again && <>
+                  <div><dt>承認の締切</dt><dd>{again.approve_by.slice(0, 10)} 6時45分まで{sharedDaily && "（この運転の仮想時刻）"}</dd></div>
+                  <div><dt>承認の実期限</dt><dd>{again.valid_until.slice(0, 10)} {again.valid_until.slice(11, 19)}（実時刻）　この時刻になると承認できず、承認済みでも新たに掲載されません。</dd></div>
+                </>}
+                {again && q && <div><dt>設問</dt><dd>{item.with_question
+                  ? <>以前に承認済みです。<strong>「記事のみ再承認」を選ぶと、設問の承認は外れます。</strong></>
+                  : "未承認です。「記事と設問を再承認」を選ぶと、設問も承認します。"}</dd></div>}
                 {(slots || carry) && <div><dt>{slots ? "枠・繰越" : "繰越"}</dt><dd>{slots}{carry}</dd></div>}
-                {item.warnings && <div><dt>警告</dt><dd>
+                {warnings && <div><dt>警告</dt><dd>
                   未判断 {counts.open}件（根拠・前提 {counts.evidence}件、数値 {counts.numbers}件）　要修正 {counts.fix}件
                   {blocked && <strong>すべて「問題なし」と判断するまで承認できません。</strong>}
                 </dd></div>}
@@ -585,12 +612,12 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
           {approving && confirmation.lapsed && !checked && (
             <p className={styles.note} data-tone="action" role="status">承認する内容や誤りの評価、運転の状態、開いている原稿などが変わったため、確認を解除しました。もう一度確認してください。</p>
           )}
-          {needsCheck && item.state === "READY" && (
+          {needsCheck && waiting && (
             <label>
               <input type="checkbox" checked={checked} onChange={(e) => setConfirmation({ ...confirmation, checked: e.target.checked, lapsed: false })} />
-              {discussion
+              {again && "掲載先・版・候補日・期限を確認し直し、"}{discussion
                 ? `${item.flags.length ? "指摘された主張を出典と照合し、" : ""}${six ? "考える問い" : "議論の問い"}を確認しました`
-                : "指摘された主張を出典と照合しました"}
+                : item.flags.length ? "指摘された主張を出典と照合しました" : "原稿の内容を確認しました"}
             </label>
           )}
           <label>
@@ -621,25 +648,27 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
               <Button
                 key={action}
                 variant={action.startsWith("approve") || audit ? "default" : "outline"}
-                aria-describedby={approving && action === "approve" ? `${uid}-approval` : undefined}
+                aria-describedby={approving && action.startsWith("approve") ? `${uid}-approval` : undefined}
                 disabled={
                   malformedCorrection || editingArticle || editingQuestion || (!action.startsWith("approve") && !reason.trim()) ||
                   (action === "rewrite" && rewriteTooLong) ||
                   (audit && human === "unknown") ||
-                  (action.startsWith("approve") && item.state === "READY" && (blocked || (needsCheck && !checked)))
+                  (action.startsWith("approve") && waiting && (blocked || (needsCheck && !checked)))
                 }
                 onClick={() =>
                   void submit(
                     "decision",
                     {
                       id: item.id, version: item.version, action, reason: reason.trim(), confirmed: action === "rewrite" || checked,
-                      ...(action === "approve" && item.warnings && !blocked
-                        ? { warning_reviews: item.warnings.map(({ id }) => ({ id, decision: "ok" } satisfies WarningReview)) } : {}),
+                      ...(again && action.startsWith("approve") ? { reapproval_confirmation: again.confirmation } : {}),
+                      ...(action === "approve" && warnings && !blocked
+                        ? { warning_reviews: warnings.map(({ id }) => ({ id, decision: "ok" } satisfies WarningReview)) } : {}),
                       ...(discussion && checked && (action === "approve" || action === "approve_both")
                         ? { confirmed_article_format: six ? "six" : "legacy" } : {}),
                     },
-                    approving && action === "approve"
-                      ? { title: item.title, edition }
+                    approving && ["approve", "approve_both"].includes(action)
+                      ? { title: item.title, edition, verb,
+                          note: again && q ? action === "approve" ? "設問は承認していません。" : "設問も承認しました。" : undefined }
                       : action === "approve_question" && scheduleQuestion
                       ? "「" + item.title + "」の設問を承認しますか？ 翌朝7時の更新で追加されます。記事の掲載日は変わりません。"
                       : action === "rewrite"
