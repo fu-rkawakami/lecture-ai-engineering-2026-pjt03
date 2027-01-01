@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Failure, interest, type Card } from "./api";
 
 function unavailable(error: unknown) {
-  return error instanceof Failure && ([401, 403, 404].includes(error.status) || error.code === "RUN_CHANGED");
+  return error instanceof Failure && [401, 403, 404].includes(error.status);
 }
 
 export function InterestButton({ card }: { card: Card }) {
@@ -17,7 +17,7 @@ export function InterestButton({ card }: { card: Card }) {
     const controller = new AbortController();
     const { signal } = controller;
     interest(card, signal).catch(error => {
-      if (!signal.aborted && error instanceof Failure && error.status === 409 && !unavailable(error)) return interest(card, signal);
+      if (!signal.aborted && error instanceof Failure && error.status === 409) return interest(card, signal);
       throw error;
     }).then(value => {
       if (!controller.signal.aborted) setSelected(value);
