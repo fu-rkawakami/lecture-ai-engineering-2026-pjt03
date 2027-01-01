@@ -121,7 +121,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         row.update(state="RECHECK", with_question=False, review_version=version + 1, retry_at=0)
         warnings.set_proof(row["evidence"])
         row.pop("judge_hold", None)
-        for k in ("seal", "approved_at", "issue", "proof_binding"):
+        for k in ("seal", "approved_at", "approval", "issue", "proof_binding"):
             row.pop(k, None)
     elif kind == "question" and item.get("question") and values.keys() == QUIZ.keys():
         item["question"] = dict(values, topic=item["topic"])

@@ -1,6 +1,6 @@
 """Opt-in editorial path for one operator-matched release. No scheduled retries."""
 
-from pjt03.common.clock import closed, millis
+from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import material_end
 from pjt03.daily import early
@@ -90,6 +90,31 @@ def allowed(binding, rights, now):
         and fulltext.permitted(binding, rights, now)
         and not closed(now, rights["until"], binding["until"], plan["until"])
     )
+
+
+def publication_end(row, binding, permit):
+    """The first real moment, in ms, that ends any permission or storage behind this article.
+
+    Editing deadlines follow the business clock and are not read here. A source that should
+    have an end but has none is refused. Only a scope may be granted without a closing date.
+    """
+    try:
+        plan = binding.get("discovery_plan")
+        scopes = [permit.until, binding["until"], *([plan["until"]] if plan else [])]
+        ends = [row["retention_until"] * 1000]
+        if "release" in row:
+            rights = row["release"]["rights"]
+            ends.append(rights["until"])
+            if "document" in rights:
+                rule = binding["fulltext_grants"][rights["event"]]
+                ends += [rule["store"], rule["publish"]]
+            if "record_grant" in rights:
+                ends.append(binding["record_grants"][rights["record_grant"]]["until"])
+        if any(type(end) is not int for end in ends):
+            raise TypeError
+    except KeyError, TypeError:
+        raise Hold("PERMISSION_CHANGED") from None
+    return earliest(*scopes, *ends)
 
 
 class ReleaseCalls(Calls):

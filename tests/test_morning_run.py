@@ -176,11 +176,11 @@ def test_morning_reloads_once_if_issue_conflicts(env, monkeypatch):
     commit = Desk._commit
     attempts = []
 
-    def race(self, issue, *rows):
+    def race(self, issue, *rows, **options):
         attempts.append(issue["sk"])
         if len(attempts) == 1:
             raise Conflict
-        return commit(self, issue, *rows)
+        return commit(self, issue, *rows, **options)
 
     monkeypatch.setattr(Desk, "_commit", race)
     assert run(env, "morning") == "NO_PUBLICATION"
@@ -230,12 +230,12 @@ def test_conflict_retry_cannot_write_after_takeover(env, monkeypatch):
     commit = Desk._commit
     attempts = []
 
-    def takeover(self, issue, *rows):
+    def takeover(self, issue, *rows, **options):
         attempts.append(issue["sk"])
         if len(attempts) == 1:
             successor.acquire(store.get("SETUP", "READY")["grant"])
             raise Conflict
-        return commit(self, issue, *rows)
+        return commit(self, issue, *rows, **options)
 
     monkeypatch.setattr(Desk, "_commit", takeover)
     assert run(env, "morning") == "LEASE_LOST"

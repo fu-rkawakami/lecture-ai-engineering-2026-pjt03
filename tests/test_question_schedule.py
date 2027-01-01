@@ -119,10 +119,10 @@ def test_withdrawal_wins_race_with_morning_cas(desk, monkeypatch):
     desk.clock.at = NEXT
     commit = desk._commit
 
-    def race(issue, *rows):
+    def race(issue, *rows, **options):
         other = Desk(desk.store, desk.clock, desk.permit)
         other.decide("a", other.admin()[0]["version"], "hide", "取り下げ")
-        commit(issue, *rows)
+        commit(issue, *rows, **options)
 
     with monkeypatch.context() as patch:
         patch.setattr(desk, "_commit", race)

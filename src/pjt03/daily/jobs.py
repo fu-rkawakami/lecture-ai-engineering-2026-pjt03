@@ -493,11 +493,15 @@ def _monitor(desk):
     key = now.date().isoformat()
     row = desk.store.get("MONITOR", key)
     if row:
+        if row.get("target") != desk.target:
+            raise Hold("STORE_CONFLICT")
         return row
     issue = desk.store.get("ISSUE", key)
     check = desk.store.get("WEB_CHECK", key)
     items, _ = desk.listing()
     ids = [item["id"] for item in items if item["date"] == key]
+    if issue.get("target") != desk.target:
+        issue, ids = {}, []  # Another run published these. They stay readable but do not count.
     if (now.hour, now.minute) != (7, 15):
         reason = "MONITOR_LATE"
     elif not issue:
@@ -514,6 +518,7 @@ def _monitor(desk):
         published=len(ids),
         reason=reason,
         at=millis(now),
+        **({"target": desk.target} if desk.target else {}),
     )
     desk.store.commit(row, active_grant=desk.permit.grant)
     return row
