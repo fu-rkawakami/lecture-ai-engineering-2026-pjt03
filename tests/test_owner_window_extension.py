@@ -434,6 +434,8 @@ def test_independent_shorter_deadlines_win_and_rechecked(isolated, window_env, m
         io = rehearsal.get()
         assert runtime.credential("google") == "isolated-transport"
         assert io.send(SOL, {}).status == 200
+        clock.at = pre_send_end - timedelta(milliseconds=1)
+        assert io.send(SOL, {}).status == 200
         clock.at = pre_send_end
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             io.send(SOL, {})
@@ -1241,11 +1243,14 @@ def test_owner_openai_requires_separate_live_grant(window_env):
     with pytest.raises(Hold, match="ROUTE_DENIED"):
         io.send("google", {})
     assert not calls
-    clock.at = OWNER_EXTENSION_STOP - timedelta(milliseconds=1)
+    clock.at = OWNER_EXTENSION_STOP - timedelta(seconds=190, milliseconds=1)
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         io.send(SOL, {})
     _confirm_continuity(run)
     assert io.send(SOL, {}).status == 200
+    clock.advance(0.001)
+    with pytest.raises(shared_io.SendRefused, match="PERMISSION_CHANGED"):
+        io.send(SOL, {})
     clock.at = OWNER_EXTENSION_STOP
     with pytest.raises((Hold, ApiError)):
         io.send(SOL, {})
