@@ -155,6 +155,15 @@
   border-radius: 4px;
   font-weight: 700;
 }
+.byline .fixes {
+  margin-left: 8px;
+  color: #8c1f2c;
+  background: #fdf0f1;
+  border: 1px solid #e5b3ba;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-weight: 700;
+}
 @media (max-width: 700px) {
-  .byline .flagged, .byline .reserve { margin-left: 5px; }
+  .byline .flagged, .byline .reserve, .byline .fixes { margin-left: 5px; }
 }

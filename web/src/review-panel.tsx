@@ -17,6 +17,7 @@ const state: Record<string, string> = {
   HELD: "要修正",
   EDIT_CLOSED: "修正受付終了",
   APPROVED: "掲載待ち",
+  NO_CANDIDATE: "掲載候補なし",
   PUBLISHED: "掲載中",
   HIDDEN: "取り下げ",
   REJECTED: "却下",
@@ -28,9 +29,10 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, publication, flagCount, warnings }: {
   status: string; title: string; primary: number | null; origin: string;
-  date: string; version: number; position?: string; reserve?: string; flagCount?: number;
+  date: string; version: number; position?: string; reserve?: string; publication?: string; flagCount?: number;
+  warnings?: { open: number; evidence: number; numbers: number; fix: number };
 }) {
   const ready = status === "READY" || status === "CARRIED";
   const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD"].includes(status));
@@ -46,7 +48,9 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
           {showFlags && <b className={ui.flagged}>要照合 {flagCount}件</b>}
-          {ready && !reserve && <span>朝7時の掲載候補</span>}
+          {ready && !!warnings?.open && <b className={ui.flagged}>警告・未判断 {warnings.open}件（根拠・前提 {warnings.evidence}件、数値 {warnings.numbers}件）</b>}
+          {ready && !!warnings?.fix && <b className={ui.fixes}>警告・要修正 {warnings.fix}件</b>}
+          {publication && status !== "NO_CANDIDATE" && <span>{publication}</span>}
         </span>
       </span>
       <time dateTime={date}>{date}</time>

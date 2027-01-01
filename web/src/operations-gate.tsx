@@ -40,6 +40,8 @@ export function OperationsGate() {
   const [runState, setRunState] = useState<RunState>("open");
   // Keep the page of the same run behind the pause notice, including unsaved edits.
   const [kept, setKept] = useState(false);
+  // The server accepts an approval confirmed before a pause. Opening again ends it here.
+  const [opened, setOpened] = useState(0);
   const [checkNote, setCheckNote] = useState("");
   const checks = useRef(0);
   const found = useRef<string>(undefined);
@@ -58,6 +60,7 @@ export function OperationsGate() {
     left.current = false;
     setCurrentRun(found.current);
     setKept(true);
+    setOpened(n => n + 1);
     setRunState("open");
   }
   async function checkRun(switched: boolean) {
@@ -203,7 +206,7 @@ export function OperationsGate() {
     );
   }
   const content = manage
-    ? <Operations run={currentRun()} sharedDaily={sharedDaily} privateFeatures={privateFeatures} actions={actions} />
+    ? <Operations run={currentRun()} opened={opened} sharedDaily={sharedDaily} privateFeatures={privateFeatures} actions={actions} />
     : <Reader sharedDaily={sharedDaily} manualDay={manualDay} actions={actions} operator={role === "operator"} />;
   return (
     <>
