@@ -13,6 +13,7 @@ const state: Record<string, string> = {
   EXPIRED: "期限切れ",
   NOT_LISTED: "掲載見送り",
   CARRIED: "繰り越し中",
+  REAPPROVE: "再承認待ち",
   AUDIT: "評価専用",
   HELD: "要修正",
   EDIT_CLOSED: "修正受付終了",
@@ -34,8 +35,8 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
   date: string; version: number; position?: string; reserve?: string; publication?: string; flagCount?: number;
   warnings?: { open: number; evidence: number; numbers: number; fix: number };
 }) {
-  const ready = status === "READY" || status === "CARRIED";
-  const showFlags = Boolean(flagCount && flagCount > 0 && ["READY", "CARRIED", "HELD"].includes(status));
+  const ready = ["READY", "CARRIED", "REAPPROVE"].includes(status);
+  const showFlags = Boolean(flagCount && flagCount > 0 && (ready || status === "HELD"));
   const tone = toneOfStatus(status);
   const label = status === "APPROVED" && publication === unknownDay ? "承認済み" : state[status] ?? status;
   return (
