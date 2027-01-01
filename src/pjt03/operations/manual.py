@@ -28,12 +28,19 @@ def current(store, clock, owner, *, stopped=False):
         return None
     if marker["owner"] != digest(encoded(owner)):
         raise ApiError(403, "FORBIDDEN")
-    if isinstance(store, Window) and store.run_id != marker["run_id"]:
-        raise ApiError(409, "RUN_CHANGED")
     if not isinstance(store, Window):
         store = Window(store, marker["run_id"])
+    elif store.run_id != marker["run_id"]:
+        raise ApiError(409, "RUN_CHANGED")
     run = Run(store, clock, marker)
     run.check(stopped=stopped)
+    return run
+
+
+def named(run, run_id):
+    """Refuse a request unless the run ID it was made with is still the current one."""
+    if not run or run.marker["run_id"] != run_id:
+        raise ApiError(409, "RUN_CHANGED")
     return run
 
 
@@ -69,9 +76,7 @@ class Run:
 
 def switch(store, clock, owner, run_id, *, enabled):
     """Operator procedure. Stop or resume exactly this run, then read the state back."""
-    run = current(store, clock, owner, stopped=True)
-    if not run or run.marker["run_id"] != run_id:
-        raise ApiError(409, "RUN_CHANGED")
+    run = named(current(store, clock, owner, stopped=True), run_id)
     setup = run.check(stopped=True)
     if enabled is ("paused" in setup):
         runtime.toggle(run.base, clock.now(), dict(revision=setup["revision"], enabled=enabled))

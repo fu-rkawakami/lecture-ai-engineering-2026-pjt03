@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 
-from pjt03.adapters.dynamo import Store, pack
+from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import JST, Clock, millis, utc
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import RETENTION, rehearsal
@@ -94,20 +94,11 @@ def start(store, clock, owner, *, day=None, replace=None):
             raise ApiError(409, "UNAVAILABLE")
         checks = [same_revision(old, ("SETUP", "READY"), last["revision"])]
         for sk in ("openai", "google", "web_search", "dev_openai", "dev_google", "dev_web_search"):
+            key = old.prefix + "PROBE_STOP", sk
             if sk in stops:
-                checks.append(
-                    same_revision(old_base, (old.prefix + "PROBE_STOP", sk), stops[sk]["revision"])
-                )
+                checks.append(same_revision(old_base, key, stops[sk]["revision"]))
             else:
-                checks.append(
-                    dict(
-                        ConditionCheck=dict(
-                            TableName=old_base.table,
-                            Key=pack(dict(pk=old.prefix + "PROBE_STOP", sk=sk)),
-                            ConditionExpression="attribute_not_exists(pk)",
-                        )
-                    )
-                )
+                checks.append(old_base.absent(*key))
     marker = dict(
         pk=CURRENT[0],
         sk=CURRENT[1],

@@ -16,7 +16,7 @@ from pjt03.daily import early
 from pjt03.daily.jobs import tick
 from pjt03.daily.retention import expire, expire_news
 from pjt03.operations.morning import publish
-from pjt03.operations.runtime import active, client, ends_at, ledger, live
+from pjt03.operations.runtime import active, client, ends_at, ledger, live, served
 from pjt03.run_control.costs import scheduled_editorial
 
 
@@ -25,7 +25,7 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         began = clock.monotonic()
     now = clock.now().astimezone(JST)
     end = ends_at(store)
-    if store.settings != ledger() or store.table != store.settings.table:
+    if not served(store, ledger()):
         raise ValueError
     if lane == "morning" and store.settings.purpose != "daily":
         raise ValueError

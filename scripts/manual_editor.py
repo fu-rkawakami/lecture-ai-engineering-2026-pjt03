@@ -9,7 +9,7 @@ from botocore.config import Config
 
 from pjt03.common.clock import JST, utc
 from pjt03.common.config import Hold, digest
-from pjt03.operations.owner_window import CURRENT, same_revision
+from pjt03.operations.owner_window import CURRENT, SEND_KEY, same_revision
 from pjt03.operations.shared_io import SEND_MARGIN
 from pjt03.operations.shared_run import session
 
@@ -44,13 +44,13 @@ def invoke(aws, run, *, send_until: datetime, code_sha256: str):
         ):
             raise Hold("REVISION_MISMATCH")
         # Only a hash is stored. A later authorization invalidates the previous token.
-        previous = run.base.get(CURRENT[0], "SEND")
+        previous = run.base.get(*SEND_KEY)
         token = secrets.token_hex(32)
         stamp = int(end.timestamp())
         run.base.commit(
             dict(
-                pk=CURRENT[0],
-                sk="SEND",
+                pk=SEND_KEY[0],
+                sk=SEND_KEY[1],
                 revision=previous.get("revision", 0),
                 token_hash=digest(token.encode()),
                 run_id=run.marker["run_id"],

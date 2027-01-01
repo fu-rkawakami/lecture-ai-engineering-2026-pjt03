@@ -16,7 +16,7 @@ from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, interests, trial
 from pjt03.operations.owner_window import enabled
-from pjt03.operations.runtime import active, client, deadline, ends_at, ledger
+from pjt03.operations.runtime import active, client, deadline, ends_at, ledger, served
 from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Operation, Reader, Role
@@ -74,7 +74,7 @@ def request_body(event, limit):
 def count(store, day, article, metric):
     store.client.update_item(
         TableName=store.table,
-        Key=pack(dict(pk=store.partition("STATS"), sk=day + "#" + article)),
+        Key=store.key("STATS", day + "#" + article),
         UpdateExpression="ADD #metric :one",
         ExpressionAttributeNames={"#metric": metric},
         ExpressionAttributeValues=pack({":one": 1}),
@@ -200,8 +200,7 @@ def dispatch(store, clock, event, operator=False):
         ctx["apiId"] != os.environ["API_ID"]
         # December's own screens are closed. Only an enabled manual run answers here.
         or (not enabled() if manual_only else closed(clock.now(), deadline()))
-        or store.settings != ledger()
-        or store.table != store.settings.table
+        or not served(store, ledger())
     ):
         deny()
     query = _query(event.get("rawQueryString", ""))
