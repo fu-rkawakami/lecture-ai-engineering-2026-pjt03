@@ -236,11 +236,93 @@ test("operationStartDay excludes pre-operation days from monitor rate, alerts, a
     kind: "missing",
     label: "欠測",
   });
-  // M1: published: 0 with visible: null is unmeasured ("配信・追加なし"), never "欠測"
+  // M1: with an issue, visible: null could not be confirmed. It is never "欠測" or 0
   assert.deepEqual(
     classifyTrendCell(baseDay("2026-12-23", { published: 0, visible: null, monitor: "OK" }), "visible", ref),
-    { kind: "unmeasured", label: "—" },
+    { kind: "unconfirmed", label: "未確定" },
   );
+});
+
+test("an issue without a confirmed count is 未確定 in the summary, schedule and trend, and keeps its warning", () => {
+  const day = "2026-12-23";
+  const warnings = {
+    UNKNOWN: ["朝の掲載件数を確定できません", "warn"],
+    OK: ["朝の掲載件数を確定できません", null],
+    MISSING: ["掲載対象がありましたが、朝の掲載結果を確認できません", "critical"],
+    UNAPPROVED: ["未承認版の公開が検出されました", "critical"],
+    MISMATCH: ["掲載内容に不一致が検出されました", "critical"],
+    PARTIAL: ["一部のみ掲載されました", "warn"],
+  };
+  const integrityItems = (summary) =>
+    summary.attention.filter((item) => item.code.startsWith("PUBLICATION_"));
+  const published = (summary) => summary.milestones.find((m) => m.key === "published").value;
+  for (const [integrity, [headline, severity]] of Object.entries(warnings)) {
+    for (const clock of ["06:59:59", "07:00:00", "07:17:59", "07:18:00"]) {
+      for (const monitor of [null, "OK"]) {
+        for (const visible of [null, 0, 1]) {
+          const name = [integrity, clock, monitor, visible].join(" ");
+          const ref = jst(day, clock);
+          const d = baseDay(day, { publication_integrity: integrity, monitor, visible });
+          const summary = evaluateDaySummary(d, liveOpts(ref));
+          assert.equal(summary.headline, headline, name);
+          assert.equal(published(summary), "未確定", name);
+          assert.equal(summary.schedule.publicationMissing, false, name);
+          assert.deepEqual(
+            integrityItems(summary).map((item) => item.severity),
+            severity ? [severity] : [],
+            name,
+          );
+          const cell = { kind: "unconfirmed", label: "未確定" };
+          assert.deepEqual(classifyTrendCell(d, "published", ref), cell, name);
+          assert.deepEqual(
+            classifyTrendCell(d, "visible", ref),
+            visible === null ? cell : { kind: "value", value: visible },
+            name,
+          );
+
+          // A confirmed count, 0 included, is shown with the same warning.
+          for (const n of [0, 2]) {
+            const counted = { ...d, published: n };
+            const result = evaluateDaySummary(counted, liveOpts(ref));
+            assert.equal(published(result), `${n} 件`, name);
+            assert.equal(result.schedule.publicationUnconfirmed, false, name);
+            assert.deepEqual(
+              integrityItems(result).map((item) => item.severity),
+              severity ? [severity] : [],
+              name,
+            );
+            assert.deepEqual(classifyTrendCell(counted, "published", ref), { kind: "value", value: n }, name);
+          }
+        }
+      }
+    }
+  }
+
+  // No issue, or a normal one in the older format: unchanged.
+  for (const [clock, label, kind] of [
+    ["06:30:00", "掲載前", "before"],
+    ["07:00:00", "結果待ち", "waiting"],
+    ["07:18:00", "記録なし", "missing"],
+  ]) {
+    const ref = jst(day, clock);
+    const none = baseDay(day, { monitor: null });
+    assert.equal(published(evaluateDaySummary(none, liveOpts(ref))), label);
+    assert.equal(classifyTrendCell(none, "published", ref).kind, kind);
+    assert.equal(classifyTrendCell(none, "visible", ref).kind, kind);
+    const older = baseDay(day, { published: 2, visible: 2 });
+    const summary = evaluateDaySummary(older, liveOpts(ref));
+    assert.equal(summary.headline, "朝に2件掲載しました");
+    assert.equal(published(summary), "2 件");
+    assert.deepEqual(integrityItems(summary), []);
+  }
+
+  // The record of an issue also wins over "開始前".
+  const early = evaluateDaySummary(
+    baseDay(day, { state: null, publication_integrity: "UNKNOWN" }),
+    liveOpts(jst(day, "08:00:00"), { operationStartDay: "2026-12-24" }),
+  );
+  assert.equal(early.headline, "朝の掲載件数を確定できません");
+  assert.equal(published(early), "未確定");
 });
 
 test("summarizePipeline models 4-stage funnel and 3 stop groups with exact invariants", () => {

@@ -78,6 +78,8 @@ export type ScheduleEvaluation = {
   isBeforeMonitor: boolean;
   isMissingConfirmed: boolean;
   publicationMissing: boolean;
+  /** The issue was recorded, but how many it published cannot be confirmed. */
+  publicationUnconfirmed: boolean;
   monitorMissing: boolean;
   publicationLabel: string;
   monitorLabel: string;
@@ -171,6 +173,7 @@ export type TrendCellClassification =
   | { kind: "before"; label: "掲載前" }
   | { kind: "waiting"; label: "待ち" }
   | { kind: "missing"; label: "欠測" }
+  | { kind: "unconfirmed"; label: "未確定" }
   | { kind: "unmeasured"; label: "—" };
 
 export type ResolvedDiscoverySource = {
@@ -332,12 +335,17 @@ export function resolveReferenceNowMs(
     : null;
 }
 
+// Without an issue both are null. One in the older format has its count, but no integrity.
+export const hasIssue = (d: Pick<InsightsEvalDay, "published" | "publication_integrity">) =>
+  d.published !== null || !!d.publication_integrity;
+
 export function evaluateSchedule(
   day: string,
   referenceNowMs: number | null,
   published: number | null,
   monitor: string | null,
   operationStartDay?: string | null,
+  integrity?: string | null,
 ): ScheduleEvaluation {
   const isBeforeOperationStart = isBeforeStart(day, operationStartDay);
   const cutoffMs = parseDayBoundaryMs(day, "06:45:00");
@@ -366,24 +374,28 @@ export function evaluateSchedule(
   const isBeforeMonitor = hasClock && referenceNowMs < monitorMs;
   const isMissingConfirmed = hasClock && referenceNowMs >= missingMs;
 
+  const publicationUnconfirmed = published === null && !!integrity;
   const publicationMissing =
-    !isBeforeOperationStart && published === null && (isMissingConfirmed || monitor !== null);
+    !isBeforeOperationStart && published === null && !publicationUnconfirmed &&
+    (isMissingConfirmed || monitor !== null);
   const monitorMissing = !isBeforeOperationStart && monitor === null && isMissingConfirmed;
 
   const publicationLabel =
     published !== null
       ? `${published.toLocaleString("ja-JP")} 件`
-      : isBeforeOperationStart
-        ? "開始前"
-        : publicationMissing
-          ? "記録なし"
-          : !hasClock
-            ? "未確定"
-            : isCutoffPassed && isBeforeRelease
-              ? "締切済み・掲載待ち"
-              : isBeforeRelease
-                ? "掲載前"
-                : "結果待ち";
+      : publicationUnconfirmed
+        ? "未確定"
+        : isBeforeOperationStart
+          ? "開始前"
+          : publicationMissing
+            ? "記録なし"
+            : !hasClock
+              ? "未確定"
+              : isCutoffPassed && isBeforeRelease
+                ? "締切済み・掲載待ち"
+                : isBeforeRelease
+                  ? "掲載前"
+                  : "結果待ち";
 
   const monitorLabel =
     monitor !== null
@@ -406,6 +418,7 @@ export function evaluateSchedule(
     isBeforeMonitor,
     isMissingConfirmed,
     publicationMissing,
+    publicationUnconfirmed,
     monitorMissing,
     publicationLabel,
     monitorLabel,
@@ -843,7 +856,7 @@ export function formatSourceReason(
 }
 
 export function isExpectedRunDay(
-  d: Pick<InsightsEvalDay, "day" | "state" | "published" | "monitor">,
+  d: Pick<InsightsEvalDay, "day" | "state" | "published" | "publication_integrity" | "monitor">,
   opts: Pick<DayEvalOptions, "referenceNowMs" | "operationStartDay">,
 ): boolean {
   const schedule = evaluateSchedule(
@@ -852,6 +865,7 @@ export function isExpectedRunDay(
     d.published,
     d.monitor,
     opts.operationStartDay,
+    d.publication_integrity,
   );
   if (schedule.isBeforeOperationStart) return false;
   const releasePassed = schedule.editionRole !== "unknown" && !schedule.isBeforeRelease;
@@ -865,6 +879,7 @@ export function extractAttentionItems(d: InsightsEvalDay, opts: DayEvalOptions):
     d.published,
     d.monitor,
     opts.operationStartDay,
+    d.publication_integrity,
   );
   const beforeStart = schedule.isBeforeOperationStart;
   const releasePassed =
@@ -1178,6 +1193,7 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     d.published,
     d.monitor,
     opts.operationStartDay,
+    d.publication_integrity,
   );
   const beforeStart = schedule.isBeforeOperationStart;
   const expectedRunDay = isExpectedRunDay(d, opts);
@@ -1219,7 +1235,7 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
     } else {
       headline = "次回配信の状態を確認してください";
     }
-  } else if (beforeStart && d.published === null && d.state === null && d.drafts === null) {
+  } else if (beforeStart && !hasIssue(d) && d.state === null && d.drafts === null) {
     headline = "運転開始前の配信日です";
   } else if (d.publication_integrity === "UNAPPROVED") {
     headline = "未承認版の公開が検出されました";
@@ -1235,6 +1251,8 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
       d.published !== null
         ? `一部のみ掲載しました（${d.published.toLocaleString("ja-JP")}件）`
         : "一部のみ掲載されました";
+  } else if (schedule.publicationUnconfirmed) {
+    headline = "朝の掲載件数を確定できません";
   } else if (d.published !== null) {
     headline =
       d.published === 0
@@ -1301,7 +1319,7 @@ export function evaluateDaySummary(d: InsightsEvalDay, opts: DayEvalOptions): Da
 }
 
 export function classifyTrendCell(
-  d: Pick<InsightsEvalDay, "day" | "monitor" | "published" | TrendMetricKey>,
+  d: Pick<InsightsEvalDay, "day" | "monitor" | "publication_integrity" | TrendMetricKey>,
   key: TrendMetricKey,
   referenceNowMs: number | null,
   operationStartDay?: string | null,
@@ -1310,10 +1328,10 @@ export function classifyTrendCell(
   if (value != null) {
     return { kind: "value", value };
   }
-  if (isBeforeStart(d.day, operationStartDay)) {
-    return { kind: "unmeasured", label: "—" };
+  if ((key === "published" || key === "visible") && hasIssue(d)) {
+    return { kind: "unconfirmed", label: "未確定" };
   }
-  if (key === "visible" && d.published != null) {
+  if (isBeforeStart(d.day, operationStartDay)) {
     return { kind: "unmeasured", label: "—" };
   }
   if (key === "published" && d.monitor != null) {

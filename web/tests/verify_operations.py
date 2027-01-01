@@ -1,6 +1,7 @@
 """Offline smoke test of the operations export with synthetic Cognito and API responses."""
 
 import mimetypes
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -1558,6 +1559,152 @@ def check_shared_daily_insights(page, early_desk, posts=None):
             "現在公開中の記録はまだありません。"
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 6. 号はあるが件数を確定できない日: 集計・詳細・補完分・推移が同じ値で、警告も残る
+        replay = dict(drafts=1, approved=1, published=None)
+        days = [
+            empty_shared_day(
+                f"2026-12-{18 + i}",
+                state="DONE",
+                monitor="OK",
+                publication_integrity=integrity,
+                published=published,
+                visible=visible,
+                fact_replay=replay,
+            )
+            for i, (integrity, published, visible) in enumerate(
+                [
+                    ("UNKNOWN", None, None),
+                    ("MISSING", None, 0),
+                    ("UNAPPROVED", None, 1),
+                    ("MISMATCH", None, None),
+                    ("MISSING", 0, 0),
+                    (None, 2, 2),
+                ]
+            )
+        ]
+        days.append(empty_shared_day("2026-12-24", state="DONE", fact_replay=replay))
+        early_desk.update(
+            manual_day="2026-12-24",
+            insights={**orig_insights, "visible_total": 3, "days": days},
+        )
+        # (見出し, 警告, 朝の掲載, 整合性, 補完分, 推移の朝の掲載, 現在公開中, 推移の現在公開中)
+        scenes = {
+            "2026-12-18": (
+                "朝の掲載件数を確定できません",
+                "注意掲載整合性を確認できません",
+                "未確定",
+                "（証跡不完全（要確認））",
+                "未確定",
+                "未確定",
+                "未確定",
+                "未確定",
+            ),
+            "2026-12-19": (
+                "掲載対象がありましたが、朝の掲載結果を確認できません",
+                "要対応朝の掲載結果を確認できません",
+                "未確定",
+                "（掲載対象あり・掲載結果は未確認）",
+                "未確定",
+                "未確定",
+                "0 件",
+                "0",
+            ),
+            "2026-12-20": (
+                "未承認版の公開が検出されました",
+                "要対応未承認版の公開を検出",
+                "未確定",
+                "（未承認版を検出）",
+                "未確定",
+                "未確定",
+                "1 件",
+                "1",
+            ),
+            "2026-12-21": (
+                "掲載内容に不一致が検出されました",
+                "要対応掲載内容の不一致",
+                "未確定",
+                "（掲載内容に不一致）",
+                "未確定",
+                "未確定",
+                "未確定",
+                "未確定",
+            ),
+            "2026-12-22": (
+                "掲載対象がありましたが、朝の掲載は0件でした",
+                "要対応朝の掲載が0件",
+                "0 件",
+                "（掲載対象あり・未掲載）",
+                "未確定",
+                "0",
+                "0 件",
+                "0",
+            ),
+            "2026-12-23": (
+                "朝に2件掲載しました",
+                None,
+                "2 件",
+                "",
+                "未確定",
+                "2",
+                "2 件",
+                "2",
+            ),
+        }
+        before = (None, None, "掲載前", "", "掲載前", "掲載前", "掲載前", "掲載前")
+        waiting = (None, None, "結果待ち", "", "結果待ち", "待ち", "結果待ち", "待ち")
+        missing = (
+            "朝の掲載結果を確認できません",
+            "注意朝の掲載記録なし",
+            "記録なし",
+            "",
+            "記録なし",
+            "欠測",
+            "記録なし",
+            "欠測",
+        )
+
+        def value(region, label):
+            return (
+                region.locator("div").filter(has=page.get_by_text(label, exact=True)).locator("dd")
+            )
+
+        for clock, latest in (
+            ("06:30:00", before),
+            ("07:00:00", waiting),
+            ("07:18:00", missing),
+        ):
+            early_desk["manual_now"] = f"2026-12-24T{clock}+09:00"
+            refresh.click()
+            picker.select_option("2026-12-24")
+            publish = page.get_by_role("region", name="掲載と監視")
+            attention = page.get_by_role("region", name="確認・対応する項目")
+            expect(value(publish, "07:00 朝の掲載")).to_have_text(latest[2])
+            for day, expected in {**scenes, "2026-12-24": latest}.items():
+                headline, warning, morning, integrity, extra, cell, now, now_cell = expected
+                picker.select_option(day)
+                if headline:
+                    expect(result.get_by_role("heading", level=3)).to_have_text(headline)
+                # Exactly one publication warning: the count does not hide or double it.
+                expect(attention.locator("li").filter(has_text=re.compile("掲載"))).to_have_text(
+                    [re.compile(warning)] if warning else []
+                )
+                expect(value(publish, "07:00 朝の掲載")).to_have_text(morning + integrity)
+                expect(value(publish, "現在公開中")).to_have_text(now)
+                expect(page.get_by_role("region", name="確認・承認の状況")).to_contain_text(
+                    f"朝の掲載 {extra}。"
+                )
+                for metric, shown in (("朝の掲載", cell), ("現在公開中", now_cell)):
+                    trend.get_by_role("button", name=metric, exact=True).click()
+                    row = trend.get_by_role("list", name=f"{metric}の7日推移").locator("li")
+                    bar = row.filter(has=page.locator(f'time[datetime="{day}"]'))
+                    expect(bar.locator("button > span").first).to_have_text(shown)
+                    bar.get_by_role("button").click()
+                    text = shown + "件" if shown.isdigit() else shown.replace("待ち", "結果待ち")
+                    expect(trend.locator('[aria-live="polite"]')).to_contain_text(
+                        f"{day}　{metric}　{text}"
+                    )
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if posts_before is not None:
             assert len(posts) == posts_before
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
@@ -1860,6 +2007,7 @@ def check(browser, out, role, width, *, early=False, shared=False):
             drafts=0,
             approved=0,
             published=None,
+            publication_integrity=None,
             visible=None,
             monitor=None,
             received=0,
@@ -1923,7 +2071,14 @@ def check(browser, out, role, width, *, early=False, shared=False):
         days = early_desk["insights"]["days"]
         days[:] = [
             dict(days[0], day="2026-12-19", published=1),
-            dict(days[1], day="2026-12-20", monitor=None, published=None),
+            dict(
+                days[1],
+                day="2026-12-20",
+                monitor=None,
+                published=None,
+                publication_integrity=None,
+                visible=None,
+            ),
         ]
 
     def route(r):
