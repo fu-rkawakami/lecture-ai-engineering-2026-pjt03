@@ -3,7 +3,7 @@
 from dataclasses import asdict
 from datetime import date
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, policy, quality, warnings
@@ -94,7 +94,7 @@ def save_spares(desk, day, rows, eligible, calls):
         key = f"SPARES#{day}"
         previous = store.get("CACHE", key)
         if not previous:
-            expires = min(desk.permit.until, millis(minute(day, 6, 45))) // 1000
+            expires = earliest(desk.permit.until, millis(minute(day, 6, 45))) // 1000
             # Do not put an entire day's source texts in one DynamoDB item.
             # Publish the queue only after all immutable source rows exist.
             if len(encoded(entries)) > INLINE_SPARES_BYTES:

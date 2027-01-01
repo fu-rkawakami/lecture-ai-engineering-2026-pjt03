@@ -16,7 +16,7 @@ from pjt03.daily.desk import _evidence_sources, _lead_facts_binding, _view
 from pjt03.daily.followup import _source
 from pjt03.discovery import bulletins
 from pjt03.operations import bulletin_updates as updates
-from pjt03.operations import discovery, fulltext
+from pjt03.operations import discovery, fulltext, owner_window
 from pjt03.operations.releases import allowed
 
 SELECTION = dict(
@@ -457,12 +457,10 @@ def test_google_document_through_single_hop_client(job, monkeypatch, mode):
         response.read.assert_not_called()
 
 
-@pytest.mark.parametrize("scope", ["fetch", "ai", "publish", "store", "save", "restore"])
+@pytest.mark.parametrize("scope", ["fetch", "ai", "publish", "save", "restore"])
 def test_simulated_day_cannot_extend_document_deadlines(job, monkeypatch, scope):
     from datetime import timedelta
     from types import SimpleNamespace
-
-    from pjt03.daily import early
 
     desk, _ = job
     deadline = NOW + timedelta(hours=1)
@@ -472,12 +470,8 @@ def test_simulated_day_cannot_extend_document_deadlines(job, monkeypatch, scope)
     raw = setup(desk, **opts)
     event, sender = collect(desk, raw)
     wall = Mock()
-    wall.now.return_value = NOW if scope in ("save", "restore", "store") else deadline
+    wall.now.return_value = NOW if scope in ("save", "restore") else deadline
     monkeypatch.setattr(desk.store, "run", SimpleNamespace(clock=wall), raising=False)
-    session_end = deadline
-    if scope == "store":
-        session_end = early.STOP + timedelta(seconds=1)
-    monkeypatch.setattr(desk.store, "session_until", session_end, raising=False)
 
     def get(*args, **kwargs):
         if scope == "save":
@@ -502,6 +496,12 @@ def test_simulated_day_cannot_extend_document_deadlines(job, monkeypatch, scope)
     assert fetch.call_count == int(scope in ("save", "restore"))
 
 
+def test_rights_end_with_the_permission_to_store():
+    rights = dict(event="e" * 64, until=2_000)
+    fulltext.bind(dict(fulltext_grants={"e" * 64: dict(key="k", store=1_000)}), rights)
+    assert rights["document"] == "k" and rights["until"] == 1_000
+
+
 def test_shared_article_expires_even_when_edition_clock_is_stopped(job, monkeypatch):
     from datetime import timedelta
     from types import SimpleNamespace
@@ -520,6 +520,8 @@ def test_shared_article_expires_even_when_edition_clock_is_stopped(job, monkeypa
     )
     wall = Mock()
     monkeypatch.setattr(desk.store, "run", SimpleNamespace(clock=wall), raising=False)
+    monkeypatch.setattr(owner_window, "window", lambda store: store)
+    row["retention_until"] = int(deadline.timestamp()) + 60
     wall.now.return_value = deadline - timedelta(milliseconds=1)
     assert desk._usable(row)
     wall.now.return_value = deadline

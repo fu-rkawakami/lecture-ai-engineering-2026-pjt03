@@ -21,6 +21,23 @@ def millis(dt: datetime) -> int:
     return (utc(dt) - EPOCH) // timedelta(milliseconds=1)
 
 
+def earliest(*ends: int | None) -> int | None:
+    """None is a permission without a closing date. It never stands for a missing value."""
+    return min((end for end in ends if end is not None), default=None)
+
+
+def closed(now: datetime, *ends: int | None) -> bool:
+    end = earliest(*ends)
+    return end is not None and millis(now) >= end
+
+
+def ends_within(end: int | None, limit: int | None) -> bool:
+    """Only a permission without a closing date may cover a grant without one."""
+    if limit is None:
+        return end is None
+    return type(end) is int and 0 < end <= limit
+
+
 def slot_id(dt: datetime) -> str:
     return utc(dt).strftime("%Y%m%dT%H%MZ")
 

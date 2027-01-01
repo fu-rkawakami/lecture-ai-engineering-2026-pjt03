@@ -2,8 +2,9 @@
 
 from dataclasses import asdict
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import earliest, millis
 from pjt03.common.config import digest
+from pjt03.common.rehearsal import material_end
 from pjt03.daily import early
 from pjt03.editorial.paper_pilot import instruction
 from pjt03.editorial.selection import Hold, exact, plain
@@ -99,7 +100,7 @@ def save_hold(desk, day, event, draft, selection, reason, *, repairable=False):
 
     if reason not in HELD:
         return
-    until = min(desk.permit.until, millis(minute(day, 7, 15))) // 1000
+    until = earliest(desk.permit.until, millis(minute(day, 7, 15))) // 1000
     story = event.lead
     if desk.store.get("QA_HOLD", event.event_id) or desk.store.get("QA_SCORE", event.event_id):
         return
@@ -186,6 +187,6 @@ def assess(desk, id, version, reason, review):
             due=row["due"],
             grant=row["grant"],
             operator_log=[entry],
-            expires_at=desk.permit.until // 1000,
+            expires_at=material_end(desk.permit.until) // 1000,
         ),
     )

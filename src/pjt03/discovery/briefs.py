@@ -10,9 +10,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pjt03.common.clock import EPOCH, JST, millis, utc
+from pjt03.common.clock import EPOCH, JST, earliest, millis, utc
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.daily.early import LAST, MAX_AGE, intake_age
+from pjt03.daily.early import MAX_AGE, intake_age
 
 from .parsers import durability
 from .publisher_links import official_hit
@@ -137,6 +137,11 @@ class RecordHold(Hold):
         self.category = category
 
 
+def _dated(binding, plan):
+    ends = binding["until"], plan["until"]
+    return () if ends == (None, None) else ends
+
+
 def _authorize(binding, decision, observed, now, scheduled):
     try:
         plan = binding["discovery_plan"]
@@ -156,7 +161,6 @@ def _authorize(binding, decision, observed, now, scheduled):
             if not (
                 decision.action == "listing"
                 and rule.get("format") == LISTINGS
-                and observed < millis(LAST)
                 and binding["purpose"] == "early"
                 and rule["owner_approved"] is True
                 and rule["provider_url"] == CHART
@@ -185,7 +189,7 @@ def _authorize(binding, decision, observed, now, scheduled):
             and "revoked" not in rule
             and all(
                 type(n) is int and n > 0
-                for n in (rule["issued_at"], rule["until"], binding["until"], plan["until"])
+                for n in (rule["issued_at"], rule["until"], *_dated(binding, plan))
             )
         ):
             raise Hold("PERMISSION_DENIED")
@@ -193,7 +197,7 @@ def _authorize(binding, decision, observed, now, scheduled):
             raise RecordHold("PERMISSION_DENIED", "before_grant")
         if observed > now or observed > scheduled:
             raise Hold("PERMISSION_DENIED")
-        if max(scheduled, now) >= min(rule["until"], binding["until"], plan["until"]):
+        if max(scheduled, now) >= earliest(rule["until"], binding["until"], plan["until"]):
             raise RecordHold("PERMISSION_DENIED", "expired")
     except AttributeError, KeyError, TypeError, Invalid:
         raise Hold("PERMISSION_DENIED") from None

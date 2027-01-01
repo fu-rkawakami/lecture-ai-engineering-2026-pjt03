@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from pjt03.administration.policy import public_url
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
 from pjt03.discovery.hub_card import validate_scope
@@ -52,13 +52,14 @@ def _expires(until):
 
 
 def _limit(binding):
-    return min(binding["until"], binding["discovery_plan"]["until"])
+    return earliest(binding["until"], binding["discovery_plan"]["until"])
 
 
 def view(binding):
-    end = datetime.fromtimestamp(_limit(binding) / 1000, JST).date() - timedelta(days=1)
+    limit = _limit(binding)
+    end = limit and datetime.fromtimestamp(limit / 1000, JST).date() - timedelta(days=1)
     return dict(
-        rules_until=end.isoformat(),
+        **({"rules_until": end.isoformat()} if end else {}),
         rules=[
             dict(id=key, **{k: rule[k] for k in _fields(rule).split()})
             for key, rule in binding.get("feed_rules", {}).items()
@@ -125,7 +126,8 @@ def _validate(data, now, limit):
             or not issuer.strip()
             or len(issuer) > 120
             or date.fromisoformat(data["until"]).isoformat() != data["until"]
-            or not millis(now) < _expires(data["until"]) <= limit
+            or closed(now, _expires(data["until"]))
+            or earliest(limit, _expires(data["until"])) != _expires(data["until"])
         ):
             raise ValueError
         return hub_card
@@ -142,7 +144,7 @@ def manage(store, clock, data):
 
     now = clock.now().astimezone(JST)
     binding = store.get("SETUP", "READY")
-    plan = _plan(binding, now)
+    plan = _plan(store, binding, now)
     if not plan:
         raise Hold("PERMISSION_DENIED")
     permit = runtime.active(store, now)
@@ -200,7 +202,7 @@ def active(binding, key, now):
         and key == _key(rule)
         and rule["grant"] == binding["grant"]
         and rule["plan"] == digest(encoded(binding.get("discovery_plan")))
-        and millis(now) < min(_limit(binding), _expires(rule["until"]))
+        and not closed(now, _limit(binding), _expires(rule["until"]))
         and "paused" not in binding
         and "revoked" not in binding
     )

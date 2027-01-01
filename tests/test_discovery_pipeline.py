@@ -513,7 +513,7 @@ def test_early_discovery_issue_window(early_journal):
         (26, 16, 0, 27, True),
         (27, 6, 44, 27, True),
         (27, 6, 45, 27, False),
-        (27, 16, 0, 28, False),
+        (27, 16, 0, 28, True),
     ):
         runs.clock = FixtureClock(datetime(2026, 12, day, hour, minute, tzinfo=JST))
         runs.day = date(2026, 12, issue)
