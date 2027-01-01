@@ -73,12 +73,13 @@ class Transport:
         if not self.inputs or not self.inputs.send or self.inputs.send_until is None:
             raise Hold("PERMISSION_DENIED")
         end = _first(self.retention_deadline(), self.inputs.send_until, self.source_until)
-        if self.inputs.verify_send is not None:
-            self.inputs.verify_send()
         self.store.check_openai_stops(self.clock.now())
-        # Read the clock last. A reply and its settlement must both fit before the end.
+        # A reply and its settlement must both fit before the end.
         if utc(self.store.run.clock.now()) + SEND_MARGIN >= end:
             raise Hold("PERMISSION_CHANGED")
+
+        if self.inputs.verify_send is not None:
+            self.inputs.verify_send()
 
     def feed(self, source):
         self.check_material()

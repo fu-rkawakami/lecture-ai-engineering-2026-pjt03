@@ -376,19 +376,38 @@ def test_manual_job_rejects_side_effecting_settings(isolated, monkeypatch, kind)
     sm.get_secret_value.assert_not_called()
 
 
+def test_missing_key_stops_before_first_reservation(isolated, monkeypatch):
+    base, clock = isolated
+    run = _prepare_run(isolated, monkeypatch, paper_count=3)
+    _seed_send_row(base, run)
+    sm = _mock_secret(monkeypatch)
+    sm.get_secret_value.side_effect = TimeoutError()
+    result = manual_job.execute(base, clock, {"token": TOKEN}, FakeContext())
+    assert result == {"state": "WAITING", "reason": "MISSING_KEY"}
+    sm.get_secret_value.assert_called_once()
+    store, _, _ = shared_run.session(run)
+    assert not list(store.query("PROBE#" + str(run.day + timedelta(days=1)), "TRY#"))
+    assert not base.get("PROBE_DAY#" + str(clock.now().astimezone(JST).date()), "TOTAL")
+
+
 @pytest.mark.parametrize("tamper", ["send_row", "pause_resume"])
 def test_manual_job_stops_without_unknown_chain(isolated, monkeypatch, tamper):
     base, clock = isolated
     run = _prepare_run(isolated, monkeypatch, paper_count=3)
     send_row = _seed_send_row(base, run)
-    _mock_secret(monkeypatch)
-    http_called = []
-    fetch_calls = []
-    orig_fetch = runtime._fetch_secret
+    sm = _mock_secret(monkeypatch)
+    original = manual_job._transport
 
-    def fetch_then_break(provider):
-        fetch_calls.append(provider)
-        val = orig_fetch(provider)
+    def break_at_send(*args, **kwargs):
+        verify, send = original(*args, **kwargs)
+
+        def interrupted(route, payload):
+            change_permission()
+            return send(route, payload)
+
+        return verify, interrupted
+
+    def change_permission():
         if tamper == "send_row":
             latest = base.get(*manual_job.SEND_KEY)
             base.commit(
@@ -401,24 +420,12 @@ def test_manual_job_stops_without_unknown_chain(isolated, monkeypatch, tamper):
         else:
             manual.switch(run.base, run.clock, "owner", run.marker["run_id"], enabled=False)
             manual.switch(run.base, run.clock, "owner", run.marker["run_id"], enabled=True)
-        return val
 
-    orig_http = models._send_http
-
-    def spy_direct(
-        route, headers, payload, factory, *, diagnose=False, direct=False, end_mono=None
-    ):
-        if not direct:
-            return orig_http(route, headers, payload, factory, diagnose=diagnose)
-        http_called.append(1)
-        return models.WireReply(200, {})
-
-    monkeypatch.setattr(runtime, "_fetch_secret", fetch_then_break)
-    monkeypatch.setattr(models, "_send_http", spy_direct)
+    monkeypatch.setattr(manual_job, "_transport", break_at_send)
+    monkeypatch.setattr(models, "HTTPSConnection", lambda *a, **k: pytest.fail("unexpected POST"))
     res = manual_job.execute(base, clock, {"token": TOKEN}, FakeContext())
     assert res == {"state": "WAITING", "reason": "PERMISSION_CHANGED"}
-    assert not http_called
-    assert len(fetch_calls) == 1
+    sm.get_secret_value.assert_called_once()
     store, _, _ = shared_run.session(current(isolated))
     due = str(run.day + timedelta(days=1))
     attempts = list(store.query("PROBE#" + due, "TRY#"))
@@ -436,23 +443,7 @@ def test_manual_job_verifier_stops_before_reserve_on_low_lambda_time(isolated, m
     run = _prepare_run(isolated, monkeypatch, paper_count=2)
     _seed_send_row(base, run)
     sm = _mock_secret(monkeypatch)
-    ctx = FakeContext(800_000)
-
-    def shrink_after_start():
-        ctx.remaining_ms = 190_000
-
-    orig_verify = manual_job._make_verifier
-
-    def wrapped_verifier(*args):
-        inner = orig_verify(*args)
-
-        def check():
-            shrink_after_start()
-            inner()
-
-        return check
-
-    monkeypatch.setattr(manual_job, "_make_verifier", wrapped_verifier)
+    ctx = FakeContext(190_000)
     res = manual_job.execute(base, clock, {"token": TOKEN}, ctx)
     assert res == {"state": "WAITING", "reason": "TIME_SLICE"}
     sm.get_secret_value.assert_not_called()
@@ -592,10 +583,11 @@ def test_manual_job_send_callback_posts_on_caller_thread_without_recursion(isola
         def close(self):
             pass
 
-    send = manual_job._make_send(
+    verify, send = manual_job._transport(
         base, clock, run, base.get(*manual_job.SEND_KEY), FakeContext(), connection_factory=FakeConn
     )
     with shared_io.isolated(store, sim, inputs(run, send=send)):
+        verify()
         reply = send(ROUTES["select"], b'{"input":[]}')
     assert reply.status == 200
     assert events == [("connect", "api.openai.com"), ("request", "/v1/responses")]

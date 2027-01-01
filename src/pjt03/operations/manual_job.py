@@ -29,7 +29,7 @@ from pjt03.operations.shared_io import SEND_MARGIN, SEND_SECONDS, Inputs, isolat
 from pjt03.reader.contract import ApiError
 
 SEND_KEY = ("MANUAL#SETUP", "SEND")
-SETTLE_SECONDS = int(SEND_MARGIN.total_seconds()) - SEND_SECONDS  # 60s
+MIN_SECONDS = SEND_MARGIN.total_seconds()
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _OPENAI_ARN = re.compile(
     r"arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:pjt03-course-editorial/openai-api-key-[A-Za-z0-9]{6}",
@@ -191,68 +191,47 @@ def _remaining_seconds(context: Any) -> float | None:
     return 0.0 if type(ms) not in (int, float) else ms / 1000.0
 
 
-def _make_verifier(base: Store, clock: Clock, run: manual.Run, expected_row: dict, context: Any):
-    def verify_send() -> None:
-        if (rem_s := _remaining_seconds(context)) is not None and rem_s <= float(
-            SEND_SECONDS + SETTLE_SECONDS
-        ):
+def _transport(base, clock, run, expected_row, context, *, connection_factory=None):
+    # One invocation, one credential. Acquire it only after the send guards pass,
+    # and before the first reservation so a missing key cannot strand a charge.
+    secret = None
+
+    def verify():
+        nonlocal secret
+        if (left := _remaining_seconds(context)) is not None and left <= MIN_SECONDS:
             raise Pause("TIME_SLICE")
         try:
             if base.get(*SEND_KEY) != expected_row:
                 raise Hold("PERMISSION_CHANGED")
-            _check_send_window(expected_row["send_until"], utc(clock.now()))
             if run.check()["revision"] != expected_row["owner_revision"]:
                 raise Hold("PERMISSION_CHANGED")
+            _check_send_window(expected_row["send_until"], clock.now())
         except Hold, ApiError:
             raise Pause("PERMISSION_CHANGED") from None
+        if secret is None:
+            try:
+                secret = runtime._fetch_secret("openai")
+            except Exception:
+                raise Pause("MISSING_KEY") from None
 
-    return verify_send
-
-
-def _make_send(
-    base: Store,
-    clock: Clock,
-    run: manual.Run,
-    expected_row: dict[str, Any],
-    context: Any,
-    *,
-    connection_factory: Any = None,
-):
-    secret: list[str] = []
-
-    def send(route, payload: bytes) -> models.WireReply:
-        started = monotonic()
-        budget_s = float(SEND_SECONDS)
-        if (rem_s := _remaining_seconds(context)) is not None:
-            if rem_s <= float(SEND_SECONDS + SETTLE_SECONDS):
-                return models.WireReply(0, {})
-            budget_s = min(budget_s, rem_s - float(SETTLE_SECONDS))
-        end_mono = started + budget_s
-        if route.provider != "openai":
-            raise Hold("ROUTE_DENIED")
-        if not secret:
-            secret.append(runtime._fetch_secret("openai"))
+    def send(route, payload):
+        end = monotonic() + SEND_SECONDS
+        if route.provider != "openai" or not secret:
+            raise Hold("PERMISSION_DENIED")
         try:
-            if base.get(*SEND_KEY) != expected_row:
-                return models.WireReply(0, {})
-            _check_send_window(expected_row["send_until"], utc(clock.now()))
-            if run.check()["revision"] != expected_row["owner_revision"]:
-                return models.WireReply(0, {})
-        except Hold, ApiError:
+            verify()
+        except Pause:
             return models.WireReply(0, {})
-        if monotonic() >= end_mono:
-            return models.WireReply(0, {})
-        headers = models._headers({"Authorization": f"Bearer {secret[0]}"})
         return models._send_http(
             route,
-            headers,
+            models._headers({"Authorization": f"Bearer {secret}"}),
             payload,
             connection_factory,
             direct=True,
-            end_mono=end_mono,
+            end_mono=end,
         )
 
-    return send
+    return verify, send
 
 
 def execute(
@@ -277,19 +256,11 @@ def execute(
     # Evaluate prerequisites and retention inside isolated(None) so policy_day is manual.
     with isolated(store, sim, None):
         due, material_until = _prepare_inputs(store, permit, sim_now, run)
-    effective_send_until = send_end
-    if (rem_s := _remaining_seconds(context)) is not None:
-        if rem_s <= float(SEND_SECONDS + SETTLE_SECONDS):
-            return _result("WAITING", "TIME_SLICE")
-        effective_send_until = min(effective_send_until, utc(now) + timedelta(seconds=rem_s))
+    verify, send = _transport(
+        base, clock, run, expected_row, context, connection_factory=connection_factory
+    )
     batch = Inputs(
-        as_of=sim_now,
-        until=material_until,
-        send=_make_send(
-            base, clock, run, expected_row, context, connection_factory=connection_factory
-        ),
-        send_until=effective_send_until,
-        verify_send=_make_verifier(base, clock, run, expected_row, context),
+        as_of=sim_now, until=material_until, send=send, send_until=send_end, verify_send=verify
     )
     desk = Desk(store, sim, permit)
     with isolated(store, sim, batch):
