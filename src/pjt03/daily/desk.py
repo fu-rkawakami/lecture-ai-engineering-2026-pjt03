@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, closed, earliest, millis, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
+from pjt03.common.diagnostics import emit_hidden_article_log
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality, warnings
 from pjt03.daily.approval import (
@@ -208,6 +209,7 @@ class Desk:
         ):
             raise Hold("PURPOSE_DENIED")
         self.store, self.clock, self.permit = store, clock, permit
+        self._hidden = set()
 
     def now(self):
         return self.clock.now().astimezone(JST)
@@ -892,14 +894,19 @@ class Desk:
         raise Hold("STORE_CONFLICT")
 
     def _reader_approved(self, row):
-        from pjt03.operations.owner_window import window
-
+        """Hide only the article whose approval cannot be verified. Publication stays strict."""
+        damage = None
         try:
-            return is_approved(row)
-        except KeyError, TypeError, ValueError, AttributeError:
-            if window(self.store) is None:
-                raise
-            return False
+            if is_approved(row):
+                return True
+        except (KeyError, TypeError) as exc:
+            damage = exc
+        if row["sk"] not in self._hidden:  # One request reads the same list more than once.
+            self._hidden.add(row["sk"])
+            emit_hidden_article_log(
+                damage, purpose=self.permit.purpose, target_day=row.get("listed")
+            )
+        return False
 
     def detail(self, id):
         return self.publication(id)[0]
