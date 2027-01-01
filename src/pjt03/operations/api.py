@@ -6,6 +6,8 @@ import re
 from contextlib import closing
 from datetime import datetime
 from functools import partial
+from random import uniform
+from time import sleep
 from types import SimpleNamespace
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
@@ -155,8 +157,8 @@ def _still_open(desk, clock, binding, news, receipt=None):
 def _detail(desk, clock, subject, role, key, params):
     """Return an article only together with its receipt and its view, or with neither."""
     store = desk.store
-    view = desk.now().date().isoformat() + "#" + key if role == "reader" else None
-    for _ in range(VIEW_TRIES):
+    for attempt in range(VIEW_TRIES):
+        view = desk.now().date().isoformat() + "#" + key if role == "reader" else None
         _, reader, conditions, still_open = _read_once(desk, clock, subject, role, key)
         data = reader.detail(key, **params)
         receipts = []
@@ -179,10 +181,13 @@ def _detail(desk, clock, subject, role, key, params):
         try:
             store.commit(*receipts, **conditions, view=view, before_send=still_open)
         except Conflict:
+            if attempt + 1 == VIEW_TRIES:
+                raise
+            # Spread out the readers who lost together. Everything is read again after this.
+            sleep(uniform(0, min(0.64, 0.04 * 2**attempt)))
             continue
         still_open()  # Once sent, a view stays counted. The article is still withheld.
         return data
-    raise Conflict
 
 
 def _answer(desk, clock, subject, role, question, body):

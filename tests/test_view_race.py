@@ -1,6 +1,6 @@
 """A page, its receipt and its view are kept together, and only while the article is public."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from botocore.exceptions import ReadTimeoutError
@@ -31,6 +31,7 @@ from pjt03.reader.service import Reader
 
 local_database = local_database  # A fixture of the answers.
 GONE = (404, "UNAVAILABLE")
+WAITS = [0.04, 0.08, 0.16, 0.32, 0.64, 0.64, 0.64]  # Seconds. At most 2.52 together.
 
 
 class Page(Opened):
@@ -116,6 +117,20 @@ def page(request, monkeypatch, ledger_name, asks):
     decide(ledger, action)
     assert publish(ledger)["ids"] == [A]
     return Page(ledger, A, "owner", desk(ledger).store)
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    """The longest wait that each lost race allows. No test really waits."""
+    made = []
+
+    def longest(low, high):
+        assert low == 0
+        return high
+
+    monkeypatch.setattr(api, "uniform", longest)
+    monkeypatch.setattr(api, "sleep", made.append)
+    return made
 
 
 only_questions = pytest.mark.parametrize("asks", [True], indirect=True)
@@ -341,24 +356,71 @@ def test_no_view_is_lost_between_the_old_and_the_new_way(page, monkeypatch):
 
 
 @only_questions
-def test_a_harmless_change_only_repeats_the_reads(page, monkeypatch):
+def test_a_harmless_change_only_repeats_the_reads(page, monkeypatch, waits):
     def touch():
         change(page.store, "SETUP", "READY", count=7)
 
     waiting = before_transaction(page, monkeypatch, touch, times=api.VIEW_TRIES - 1)
     assert page.read()["operation"] and not waiting
     assert page.saved() == (1, 1)
+    assert waits == WAITS
+    page.read()
+    assert waits == WAITS  # A request that meets nobody does not wait.
 
 
-def test_the_last_lost_race_shows_nothing(page, monkeypatch):
+def during_the_wait(page, monkeypatch, action):
+    """Lose one race, and act while the reader waits for the next try."""
+    waited = []
+
+    def wait(seconds):
+        waited.append(seconds)
+        action()
+
+    monkeypatch.setattr(api, "sleep", wait)
+    before_transaction(page, monkeypatch, page.old_add)
+    return waited
+
+
+@pytest.mark.parametrize("change", ["withdraw", "revoke"])
+def test_an_article_closed_during_the_wait_is_found_at_once(page, monkeypatch, change):
+    waited = during_the_wait(page, monkeypatch, getattr(page, change))
+    assert page.refused() == GONE
+    assert waited == WAITS[:1] and page.saved() == (1, 0)
+
+
+@only_daily
+def test_a_reader_enrolled_during_the_wait_is_refused_at_once(page, monkeypatch):
+    enroll = dict(pk=trial.CONFIG, sk=trial._id(ONE))
+    waited = during_the_wait(page, monkeypatch, lambda: page.store.commit(enroll))
+    assert page.refused() == (403, "FORBIDDEN")
+    assert waited == WAITS[:1] and page.saved() == (1, 0)
+
+
+@only_daily
+@only_questions
+def test_the_time_is_read_again_after_the_wait(page, monkeypatch):
+    """The wait may pass midnight. The view and the receipt belong to the later day."""
+    midnight = (MORNING + timedelta(days=1)).replace(hour=0)
+    page.clock.at = midnight - timedelta(milliseconds=1)
+    waited = during_the_wait(page, monkeypatch, lambda: setattr(page.clock, "at", midnight))
+    data = page.read()
+    assert waited == WAITS[:1]
+    ends = datetime.fromisoformat(data["operation"]["operation_expires_at"])
+    assert ends == midnight + timedelta(minutes=15)
+    assert page.store.get("STATS", f"{midnight.date()}#{page.key}")["views"] == 1
+    assert page.saved() == (1, 1)  # The day before keeps only the view of the other reader.
+
+
+def test_the_last_lost_race_shows_nothing(page, monkeypatch, waits):
     waiting = before_transaction(page, monkeypatch, page.old_add, times=api.VIEW_TRIES)
     with pytest.raises(Conflict):
         page.read()
     assert not waiting and page.saved() == (api.VIEW_TRIES, 0)
+    assert waits == WAITS  # Not once more after the last try.
 
 
 @pytest.mark.parametrize("saved", [False, True])
-def test_a_lost_response_is_not_counted_again(page, monkeypatch, saved, asks):
+def test_a_lost_response_is_not_counted_again(page, monkeypatch, saved, asks, waits):
     client, sent = page.store.client, []
     write = client.transact_write_items
 
@@ -372,6 +434,7 @@ def test_a_lost_response_is_not_counted_again(page, monkeypatch, saved, asks):
     with pytest.raises(ReadTimeoutError):
         page.read()
     assert len(sent) == 1 and page.saved() == (int(saved), int(saved and asks))
+    assert not waits
 
 
 @only_questions
