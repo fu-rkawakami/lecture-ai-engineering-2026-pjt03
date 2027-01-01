@@ -366,3 +366,45 @@ def test_settlement_after_send_cutoff(isolated, monkeypatch):
         )
         assert store.get(ticket.pk, ticket.sk)["outcome"] == "DONE"
         assert store.get("PROBE_DAY#" + DAY, "TOTAL")["reserved_micro_usd"] == 0
+
+
+def test_discovery_history_is_scoped_and_rechecks_stop(isolated, monkeypatch):
+    from test_operations import call
+
+    from pjt03.common.config import digest, encoded
+
+    run, _, _, _, _ = setup(isolated, monkeypatch)
+    for _ in range(3):
+        shared_run.advance(run, run.day + timedelta(days=1))
+        run = manual.current(run.base, run.clock, "owner")
+    store, _, permit = shared_run.session(run)
+    plan = store.get("SETUP", "READY")["discovery_plan"]
+    night = dict(pk="NIGHT", grant=permit.grant, route_plan=digest(encoded(plan)))
+    day, newer = str(manual.START), VIRTUAL_DUE
+    store.commit(dict(night, sk=day, discovery_progress=dict(day=day)))
+    shadow = dict(night, sk=newer, discovery_progress=dict(day=newer))
+    isolated[0].commit(shadow)
+
+    def put(target, row, **changes):
+        item = pack(dict(row, pk=target.partition(row["pk"]), **changes))
+        target.client.put_item(TableName=target.table, Item=item)
+
+    put(store, shadow, expires_at=int(OWNER_STOP.timestamp()))
+    query = store.client.query
+    requests = []
+
+    def observe(**kw):
+        result = query(**kw)
+        if kw["ExpressionAttributeValues"][":pk"]["S"] == store.partition("NIGHT"):
+            requests.append(kw)
+            if len(requests) == 2:
+                ready = run.base.get("SETUP", "READY")
+                put(run.base, ready, paused=True, revision=ready["revision"] + 1)
+        return result
+
+    monkeypatch.setattr(store.client, "query", observe)
+    assert call(isolated, "admin/discovery")["progress"]["day"] == day
+    assert len(requests) == 1
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        call(isolated, "admin/discovery")
+    assert len(requests) == 2
