@@ -19,6 +19,7 @@ from . import fulltext
 from .release_identity import note_id
 
 HEADING_EDITION = date(2026, 12, 21)
+GARDEN_EDITION = date(2026, 12, 23)
 
 SCOPE = dict(
     feed=cloud.FEED,
@@ -53,17 +54,14 @@ def garden_grant(key, grant):
         rule=key,
         grant=grant,
         scope="google-model-garden-claude-v1",
-        first_due="2026-12-23",
-        last_due="2026-12-27",
     )
 
 
 def garden_enabled(binding, key, day):
-    expected = garden_grant(key, binding["grant"])
     return (
         binding.get("purpose") == "early"
-        and binding.get("garden_grant") == expected
-        and expected["first_due"] <= day.isoformat() <= expected["last_due"]
+        and binding.get("garden_grant") == garden_grant(key, binding["grant"])
+        and day >= GARDEN_EDITION
     )
 
 

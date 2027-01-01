@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from judge_reply import shift, tagged
+from manual_case import begin, current, inputs
 from test_cloud_notes import feed
 from test_discovery_pipeline import CURVE, DATA, RELEASE
 from test_early_operations import isolated as isolated
@@ -16,7 +17,7 @@ from test_operations_cloud import job as job
 from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.daily import supply
+from pjt03.daily import early, supply
 from pjt03.daily.desk import minute
 from pjt03.daily.harvest import HarvestError
 from pjt03.discovery import bulletins as feeds
@@ -95,10 +96,6 @@ def test_exact_grant_scope_and_dates(edition):
         with pytest.raises(Hold, match="PERMISSION_DENIED"):
             updates.register(binding, name, NOW, checked=checked, owner_approved=approved)
     assert not updates.scopes(binding, DAY)
-    with pytest.raises(Hold, match="INVALID_PERMISSION"):
-        updates.register(
-            binding, "workers", minute(date(2026, 12, 26), 18), checked=True, owner_approved=True
-        )
     registered = register(desk, "workers")
     assert not updates.scopes(registered, YESTERDAY)
     assert set(updates.scopes(registered, DAY)) == {"workers"}
@@ -546,13 +543,14 @@ def test_same_dated_product_and_heading_preserves_distinct_changes(edition):
     assert len({s.rights["announcement_key"] for s in senders.values()}) == 2
 
 
-def test_no_new_get_after_last_observation_day(edition):
+def test_no_new_get_after_the_permission_ends(edition):
     desk, journal = edition
     register(desk, "workers")
-    desk.clock.at = minute(updates.LAST, 0)
-    journal.runs.day = updates.LAST
-    with pytest.raises(Hold, match="WINDOW_CLOSED"):
-        updates.collect(desk, updates.LAST, journal, [])
+    end = early.STOP.date()
+    desk.clock.at = minute(end, 0)
+    journal.runs.day = end
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        updates.collect(desk, end, journal, [])
     journal.runs.get.assert_not_called()
 
 
@@ -578,8 +576,7 @@ def test_split_cache_is_verified_before_returning_any_candidate(edition, monkeyp
 def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, monkeypatch, mode):
     from test_release_edit import edit
 
-    from pjt03.operations import manual, shared_run
-    from pjt03.operations.shared_io import Inputs
+    from pjt03.operations import shared_run
 
     desk, _ = job
     desk.clock.at = REGISTERED
@@ -598,21 +595,20 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
         if mode != "shared":
             desk.clock.at = minute(YESTERDAY, hour, minute_of_hour)
             return wake(isolated)
-        now = minute(manual.START, hour, minute_of_hour)
-        shared_run.move(manual.current(*isolated, "owner"), now)
-        inputs = Inputs(
-            as_of=now,
-            until=minute(DAY + timedelta(days=4), 0),
+        now = minute(date(2026, 12, 18), hour, minute_of_hour)
+        shared_run.move(current(isolated), now)
+        batch = inputs(
+            current(isolated),
             documents={
                 CURVE: old.replace(b"2026-12-23", b"2026-12-18"),
                 WORKERS: long_source.replace(b"Wed, 23", b"Fri, 18"),
             },
         )
-        return shared_run.execute(manual.current(*isolated, "owner"), inputs=inputs)["state"]
+        return shared_run.execute(current(isolated), inputs=batch)["state"]
 
     if mode == "shared":
         desk.clock.at = minute(DAY, 12)
-        shared_run.start(*isolated, "owner")
+        begin(isolated, monkeypatch, day=date(2026, 12, 18), bulletins=["workers"])
     else:
         monkeypatch.setattr(
             discovery, "safe_get", lambda url, *a, **kw: {CURVE: old, WORKERS: long_source}[url]
@@ -695,7 +691,7 @@ def test_new_daily_bulletin_uses_verified_detail_through_review(job, isolated, m
     store = desk.store
     if mode == "shared":
         assert not list(store.query("NEWS", ""))
-        store, _, _ = shared_run.session(manual.current(*isolated, "owner"))
+        store, _, _ = shared_run.session(current(isolated))
         assert ready["question"]
     stored = store.get("NEWS", ready["id"])
     assert stored["release"]["rights"]["draft_policy"] == updates.SPLIT_POLICY

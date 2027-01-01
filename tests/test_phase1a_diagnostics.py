@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -115,6 +116,8 @@ def discovery_store():
 
 
 class _RehearsalIO:
+    store = SimpleNamespace(run=SimpleNamespace(clock=FixtureClock(NOW)))
+
     def __init__(self, *, feed_reply=None, doc=None, record_missing=True):
         self.feed_reply = feed_reply
         self.doc = doc
@@ -448,8 +451,8 @@ def test_worker_exception_logging_no_double_emit_and_no_scheduled_creation(
         monkeypatch.setattr(worker, "tick", boom_tick)
         monkeypatch.setattr(worker, "client", lambda name: client)
         monkeypatch.setattr(worker, "ledger", lambda: daily_ledger)
-        monkeypatch.setattr(worker, "deadline", lambda: millis(now + timedelta(days=7)))
-        monkeypatch.setattr(worker, "live", lambda: True)
+        monkeypatch.setattr(worker, "ends_at", lambda store: millis(now + timedelta(days=7)))
+        monkeypatch.setattr(worker, "live", lambda store: True)
         monkeypatch.setattr(worker, "Clock", lambda: clock)
         monkeypatch.setenv("LIVE_ENABLED", "true")
         monkeypatch.setenv("PURPOSE", "daily")
@@ -644,7 +647,9 @@ def test_real_shared_io_transport_rehearsal_and_explicit_503(
     from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 
     # Minimal stub store/clock matching shared_io.Transport.check() contract.
-    stub_store = Mock(check=lambda: None, expires=AT.timestamp() + 3600, session_until=None)
+    stub_store = Mock(
+        check=lambda: None,
+    )
     stub_clock = Mock(now=lambda: AT)
 
     # 1. arXiv with inputs=None via real Transport -> REHEARSAL_NO_INPUT.
@@ -673,8 +678,6 @@ def test_real_shared_io_transport_rehearsal_and_explicit_503(
     )
     disc_stub = Mock(
         check=lambda: None,
-        expires=NOW.timestamp() + 3600,
-        session_until=None,
         run=Mock(clock=FixtureClock(NOW)),
     )
     for route, slot in (("durability", "releases"), ("hf_hub", "createdAt")):
@@ -923,8 +926,8 @@ def test_worker_safe_reasons_morning_lane_final_commit_and_log_failure(monkeypat
         clock = FixtureClock(now)
         monkeypatch.setattr(worker, "client", lambda name: client)
         monkeypatch.setattr(worker, "ledger", lambda: daily_ledger)
-        monkeypatch.setattr(worker, "deadline", lambda: millis(now + timedelta(days=7)))
-        monkeypatch.setattr(worker, "live", lambda: True)
+        monkeypatch.setattr(worker, "ends_at", lambda store: millis(now + timedelta(days=7)))
+        monkeypatch.setattr(worker, "live", lambda store: True)
         monkeypatch.setattr(worker, "Clock", lambda: clock)
         monkeypatch.setenv("LIVE_ENABLED", "true")
         monkeypatch.setenv("PURPOSE", "daily")
@@ -1033,19 +1036,17 @@ def test_discovery_log_failure_preserves_outcome(discovery_store):
 
 
 class _NoExpiryStore:
-    def __init__(self, *, run_clock: FixtureClock, session_until: datetime, expires: int):
+    def __init__(self, *, run_clock: FixtureClock):
         from types import SimpleNamespace
 
         self.run = SimpleNamespace(clock=run_clock)
-        self.session_until = session_until
-        self.expires = expires
         self.check_calls = 0
 
     def check(self) -> None:
         self.check_calls += 1
 
 
-@pytest.mark.parametrize("limiting_deadline", ["material_until", "session_until"])
+@pytest.mark.parametrize("limiting_deadline", ["material_until", "until"])
 @pytest.mark.parametrize("channel", ["feed", "document"])
 @pytest.mark.parametrize(
     "timing,offset_seconds",
@@ -1064,21 +1065,17 @@ def test_shared_io_expiry_beats_rehearsal_no_input_for_empty_inputs(
     inputs_until = shortest + timedelta(hours=3)
     retention_until = shortest + timedelta(hours=4)
     send_until = shortest + timedelta(hours=5)
-    store_expires = int((shortest + timedelta(hours=6)).timestamp())
 
     if limiting_deadline == "material_until":
         material_until = shortest
-        session_until = other_deadline
     else:
-        session_until = shortest
+        inputs_until = shortest
         material_until = other_deadline
 
     transport_clock = FixtureClock(now)
     run_clock = FixtureClock(now)
     store = _NoExpiryStore(
         run_clock=run_clock,
-        session_until=session_until,
-        expires=store_expires,
     )
     inputs = shared_io.Inputs(
         as_of=as_of,
@@ -1098,10 +1095,8 @@ def test_shared_io_expiry_beats_rehearsal_no_input_for_empty_inputs(
     assert transport.material_deadline() == expected_deadline
     for later in (
         other_deadline,
-        inputs_until,
         retention_until,
         send_until,
-        datetime.fromtimestamp(store.expires, UTC),
     ):
         assert utc(later) > expected_deadline
 

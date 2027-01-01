@@ -75,7 +75,7 @@ def _source(now: datetime, start: datetime, end: datetime, purpose: str) -> Sour
             (purpose == "daily" and first >= DAILY_START)
             or (
                 purpose == "early"
-                and early.START <= first < last <= early.LAST
+                and early.START <= first < last
                 and last.astimezone(JST).time() == time.min
                 and datetime.combine(
                     last.astimezone(JST).date() - timedelta(days=1), early.OPEN, JST

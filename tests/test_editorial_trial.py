@@ -2,14 +2,14 @@
 
 import json
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
+from manual_case import begin, current, inputs
 from test_daily_harvest import issue
 from test_early_harvest import ir
 from test_early_operations import isolated as isolated
 from test_operations import env as env
-from test_shared_run import current
 
 from pjt03.adapters.models import WireReply, _send_http
 from pjt03.daily import early
@@ -19,13 +19,14 @@ from pjt03.editorial.selection import ROOT, Hold
 from pjt03.operations import manual, shared_io, shared_run
 from pjt03.run_control.costs import HELIUM, LUNA, SOL, Budget, Usage, editorial_route
 
+START = date(2026, 12, 18)
+
 
 @pytest.fixture
-def session(isolated):
+def session(isolated, monkeypatch):
     _, clock = isolated
     clock.advance(8 * 86400)
-    shared_run.start(*isolated, "owner")
-    shared_run.move(current(isolated), minute(manual.START, 16))
+    shared_run.move(begin(isolated, monkeypatch, day=START), minute(START, 18, 3))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
     return run, store, sim
@@ -90,11 +91,9 @@ def test_owner_wire_and_ledger(session, monkeypatch, edition):
             ),
         )
 
-    inputs = shared_io.Inputs(
-        as_of=at, until=early.STOP, feeds={early.URL: issue(item, at=at)}, send=send
-    )
-    assert shared_run.execute(run, inputs=inputs)["state"] == "DONE"
-    assert shared_run.execute(run, inputs=inputs)["state"] == "DUPLICATE"
+    batch = inputs(run, feeds={early.URL: issue(item, at=at)}, send=send)
+    assert shared_run.execute(run, inputs=batch)["state"] in ("DONE", "PARTIAL")
+    assert shared_run.execute(run, inputs=batch)["state"] == "DUPLICATE"
     assert sent == [(r, r.model, {"effort": "high"}, fmt) for _, r, fmt in expected]
     (draft,) = store.query("NEWS", "")
     assert draft["state"] == "READY" and draft["judge_profile"].startswith(LUNA.model)
@@ -104,17 +103,17 @@ def test_owner_wire_and_ledger(session, monkeypatch, edition):
         (row,) = [a for a in attempts if a["stage"] == stage]
         assert row["route"] == asdict(route)
         assert row["actual_micro_usd"] == route.micros(300, 155)
-    with shared_io.isolated(store, sim, inputs):
+    with shared_io.isolated(store, sim, batch):
         with pytest.raises(Hold, match="ROUTE_DENIED"):
             _send_http(HELIUM, {}, b"{}", None)
-    assert not list(run.base.query("NEWS", ""))
+    assert not list(manual.plain(run.base).query("NEWS", ""))
     assert editorial_route("article") == HELIUM and editorial_route("check") == SOL
 
 
 def test_trial_scope_and_settlement(session):
     run, store, sim = session
-    day = manual.START + timedelta(days=1)
-    budget = Budget(store, 4_000_000, 8192, 16384)
+    day = START + timedelta(days=1)
+    budget = Budget(store, 3_500_000, 8192, 16384)
 
     def reserve(route):
         return budget.reserve(
@@ -128,7 +127,7 @@ def test_trial_scope_and_settlement(session):
             repair_phase="initial",
         )
 
-    with shared_io.isolated(store, sim, None):
+    with shared_io.isolated(store, sim, inputs(store.run)):
         assert editorial_route("article", repair_phase="repair") == LUNA
         assert editorial_route("article", correction_version=1) == LUNA
         assert editorial_route("article", rewrite_version=1) == LUNA
@@ -147,22 +146,22 @@ def test_trial_scope_and_settlement(session):
     assert budget.settle(ticket, sim.now(), "DONE", usage=Usage(300, 150, 5, 0, 0)) == SOL.micros(
         300, 155
     )
-    with shared_io.isolated(store, sim, None):
+    with shared_io.isolated(store, sim, inputs(store.run)):
         with pytest.raises(Hold, match="ALREADY_SETTLED"):
             reserve(SOL)
 
 
 def test_rewrite_settles_at_luna_rate_after_leaving_trial(session):
     _, store, sim = session
-    day = manual.START + timedelta(days=1)
-    budget = Budget(store, 4_000_000, 16384, 16384)
+    day = START + timedelta(days=1)
+    budget = Budget(store, 3_500_000, 16384, 16384)
     event = "c" * 64
     store.commit(
         dict(
             pk="NEWS", sk=event, state="REWRITE", rewrite_version=1, rewrite_used=True, due=str(day)
         )
     )
-    with shared_io.isolated(store, sim, None):
+    with shared_io.isolated(store, sim, inputs(store.run)):
         ticket = budget.reserve(
             day,
             sim.now(),
@@ -179,17 +178,17 @@ def test_rewrite_settles_at_luna_rate_after_leaving_trial(session):
     assert budget.settle(ticket, sim.now(), "DONE", usage=Usage(300, 150, 5, 0, 0)) == LUNA.micros(
         300, 155
     )
-    total = store.get("PROBE_DAY#" + str(sim.now().date()), "TOTAL")
+    total = store.get("PROBE_DAY#" + str(store.run.clock.now().date()), "TOTAL")
     assert total["providers"] == {"openai": dict(reserved=0, spent=LUNA.micros(300, 155))}
 
 
 def test_trial_never_borrows_from_google_or_scheduled_allowance(session):
     _, store, sim = session
-    budget = Budget(store, 4_000_000, 8192, 16384)
+    budget = Budget(store, 3_500_000, 8192, 16384)
 
     def reserve(key):
         return budget.reserve(
-            manual.START + timedelta(days=1),
+            START + timedelta(days=1),
             sim.now(),
             key * 64,
             "article",
@@ -199,10 +198,23 @@ def test_trial_never_borrows_from_google_or_scheduled_allowance(session):
             repair_phase="initial",
         )
 
-    with shared_io.isolated(store, sim, None):
-        for key in "abc":
+    with shared_io.isolated(store, sim, inputs(store.run)):
+        # The total still has room, but OpenAI's own share of the day does not.
+        spent = {"openai": dict(reserved=0, spent=3_000_000 - 2 * 180224)}
+        store.commit(
+            dict(
+                pk="PROBE_DAY#" + str(store.run.clock.now().date()),
+                sk="TOTAL",
+                limit_micro_usd=3_500_000,
+                spent_micro_usd=spent["openai"]["spent"],
+                reserved_micro_usd=0,
+                providers=spent,
+                allocation=dict(development=spent),
+            )
+        )
+        for key in "ab":
             reserve(key)
         with pytest.raises(Hold, match="BUDGET_BLOCKED"):
-            reserve("d")
-    total = store.get("PROBE_DAY#" + str(sim.now().date()), "TOTAL")
-    assert total["providers"] == {"openai": dict(reserved=3 * 180224, spent=0)}
+            reserve("c")
+    total = store.get("PROBE_DAY#" + str(store.run.clock.now().date()), "TOTAL")
+    assert total["providers"] == {"openai": dict(reserved=2 * 180224, spent=3_000_000 - 2 * 180224)}

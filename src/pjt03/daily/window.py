@@ -58,7 +58,7 @@ def collection_window(now: datetime, purpose: str, extended: bool) -> Collection
         # Never issue a new GET after midnight. A finished snapshot can still
         # supply the remaining model stages until the operator cutoff.
         expiry = datetime.combine(midnight.date(), EARLY_CUTOFF, JST)
-        if not (early.START <= slot < early.LAST and slot <= local < expiry):
+        if not early.START <= slot <= local < expiry:
             raise HarvestError("WINDOW_CLOSED")
         start, end = max(early.START, slot - 7 * DAY), midnight
         expires_ms = millis(expiry)

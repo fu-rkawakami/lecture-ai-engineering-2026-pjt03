@@ -80,15 +80,13 @@ def test_malformed_same_id_cannot_be_reintroduced(replies):
 
 def test_schedule_and_fetch_deadlines(replies):
     assert collection_window(OPEN, "early", False).start == early.START
-    last = early.LAST - timedelta(seconds=10)
-    assert collection_window(last, "early", False).end == early.LAST
+    for last in (early.LAST, early.LAST.replace(year=2027, month=3)):
+        assert collection_window(last - timedelta(seconds=10), "early", False).end == last
     assert collection_window(early.LAST.replace(hour=6, minute=44), "early", False).resume_only
     for when in (
         OPEN - timedelta(seconds=1),
         OPEN - timedelta(days=1),
         early.LAST.replace(hour=6, minute=45),
-        early.LAST.replace(hour=16, minute=0),
-        early.STOP,
     ):
         with pytest.raises(HarvestError, match="WINDOW_CLOSED"):
             collection_window(when, "early", False)

@@ -8,7 +8,7 @@ import re
 from datetime import date
 
 from pjt03.common.config import Hold
-from pjt03.common.rehearsal import rehearsal, review_date
+from pjt03.common.rehearsal import review_date
 
 PROVIDER_LIMITS = {"openai": 3_000_000, "google": 1_000_000}
 DEVELOPMENT_PERCENT = 20
@@ -101,19 +101,12 @@ def _used(line):
     return line["spent"] + line["reserved"]
 
 
-def _development_percent(day):
-    """One JST day in the owner's live window. Never use the simulated article date."""
-    io = rehearsal.get()
-    if io is not None and day == "2026-12-27" and limit_date(day) == date(2026, 12, 27):
-        from pjt03.operations.owner_window import window
+def breakdown(total, limit, *, day=None, manual=False):
+    """Show actual shares and the most each kind of work can still reserve.
 
-        if window(io.store):
-            return 40
-    return DEVELOPMENT_PERCENT
-
-
-def breakdown(total, limit, *, day=None):
-    """Show actual shares and the most each kind of work can still reserve."""
+    Only the caller can know that the work belongs to the verified manual run, which may
+    use the whole day. A `development` label alone keeps the smaller share.
+    """
     limits = _base_limits(day)
     limit = effective_limit(limit, day=day)
     pools = total.get("allocation", {})
@@ -121,7 +114,7 @@ def breakdown(total, limit, *, day=None):
     daily = pools.get("daily", {})
     shared = total.get("providers", {})
     remaining = max(0, limit - total.get("spent_micro_usd", 0) - total.get("reserved_micro_usd", 0))
-    percent = _development_percent(day)
+    percent = 100 if manual else DEVELOPMENT_PERCENT
     dev_limit = limit * percent // 100
     dev_room = max(0, dev_limit - sum(map(_used, dev.values())))
     result = {}
@@ -161,12 +154,9 @@ def _bucket(total, name, purpose):
     return total.setdefault("allocation", {}).setdefault(purpose, {}).setdefault(name, _empty())
 
 
-def reserve_share(total, name, amount, *, development, day=None):
-    if (
-        development
-        and amount
-        > breakdown(total, total["limit_micro_usd"], day=day)[name]["development_available"]
-    ):
+def reserve_share(total, name, amount, *, development, day=None, manual=False):
+    shares = breakdown(total, total["limit_micro_usd"], day=day, manual=manual)
+    if development and amount > shares[name]["development_available"]:
         raise Hold("BUDGET_BLOCKED")
     _bucket(total, name, "development" if development else "daily")["reserved"] += amount
 

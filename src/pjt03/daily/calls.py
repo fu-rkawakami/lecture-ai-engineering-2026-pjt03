@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pjt03.adapters import models
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
-from pjt03.common.clock import EPOCH, JST, millis
+from pjt03.common.clock import EPOCH, JST, closed, earliest, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import SendRefused, policy_day, rehearsal
 from pjt03.daily import early, policy
@@ -70,8 +70,8 @@ def check_input(event, permit, now):
             and story.source.feed_url == early.URL
             and story.source.policy_id == early.POLICY_ID
             and story.version.endswith("v1")
-            and millis(early.START) <= story.published_at < millis(early.LAST)
-            and early.FIRST_RUN <= now < early.LAST.replace(hour=6, minute=45)
+            and story.published_at >= millis(early.START)
+            and now >= early.FIRST_RUN
         )
     else:
         allowed = (
@@ -188,54 +188,66 @@ class Calls:
             raise Pause("TIME_SLICE")
         self.desk.check(now)
         self.validate(event, now)
-        self._check_owner_input(event)
+        try:
+            self._check_owner_input(event)
+        except Hold as exc:
+            if exc.reason != "RETRY_BLOCKED":
+                raise
+            raise Pause(exc.reason, self._retry_at("openai")) from None
         return now
 
-    def _check_owner_input(self, event):
-        from pjt03.operations.owner_window import Window
+    def _retry_at(self, provider):
+        from pjt03.operations.owner_window import window
 
         store = self.desk.store
-        if not isinstance(getattr(getattr(store, "run", None), "base", None), Window):
+        scopes = (provider, "dev_" + provider) if window(store) else (provider,)
+        return max(store.get("PROBE_STOP", scope).get("retry_at", 0) for scope in scopes)
+
+    def _real_ends(self, event):
+        # The source of a release closes on its simulated morning. Its real end is in its rights.
+        if rights := getattr(self, "rights", None):
+            return [rights["until"]]
+        return [story.source.expires_at for story in event.stories]
+
+    def _check_owner_input(self, event):
+        """Recheck in real time what the daily rules only check on the simulated clock."""
+        from pjt03.operations.owner_window import window
+
+        store = self.desk.store
+        if window(store) is None:
             return
-        from pjt03.common.clock import utc
-        from pjt03.daily.policy import OWNER_STOP
         from pjt03.operations.releases import allowed
 
-        wall = utc(store.run.clock.now())
-        if wall < utc(OWNER_STOP):
-            return
+        wall = store.run.clock.now()
         rights = getattr(self, "rights", None)
         if rights is not None and not allowed(store.get("SETUP", "READY"), rights, wall):
             raise Hold("PERMISSION_CHANGED")
-        if any(
-            story.source.expires_at is not None and millis(wall) >= story.source.expires_at
-            for story in event.stories
-        ):
+        if closed(wall, *self._real_ends(event)):
             raise Hold("PERMISSION_CHANGED")
         io = rehearsal.get()
         if io is None or io.store is not store:
             raise Hold("PERMISSION_CHANGED")
         if rights is None:
-            self._check_owner_paper(event, io.retention_deadline())
+            self._check_owner_paper(event)
         io.check_send()
-        store._commit_cap(dict(pk="CACHE", sk=""), wall, io.retention_deadline())
 
-    def _check_owner_paper(self, event, retention):
-        # Pre-extension inbox pages expired at OWNER_STOP. Only the exact facts
-        # of a committed, still-live snapshot can authorize a new paper.
+    def _check_owner_paper(self, event):
+        """Only the exact facts of a saved draft or a live snapshot can be sent."""
         from pjt03.daily.harvest import HarvestError
         from pjt03.daily.inbox import _snapshot
 
         store = self.desk.store
+        if news := store.get("NEWS", event.event_id):
+            story = event.lead
+            if (
+                news["evidence"]["source_version"] != story.version
+                or tuple(news["evidence"]["facts"]) != story.facts
+            ):
+                raise Hold("PERMISSION_CHANGED")
+            return
         slot = (self.day - timedelta(days=1)).isoformat()
         run = store.get("INBOX#cs.IR", "RUN#" + slot)
-        if (
-            not run
-            or run.get("day") != slot
-            or run.get("purpose") != "early"
-            or run.get("retention_until", store.expires) < int(retention.timestamp())
-            or store.get("NEWS", event.event_id)
-        ):
+        if not run or run.get("day") != slot or run.get("purpose") != "early":
             raise Hold("PERMISSION_CHANGED")
         try:
             rows = _snapshot(store, run, self.desk.permit.grant)
@@ -301,21 +313,15 @@ class Calls:
         return parse_response(cached["text"], stage)
 
     def __call__(self, event, stage, **fields):
-        from pjt03.operations.owner_window import period_marked
-
-        if period_marked(self.desk.store):
-            raise Hold("PERMISSION_DENIED")
         # Carry only this event's limits through credential, reservation and wire checks.
         io = rehearsal.get()
-        if io is None or not io.extended_owner():
+        if io is None:
             return self._call(event, stage, **fields)
-        ends = [s.source.expires_at for s in event.stories if s.source.expires_at is not None]
         # This only narrows the deadline. It cannot renew the separate news permission.
-        if rights := getattr(self, "rights", None):
-            ends.append(rights["until"])
-        if not ends:
+        end = earliest(*self._real_ends(event))
+        if end is None:
             return self._call(event, stage, **fields)
-        token = rehearsal.set(replace(io, source_until=EPOCH + timedelta(milliseconds=min(ends))))
+        token = rehearsal.set(replace(io, source_until=EPOCH + timedelta(milliseconds=end)))
         try:
             return self._call(event, stage, **fields)
         finally:
@@ -415,7 +421,7 @@ class Calls:
         fingerprint = self.fingerprint(
             event, stage, limits, prompt, data, repair_phase, rewrite_version, route=route
         )
-        cache_until = min(permit.until, millis(minute(self.day, 7, 15))) // 1000
+        cache_until = earliest(permit.until, millis(minute(self.day, 7, 15))) // 1000
         if release_lease is not None:
             from pjt03.operations.release_edit import validate_request
 
@@ -499,16 +505,7 @@ class Calls:
             if exc.reason == "BUDGET_BLOCKED":
                 raise Pause(exc.reason, millis(minute(now.date() + timedelta(days=1), 0))) from None
             if exc.reason in ("RETRY_BLOCKED", "RESERVATION_CONFLICT"):
-                retry_at = store.get("PROBE_STOP", route.provider).get("retry_at", 0)
-                if type(store.settings) is OperationsLedger:
-                    from pjt03.operations.owner_window import window
-
-                    if window(store):
-                        retry_at = max(
-                            retry_at,
-                            store.get("PROBE_STOP", "dev_" + route.provider).get("retry_at", 0),
-                        )
-                raise Pause(exc.reason, retry_at) from None
+                raise Pause(exc.reason, self._retry_at(route.provider)) from None
             raise
         if window_shared and not budget.is_fresh_reservation(
             ticket, self.day, event.event_id, stage, fingerprint
@@ -516,35 +513,6 @@ class Calls:
             raise TerminalHold("OUTCOME_UNKNOWN")
         try:
             at = self.guard(event)
-            if type(store.settings) is OperationsLedger:
-                from pjt03.operations.owner_window import window
-
-                if window(store):
-                    try:
-                        store.check()
-                    except Hold:
-                        raise
-                    except Exception:
-                        raise Hold("PERMISSION_CHANGED") from None
-                    binding = store.get("SETUP", "READY")
-                    if not binding or "paused" in binding or "revoked" in binding:
-                        raise Hold("PERMISSION_CHANGED")
-                    now_ms = millis(at)
-                    stop_row = store.get("PROBE_STOP", route.provider) or {}
-                    if stop_row.get("retry_at", 0) > now_ms:
-                        raise Pause("RETRY_BLOCKED", stop_row["retry_at"])
-                    if stop_row.get("stopped"):
-                        stop_reason = stop_row.get("reason")
-                        raise Hold(
-                            stop_reason
-                            if stop_reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
-                            else "ROUTE_BLOCKED"
-                        )
-                    dev_stop = store.get("PROBE_STOP", "dev_" + route.provider) or {}
-                    if dev_stop.get("stopped"):
-                        raise Hold("ROUTE_BLOCKED")
-                    if dev_stop.get("retry_at", 0) > now_ms:
-                        raise Pause("RETRY_BLOCKED", dev_stop["retry_at"])
             if matches and hints(event, stage, route.provider, at) != matches:
                 raise Hold("PERMISSION_CHANGED")
             if repair_phase and store.get("NEWS", event.event_id):

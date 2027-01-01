@@ -1,7 +1,8 @@
 """Opt-in editorial path for one operator-matched release. No scheduled retries."""
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import closed, millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import material_end
 from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute
@@ -13,7 +14,7 @@ from .release_identity import announcement_key, coverage_key
 def grant_draft(binding, req, approval, plan, day, permit):
     # The URL-fetch grant still ends at the board deadline. Publication of the
     # derived work and temporary retention of facts require a second decision.
-    until = min(plan["until"], permit.until)
+    until = material_end(plan["until"], permit.until)
     if until <= millis(minute(day, 7, 15)):
         raise Hold("INVALID_PERMISSION")
     rights = dict(
@@ -87,7 +88,7 @@ def allowed(binding, rights, now):
         and ("rule_id" not in rights or active(binding, rights["rule_id"], now))
         and _registered(binding, rights)
         and fulltext.permitted(binding, rights, now)
-        and millis(now) < min(rights["until"], binding["until"], plan["until"])
+        and not closed(now, rights["until"], binding["until"], plan["until"])
     )
 
 

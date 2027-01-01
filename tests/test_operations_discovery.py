@@ -1,6 +1,6 @@
 """Offline operator to night-job contracts. No secrets or network."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -570,7 +570,7 @@ def test_owner_next_start_respects_final_day_and_policy():
     slot = early.LAST.replace(day=26, hour=16)
     assert discovery._next_start(day, "early", millis(early.STOP)) == slot.isoformat()
     assert discovery._next_start(day, "early", millis(slot)) is None
-    assert discovery._next_start(early.LAST.date(), "early", millis(early.STOP)) is None
+    assert discovery._next_start(date(2027, 3, 1), "early", None) == "2027-03-01T16:00:00+09:00"
 
 
 def test_final_owner_afternoon_keeps_closed_issue_aggregates(isolated):
@@ -603,9 +603,13 @@ def test_final_owner_afternoon_keeps_closed_issue_aggregates(isolated):
             ),
         ),
     )
-    clock.at = early.LAST.replace(hour=17)
+    clock.at = early.LAST.replace(hour=12)
     report = call(isolated, "admin/discovery")
-    assert report["day"] == final and not report["window_open"] and report["next_at"] is None
+    assert (
+        report["day"] == final
+        and not report["window_open"]
+        and report["next_at"] == "2026-12-27T16:00:00+09:00"
+    )
     assert not report["can_register"] and not report["items"]
     routes = {r["id"]: r for r in report["routes"]}
     assert routes["durability"]["last_outcome"] == dict(day=final, status="EMPTY", count=0)

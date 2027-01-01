@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import zip_longest
 
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import grant_time, policy_day
 from pjt03.daily.desk import minute
@@ -29,7 +29,6 @@ BASIS = {
     "kubernetes": "https://github.com/kubernetes/website/blob/main/LICENSE",
 }
 PROFILE = "official-bulletins-v1"
-LAST = date(2026, 12, 27)
 ADAPTIVE_FROM = date(2026, 12, 24)
 ARTICLE_POLICY = "bulletin-adaptive-basis-v1"
 # Limit official inputs before selection. Specialised notes take priority.
@@ -56,15 +55,9 @@ def register(binding, name, now, *, checked, owner_approved):
     ):
         raise Hold("PERMISSION_DENIED")
     issuer, feed, prefix = feeds.FEEDS[name]
-    from pjt03.daily.policy import OWNER_STOP
-
-    owner = binding.get("owner_window") is True and binding["until"] == millis(OWNER_STOP)
-    until = min(binding["until"], plan["until"])
-    if not owner:
-        until = min(until, millis(minute(LAST + timedelta(days=1), 0)))
+    until = earliest(binding["until"], plan["until"])
     if (
-        (not owner and millis(now) >= millis(minute(LAST - timedelta(days=1), 18)))
-        or millis(now) >= until
+        closed(now, until)
         or any(r["feed"] == feed for r in binding.get("feed_rules", {}).values())
         or name in binding.get("bulletin_grants", {})
     ):
@@ -91,7 +84,7 @@ def scopes(binding, day):
         or "paused" in binding
         or "revoked" in binding
         or not binding.get("discovery_plan")
-        or not WEEK_FIRST <= policy_day(day) <= LAST
+        or policy_day(day) < WEEK_FIRST
     ):
         return {}
     result = {}
@@ -109,7 +102,7 @@ def scopes(binding, day):
             and rule["license"] == LICENSE
             and rule["basis"] == BASIS[name]
             and rule["issued"] < grant_time(millis(minute(day - timedelta(days=1), 18)))
-            and rule["until"] > millis(minute(day, 7, 15))
+            and not closed(minute(day, 7, 15), rule["until"])
         ):
             result[name] = item
     return result
@@ -123,7 +116,7 @@ def active(binding, rights):
         and (
             "draft_policy" not in rights or rights["draft_policy"] in (ARTICLE_POLICY, SPLIT_POLICY)
         )
-        and rights["until"] <= approved["rule"]["until"]
+        and earliest(rights["until"], approved["rule"]["until"]) == rights["until"]
         and rights["approval"] in binding.get("primary_approvals", ())
     )
 
@@ -181,7 +174,7 @@ class BulletinCalls(NoteCalls):
         return self._routine() and uses_detail(self.rights)
 
     def _routine(self):
-        return ADAPTIVE_FROM <= policy_day(self.day) <= LAST
+        return policy_day(self.day) >= ADAPTIVE_FROM
 
     def __call__(self, event, stage, **fields):
         if "correction_version" in fields:
@@ -418,9 +411,6 @@ def collect(desk, day, journal, existing, *, metrics=None):
             if "overlap_count" in marker:
                 metrics["bulletin_overlap_held"] = marker["overlap_count"]
         return (*result, counts)
-    # A completed snapshot can still be read on the 27th. New GETs end on the 26th.
-    if desk.now() >= minute(LAST, 0):
-        raise Hold("WINDOW_CLOSED")
     marker = dict(pk="BULLETINS", sk=day.isoformat(), state="STARTED", grant=desk.permit.grant)
     store.commit(marker, active_grant=desk.permit.grant, setup_revision=binding["revision"])
     groups, counts, not_run = {}, {}, []
@@ -433,8 +423,6 @@ def collect(desk, day, journal, existing, *, metrics=None):
             desk.check(desk.now())
             if store.get("SETUP", "READY")["revision"] != binding["revision"]:
                 raise Hold("PERMISSION_CHANGED")
-            if desk.now() >= minute(LAST, 0):
-                raise Hold("WINDOW_CLOSED")
             data = journal.fetch_endpoint(endpoint, (endpoint,), kind="rss")
             groups[name] = feeds.fresh(feeds.read(name, data), day, desk.now())
             counts[name] = len(groups[name])
@@ -476,13 +464,13 @@ def collect(desk, day, journal, existing, *, metrics=None):
             bulletin_key=item["key"],
             license=LICENSE,
             version=event.lead.version,
-            until=min(item["rule"]["until"], rights["until"]),
+            until=earliest(item["rule"]["until"], rights["until"]),
         )
         if name == "gcp" and "availability" in row:
             rights["availability"] = row["availability"]
             if len(row.get("sections", ())) > 1:
                 rights["sections"] = row["sections"]
-        if ADAPTIVE_FROM <= policy_day(day) <= LAST:
+        if policy_day(day) >= ADAPTIVE_FROM:
             rights["draft_policy"] = SPLIT_POLICY
         fulltext.bind(binding, rights)
         binding["release_grants"][auth.fingerprint] = digest(encoded(rights))

@@ -127,19 +127,12 @@ export interface components {
             /** @description 審査対象の原稿一覧。閲覧権限と保持期限に従い、表示可能な情報のみを返す。 */
             articles: components["schemas"]["DeskArticle"][];
         };
-        /** @description 手動運転（shared_daily=true）成功時に表示する、この運転で参照する許可設定の読み取り専用スナップショット（server_now と同一の実時刻基準）。 通常台帳との横断参照は行わず、手動セッションの利用期限・使える残額・開発枠・実課金額・定期実行の稼働状況とは区別する。 */
+        /** @description 手動運転（shared_daily=true）成功時に表示する、この運転で参照する許可設定の読み取り専用スナップショット（server_now と同一の実時刻基準）。 通常台帳との横断参照は行わず、使える残額・開発枠・実課金額・定期実行の稼働状況とは区別する。 */
         SettingsSnapshot: {
-            /**
-             * Format: date-time
-             * @description 設定上の利用期限（JST・ISO 8601、小数秒可）。手動セッションの利用期限とは区別する。廃止予定。省略時は推定しない。
-             */
-            until?: string;
             /** @description server_now と同一時刻の JST 実日付で effective_limit を評価した設定上の1日総上限（マイクロ米ドル）。使える残額・開発枠・実課金額とは区別する。 */
             limit_micro_usd: components["schemas"]["Count"];
-            /** @description server_now と同一時刻で、設定に paused・revoked がなく期限未満であること。定期実行の稼働中を意味しない。 */
+            /** @description server_now と同一時刻で、設定に paused・revoked がないこと。定期実行の稼働中を意味しない。 */
             enabled: boolean;
-            /** @description 環境フラグ LIVE_ENABLED の設定値。手動運転中の定期実行稼働を意味しない。廃止予定。省略時は推定しない。 */
-            live?: boolean;
         };
         /** @description 現在閲覧・操作できる掲載版の有効件数。1件以上のみ。手動は現在の専用集計。旧応答・対象外では省略。 */
         InterestSummary: {

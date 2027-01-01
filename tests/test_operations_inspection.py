@@ -113,19 +113,18 @@ def test_backlog_survives_day_change(isolated, monkeypatch):
         submit(isolated, view)
 
 
-def test_last_evening_stops_at_the_last_issue(isolated, monkeypatch):
+def test_later_evenings_move_on_and_keep_the_backlog(isolated, monkeypatch):
     _, clock = isolated
     exclude(isolated, monkeypatch)
     clock.at = early.LAST.replace(hour=16, minute=0)
     view = inspect(isolated)
-    assert view["day"] == "2026-12-27" and view["status"] == "waiting"
+    assert view["day"] == "2026-12-28" and view["status"] == "waiting"
     assert view["item"] is None and view["totals"]["targets"] == 1
     submit(isolated, view["entries"][0])
     assert inspect(isolated)["totals"]["checked"] == 1
     clock.at = early.STOP
-    with pytest.raises(ApiError):
-        inspect(isolated)
-    with pytest.raises(ApiError):
+    assert "inspection" not in call(isolated, "admin/desk")
+    with pytest.raises(Hold):
         submit(isolated, view["entries"][0])
 
 

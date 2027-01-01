@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from botocore.exceptions import ClientError
 
 from pjt03.adapters.dynamo import Store, pack, unpack
-from pjt03.common.clock import millis
+from pjt03.common.clock import closed, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.approval import bind_draft, check_draft_version
@@ -143,7 +143,7 @@ def _can_extend(store, row, limit):
     if (
         binding.get("purpose") != "early"
         or binding.get("grant") != row["grant"]
-        or binding.get("until", 0) <= limit * 1000
+        or closed(datetime.fromtimestamp(limit, UTC), binding.get("until", 0))
         or "revoked" in binding
         or "paused" in binding
     ):
