@@ -25,10 +25,10 @@ from pjt03.daily import early, jobs
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import Desk
 from pjt03.operations import bulletin_updates, cloud_updates, discovery, manual, runtime, shared_run
+from pjt03.operations.owner_window import SEND_KEY
 from pjt03.operations.shared_io import SEND_MARGIN, SEND_SECONDS, Inputs, isolated
 from pjt03.reader.contract import ApiError
 
-SEND_KEY = ("MANUAL#SETUP", "SEND")
 MIN_SECONDS = SEND_MARGIN.total_seconds()
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _OPENAI_ARN = re.compile(
@@ -243,7 +243,7 @@ def execute(
     connection_factory: Any = None,
 ) -> dict[str, str]:
     settings, owner = _config()
-    if base.settings != settings or base.table != settings.table:
+    if not runtime.served(base, settings):
         raise Hold("PURPOSE_DENIED")
     token = _token(event)
     now = clock.now()

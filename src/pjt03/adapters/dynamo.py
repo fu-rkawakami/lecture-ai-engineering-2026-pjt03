@@ -14,6 +14,7 @@ from pjt03.common.config import (
     LOCAL_ENDPOINT,
     ConfigError,
     DailyLedger,
+    Hold,
     OperationsLedger,
     PilotLedger,
     Settings,
@@ -117,10 +118,34 @@ class Store:
                 raise ConfigError("PURPOSE_DENIED")
         return pk
 
+    def key(self, pk: str, sk: str) -> dict:
+        """The stored key of one row. Every request for a single row names it this way."""
+        return pack({"pk": self.partition(pk), "sk": sk})
+
+    def _condition(self, pk: str, sk: str, expression: str, **values) -> dict:
+        key = dict(TableName=self.table, Key=self.key(pk, sk))
+        return {"ConditionCheck": dict(key, ConditionExpression=expression, **values)}
+
+    def expect(self, pk: str, sk: str, revision: int) -> dict:
+        """A transaction item that holds only while the row is at this revision."""
+        if type(revision) is not int:
+            raise Hold("STORE_CONFLICT")  # A row that lost its revision is not a missing row.
+        return self._condition(
+            pk,
+            sk,
+            "#rev = :rev",
+            ExpressionAttributeNames={"#rev": "revision"},
+            ExpressionAttributeValues=pack({":rev": revision}),
+        )
+
+    def absent(self, pk: str, sk: str) -> dict:
+        """A transaction item that holds only while there is no such row."""
+        return self._condition(pk, sk, "attribute_not_exists(pk)")
+
     def get(self, pk: str, sk: str) -> Row:
         response = self.client.get_item(
             TableName=self.table,
-            Key=pack({"pk": self.partition(pk), "sk": sk}),
+            Key=self.key(pk, sk),
             ConsistentRead=True,
         )
         return dict(unpack(response["Item"]), pk=pk) if response.get("Item") else {}
@@ -198,7 +223,7 @@ class Store:
                 {
                     "ConditionCheck": {
                         "TableName": self.table,
-                        "Key": pack({"pk": self.partition("SETUP"), "sk": "READY"}),
+                        "Key": self.key("SETUP", "READY"),
                         "ConditionExpression": "#g = :g AND #p = :p AND attribute_not_exists(#r) AND attribute_not_exists(paused)",
                         "ExpressionAttributeNames": {
                             "#g": "grant",
@@ -219,16 +244,9 @@ class Store:
             check["ExpressionAttributeNames"]["#setup_rev"] = "revision"
             check["ExpressionAttributeValues"].update(pack({":setup_rev": setup_revision}))
         for pk, sk, revision in unchanged:
-            check = dict(TableName=self.table, Key=pack(dict(pk=self.partition(pk), sk=sk)))
-            if revision is None:
-                check["ConditionExpression"] = "attribute_not_exists(pk)"
-            else:
-                check.update(
-                    ConditionExpression="#rev = :rev",
-                    ExpressionAttributeNames={"#rev": "revision"},
-                    ExpressionAttributeValues=pack({":rev": revision}),
-                )
-            actions.append({"ConditionCheck": check})
+            actions.append(
+                self.absent(pk, sk) if revision is None else self.expect(pk, sk, revision)
+            )
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
             if self.settings.purpose == "early" and (

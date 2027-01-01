@@ -59,9 +59,8 @@ def route(base, clock, subject, operator, method, path, query, event):
     run = manual.current(base, clock, subject, stopped=True)
     if not operator and (method, path) == ("GET", "/api/v1/session") and not query:
         return _session(run)
-    if not run or event.get("headers", {}).get("x-manual-run") != run.marker["run_id"]:
-        raise api.ApiError(409, "RUN_CHANGED")
-    store, clock, permit = session(run)
+    headers = event.get("headers") or {}
+    store, clock, permit = session(manual.named(run, headers.get("x-manual-run")))
     from pjt03.operations.shared_io import isolated
 
     with isolated(store, clock, None):

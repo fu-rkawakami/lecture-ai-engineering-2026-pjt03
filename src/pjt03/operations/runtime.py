@@ -44,6 +44,11 @@ def ledger():
     return settings
 
 
+def served(store, settings):
+    """Whether the store is the deployment's own ledger(). No request can choose another one."""
+    return store.settings == settings and store.table == settings.table
+
+
 def deadline():
     settings = ledger()
     until = millis(datetime.fromisoformat(os.environ["UNTIL"]))
@@ -115,11 +120,7 @@ class CloudPermit(Permit):
 
 
 def permit_for(store, data):
-    if (
-        type(store.settings) is not OperationsLedger
-        or store.settings != ledger()
-        or store.table != store.settings.table
-    ):
+    if type(store.settings) is not OperationsLedger or not served(store, ledger()):
         raise Hold("PURPOSE_DENIED")
     if not isinstance(data, dict) or len(encoded(data)) > 340_000:
         raise Hold("INVALID_PERMISSION")

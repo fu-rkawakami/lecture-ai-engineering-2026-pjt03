@@ -47,7 +47,7 @@ def _purge(store, row, *, redact=False, expiry=None):
         raise Hold("STORE_CONFLICT")
     request = dict(
         TableName=store.table,
-        Key=pack({"pk": store.partition(row["pk"]), "sk": row["sk"]}),
+        Key=store.key(row["pk"], row["sk"]),
         ConditionExpression="#rev = :rev",
         ExpressionAttributeNames={"#rev": "revision"},
         ExpressionAttributeValues=pack({":rev": revision}),

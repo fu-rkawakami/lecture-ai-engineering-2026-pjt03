@@ -3,10 +3,11 @@
 import os
 import re
 
-from pjt03.adapters.dynamo import Store, pack
+from pjt03.adapters.dynamo import Store
 from pjt03.common.config import Hold, OperationsLedger
 
 CURRENT = ("MANUAL#SETUP", "OWNER_RUN")
+SEND_KEY = (CURRENT[0], "SEND")
 
 
 def without_end(pk, sk, row):
@@ -33,6 +34,7 @@ class Window(Store):
         ):
             raise Hold("PURPOSE_DENIED")
         self.run_id = run_id
+        # The only place that names a run's ledger. Nothing else builds it from the run ID.
         self.prefix = "SIM#" + run_id + "#"
         self._pending_checks: tuple[dict, ...] = ()
 
@@ -67,15 +69,7 @@ def window(store):
 
 
 def same_revision(store, key, revision):
-    return dict(
-        ConditionCheck=dict(
-            TableName=store.table,
-            Key=pack(dict(pk=store.partition(key[0]), sk=key[1])),
-            ConditionExpression="#rev = :rev",
-            ExpressionAttributeNames={"#rev": "revision"},
-            ExpressionAttributeValues=pack({":rev": revision}),
-        )
-    )
+    return store.expect(*key, revision)
 
 
 def prepare(store, clock, owner, *, permit_data, routes, bulletins):

@@ -5,7 +5,7 @@ import os
 from contextlib import closing
 from datetime import datetime, time, timedelta
 
-from pjt03.adapters.dynamo import Store, pack, unpack
+from pjt03.adapters.dynamo import Store, unpack
 from pjt03.common.clock import JST, Clock, millis, slot_id, utc
 from pjt03.daily import early
 from pjt03.daily.harvest import DAILY_START
@@ -27,7 +27,7 @@ def read(store, pk, sk):
     fields = {f"#n{i}": key for i, key in enumerate(FIELDS[pk].split())}
     result = store.client.get_item(
         TableName=store.table,
-        Key=pack(dict(pk=store.partition(pk), sk=sk)),
+        Key=store.key(pk, sk),
         ConsistentRead=True,
         ProjectionExpression=", ".join(fields),
         ExpressionAttributeNames=fields,
