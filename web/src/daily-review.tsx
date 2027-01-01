@@ -583,7 +583,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
             </section>
           )}
           {approving && confirmation.lapsed && !checked && (
-            <p className={styles.note} data-tone="action" role="status">承認する内容の変化、承認の送信、運転の再開、原稿の切替のいずれかのため、確認を解除しました。もう一度確認してください。</p>
+            <p className={styles.note} data-tone="action" role="status">承認する内容や誤りの評価、運転の状態、開いている原稿などが変わったため、確認を解除しました。もう一度確認してください。</p>
           )}
           {needsCheck && item.state === "READY" && (
             <label>

@@ -662,8 +662,8 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
     </button>
   ) : monitor === "本日未確認" ? "未確認" : statusLabel(monitor);
   const limited = privateFeatures || desk?.early;
-  // Normal delivery returns no drafts and zero published articles while it is stopped.
-  const stopped = !!desk && !desk.manual_day && !desk.control?.enabled;
+  // A stopped delivery returns no drafts and zero published articles. Without control it is not set up.
+  const stopped = control?.enabled === false;
   const sections = tabs.filter((t) => {
     if (t === "原稿") return true;
     if (t === "運転実績") return hasPerformance(desk);
