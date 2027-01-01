@@ -35,13 +35,8 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-const reviewDeadline = new Intl.DateTimeFormat("ja-JP", {
-  dateStyle: "long", timeStyle: "medium", timeZone: "Asia/Tokyo", hourCycle: "h23",
-});
-
-export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount, feature = false, ownerReviewUntil }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, flagCount, feature = false }: {
   status: string; title: string; primary: number | null; origin: string;
-  ownerReviewUntil?: string;
   date: string; version: number; position?: string; reserve?: string; flagCount?: number; feature?: boolean;
 }) {
   const ready = status === "READY" || status === "CARRIED";
@@ -49,13 +44,12 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
   const tone = toneOfStatus(status);
   return (
     <summary className={ui.row}>
-      <span className={ui.badge} data-tone={tone}>{ownerReviewUntil ? "承認不可" : state[status] ?? status}</span>
+      <span className={ui.badge} data-tone={tone}>{state[status] ?? status}</span>
       <span className={ui.subject}>
         <strong>{title}</strong>
         <span className={ui.byline}>
           <b>{origin}</b>{primary != null && <span>第{primary}回</span>}
           {!feature && <span>原稿 v{version}</span>}
-          {ownerReviewUntil && <span>閲覧期限 {reviewDeadline.format(new Date(ownerReviewUntil))}（日本時間）</span>}
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
           {showFlags && <b className={ui.flagged}>要照合 {flagCount}件</b>}

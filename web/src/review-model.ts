@@ -44,7 +44,6 @@ export type Draft = Partial<StoryBody> & {
   approval_last?: string;
   approval_closed?: boolean;
   freshness_hours?: components["schemas"]["DeskArticle"]["freshness_hours"];
-  owner_review_until?: components["schemas"]["DeskArticle"]["owner_review_until"];
   carried?: boolean;
   reserve_suggestion?: boolean;
   expired?: boolean;
