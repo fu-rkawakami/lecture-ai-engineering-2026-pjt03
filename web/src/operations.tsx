@@ -26,6 +26,7 @@ import {
   RefreshCw, ChevronDown, Files as FilesIcon, ChartNoAxesCombined,
   ClipboardCheck, Rss, BookOpenCheck, Settings2,
 } from "lucide-react";
+import { reportConflict } from "./manual-run";
 import { ownerHeaders } from "./owner";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -111,15 +112,17 @@ const hasPerformance = (desk?: Desk) =>
 const dollars = (n: number) => "$" + (n / 1_000_000).toFixed(6);
 
 async function admin<T>(path: string, body?: object): Promise<T> {
+  const headers = ownerHeaders();
   const r = await fetch("/api/admin/" + path, {
     method: body ? "POST" : "GET",
-    headers: { ...ownerHeaders(), ...(body && { "Content-Type": "application/json" }) },
+    headers: { ...headers, ...(body && { "Content-Type": "application/json" }) },
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
     signal: AbortSignal.timeout(30000),
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (r.status === 409) reportConflict(headers, 409, (await r.json().catch(() => null))?.code);
   if (!r.ok) throw r.status;
   return r.json();
 }
@@ -128,11 +131,12 @@ async function adminCorrection(path: "release/proposals" | "release/revisions", 
   | { ok: true; status: 200 | 202; outcome: "queued" | "unchanged"; phase?: "PROPOSING" | "RECHECK"; version?: number }
   | { ok: false; status: number; code?: string; retry_at?: string | null; retrySameKey?: boolean }
 > {
+  const headers = ownerHeaders();
   let r: Response;
   try {
     r = await fetch("/api/admin/" + path, {
       method: "POST",
-      headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+      headers: { ...headers, "Content-Type": "application/json" },
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
@@ -151,6 +155,7 @@ async function adminCorrection(path: "release/proposals" | "release/revisions", 
     return { ok: true, status: r.status, outcome, phase, version };
   }
   const { code, retry_at } = parseCorrectionErrorBody(parsed);
+  reportConflict(headers, r.status, code);
   return { ok: false, status: r.status, code, retry_at, retrySameKey: r.status >= 500 };
 }
 
