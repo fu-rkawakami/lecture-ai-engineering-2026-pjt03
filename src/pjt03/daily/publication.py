@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 
 from pjt03.common.clock import millis, morning_times
 from pjt03.common.config import digest, encoded
-from pjt03.daily.approval import approved_attachment, is_approved, question_approval
+from pjt03.daily.approval import applies, approved_attachment, is_approved, question_approval
 from pjt03.daily.early import MAX_AGE, is_fact_replay, publication_age
 from pjt03.editorial.selection import ISSUE_LIMIT, publication_rank
 
@@ -132,9 +132,19 @@ def publication_metrics(issue):
 
 
 def prepare_issue(
-    rows: Iterable[dict], night: dict, now: datetime, grant: str, *, limit: int | None = ISSUE_LIMIT
+    rows: Iterable[dict],
+    night: dict,
+    now: datetime,
+    grant: str,
+    *,
+    limit: int | None = ISSUE_LIMIT,
+    target: dict | None = None,
+    real_at: int | None = None,
 ) -> tuple[dict, list]:
-    """Consume eligible row snapshots. Persist the returned changes together or not at all."""
+    """Consume eligible row snapshots. Persist the returned changes together or not at all.
+
+    `now` dates the issue. `real_at` only ends the approvals given for a pinned `target`.
+    """
     if limit is not None and not _is_nonneg_int(limit):
         raise ValueError("limit must be a nonnegative int or None")
     day = now.date()
@@ -154,6 +164,7 @@ def prepare_issue(
             if (
                 not attachment["activated_revision"]
                 and attachment["scheduled_for"] == key
+                and applies(attachment, target, key, real_at)
                 and now.time() < time(7, 15)
                 and attachment["approved_at"] <= cutoff
                 and (not row.get("deadline") or row["deadline"] > at)
@@ -161,7 +172,11 @@ def prepare_issue(
                 recheck_at = min(recheck_at, attachment_end, row.get("deadline") or attachment_end)
                 row = row.copy()
                 row["question_approval"] = question_approval(
-                    row, attachment["approved_at"], key, activated_revision=row["revision"] + 1
+                    row,
+                    attachment["approved_at"],
+                    key,
+                    activated_revision=row["revision"] + 1,
+                    approval=attachment.get("approval"),
                 )
                 attachments.append(row)
             continue
@@ -184,6 +199,7 @@ def prepare_issue(
                 and type(row.get("sk")) is str
                 and type(approved_at) is int
                 and approved_at <= cutoff < expires_at
+                and applies(row, target, key, real_at)
                 and is_approved(row)
             )
         except KeyError, TypeError, ValueError, AttributeError:
@@ -251,6 +267,8 @@ def prepare_issue(
         partial=partial,
         publication_snapshot=snapshot,
     )
+    if target:
+        issue["target"] = target
     if age_overflow:
         issue["age_overflow"] = age_overflow
     if replay_overflow:

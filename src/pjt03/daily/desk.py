@@ -10,10 +10,12 @@ from pjt03.common.diagnostics import emit_hidden_article_log
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality, warnings
 from pjt03.daily.approval import (
+    applies,
     approved_attachment,
     article_seal,
     bind_draft,
     check_draft_version,
+    in_force,
     is_approved,
     proof_binding,
     question_approval,
@@ -214,6 +216,15 @@ class Desk:
     def now(self):
         return self.clock.now().astimezone(JST)
 
+    @property
+    def target(self):
+        """What new approvals and issues are for. The store decides it, never a request."""
+        return getattr(self.store, "target", None)
+
+    def _real_at(self):
+        """Real time in ms, wherever approvals have a target. The business clock can stand still."""
+        return millis(self.store.run.clock.now()) if self.target else None
+
     def review_limit(self, day: date) -> int:
         return getattr(self.store, "review_limit", self.issue_limit(day))
 
@@ -284,6 +295,12 @@ class Desk:
     def _commit(self, *rows) -> bool:
         """Return False only when a pending issue needs a fresh selection before writing."""
         self.check(self.now())
+        if self.target and rows[0]["pk"] == ISSUE:
+            issue, at = rows[0], self._real_at()
+            for row in rows[1:]:
+                given = row if row["sk"] in issue["ids"] else row["question_approval"]
+                if not applies(given, self.target, issue["sk"], at):
+                    return False  # It ended after the selection. Keep the others.
         grant = self.permit.grant if self.permit.purpose != "demo" else None
         conditions = dict(active_grant=grant)
         protected = [
@@ -506,22 +523,53 @@ class Desk:
                 self.permit.check(at)
             except Hold:
                 continue
+            if self.target and self.store.get(ISSUE, day.isoformat()):
+                continue  # A final issue is never opened again, even for another run.
             yield at
 
     def _publication_day(self, row, now, mornings, binding):
         """The next issue open to this version, if approved by now. Ranking can still defer it."""
         try:
-            if row["state"] == "APPROVED":
+            given = row["state"] == "APPROVED"
+            real_at = self._real_at()
+            if given:
                 approved_at, valid = row["approved_at"], is_approved(row)
             else:
                 approved_at, valid = millis(now), row["proof_binding"] == proof_binding(row)
                 valid = valid and not self._approval_closed(row, now)
             for at in mornings if valid else ():
-                if in_issue(row, at, approved_at) and self._usable(row, binding, at=at):
-                    return at.date().isoformat()
+                day = at.date().isoformat()
+                if (
+                    in_issue(row, at, approved_at)
+                    and (not given or applies(row, self.target, day, real_at))
+                    and self._usable(row, binding, at=at)
+                ):
+                    return day
         except KeyError, TypeError, ValueError, AttributeError:
             pass  # A damaged record cannot be published. Keep the rest of the list.
         return None
+
+    def _approval(self, row, now, *, question_day=None):
+        """Name the target, its issues and the real end of an approval given now."""
+        if not self.target:
+            return None
+        from pjt03.operations.releases import publication_end
+
+        binding = self.store.get("SETUP", "READY")
+        first = last = question_day
+        if not question_day:
+            mornings = list(self._mornings(now, now.time() >= time(7, 15)))
+            first = last = self._publication_day(row, now, mornings, binding)
+            if not first:
+                raise Hold("WINDOW_CLOSED")
+            following = date.fromisoformat(first) + timedelta(days=1)
+            while in_issue(row, morning_times(following)[0], millis(now)):
+                last = following.isoformat()
+                following += timedelta(days=1)
+        at, until = self._real_at(), publication_end(row, binding, self.permit)
+        if at >= until:
+            raise Hold("PERMISSION_CHANGED")
+        return dict(target=self.target, first=first, last=last, at=at, until=until)
 
     def _question_day(self, row, now):
         """Only schedule during the original review window, without retaining evidence longer."""
@@ -536,6 +584,7 @@ class Desk:
             or not time(7) <= now.time() < time(7, 15)
             or millis(now) >= row.get("review_until", 0) * 1000
             or not row["evidence"].get("facts")
+            or not in_force(row, self.target, self._real_at())
             or not is_approved(row)
         ):
             return None
@@ -556,6 +605,7 @@ class Desk:
             and issue["ids"][rank - 1] == row["sk"]
             and issue["seals"][rank - 1] == row["seal"]
             and millis(minute(now.date(), 7)) <= issue.get("at", 0) <= millis(now)
+            and not (self.target and self.store.get(ISSUE, day.isoformat()))
         ):
             return day.isoformat()
         return None
@@ -650,7 +700,8 @@ class Desk:
                 if not attachment["activated_revision"] and now < minute(
                     date.fromisoformat(attachment["scheduled_for"]), 7, 15
                 ):
-                    view["question_scheduled_for"] = attachment["scheduled_for"]
+                    if in_force(attachment, self.target, self._real_at()):
+                        view["question_scheduled_for"] = attachment["scheduled_for"]
                 elif not attachment["activated_revision"]:
                     view["question_missed_on"] = attachment["scheduled_for"]
             elif self._question_day(row, now):
@@ -799,12 +850,16 @@ class Desk:
             day = self._question_day(row, now)
             if not day:
                 raise Hold("WINDOW_CLOSED")
-            row["question_approval"] = question_approval(row, millis(now), day)
+            row["question_approval"] = question_approval(
+                row, millis(now), day, approval=self._approval(row, now, question_day=day)
+            )
         elif (
             action == "approve_question" and row["state"] == "APPROVED" and not row["with_question"]
         ):
             if not is_approved(row) or not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
+            if not in_force(row, self.target, self._real_at()):
+                raise Hold("PERMISSION_CHANGED")
             if (
                 millis(now) > millis(minute(now.date(), 6, 45))
                 and now.date().isoformat() >= row["due"]
@@ -831,6 +886,8 @@ class Desk:
                 raise Hold("REVIEW_REQUIRED")
             if action == "approve_both" and not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
+            if approval := self._approval(row, now):
+                row["approval"] = approval
             row.pop("proof_binding")
             row.update(
                 state="APPROVED", approved_at=millis(now), with_question=action == "approve_both"
@@ -855,6 +912,8 @@ class Desk:
             reason=note,
             grant=row["grant"],
             seal=row.get("seal"),
+            **({"real_at": self._real_at()} if self.target else {}),
+            **({"approval": row["approval"]} if "approval" in row else {}),
             **({"retention_until": row["retention_until"]} if "retention_until" in row else {}),
         )
         if warning_reviews:
@@ -877,6 +936,8 @@ class Desk:
         existing = self.store.get(ISSUE, key)
         if existing:
             self.check(now, existing["grant"])
+            if existing.get("target") != self.target:
+                raise Hold("STORE_CONFLICT")  # The day is final, but not for this target.
             return existing
         eligible = [row for row in self.rows() if self._usable(row)]
         night = self.store.get("NIGHT", key)
@@ -887,7 +948,13 @@ class Desk:
             if now.date() != day:
                 raise Hold("PERMISSION_CHANGED")
             issue, changes = prepare_issue(
-                eligible, night, now, self.permit.grant, limit=self.publication_limit(day)
+                eligible,
+                night,
+                now,
+                self.permit.grant,
+                limit=self.publication_limit(day),
+                target=self.target,
+                real_at=self._real_at(),
             )
             if self._commit(issue, *changes):
                 return issue

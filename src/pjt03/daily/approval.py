@@ -97,8 +97,35 @@ def article_seal(row):
                 basis["source_version"],
                 basis["claims"],
             ]
+            + ([["approval-v1", row["approval"]]] if "approval" in row else [])
         )
     )
+
+
+def in_force(approval, target, at):
+    """Whether an approval was given for this target and, in real time, has not ended.
+
+    `approval` is a row or a question's record. One without a target belongs to the ledgers
+    from before the pin, and only to them. This never checks the approved content itself.
+    """
+    if target is None:
+        return "approval" not in approval
+    given = approval.get("approval")
+    return (
+        type(given) is dict
+        and given.get("target") == target
+        and type(given.get("at")) is int
+        and type(given.get("until")) is int
+        and given["at"] <= at < given["until"]
+    )
+
+
+def applies(approval, target, day, at):
+    """Whether the issue of this day may newly carry what was approved."""
+    if target is None or not in_force(approval, target, at):
+        return in_force(approval, target, at)
+    first, last = (approval["approval"].get(k) for k in ("first", "last"))
+    return type(first) is type(last) is str and "" < first <= day <= last
 
 
 def is_approved(row):
@@ -107,7 +134,7 @@ def is_approved(row):
     return _valid_supplement(row)
 
 
-def question_approval(row, approved_at, scheduled_for, *, activated_revision=None):
+def question_approval(row, approved_at, scheduled_for, *, activated_revision=None, approval=None):
     """Sign an attachment without changing the morning seal or the reader's edition."""
     signature = digest(
         encoded(
@@ -120,9 +147,11 @@ def question_approval(row, approved_at, scheduled_for, *, activated_revision=Non
                 scheduled_for,
                 activated_revision,
             ]
+            + ([["approval-v1", approval]] if approval else [])
         )
     )
     return dict(
+        **({"approval": approval} if approval else {}),
         approved_at=approved_at,
         scheduled_for=scheduled_for,
         activated_revision=activated_revision,
@@ -152,7 +181,11 @@ def approved_attachment(row):
     ):
         return None
     if record == question_approval(
-        row, record["approved_at"], record["scheduled_for"], activated_revision=revision
+        row,
+        record["approved_at"],
+        record["scheduled_for"],
+        activated_revision=revision,
+        approval=record.get("approval"),
     ):
         return record
     return None

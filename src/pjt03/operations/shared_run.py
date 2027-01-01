@@ -208,6 +208,10 @@ class Scoped(Store):
     def check(self):
         self.run.check()
 
+    @property
+    def target(self):
+        return self.run.target
+
     def _early_expiry(self):
         return None  # The December limit never applies here. commit() sets every end.
 
@@ -370,6 +374,7 @@ def advance(run, target: date):
     if (
         not issue
         or issue.get("grant") != run.permit.grant
+        or issue.get("target") != run.target
         or result["state"] in ("FAILED", "CONFLICT")
     ):
         raise ApiError(409, "UNAVAILABLE")

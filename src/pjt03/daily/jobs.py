@@ -493,6 +493,8 @@ def _monitor(desk):
     key = now.date().isoformat()
     row = desk.store.get("MONITOR", key)
     if row:
+        if row.get("target") != desk.target:
+            raise Hold("STORE_CONFLICT")
         return row
     issue = desk.store.get("ISSUE", key)
     check = desk.store.get("WEB_CHECK", key)
@@ -500,7 +502,7 @@ def _monitor(desk):
     ids = [item["id"] for item in items if item["date"] == key]
     if (now.hour, now.minute) != (7, 15):
         reason = "MONITOR_LATE"
-    elif not issue:
+    elif not issue or issue.get("target") != desk.target:
         reason = "MISSING_ISSUE"
     elif confirmed_at(issue, check) is None:
         reason = check.get("reason") or "WEB_UNCONFIRMED"
@@ -514,6 +516,7 @@ def _monitor(desk):
         published=len(ids),
         reason=reason,
         at=millis(now),
+        **({"target": desk.target} if desk.target else {}),
     )
     desk.store.commit(row, active_grant=desk.permit.grant)
     return row

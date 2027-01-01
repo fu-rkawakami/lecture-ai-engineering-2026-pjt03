@@ -58,6 +58,18 @@ class Run:
         self.permit = runtime.permit_for(store, store.get("CONTROL", "PERMISSION").get("data"))
         self.day = date.fromisoformat(marker["day"])
 
+    @property
+    def target(self):
+        """Who an approval given in this run is for. None before the ledger is pinned.
+
+        The current row and the server decide it. Only the owner can read a pinned ledger.
+        """
+        if self.marker.get("ledger_id") != self.base.ledger_id:
+            raise Hold("PURPOSE_DENIED")
+        if self.base.ledger_id is None:
+            return None
+        return dict(ledger=self.base.ledger_id, run=self.marker["run_id"], readers="owner")
+
     def check(self, *, stopped=False):
         """Return the verified permission row, so that a write can pin the revision just read."""
         marker = self.base.get(*CURRENT)
