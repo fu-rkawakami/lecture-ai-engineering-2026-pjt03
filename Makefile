@@ -93,4 +93,5 @@ verify-submission:
 
 .PHONY: test-infra
 test-infra: preview-zip
+	$(RUN) python -m pytest -q infra/operations/test_preflight.py
 	sh scripts/test_infra.sh

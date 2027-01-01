@@ -1,5 +1,6 @@
 """One DynamoDB write path for fixtures, DynamoDB Local and future deployment."""
 
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -139,13 +140,39 @@ class Store:
                 KeyConditionExpression="pk = :pk",
                 ExpressionAttributeValues=pack({":pk": self.partition(pk)}),
             )
+        for item in self._query_items(args):
+            yield dict(unpack(item), pk=pk)
+
+    def _query_items(self, args):
         while True:
             response = self.client.query(**args)
-            for item in response["Items"]:
-                yield dict(unpack(item), pk=pk)
+            yield from response["Items"]
             if not response.get("LastEvaluatedKey"):
                 return
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+    def recent_days(self, pk: str, latest: date, count: int):
+        """Read a short ISO date range, newest first. Decode only requested days."""
+        days = [(latest - timedelta(days=i)).isoformat() for i in range(count)]
+        partition = self.partition(pk)
+        args = {
+            "TableName": self.table,
+            "ConsistentRead": True,
+            "KeyConditionExpression": "pk = :pk AND sk BETWEEN :first AND :last",
+            "ExpressionAttributeValues": pack(
+                {":pk": partition, ":first": days[-1], ":last": days[0]}
+            ),
+        }
+        found = {}
+        for item in self._query_items(args):
+            key = item["sk"]["S"]
+            if item["pk"]["S"] != partition or key in found:
+                raise Conflict
+            if key in days:
+                found[key] = item
+        for day in days:
+            if day in found:
+                yield dict(unpack(found[day]), pk=pk)
 
     def _early_expiry(self):
         from pjt03.daily.early import STOP

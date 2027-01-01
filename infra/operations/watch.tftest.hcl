@@ -31,6 +31,10 @@ run "opt_in_required" {
   command = plan
   assert {
     condition = (
+      length(aws_cloudwatch_query_definition.operations) == 0 &&
+      length(aws_lambda_function.preflight) == 0 &&
+      length(aws_iam_role.preflight) == 0 &&
+      length(aws_scheduler_schedule.preflight) == 0 &&
       length(aws_lambda_function.watch) == 0 &&
       length(aws_scheduler_schedule.watch) == 0 &&
       length(aws_iam_role.watch) == 0 &&
@@ -138,5 +142,135 @@ run "daily_watch_with_active_grant" {
       ])
     )
     error_message = "Only the active daily grant may enable both monitoring schedules."
+  }
+}
+
+run "saved_queries_without_watch" {
+  command = plan
+  variables { save_log_queries = true }
+  assert {
+    condition = (
+      length(aws_cloudwatch_query_definition.operations) == 3 &&
+      length(aws_cloudwatch_query_definition.operations["failures"].log_group_names) == 2 &&
+      one(aws_cloudwatch_query_definition.operations["fetch"].log_group_names) == "/aws/lambda/pjt03-course-operations-job" &&
+      alltrue([for q in aws_cloudwatch_query_definition.operations :
+        strcontains(q.query_string, "stats count(*)") && !strcontains(q.query_string, "@message")
+      ])
+    )
+    error_message = "Save only aggregate queries scoped to existing worker logs."
+  }
+}
+
+run "saved_queries_with_watch" {
+  command = plan
+  variables {
+    save_log_queries = true
+    watch_zip_path   = "watch.tf"
+  }
+  assert {
+    condition = (
+      length(aws_cloudwatch_query_definition.operations) == 4 &&
+      one(aws_cloudwatch_query_definition.operations["delivery"].log_group_names) == "/aws/lambda/pjt03-course-operations-watch"
+    )
+    error_message = "Only include the monitor query with its dedicated log group."
+  }
+}
+
+run "independent_preflight" {
+  command = plan
+  override_resource {
+    target          = aws_dynamodb_table.early[0]
+    values          = { arn = "arn:aws:dynamodb:us-east-1:000000000000:table/pjt03-course-operations-early" }
+    override_during = plan
+  }
+  variables {
+    deadline_check = {
+      zip_path = "preflight.py"
+      until    = "2027-02-22T15:00:00Z"
+      slots    = ["start", "h72", "h24", "h1"]
+    }
+  }
+  assert {
+    condition = (
+      length(local.inspect_reads) == 0 &&
+      length(jsondecode(aws_iam_role_policy.preflight[0].policy).Statement) == 1 &&
+      aws_lambda_function.preflight[0].environment[0].variables.SLOTS == "[]" &&
+      aws_lambda_function.preflight[0].handler == "preflight.handler" &&
+      aws_lambda_function_event_invoke_config.preflight[0].maximum_retry_attempts == 0 &&
+      length(aws_scheduler_schedule.preflight) == 4 &&
+      aws_scheduler_schedule.preflight["start"].schedule_expression == "at(2027-02-06T09:00:00)" &&
+      aws_scheduler_schedule.preflight["h72"].schedule_expression == "at(2027-02-19T15:00:00)" &&
+      aws_scheduler_schedule.preflight["h24"].schedule_expression == "at(2027-02-21T15:00:00)" &&
+      aws_scheduler_schedule.preflight["h1"].schedule_expression == "at(2027-02-22T14:00:00)" &&
+      alltrue([for task in aws_scheduler_schedule.preflight : (
+        task.state == "DISABLED" && task.schedule_expression_timezone == "UTC" &&
+        task.flexible_time_window[0].mode == "OFF" &&
+        task.target[0].arn == aws_lambda_function.preflight[0].arn &&
+        task.target[0].role_arn == aws_iam_role.preflight_clock[0].arn &&
+        task.target[0].retry_policy[0].maximum_retry_attempts == 0 &&
+        jsondecode(task.target[0].input).scheduled_at == "<aws.scheduler.scheduled-time>"
+      )])
+    )
+    error_message = "Do not grant reads or activate schedules when preparing the inspection."
+  }
+  assert {
+    condition = (
+      length(local.inspect_windows) == 4 && alltrue([for statement in local.inspect_windows : (
+        statement.Action == "dynamodb:GetItem" && endswith(statement.Resource, ":table/pjt03-course-operations-early") &&
+        contains(values(local.inspect_slots), statement.Condition.DateGreaterThanEquals["aws:CurrentTime"]) &&
+        statement.Condition.DateLessThan["aws:CurrentTime"] == timeadd(statement.Condition.DateGreaterThanEquals["aws:CurrentTime"], "3m") &&
+        one(statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) == "DAILY#SETUP" &&
+        toset(statement.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]) == toset(["pk", "sk", "purpose", "grant", "until", "paused", "revoked"]) &&
+        statement.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
+        statement.Condition.Null["dynamodb:Attributes"] == "false"
+      )])
+    )
+    error_message = "One time-limited projection per slot, never an entire table or day."
+  }
+}
+
+run "preflight_beyond_deployment" {
+  command = plan
+  variables {
+    deadline_check = { zip_path = "preflight.py", until = "2027-02-26T15:01:00Z", slots = ["h1"] }
+  }
+  expect_failures = [var.deadline_check]
+}
+
+run "preflight_excludes_owner" {
+  command = plan
+  variables {
+    deadline_check = { zip_path = "preflight.py", until = "2027-01-10T15:00:00Z", slots = ["h1"] }
+  }
+  expect_failures = [var.deadline_check]
+}
+
+run "preflight_unknown_slot" {
+  command = plan
+  variables {
+    deadline_check = { zip_path = "preflight.py", until = "2027-02-22T15:00:00Z", slots = ["other"] }
+  }
+  expect_failures = [var.deadline_check]
+}
+
+# Never make an expired slot a valid plan, even in the provider mock.
+run "preflight_activation" {
+  command = plan
+  variables {
+    deadline_check = {
+      zip_path = "preflight.py"
+      until    = "2027-02-22T15:00:00Z"
+      slots    = ["start", "h72", "h24", "h1"]
+      enabled  = timecmp(timestamp(), "2027-02-06T08:45:00Z") < 0
+    }
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role_policy.preflight[0].policy).Statement) == (var.deadline_check.enabled ? 5 : 1) &&
+      length(jsondecode(aws_lambda_function.preflight[0].environment[0].variables.SLOTS)) == (var.deadline_check.enabled ? 4 : 0) &&
+      alltrue([for task in aws_scheduler_schedule.preflight : task.state == (var.deadline_check.enabled ? "ENABLED" : "DISABLED")]) &&
+      alltrue([for task in aws_scheduler_schedule.job : task.state == "DISABLED"])
+    )
+    error_message = "Only the explicit inspection opt-in can enable its four slots. It must not enable editing."
   }
 }

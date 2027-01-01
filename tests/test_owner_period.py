@@ -580,6 +580,39 @@ def next_slot(run, days):
     return current(run)
 
 
+def test_discovery_history_is_scoped_and_rechecks_stop(live, isolated, monkeypatch):
+    from test_operations import call
+
+    run = next_slot(live, 3)
+    store, _, permit = shared_run.session(run)
+    plan = store.get("SETUP", "READY")["discovery_plan"]
+    night = dict(pk="NIGHT", grant=permit.grant, route_plan=p.fingerprint(plan))
+    day = str(manual.START)
+    store.commit(dict(night, sk=day, discovery_progress=dict(day=day)))
+    newer = str(FIRST)
+    shadow = dict(night, sk=newer, discovery_progress=dict(day=newer))
+    isolated[0].commit(shadow)
+    put(store, shadow, expires_at=int(OWNER_STOP.timestamp()))
+    query = store.client.query
+    requests = []
+
+    def observe(**kw):
+        result = query(**kw)
+        if kw["ExpressionAttributeValues"][":pk"]["S"] == store.partition("NIGHT"):
+            requests.append(kw)
+            if len(requests) == 2:
+                setup = run.base.get("SETUP", "READY")
+                put(run.base, setup, paused=True, revision=setup["revision"] + 1)
+        return result
+
+    monkeypatch.setattr(store.client, "query", observe)
+    assert call(isolated, "admin/discovery")["progress"]["day"] == day
+    assert len(requests) == 1
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        call(isolated, "admin/discovery")
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize("evening", [False, True])
 def test_first_day_is_a_floor(old, evening):
     if evening:
