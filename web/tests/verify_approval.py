@@ -765,6 +765,8 @@ def check_reader(browser, out, width):
         expect(s.page.locator("#article-title")).to_be_visible()
         expect(s.page.get_by_text("本人用・手動運転")).to_be_visible()
         shown(NEXT)
+        # The suggestion below the article reads the same list. Let it finish before the hold.
+        expect(s.page.locator(".next-story")).to_be_visible()
         s.hold = "/api/v1/news"
         with s.page.expect_request("**/api/v1/news?*"):
             back()
@@ -806,6 +808,8 @@ def check_reader(browser, out, width):
     s.day = NEXT
     s.login()
     shown(NEXT)
+    # The day comes from the session, so it shows before the first list arrives.
+    expect(s.page.locator("#link-" + ID_SHORT)).to_be_visible()
     s.page.evaluate(f"history.pushState(null, '', '/?entry={ID_SHORT}')")
     before = len(s.calls)
     s.page.evaluate("dispatchEvent(new PopStateEvent('popstate'))")
