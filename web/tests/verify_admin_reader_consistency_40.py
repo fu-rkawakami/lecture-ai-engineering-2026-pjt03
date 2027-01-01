@@ -2577,7 +2577,12 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         pub_row.locator("summary").first.click()
         pub_byline = _norm_ws(pub_row.locator("summary").first.inner_text())
         _assert_present("admin.reapproval.post", "edition_label", pub_byline, "原稿 v2")
-        _assert_present("admin.reapproval.post", "state", pub_byline, "掲載待ち")
+        # The label follows what the real server says about the delivery day.
+        if "publication_day" not in post_item:
+            approved_label = "承認済み"
+        else:
+            approved_label = "掲載待ち" if post_item["publication_day"] else "掲載候補なし"
+        _assert_present("admin.reapproval.post", "state", pub_byline, approved_label)
         admin_post_history = _extract_admin_history(pub_row, "admin.reapproval.post")
 
         # Approved, BEFORE publish(): still hidden on Reader list and direct URLs.

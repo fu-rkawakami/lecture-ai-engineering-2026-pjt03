@@ -290,7 +290,7 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     expect(rows).to_have_count(2)
     row_a = rows.nth(0)
     row_a.locator("summary").first.click()
-    expect(row_a).to_contain_text("掲載待ち")
+    expect(row_a).to_contain_text("承認済み")
     expect(row_a).to_contain_text("原稿 v1")
     expect(row_a).to_contain_text("【旧A解説末尾】")
     expect(row_a.get_by_role("button", name="記事を承認")).to_have_count(0)
@@ -479,9 +479,9 @@ def check_shared_daily_reapproval_40(browser, out: Path, width: int) -> None:
     }
     _bucket_button(page, "掲載").click()
     expect(rows).to_have_count(2)
-    expect(rows.nth(0)).to_contain_text("掲載待ち")
+    expect(rows.nth(0)).to_contain_text("承認済み")
     expect(rows.nth(0)).to_contain_text("原稿 v2")
-    expect(rows.nth(1)).to_contain_text("掲載待ち")
+    expect(rows.nth(1)).to_contain_text("承認済み")
     expect(rows.nth(1)).to_contain_text("原稿 v2")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
