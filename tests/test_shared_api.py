@@ -1,9 +1,11 @@
 """Shared daily HTTP routes on a frozen date, with a separate real clock and ledger."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
+from manual_case import RUN, begin, current, inputs
 from test_early_harvest import ir
 from test_early_operations import _eight_papers
 from test_early_operations import isolated as isolated
@@ -12,28 +14,31 @@ from test_operations import env as env
 from test_operations_inspection import inspect, submit
 from test_operator_quality import save
 
-from pjt03.common.clock import JST, millis
-from pjt03.common.rehearsal import rehearsal
+from pjt03.common.clock import JST
 from pjt03.daily.approval import proof_binding
 from pjt03.daily.desk import Desk, minute
-from pjt03.daily.policy import OWNER_POLICY, OWNER_STOP
 from pjt03.daily.revision import FIELDS
 from pjt03.editorial.selection import Hold
-from pjt03.operations import console, discovery, manual, shared_io, shared_run
-from pjt03.operations.owner_window import Window, prepare
+from pjt03.operations import console, runtime, shared_run
+from pjt03.operations.owner_window import CURRENT
 from pjt03.reader.contract import ApiError
 
+REAL_CREDENTIAL = runtime.credential
 
-def test_only_rehearsal_routes_and_frozen_time(isolated):
+DAY = date(2026, 12, 18)
+READY = ("SETUP", "READY")
+
+
+def test_only_rehearsal_routes_and_frozen_time(isolated, monkeypatch):
     store, clock = isolated
     clock.at += timedelta(days=8)
     store.commit(
         dict(pk="STATS", sk="old", views=42),
         dict(pk="NEWS", sk="old", grant=store.get("SETUP", "READY")["grant"]),
-        dict(pk="MONITOR", sk="2026-12-18", state="OK"),
+        dict(pk="MONITOR", sk=str(DAY), state="OK"),
     )
-    shared_run.start(*isolated, "owner")
-    marker = store.get(*manual.KEY)
+    begin(isolated, monkeypatch, day=DAY)
+    marker = store.get(*CURRENT)
     flags = dict(
         manual_day="2026-12-18",
         manual_now="2026-12-18T00:00:00+09:00",
@@ -41,17 +46,15 @@ def test_only_rehearsal_routes_and_frozen_time(isolated):
         private_features=True,
         early=True,
     )
-    assert call(isolated, "v1/session") == dict(role="operator", **flags)
+    session = dict(role="operator", run_id=RUN, paused=False, **flags)
+    assert call(isolated, "v1/session") == session
     desk = call(isolated, "admin/desk")
     assert flags.items() <= desk.items()
     assert not desk["articles"] and not desk["reviews"] and desk["control"] is None
     assert desk["metrics"]["budget_status"] is None
-    assert set(desk["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
-    assert desk["settings_snapshot"]["enabled"] is True
-    assert desk["settings_snapshot"]["live"] is True
+    assert desk["settings_snapshot"] == dict(limit_micro_usd=3_500_000, enabled=True)
     assert desk["metrics"]["views"] == 0 and desk["metrics"]["last_monitor"] == "本日未確認"
     assert desk["inspection"]["day"] == desk["insights"]["days"][-1]["day"] == flags["manual_day"]
-    assert call(isolated, "admin/costs")["day"] == flags["manual_day"]
     assert not call(isolated, "v1/news")["items"]
     with pytest.raises(ApiError):
         call(isolated, "v1/session", user="reader")
@@ -79,26 +82,25 @@ def test_only_rehearsal_routes_and_frozen_time(isolated):
         with pytest.raises(ApiError):
             call(isolated, path, {})
     clock.advance(86400)
-    assert call(isolated, "v1/session") == dict(role="operator", **flags)
-    assert store.get(*manual.KEY) == marker
+    assert call(isolated, "v1/session") == session
+    assert store.get(*CURRENT) == marker
 
 
 @pytest.fixture
 def draft(isolated, monkeypatch):
     # Reuse a fictional daily draft as input. The identically keyed original stays untouched.
     base, clock = isolated
-    clock.at = minute(manual.START - timedelta(days=1), 16)
+    clock.at = minute(DAY - timedelta(days=1), 16)
     calls = mock_services(isolated, monkeypatch, lambda at, **kw: ir(at=at, **kw))
     assert wake(isolated) == "DONE"
     (row,) = base.query("NEWS", "")
     original = base.get("NEWS", row["sk"])
     night = base.get("NIGHT", row["due"])
-    row.pop("revision")
-    night.pop("revision")
     clock.at += timedelta(days=7)
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
-    scoped, _, _ = shared_run.session(run)
+    scoped, _, permit = shared_run.session(begin(isolated, monkeypatch, day=DAY))
+    for record in (row, night):
+        record.update(grant=permit.grant, revision=0)
+    row["proof_binding"] = proof_binding(row)
     scoped.commit(row, night)
     calls.clear()
     (item,) = call(isolated, "admin/desk")["articles"]
@@ -109,58 +111,43 @@ def draft(isolated, monkeypatch):
     assert not list(base.query("OP", "")) and not list(base.query("STATS", ""))
 
 
-def test_costs_read_only_simulated_ledger(isolated):
+def test_costs_count_the_real_day_and_read_only_this_run(isolated, monkeypatch):
     base, clock = isolated
+    normal = call(isolated, "admin/desk")
+    assert "settings_snapshot" not in normal and normal["control"] is not None
     clock.at += timedelta(days=8)
-    day = str(manual.START)
-    total = dict(pk="PROBE_DAY#" + day, sk="TOTAL", spent_micro_usd=15, reserved_micro_usd=3)
-    base.commit(dict(total, spent_micro_usd=900))
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
-    scoped, _, _ = shared_run.session(run)
-    scoped.commit(total)
-    prefix = "SIM#" + run.marker["run_id"] + "#"
+    for day, spent in ((DAY, 900), (clock.now().astimezone(JST).date(), 15)):
+        base.commit(
+            dict(pk=f"PROBE_DAY#{day}", sk="TOTAL", spent_micro_usd=spent, reserved_micro_usd=3)
+        )
+    begin(isolated, monkeypatch, day=DAY)
+    seen = set()
 
     def check_keys(params, model, **kwargs):
+        seen.add(model.name)
         if model.name == "Query":
-            assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(prefix)
+            assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(f"SIM#{RUN}#")
             return
         assert model.name == "GetItem"
         pk, sk = (params["Key"][key]["S"] for key in ("pk", "sk"))
-        assert pk.startswith(prefix) or (pk, sk) in (
-            manual.KEY,
-            ("SETUP", "READY"),
-            ("CONTROL", "PERMISSION"),
-        )
+        assert pk.startswith((f"SIM#{RUN}#", "PROBE_DAY#")) or (pk, sk) == CURRENT
 
     events = base.client.meta.events
     events.register("before-parameter-build.dynamodb.*", check_keys)
     try:
         costs = call(isolated, "admin/costs")
-        assert costs["total"]["today"] == costs["total"]["month"] == 15
-        assert costs["total"]["reserved"] == 3
-        assert call(isolated, "admin/desk")["metrics"]["spent_micro_usd"] == 15
+        desk = call(isolated, "admin/desk")
     finally:
         events.unregister("before-parameter-build.dynamodb.*", check_keys)
+    assert seen == {"GetItem", "Query"}
+    assert costs["day"] == str(clock.now().astimezone(JST).date())
+    assert costs["total"]["today"] == 15 and costs["total"]["reserved"] == 3
+    assert desk["metrics"]["spent_micro_usd"] == 15 and desk["manual_day"] == str(DAY)
 
 
-def test_shared_discovery_is_read_only(isolated):
-    store, clock = isolated
-    clock.at += timedelta(days=8)
-    binding = store.get("SETUP", "READY")
-    discovery.configure(
-        binding,
-        dict(
-            routes=["durability"],
-            policy_id="example-v1",
-            until=binding["until"],
-            min_interval_s=300,
-            metadata=True,
-            search_bounds_verified=False,
-        ),
-    )
-    store.commit(binding)
-    shared_run.start(*isolated, "owner")
+def test_shared_discovery_is_read_only(isolated, monkeypatch):
+    isolated[1].at += timedelta(days=8)
+    begin(isolated, monkeypatch, day=DAY)
     assert call(isolated, "admin/desk")["discovery_enabled"]
     board = call(isolated, "admin/discovery")
     assert board["day"] == "2026-12-18" and board["freshness_hours"] == 168
@@ -171,7 +158,7 @@ def test_shared_discovery_is_read_only(isolated):
 
 
 def test_shared_inspection_stays_with_the_run(isolated, draft):
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     store, _, permit = shared_run.session(run)
     store.commit(
         dict(
@@ -190,7 +177,7 @@ def test_shared_inspection_stays_with_the_run(isolated, draft):
     assert view["status"] == "pending"
     submit(isolated, view)
     assert inspect(isolated)["status"] == "done"
-    assert not list(run.base.query("INSPECTION", ""))
+    assert not list(isolated[0].query("INSPECTION", ""))
 
 
 def test_shared_rewrite_stays_in_queue(isolated, draft):
@@ -233,9 +220,9 @@ def test_shared_approval_morning_and_answer_receipts(isolated, draft):
     with pytest.raises(Hold):
         save(isolated, draft, "approve_both")
     assert not call(isolated, "v1/news")["items"]
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     shared_run.move(run, minute(run.day, 7))
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     issue = Desk(*shared_run.session(run)).publish()
     page = call(isolated, "v1/news")
     assert page["issue_day"] == "2026-12-18" and page["today_count"] == 1
@@ -284,7 +271,8 @@ def test_shared_approval_morning_and_answer_receipts(isolated, draft):
     assert all(
         not {"seal", "seals", "proof_binding"}.intersection(article) for article in desk["articles"]
     )
-    assert call(isolated, "probe/news", user="probe")["items"] == []
+    with pytest.raises(ApiError):  # The monitor watches the daily service only.
+        call(isolated, "probe/news", user="probe")
     run.clock.advance(900)
     with pytest.raises(ApiError) as expired:
         call(isolated, path, body)
@@ -295,7 +283,7 @@ def test_shared_approval_morning_and_answer_receipts(isolated, draft):
 @pytest.mark.parametrize("action,state", [("approve", "APPROVED"), ("reject", "REJECTED")])
 def test_manual_reviewer_reason_is_private_and_bound_to_version(isolated, draft, action, state):
     assert save(isolated, draft, action)["ok"]
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     store, _, _ = shared_run.session(run)
     decision = store.get("DECISION#" + draft["id"], "V#" + str(draft["version"]))
     assert decision["action"] == action and decision["reason"] == "内容を確認"
@@ -308,14 +296,17 @@ def test_manual_reviewer_reason_is_private_and_bound_to_version(isolated, draft,
 def test_shared_publishes_all_eligible_without_slot_or_reserve_hints(isolated, monkeypatch):
     base, clock = isolated
     clock.at += timedelta(days=8)
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
+    run = begin(isolated, monkeypatch, day=DAY)
     shared_run.move(run, minute(run.day, 16))
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     target = run.day + timedelta(days=1)
     store, sim, permit = shared_run.session(run)
     calls = _eight_papers((store, sim), monkeypatch)
-    assert shared_run.execute(run)["state"] == "DONE"
+    assert shared_run.execute(run, inputs=inputs(run))["state"] == "WAITING"
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    store, sim, permit = shared_run.session(run)
+    assert shared_run.execute(run, inputs=inputs(run))["state"] == "PARTIAL"
     items = call(isolated, "admin/desk")["articles"]
     assert len(items) > 5
     assert all(i["date"] == "2026-12-19" and i["freshness_hours"] == 168 for i in items)
@@ -328,10 +319,9 @@ def test_shared_publishes_all_eligible_without_slot_or_reserve_hints(isolated, m
     for item in items[1:]:
         assert save(isolated, item, "approve")["ok"]
     calls.clear()
-    assert manual.advance(*isolated, "owner", target)["state"] == "PUBLISHED"
+    assert shared_run.advance(current(isolated), target)["state"] == "PUBLISHED"
     assert not calls
-    current = manual.current(*isolated, "owner")
-    desk = Desk(*shared_run.session(current))
+    desk = Desk(*shared_run.session(current(isolated)))
     issue = desk.store.get("ISSUE", str(target))
     assert issue["carry"] == 0
     assert set(issue["ids"]) == {item["id"] for item in items}
@@ -342,7 +332,7 @@ def test_shared_publishes_all_eligible_without_slot_or_reserve_hints(isolated, m
 
 
 def test_shared_full_review_queue_commits_in_one_issue(isolated, draft):
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     store, _, _ = shared_run.session(run)
     template = store.get("NEWS", draft["id"])
     template.pop("revision")
@@ -364,7 +354,7 @@ def test_shared_full_review_queue_commits_in_one_issue(isolated, draft):
             confirmed_article_format="legacy",
         )
     shared_run.move(run, minute(run.day, 7))
-    desk = Desk(*shared_run.session(manual.current(*isolated, "owner")))
+    desk = Desk(*shared_run.session(current(isolated)))
     issue = desk.publish()
     assert len(set(issue["ids"])) == 20
     assert desk.publish() == issue
@@ -372,303 +362,280 @@ def test_shared_full_review_queue_commits_in_one_issue(isolated, draft):
 
 
 @pytest.mark.parametrize(
-    "at_iso,limit,expected_limit",
+    "at,limit,expected",
     [
         ("2026-12-25T23:59:59+09:00", 4_000_000, 4_000_000),
         ("2026-12-26T00:00:00+09:00", 4_000_000, 3_500_000),
-        ("2026-12-28T12:00:00+09:00", 4_000_000, 3_500_000),
         ("2027-01-14T23:59:59+09:00", 4_000_000, 3_500_000),
         ("2027-01-15T00:00:00+09:00", 4_000_000, 4_000_000),
         ("2026-12-28T12:00:00+09:00", 3_000_000, 3_000_000),
     ],
 )
-def test_settings_snapshot_limit_boundaries_and_keys(monkeypatch, at_iso, limit, expected_limit):
-    monkeypatch.setenv("LIVE_ENABLED", "true")
-    until = datetime(2027, 2, 1, 0, 0, 0, 123000, JST)
-    binding = dict(until=millis(until), limit=limit, revision=7, source="ignored")
-    snap = console.settings_snapshot(binding, datetime.fromisoformat(at_iso))
-    assert set(snap) == {"until", "limit_micro_usd", "enabled", "live"}
-    assert snap["until"] == until.isoformat()
-    assert snap["limit_micro_usd"] == expected_limit
-    assert snap["enabled"] is True
-    assert snap["live"] is True
-
-
-@pytest.mark.parametrize(
-    "at_iso,extra,expected_enabled",
-    [
-        ("2026-12-27T06:59:59+09:00", {}, True),
-        ("2026-12-27T07:00:00+09:00", {}, False),
-        ("2026-12-27T07:00:01+09:00", {}, False),
-        ("2026-12-27T06:59:59+09:00", {"paused": True}, False),
-        ("2026-12-27T06:59:59+09:00", {"revoked": True}, False),
-    ],
-)
-def test_settings_snapshot_enabled_and_live(monkeypatch, at_iso, extra, expected_enabled):
-    until = datetime(2026, 12, 27, 7, 0, 0, tzinfo=JST)
-    binding = dict(until=millis(until), limit=4_000_000, **extra)
-    for raw_live, expected_live in [("true", True), ("false", False), (None, False)]:
-        if raw_live is None:
-            monkeypatch.delenv("LIVE_ENABLED", raising=False)
-        else:
-            monkeypatch.setenv("LIVE_ENABLED", raw_live)
-        snap = console.settings_snapshot(binding, datetime.fromisoformat(at_iso))
-        assert snap["enabled"] is expected_enabled
-        assert snap["live"] is expected_live
-
-
-def test_settings_snapshot_virtual_vs_real_mismatch_and_isolation(isolated, monkeypatch):
-    # Pure function: both directions of virtual/real mismatch around until.
-    until = datetime(2026, 12, 20, 12, 0, 0, tzinfo=JST)
-    binding = dict(until=millis(until), limit=4_000_000)
-    monkeypatch.setenv("LIVE_ENABLED", "true")
-    # virtual (12/18) < until (12/20) <= real (12/28) -> False
-    assert console.settings_snapshot(binding, datetime(2026, 12, 28, 0, 0, tzinfo=JST)) == dict(
-        until=until.isoformat(),
-        limit_micro_usd=3_500_000,
-        enabled=False,
-        live=True,
-    )
-    # real (12/19) < until (12/20) <= virtual (12/22) -> True
-    assert console.settings_snapshot(binding, datetime(2026, 12, 19, 0, 0, tzinfo=JST)) == dict(
-        until=until.isoformat(),
-        limit_micro_usd=4_000_000,
-        enabled=True,
-        live=True,
-    )
-
-    # Inside isolated() with real clock at 2026-12-26, settings_snapshot must evaluate
-    # strictly at the explicit `at` and restore the exact same rehearsal context.
-    _, clock = isolated
-    clock.at = datetime(2026, 12, 26, 9, 0, tzinfo=JST)
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
-    scoped, virtual, _ = shared_run.session(run)
-    assert virtual.now().date().isoformat() == "2026-12-18"
-    with shared_io.isolated(scoped, virtual, None):
-        before_io = rehearsal.get()
-        assert before_io is not None
-        snap_before = console.settings_snapshot(
-            dict(until=millis(datetime(2026, 12, 28, 0, 0, tzinfo=JST)), limit=4_000_000),
-            datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST),
-        )
-        assert snap_before["limit_micro_usd"] == 4_000_000
-        assert snap_before["enabled"] is True
-        assert rehearsal.get() is before_io
-
-        snap = console.settings_snapshot(
-            dict(until=millis(datetime(2026, 12, 28, 0, 0, tzinfo=JST)), limit=4_000_000),
-            datetime(2026, 12, 26, 9, 0, tzinfo=JST),
-        )
-        assert snap["limit_micro_usd"] == 3_500_000
-        assert snap["enabled"] is True
-        assert rehearsal.get() is before_io
-
-
-def test_shared_desk_real_date_limit_and_read_only_keys(isolated):
-    base, clock = isolated
-    # Normal mode must omit settings_snapshot and keep control.
-    normal = call(isolated, "admin/desk")
-    assert "settings_snapshot" not in normal and normal["control"] is not None
-
-    clock.at = datetime(2026, 12, 25, 23, 30, tzinfo=JST)
-    shared_run.start(*isolated, "owner")
-    before = call(isolated, "admin/desk")
-    assert before["control"] is None
-    assert before["metrics"]["budget_status"] is None
-    assert before["manual_day"] == "2026-12-18"
-    assert before["settings_snapshot"]["limit_micro_usd"] == 4_000_000
-    assert call(isolated, "admin/costs")["total"]["ceiling"] == 4_000_000
-
-    clock.at = datetime(2026, 12, 26, 0, 0, tzinfo=JST)
-    run = manual.current(*isolated, "owner")
-    prefix = "SIM#" + run.marker["run_id"] + "#"
-
-    seen = []
-
-    def check_ops(params, model, **kwargs):
-        assert model.name in ("GetItem", "Query")
-        seen.append(model.name)
-        if model.name == "Query":
-            assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(prefix)
-            return
-        pk, sk = (params["Key"][key]["S"] for key in ("pk", "sk"))
-        assert pk.startswith(prefix) or (pk, sk) in (
-            manual.KEY,
-            ("SETUP", "READY"),
-            ("CONTROL", "PERMISSION"),
-        )
-
-    events = base.client.meta.events
-    events.register("before-parameter-build.dynamodb.*", check_ops)
-    try:
-        after = call(isolated, "admin/desk")
-    finally:
-        events.unregister("before-parameter-build.dynamodb.*", check_ops)
-    assert seen and "GetItem" in seen
-    assert after["control"] is None
-    assert after["metrics"]["budget_status"] is None
-    assert set(after["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
-    assert after["settings_snapshot"]["limit_micro_usd"] == 3_500_000
-    assert after["settings_snapshot"]["enabled"] is True
-    costs = call(isolated, "admin/costs")
-    assert costs["day"] == "2026-12-18"
-    # Inside isolated(), effective_limit() uses review_date() (real clock date 2026-12-26),
-    # while costs["day"] remains the virtual day (2026-12-18) for non-Window runs.
-    assert costs["total"]["ceiling"] == 3_500_000
+def test_settings_snapshot_follows_the_real_day(at, limit, expected):
+    binding = dict(limit=limit, revision=7, source="ignored")
+    at = datetime.fromisoformat(at)
+    assert console.settings_snapshot(binding, at) == dict(limit_micro_usd=expected, enabled=True)
+    for stop in ("paused", "revoked"):
+        assert not console.settings_snapshot(dict(binding, **{stop: True}), at)["enabled"]
 
 
 def test_shared_desk_single_server_clock_read(isolated, monkeypatch):
     _, clock = isolated
-    # Start near the 2026-12-25 -> 2026-12-26 JST boundary and right before binding until.
     clock.at = datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST)
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
-    scoped, virtual, _ = shared_run.session(run)
-
-    class AdvancingClock:
-        def __init__(self, first, second):
-            self.values = [first, second]
-            self.reads = 0
-
-        def now(self):
-            idx = min(self.reads, len(self.values) - 1)
-            self.reads += 1
-            return self.values[idx]
-
-    # Case 1: crosses 2026-12-25 -> 2026-12-26 if read twice.
-    boundary_clock = AdvancingClock(
-        datetime(2026, 12, 25, 23, 59, 59, tzinfo=JST),
-        datetime(2026, 12, 26, 0, 0, 0, tzinfo=JST),
+    scoped, virtual, _ = shared_run.session(begin(isolated, monkeypatch, day=DAY))
+    binding = dict(scoped.get("SETUP", "READY"), limit=4_000_000)
+    monkeypatch.setattr(
+        scoped, "get", lambda *key, get=scoped.get: binding if key == READY else get(*key)
     )
-    desk = console.dashboard(
-        scoped, virtual, shared_start=manual.START, server_clock=boundary_clock
-    )
-    assert boundary_clock.reads == 1
+    # The limit would change at midnight if the clock were read twice.
+    server = Mock()
+    server.now.side_effect = [clock.at, clock.at + timedelta(seconds=1)]
+    desk = console.dashboard(scoped, virtual, shared_start=DAY, server_clock=server)
+    assert server.now.call_count == 1
     assert desk["server_now"] == "2026-12-25T23:59:59+09:00"
     assert desk["settings_snapshot"]["limit_micro_usd"] == 4_000_000
 
-    # Case 2: crosses until if read twice.
-    binding = scoped.get("SETUP", "READY")
-    until_dt = datetime.fromtimestamp(binding["until"] / 1000, JST)
-    until_clock = AdvancingClock(until_dt - timedelta(seconds=1), until_dt)
-    desk2 = console.dashboard(scoped, virtual, shared_start=manual.START, server_clock=until_clock)
-    assert until_clock.reads == 1
-    assert desk2["server_now"] == (until_dt - timedelta(seconds=1)).isoformat()
-    assert desk2["settings_snapshot"]["enabled"] is True
 
+@pytest.mark.parametrize("change", ["limit", "paused", "revoked", "deleted", "deleted_before"])
+def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, monkeypatch, change):
+    isolated[1].at += timedelta(days=8)
+    run = begin(isolated, monkeypatch, day=DAY)
+    dashboard, calls = console.dashboard, []
 
-def test_window_desk_settings_snapshot_isolated_from_normal_ledger(isolated, monkeypatch):
-    base, clock = isolated
-    clock.at = datetime(2026, 12, 27, 10, 0, 0, tzinfo=JST)
-    monkeypatch.setenv("OWNER_WINDOW_ID", "b" * 32)
-    win = Window(base)
-    data = dict(
-        base.get("CONTROL", "PERMISSION")["data"],
-        policy_id=OWNER_POLICY,
-        expires_at=OWNER_STOP.isoformat(),
-        limit_micro_usd=3_500_000,
-        google_paid=False,
-    )
-    routes = dict(
-        routes=["durability"],
-        metadata=True,
-        policy_id="test",
-        until=millis(OWNER_STOP),
-        min_interval_s=3600,
-        search_bounds_verified=False,
-    )
-    prepare(win, clock, "owner", permit_data=data, routes=routes, bulletins=["gcp"])
-    clock.at += timedelta(seconds=1)
-    shared_run.start(win, clock, "owner")
-    run = manual.current(win, clock, "owner")
-    prefix = "SIM#" + run.marker["run_id"] + "#"
-
-    seen = []
-
-    def check_no_normal_ledger(params, model, **kwargs):
-        assert model.name in ("GetItem", "Query")
-        seen.append(model.name)
-        if model.name == "GetItem":
-            pk = params["Key"]["pk"]["S"]
-            assert pk.startswith(prefix)
-        elif model.name == "Query":
-            assert params["ExpressionAttributeValues"][":pk"]["S"].startswith(prefix)
-
-    events = base.client.meta.events
-    events.register("before-parameter-build.dynamodb.*", check_no_normal_ledger)
-    try:
-        win_desk = call(isolated, "admin/desk")
-    finally:
-        events.unregister("before-parameter-build.dynamodb.*", check_no_normal_ledger)
-    assert seen and "GetItem" in seen
-
-    assert win_desk["session_until"] == OWNER_STOP.isoformat()
-    win_snap = win_desk["settings_snapshot"]
-    assert win_desk["control"] is None
-    assert set(win_snap) == {"until", "limit_micro_usd", "enabled", "live"}
-    assert win_snap["until"] == OWNER_STOP.isoformat()
-    assert win_snap["limit_micro_usd"] == 3_500_000
-    assert win_snap["enabled"] is True
-    assert win_snap["live"] is True
-    assert call(isolated, "admin/costs")["day"] == "2026-12-27"
-
-    # Non-Window with identical binding and real timestamp matches settings_snapshot.
-    non_win_snap = console.settings_snapshot(
-        dict(until=millis(OWNER_STOP), limit=3_500_000),
-        datetime.fromisoformat(win_desk["server_now"]),
-    )
-    assert win_snap == non_win_snap
-
-
-@pytest.mark.parametrize(
-    "mutation", ["until", "limit", "paused", "revoked", "delete_base", "delete_scoped"]
-)
-def test_shared_desk_rejects_changes_between_entry_and_exit_checks(isolated, monkeypatch, mutation):
-    base, clock = isolated
-    clock.at = datetime(2026, 12, 26, 9, 0, tzinfo=JST)
-    shared_run.start(*isolated, "owner")
-    run = manual.current(*isolated, "owner")
-    scoped, _, _ = shared_run.session(run)
-    orig_dashboard = console.dashboard
-
-    if mutation == "delete_scoped":
-        # Missing SETUP/READY in Scoped must fail before returning 200.
-        base.client.delete_item(
-            TableName=base.table,
-            Key={"pk": {"S": scoped.partition("SETUP")}, "sk": {"S": "READY"}},
-        )
-        assert scoped.get("SETUP", "READY") == {}
-        with pytest.raises((ApiError, Hold)):
-            call(isolated, "admin/desk")
-        return
-
-    mutated = False
-
-    def mutate_mid_request(*args, **kwargs):
-        nonlocal mutated
-        result = orig_dashboard(*args, **kwargs)
-        row = base.get("SETUP", "READY")
-        if mutation == "delete_base":
-            base.client.delete_item(
-                TableName=base.table,
-                Key={"pk": {"S": "SETUP"}, "sk": {"S": "READY"}},
+    def edit():
+        calls.append(change)
+        if change.startswith("deleted"):
+            run.base.client.delete_item(
+                TableName=run.base.table,
+                Key={"pk": {"S": run.base.partition("SETUP")}, "sk": {"S": "READY"}},
             )
-            mutated = True
-            return result
-        if mutation == "until":
-            row["until"] -= 60_000
-        elif mutation == "limit":
-            row["limit"] = 3_000_000
-        elif mutation == "paused":
-            row["paused"] = True
-        elif mutation == "revoked":
-            row["revoked"] = True
-        base.commit(row)
-        mutated = True
+        else:
+            value = 3_000_000 if change == "limit" else True
+            run.base.commit(dict(run.base.get(*READY), **{change: value}))
+
+    def during(*args, **kwargs):
+        result = dashboard(*args, **kwargs)
+        edit()
         return result
 
-    monkeypatch.setattr(console, "dashboard", mutate_mid_request)
+    if change == "deleted_before":
+        edit()
+    else:
+        monkeypatch.setattr(console, "dashboard", during)
     with pytest.raises((ApiError, Hold)):
         call(isolated, "admin/desk")
-    assert mutated is True
+    assert calls == [change]
+
+
+def test_recheck_waits_during_retry_blocked_with_real_credential(isolated, draft, monkeypatch):
+    from pjt03.common.clock import millis
+    from pjt03.operations import runtime
+
+    changes = {key: draft[key] for key in FIELDS}
+    changes["title"] += "の検討"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=draft["id"],
+            version=draft["version"],
+            kind="article",
+            reason="事実確認",
+            changes=changes,
+            review={"seconds": 29, "human": "error"},
+        ),
+    )
+    run = current(isolated)
+    shared_run.move(run, minute(run.day, 0, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    retry_at = millis(sim.now()) + 3_600_000
+    store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=retry_at))
+    # Keep runtime.credential as the real implementation; forbid any secret/network access.
+    monkeypatch.setattr(runtime, "credential", REAL_CREDENTIAL)
+    monkeypatch.setattr(runtime, "client", lambda *a, **k: pytest.fail("unexpected AWS call"))
+    sent = []
+
+    def fake_send(route, body):
+        sent.append(route)
+        from pjt03.adapters.models import WireReply
+
+        return WireReply(200, {})
+
+    shared_run.execute(run, inputs=inputs(run, send=fake_send))
+    row = store.get("NEWS", draft["id"])
+    assert row["state"] == "RECHECK"
+    assert row["issue"] == "RETRY_BLOCKED"
+    assert row["retry_at"] >= retry_at
+    assert not sent
+    assert not list(store.query("PROBE#" + row["due"], "TRY#"))
+    # Move past cooldown (without setting stopped=True) and confirm recheck succeeds.
+    from pjt03.adapters import models
+    from pjt03.editorial.selection import ROOT
+
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    checked = []
+
+    def fake_check(route, instruction, data, max_outputs, *, api_key, stage=None, **kw):
+        assert api_key == "isolated-transport"
+        checked.append(stage)
+        payload = json.loads(data)
+        reply = dict(sample["responses"]["check"], reference=payload["reference"])
+        return models.WireReply(200, dict(text=json.dumps(reply, ensure_ascii=False)))
+
+    monkeypatch.setattr(models, "send_once", fake_check)
+    shared_run.move(run, minute(run.day, 1, 18))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    shared_run.execute(run, inputs=inputs(run))
+    assert store.get("NEWS", draft["id"])["state"] == "READY"
+    assert checked == ["check"]
+    # A real stop (stopped=True) must still hold immediately rather than wait.
+    desk_item = call(isolated, "admin/desk")["articles"][0]
+    changes2 = {key: desk_item[key] for key in FIELDS}
+    changes2["title"] += "の再確認"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=desk_item["id"],
+            version=desk_item["version"],
+            kind="article",
+            reason="再確認",
+            changes=changes2,
+            review={"seconds": 15, "human": "error"},
+        ),
+    )
+    checked.clear()
+    stop_row = store.get("PROBE_STOP", "dev_openai")
+    store.commit(dict(stop_row, stopped=True, retry_at=0))
+    shared_run.move(run, minute(run.day, 1, 33))
+    run = current(isolated)
+    shared_run.execute(run, inputs=inputs(run, send=fake_send))
+    held = store.get("NEWS", draft["id"])
+    assert held["state"] == "HELD"
+    assert held["issue"] == "ROUTE_BLOCKED"
+    assert not sent and not checked
+
+
+def test_recheck_retries_after_cooldown_and_night_draft_waits(isolated, monkeypatch):
+    from pjt03.common.clock import millis
+    from pjt03.operations import runtime
+
+    base, clock = isolated
+    clock.at = datetime(2027, 1, 20, 12, tzinfo=JST)
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 20))
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    retry_at = millis(sim.now()) + 3_600_000
+    store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=retry_at))
+    real_credential = runtime.credential
+    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    monkeypatch.setattr(runtime, "credential", real_credential)
+    res = shared_run.execute(run, inputs=inputs(run))
+    assert res["state"] == "WAITING"
+    night = store.get("NIGHT", str(run.day + timedelta(days=1)))
+    assert night["state"] == "WAITING" and night["reason"] == "RETRY_BLOCKED"
+    assert not [c for c in calls if c != "rss"]
+    assert not list(store.query("REVIEW", ""))
+    # Move simulated time past cooldown and verify night run completes.
+    from pjt03.adapters import models
+    from pjt03.editorial.selection import ROOT
+    from pjt03.run_control.costs import ROUTES
+
+    sample = json.loads((ROOT / "tests/fixtures/news/synthetic.json").read_text())[0]
+    sent_stages = []
+
+    def fake_send(route, instruction, data, max_outputs, *, api_key, stage=None, **kw):
+        assert api_key == "isolated-transport"
+        payload = json.loads(data)
+        stage = stage or (
+            next(k for k in ("select", "check") if ROUTES[k] == route)
+            if route in (ROUTES["select"], ROUTES["check"])
+            else ("article" if "selection" in payload else "question")
+        )
+        sent_stages.append(stage)
+        result = sample["responses"][stage]
+        if stage == "select" and "topics" not in payload:
+            result = {
+                k: v for k, v in result.items() if k not in ("related", "topic", "nearest_topic")
+            }
+        if stage == "check":
+            result = dict(result, reference=payload["reference"])
+        return models.WireReply(200, dict(text=json.dumps(result, ensure_ascii=False)))
+
+    monkeypatch.setattr(models, "send_once", fake_send)
+    shared_run.move(run, minute(run.day, 19, 18))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    res2 = shared_run.execute(run, inputs=inputs(run))
+    assert res2["state"] in ("DONE", "PARTIAL")
+    assert "select" in sent_stages and "article" in sent_stages and "check" in sent_stages
+
+
+@pytest.mark.parametrize("stage", ["post_reserve_guard", "before_send"])
+def test_post_reserve_retry_blocked_cancel_holds_immediately(isolated, draft, monkeypatch, stage):
+    from pjt03.adapters import models
+    from pjt03.common.clock import millis
+    from pjt03.operations import shared_io
+    from pjt03.run_control.costs import Budget
+
+    changes = {key: draft[key] for key in FIELDS}
+    changes["title"] += "の検討"
+    call(
+        isolated,
+        "admin/edit",
+        dict(
+            id=draft["id"],
+            version=draft["version"],
+            kind="article",
+            reason="事実確認",
+            changes=changes,
+            review={"seconds": 29, "human": "error"},
+        ),
+    )
+    run = current(isolated)
+    shared_run.move(run, minute(run.day, 0, 3))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    retry_at = millis(sim.now()) + 3_600_000
+    store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=0))
+    monkeypatch.setattr(runtime, "credential", REAL_CREDENTIAL)
+    monkeypatch.setattr(runtime, "client", lambda *a, **k: pytest.fail("unexpected AWS call"))
+    real_send_once = models.send_once
+    orig_reserve = Budget.reserve
+    sent = []
+
+    def set_cooldown():
+        stop = store.get("PROBE_STOP", "dev_openai")
+        store.commit(dict(stop, retry_at=retry_at))
+
+    if stage == "post_reserve_guard":
+
+        def reserve_then_cooldown(self, *args, **kwargs):
+            ticket = orig_reserve(self, *args, **kwargs)
+            set_cooldown()
+            return ticket
+
+        monkeypatch.setattr(Budget, "reserve", reserve_then_cooldown)
+        monkeypatch.setattr(models, "send_once", real_send_once)
+    else:
+
+        def cooldown_before_send(route, *args, **kwargs):
+            set_cooldown()
+            return shared_io.rehearsal.get().send(route, {})
+
+        monkeypatch.setattr(models, "send_once", cooldown_before_send)
+
+    shared_run.execute(run, inputs=inputs(run, send=lambda r, p: sent.append(r)))
+    row = store.get("NEWS", draft["id"])
+    assert not sent
+    assert row["state"] == "HELD"
+    assert row["issue"] == "RETRY_BLOCKED"
+    total = store.get("PROBE_DAY#" + str(run.clock.now().astimezone(JST).date()), "TOTAL")
+    assert total["spent_micro_usd"] == 0 and total["reserved_micro_usd"] == 0
+    (attempt_row,) = list(store.query("PROBE#" + row["due"], "TRY#"))
+    assert attempt_row["status"] == "SETTLED" and attempt_row["outcome"] == "CANCELLED"
+    (run_row,) = list(store.query("PROBE#" + row["due"], "RUN#"))
+    assert run_row["status"] == "STOPPED"

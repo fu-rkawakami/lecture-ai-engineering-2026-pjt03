@@ -3,9 +3,9 @@
 from dataclasses import asdict
 from datetime import date
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.common.rehearsal import policy_day
+from pjt03.common.rehearsal import bind_source_end, policy_day, source_end
 from pjt03.daily import early, policy, quality, warnings
 from pjt03.daily.approval import bind_draft, proof_binding
 from pjt03.daily.calls import Calls, Pause
@@ -89,18 +89,24 @@ def save_spares(desk, day, rows, eligible, calls):
         )
         if eid in calls:
             row["release"] = dict(rights=calls[eid].rights, version=story.version)
+        end = source_end(eid)
+        if end is not None:
+            row["retention_until"] = end
         entries.append(row)
     if entries:
         key = f"SPARES#{day}"
         previous = store.get("CACHE", key)
         if not previous:
-            expires = min(desk.permit.until, millis(minute(day, 6, 45))) // 1000
+            expires = earliest(desk.permit.until, millis(minute(day, 6, 45))) // 1000
+            ends = [e["retention_until"] for e in entries if "retention_until" in e]
+            batch_end = min(ends) if ends else None
             # Do not put an entire day's source texts in one DynamoDB item.
             # Publish the queue only after all immutable source rows exist.
             if len(encoded(entries)) > INLINE_SPARES_BYTES:
                 refs = []
                 for entry in entries:
                     ref = f"SPARE#{day}#" + digest(encoded(entry))
+                    entry_end = entry.get("retention_until")
                     if not store.get("CACHE", ref):
                         store.commit(
                             dict(
@@ -108,6 +114,7 @@ def save_spares(desk, day, rows, eligible, calls):
                                 sk=ref,
                                 grant=desk.permit.grant,
                                 expires_at=expires,
+                                **({"retention_until": entry_end} if entry_end is not None else {}),
                                 entry=entry,
                             ),
                             active_grant=desk.permit.grant,
@@ -121,12 +128,14 @@ def save_spares(desk, day, rows, eligible, calls):
                     entries=entries,
                     grant=desk.permit.grant,
                     expires_at=expires,
+                    **({"retention_until": batch_end} if batch_end is not None else {}),
                 ),
                 active_grant=desk.permit.grant,
             )
 
 
 def _source(desk, day, row):
+    bind_source_end(row["sk"], row.get("retention_until"))
     if "release" not in row:
         return _context(desk, row), Calls(desk, day)
     from pjt03.operations import cloud_updates, discovery, fulltext
@@ -165,6 +174,7 @@ def _source(desk, day, row):
             raise Hold("EVIDENCE_REQUIRED")
     else:
         board = desk.store.get(discovery.BOARD, day.isoformat())
+        bind_source_end(eid, board.get("retention_until"))
         req = next((r for r in board.get("requests", ()) if r.get("rights") == rights), None)
         if not req or not discovery._current(board, binding, binding["discovery_plan"], desk.now()):
             raise Hold("PERMISSION_CHANGED")
@@ -372,9 +382,11 @@ def _refill(desk, day, rows):
             continue
         # A paused refill must retain its original, lightweight selection receipt.
         row = dict(item)
+        retained = batch.get("retention_until")
         if "ref" in item:
             snapshot = store.get("CACHE", item["ref"])
             row = snapshot.get("entry", {})
+            retained = snapshot.get("retention_until", retained)
             if (
                 snapshot.get("grant") != desk.permit.grant
                 or snapshot.get("expires_at", 0) * 1000 <= millis(desk.now())
@@ -382,6 +394,7 @@ def _refill(desk, day, rows):
                 or item["ref"] != f"SPARE#{day}#" + digest(encoded(row))
             ):
                 continue
+        bind_source_end(eid, row.get("retention_until", retained))
         try:
             with owner_window_supply(store, day, phase="refill"):
                 result, event = _generate(desk, day, row, rewrite=False)
@@ -423,6 +436,9 @@ def _refill(desk, day, rows):
                     review[name] = result[name]
             related.append(review)
         if result["status"] == "DRAFT":
+            end = source_end(eid)
+            if end is not None:
+                result["retention_until"] = end
             related.append(_capacity(desk, key, batch["expires_at"]))
             if occupied(desk.rows(), key) >= limit:
                 return None

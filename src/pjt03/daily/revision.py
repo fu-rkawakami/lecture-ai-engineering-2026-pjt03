@@ -5,6 +5,7 @@ from datetime import date, timedelta
 
 from pjt03.common.clock import EPOCH, JST, millis
 from pjt03.common.config import digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily import quality, warnings
 from pjt03.daily.approval import (
     article_seal,
@@ -59,6 +60,9 @@ QUIZ = dict(
 def _context(desk, row):
     now = desk.now()
     desk.check(now, row["grant"])
+    if not desk._usable(row):
+        raise Hold("PERMISSION_CHANGED")
+    bind_source_end(row["sk"], row.get("retention_until"))
     if desk.permit.purpose not in ("daily", "rehearsal", "early"):
         raise Hold("PURPOSE_DENIED")
     if (
@@ -138,6 +142,7 @@ def edit(desk, ident, version, kind, values, reason, *, review=None):
         grant=row["grant"],
         before=before,
         after=after,
+        **({"retention_until": row["retention_until"]} if "retention_until" in row else {}),
     )
     bind_draft(row)
     desk._commit(row, log)

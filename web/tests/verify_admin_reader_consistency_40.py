@@ -21,6 +21,8 @@ Standalone test verifying two separate offline scenarios on the real backend pro
      -> UI `approve_both` re-approval -> real `Desk.publish()` -> Reader list/detail check
         (confirming question exists in published edition before pre-answer non-exposure and
         post-answer match checks).
+3. Run states (`run_state_check`): the real operator procedure begins, stops, resumes, switches
+   and removes the manual run while one screen stays open.
 
 No product code, contracts, CI, or existing tests are modified.
 Zero external network access and zero real AWS usage:
@@ -28,7 +30,7 @@ Zero external network access and zero real AWS usage:
 - Forces AWS_EC2_METADATA_DISABLED=true, /dev/null config/credentials, and dummy keys.
 - Blocks non-loopback Python sockets from before initialization until script exit.
 - Aborts non-loopback browser requests and fails if any violation occurs.
-- Runs with LIVE_ENABLED=false after initial synthetic setup.
+- Runs with LIVE_ENABLED=false. Only the owner's manual run (MANUAL_ENABLED) is open.
 """
 
 from __future__ import annotations
@@ -180,9 +182,11 @@ from pjt03.common.config import Hold, OperationsLedger, digest, encoded  # noqa:
 from pjt03.daily import early, quality, revision  # noqa: E402
 from pjt03.daily.approval import proof_binding  # noqa: E402
 from pjt03.daily.desk import Desk, minute  # noqa: E402
+from pjt03.daily.policy import OWNER_POLICY  # noqa: E402
 from pjt03.daily.scope import exclusions  # noqa: E402
 from pjt03.editorial.paper_pilot import TERMS  # noqa: E402
 from pjt03.operations import api, manual, runtime, shared_io, shared_run  # noqa: E402
+from pjt03.operations.owner_window import CURRENT, Window, prepare  # noqa: E402
 from pjt03.reader.contract import ApiError  # noqa: E402
 from pjt03.reader.daily import DailyShelf  # noqa: E402
 from pjt03.reader.service import Reader, Role  # noqa: E402
@@ -195,6 +199,9 @@ OWNER_SUB = "synthetic-owner-40"
 API_ID = "synthetic-api-40"
 CLIENT_ID = "synthetic-client-40"
 ISSUER = "https://login.invalid"
+RUN_A, RUN_B = "a" * 32, "b" * 32
+LIMIT_MICRO_USD = 3_500_000
+SETTINGS = dict(limit_micro_usd=LIMIT_MICRO_USD, enabled=True)
 
 ID_TARGET = "1" * 64
 ID_OTHER = "2" * 64
@@ -267,6 +274,9 @@ OTHER_ARTICLE = dict(
     focus=f"別稿着眼点（{OTHER_MARKER}）：自動処理から人手確認へ戻す基準はどこか。",
     discussion=f"別稿議論（{OTHER_MARKER}）：監視指標の更新頻度をどう決めますか？",
 )
+# The next run holds the same material under the same ID and version, with another text.
+NEXT_RUN_MARKER = "切替後の運転の固有マーカー"
+NEXT_RUN_OTHER_ARTICLE = dict(OTHER_ARTICLE, title=f"架空の運用監視設計メモ（{NEXT_RUN_MARKER}）")
 OTHER_SOURCE = dict(
     issuer="arXiv",
     kind="research",
@@ -499,12 +509,12 @@ def _env_setup(settings: OperationsLedger) -> None:
     os.environ.update(
         TABLE=settings.table,
         PURPOSE="early",
-        UNTIL=early.STOP.isoformat(),
         API_ID=API_ID,
         CLIENT_ID=CLIENT_ID,
         OWNER_SUB=OWNER_SUB,
         ISSUER=ISSUER,
         LIVE_ENABLED="false",
+        MANUAL_ENABLED="true",
         PROBE_ROLE="job",
         ACCOUNT_ID="000000000000",
     )
@@ -515,8 +525,9 @@ def _dispatch_api(
     clock: FixtureClock,
     method: str,
     path: str,
-    query: str = "",
-    body: dict[str, Any] | None = None,
+    query: str,
+    body: dict[str, Any] | None,
+    run_id: str | None,
 ) -> tuple[int, Any]:
     event = dict(
         requestContext=dict(
@@ -537,7 +548,7 @@ def _dispatch_api(
         ),
         rawPath=path,
         rawQueryString=query,
-        headers={"content-type": "application/json"},
+        headers={"content-type": "application/json"} | ({"x-manual-run": run_id} if run_id else {}),
         body=json.dumps(body, ensure_ascii=False) if body is not None else "",
     )
     operator = path.startswith("/api/admin/")
@@ -555,7 +566,7 @@ def _dispatch_api(
 class _BaseOfflineHarness:
     """Shared isolated offline moto DynamoDB + shared_run + real api.dispatch base."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, started: bool = True) -> None:
         self.lock = threading.Lock()
         self.settings = OperationsLedger("early")
         _env_setup(self.settings)
@@ -577,43 +588,60 @@ class _BaseOfflineHarness:
             )
             self.store = Store(client, self.settings)
             self.clock = FixtureClock(datetime(2026, 12, 24, 12, 0, tzinfo=JST))
-            records = dict(development=[{"canonical_url": "https://arxiv.org/abs/2612.00001"}])
-            reg = dict(
-                permit=dict(
-                    policy_id=early.POLICY_ID,
-                    purpose="early",
-                    source=early.SOURCE_ID,
-                    basis=TERMS,
-                    expires_at=early.STOP.isoformat(),
-                    fetch=True,
-                    metadata=True,
-                    retain_abstract=True,
-                    openai_paid=True,
-                    google_paid=True,
-                    aws_web=True,
-                    limit_micro_usd=4_000_000,
-                    excluded_event_ids=exclusions(records, "early")["excluded_event_ids"],
-                ),
-                prior=dict(blocked=False, active=False, next_allowed_at=0, retry_at=0),
-                exclusions=records,
-            )
-            runtime.install(self.store, self.clock.at, reg)
-            # Enable only for the single runtime.toggle setup call, then immediately disable.
-            os.environ["LIVE_ENABLED"] = "true"
-            try:
-                runtime.toggle(self.store, self.clock.at, dict(enabled=True, revision=1))
-            finally:
-                os.environ["LIVE_ENABLED"] = "false"
-            assert os.environ["LIVE_ENABLED"] == "false"
-            assert runtime.live() is False
-
-            shared_run.start(self.store, self.clock, OWNER_SUB)
-            run = manual.current(self.store, self.clock, OWNER_SUB)
-            scoped, sim_clock, permit = shared_run.session(run)
-            self._seed(run, scoped, sim_clock, permit)
+            if started:
+                self.begin(RUN_A)
         except Exception:
             self._mock.stop()
             raise
+
+    def begin(self, run_id: str) -> None:
+        """Prepare, start and resume a run as the operator procedure does, then seed it."""
+        records = dict(development=[{"canonical_url": "https://arxiv.org/abs/2612.00001"}])
+        permit_data = dict(
+            policy_id=OWNER_POLICY,
+            purpose="early",
+            source=early.SOURCE_ID,
+            basis=TERMS,
+            fetch=True,
+            metadata=True,
+            retain_abstract=True,
+            openai_paid=True,
+            google_paid=False,
+            aws_web=True,
+            limit_micro_usd=LIMIT_MICRO_USD,
+            excluded_event_ids=exclusions(records, "early")["excluded_event_ids"],
+        )
+        routes = dict(
+            routes=["durability"],
+            metadata=True,
+            policy_id="synthetic-40",
+            until=None,
+            min_interval_s=3600,
+            search_bounds_verified=False,
+        )
+        with self.lock:
+            window = Window(self.store, run_id)
+            prepare(
+                window, self.clock, OWNER_SUB, permit_data=permit_data, routes=routes, bulletins=[]
+            )
+            replace = self.store.get(*CURRENT).get("revision")
+            shared_run.start(window, self.clock, OWNER_SUB, replace=replace)
+            manual.switch(window, self.clock, OWNER_SUB, run_id, enabled=True)
+            run = manual.current(self.store, self.clock, OWNER_SUB)
+            scoped, sim_clock, permit = shared_run.session(run)
+            self._seed(run, scoped, sim_clock, permit)
+            scoped.commit(dict(pk="NIGHT", sk=str(run.day), state="DONE", grant=permit.grant))
+
+    def switch(self, run_id: str, *, enabled: bool) -> None:
+        """Stop or resume the run as the operator procedure does."""
+        with self.lock:
+            manual.switch(self.store, self.clock, OWNER_SUB, run_id, enabled=enabled)
+
+    def clear(self) -> None:
+        """Return the synthetic table to the state before any run began."""
+        with self.lock:
+            key = dict(pk=dict(S=CURRENT[0]), sk=dict(S=CURRENT[1]))
+            self.store.client.delete_item(TableName=self.store.table, Key=key)
 
     def _seed(self, run, scoped, sim_clock, permit) -> None:
         raise NotImplementedError
@@ -624,10 +652,21 @@ class _BaseOfflineHarness:
     def api(
         self, method: str, path: str, query: str = "", body: dict[str, Any] | None = None
     ) -> tuple[int, Any]:
+        """Call the API as a screen that shows the current run."""
+        return self.send(method, path, query, body, self.store.get(*CURRENT).get("run_id"))
+
+    def send(
+        self,
+        method: str,
+        path: str,
+        query: str,
+        body: dict[str, Any] | None,
+        run_id: str | None,
+    ) -> tuple[int, Any]:
         with self.lock:
             assert os.environ["LIVE_ENABLED"] == "false"
             assert runtime.live() is False
-            return _dispatch_api(self.store, self.clock, method, path, query, body)
+            return _dispatch_api(self.store, self.clock, method, path, query, body, run_id)
 
     def publish(self) -> dict[str, Any]:
         with self.lock:
@@ -697,7 +736,6 @@ class Harness(_BaseOfflineHarness):
             target_v1_record,
             source_ids=["arxiv"],
         )
-        scoped.commit(dict(pk="NIGHT", sk=day.isoformat(), state="DONE", grant=permit.grant))
         # Move v1 (never approved, never published) to REJECTED (version 1 -> 2), then rewrite to READY v2 (version 2 -> 3, edition 2).
         desk.decide(ID_TARGET, 1, "reject", "改稿前の差し戻し")
         row = scoped.get("NEWS", ID_TARGET)
@@ -728,7 +766,9 @@ class Harness(_BaseOfflineHarness):
         other_record = dict(
             status="DRAFT",
             event_id=ID_OTHER,
-            article=deepcopy(OTHER_ARTICLE),
+            article=deepcopy(
+                OTHER_ARTICLE if run.marker["run_id"] == RUN_A else NEXT_RUN_OTHER_ARTICLE
+            ),
             selection=dict(
                 primary=8,
                 related=[],
@@ -871,7 +911,6 @@ class ReapprovalHarness(_BaseOfflineHarness):
             v1_record,
             source_ids=["arxiv"],
         )
-        scoped.commit(dict(pk="NIGHT", sk=day.isoformat(), state="DONE", grant=permit.grant))
 
     def _assert_hidden_via_api(self, stage: str) -> None:
         st, news = self.api("GET", "/api/v1/news")
@@ -886,7 +925,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
     def _desk_article(self) -> dict[str, Any]:
         st, desk = self.api("GET", "/api/admin/desk")
         assert st == 200, f"desk status={st} body={desk}"
-        assert desk["settings_snapshot"]["live"] is False
+        assert desk["settings_snapshot"] == SETTINGS
         by_id = {a["id"]: a for a in desk["articles"]}
         assert set(by_id) == {ID_REAPP}, f"unexpected articles: {set(by_id)}"
         assert "edition" in by_id[ID_REAPP], "missing edition on ID_REAPP"
@@ -956,6 +995,7 @@ class ReapprovalHarness(_BaseOfflineHarness):
                 as_of=sim_clock.now(),
                 until=self.clock.now() + timedelta(hours=1),
                 send=send_check,
+                send_until=self.clock.now() + timedelta(hours=1),
             )
             with shared_io.isolated(scoped, sim_clock, inputs):
                 result = revision.recheck(desk, run.day)
@@ -986,7 +1026,7 @@ def verify_preflight_smoke() -> None:
     try:
         st, desk = h.api("GET", "/api/admin/desk")
         assert st == 200, f"preflight desk status={st} body={desk}"
-        assert desk["settings_snapshot"]["live"] is False, "LIVE_ENABLED leaked into snapshot"
+        assert desk["settings_snapshot"] == SETTINGS
         by_id = {a["id"]: a for a in desk["articles"]}
         assert set(by_id) == {ID_TARGET, ID_OTHER}, f"unexpected articles: {set(by_id)}"
         for aid in (ID_TARGET, ID_OTHER):
@@ -1202,9 +1242,11 @@ def _make_route_handler(
             return
         if u.path.startswith("/api/"):
             body = json.loads(req.post_data) if method == "POST" and req.post_data else None
-            status, data = harness.api(method, u.path, u.query, body)
+            # Pass on exactly the run the screen named, so that the real API judges it.
+            run_id = req.headers.get("x-manual-run")
+            status, data = harness.send(method, u.path, u.query, body, run_id)
             entry: dict[str, Any] = dict(
-                method=method, path=u.path, query=u.query, status=status, data=data
+                method=method, path=u.path, query=u.query, run=run_id, status=status, data=data
             )
             if method == "POST":
                 entry["body"] = body
@@ -2198,7 +2240,7 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
         ) as desk_info:
             page.get_by_role("button", name="運営画面へ").click()
         desk_pre = desk_info.value.json()
-        assert desk_pre["settings_snapshot"]["live"] is False
+        assert desk_pre["settings_snapshot"] == SETTINGS
         desk_pre_by_id = {a["id"]: a for a in desk_pre["articles"]}
         for aid in (ID_TARGET, ID_OTHER):
             if "edition" not in desk_pre_by_id[aid]:
@@ -2475,7 +2517,7 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
         ) as desk_info:
             page.get_by_role("button", name="運営画面へ").click()
         desk_pre = desk_info.value.json()
-        assert desk_pre["settings_snapshot"]["live"] is False
+        assert desk_pre["settings_snapshot"] == SETTINGS
         pre_item = next(a for a in desk_pre["articles"] if a["id"] == ID_REAPP)
         assert (pre_item["state"], pre_item["version"], pre_item["edition"]) == ("READY", 4, 2)
         assert pre_item["with_question"] is False
@@ -2633,7 +2675,196 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
 
 
 # ---------------------------------------------------------------------------
-# 10. Step 4: Negative self-checks (inject individual defects into snapshot copy)
+# 10. Run states: none -> running -> stopped -> resumed -> switched -> none, on the real API
+# ---------------------------------------------------------------------------
+
+
+class RunStateHarness(Harness, ReapprovalHarness):
+    """Both scenarios' articles in one run. Only `ID_REAPP` comes from a source that allows edits."""
+
+    def _seed(self, run, scoped, sim_clock, permit) -> None:
+        ReapprovalHarness._seed(self, run, scoped, sim_clock, permit)
+        Harness._seed(self, run, scoped, sim_clock, permit)
+
+
+def run_state_check(browser, out: Path, width: int) -> None:
+    """Change the run with the real operator procedure while one screen stays open."""
+    harness = RunStateHarness(started=False)
+    api_log: list[dict[str, Any]] = []
+    browser_net_violations: list[str] = []
+    page_errors: list[str] = []
+    origin = "http://127.0.0.1"
+    edited = "停止中に保存しようとした題名"
+
+    def notice(title: str) -> None:
+        expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
+            f"{width}px notice horizontal overflow: {title}"
+        )
+
+    def check() -> None:
+        page.get_by_role("button", name="状態を確認").click()
+
+    def posts(path: str) -> list[tuple[str | None, int, str | None]]:
+        found = [e for e in api_log if e["method"] == "POST" and e["path"] == path]
+        return [(e["run"], e["status"], e["data"].get("code")) for e in found]
+
+    def draft(title: str):
+        row = page.locator('details[name="active-draft"]:visible').filter(has_text=title)
+        expect(row).to_have_count(1)
+        row.locator("summary").first.click()
+        return row
+
+    def stored(entry_id: str) -> tuple[str, int, str]:
+        st, desk = harness.api("GET", "/api/admin/desk")
+        assert st == 200, f"desk status={st} body={desk}"
+        item = next(a for a in desk["articles"] if a["id"] == entry_id)
+        return item["state"], item["version"], item["title"]
+
+    def refused(run_id: str | None, code: str) -> None:
+        for path in ("admin/desk", "admin/costs", "v1/news", f"v1/news/{ID_TARGET}"):
+            result = harness.send("GET", f"/api/{path}", "", None, run_id)
+            assert result == (409, dict(code=code)), (path, result)
+
+    try:
+        page = browser.new_page(offline=True, viewport={"width": width, "height": 844})
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("dialog", lambda d: d.accept())
+        page.route(
+            "**/*",
+            _make_route_handler(out, harness, api_log, browser_net_violations, origin),
+        )
+
+        # No run yet: only the session is read. Once a run begins, the same screen opens it.
+        page.goto(origin + "/")
+        page.get_by_role("button", name="ログイン →").click()
+        page.get_by_role("link", name="Confirm").click()
+        notice("手動運転は開始されていません")
+        check()
+        notice("手動運転は開始されていません")
+        assert {e["path"] for e in api_log} == {"/api/v1/session"}
+        refused(None, "RUN_CHANGED")
+        harness.begin(RUN_A)
+        check()
+        expect(page.get_by_text("掲載中の記事はありません")).to_be_visible()
+        page.get_by_role("button", name="運営画面へ").click()
+        menu = page.get_by_role("group", name="運営メニュー")
+        menu.get_by_role("button", name="設定", exact=True).click()
+        settings = page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
+        for text in (RUN_A, "終了日　なし", "$3.500000", "有効（停止・取消なし）"):
+            expect(settings).to_contain_text(text)
+        menu.get_by_role("button", name="原稿", exact=True).click()
+
+        # Stopped during an edit: the save is refused, the page is hidden and the input is kept.
+        row = draft(REAPP_V1_ARTICLE["title"])
+        row.get_by_text("原稿を編集", exact=True).click()
+        title = row.locator('textarea[name="title"]')
+        title.fill(edited)
+        row.get_by_label("変更理由").first.fill("架空の変更理由")
+        harness.switch(RUN_A, enabled=False)
+        row.get_by_role("button", name="変更を保存").first.click()
+        notice("停止中")
+        expect(title).to_be_hidden()
+        check()
+        notice("停止中")
+        refused(RUN_A, "CHECK_REQUIRED")
+        refused(None, "RUN_CHANGED")
+        assert posts("/api/admin/edit") == [(RUN_A, 409, "CHECK_REQUIRED")]
+
+        # Resumed: the stop saved nothing, and the kept input can be saved once.
+        harness.switch(RUN_A, enabled=True)
+        assert stored(ID_REAPP) == ("READY", 1, REAPP_V1_ARTICLE["title"])
+        check()
+        expect(title).to_have_value(edited)
+        with page.expect_response(lambda res: urlsplit(res.url).path == "/api/admin/desk"):
+            row.get_by_role("button", name="変更を保存").first.click()
+        assert posts("/api/admin/edit")[1:] == [(RUN_A, 200, None)]
+        assert stored(ID_REAPP) == ("RECHECK", 2, edited)
+
+        # Switched: a decision made on the old run must not reach the same ID and version.
+        row = draft(OTHER_ARTICLE["title"])
+        row.get_by_label("判断の理由").fill("切替前の架空の理由")
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        harness.switch(RUN_A, enabled=False)
+        harness.begin(RUN_B)
+        before = len(api_log)
+        row.get_by_role("button", name="記事を承認").click()
+        notice("手動運転が切り替わりました")
+        assert posts("/api/admin/decision") == [(RUN_A, 409, "RUN_CHANGED")]
+        assert stored(ID_OTHER) == ("READY", 1, NEXT_RUN_OTHER_ARTICLE["title"])
+        refused(RUN_A, "RUN_CHANGED")
+        for old in (OTHER_MARKER, edited, "切替前の架空の理由"):
+            _assert_absent("state.switched", "page", page.content(), old)
+        assert all(e["run"] != RUN_B for e in api_log[before:])
+        before = len(api_log)
+        page.get_by_role("button", name="切替後の運転を開く").click()
+        row = draft(NEXT_RUN_OTHER_ARTICLE["title"])
+        expect(row.get_by_label("判断の理由")).to_have_value("")
+        _assert_absent("state.opened", "title", page.content(), OTHER_ARTICLE["title"])
+        assert {e["run"] for e in api_log[before:]} == {RUN_B}
+
+        # The new run works from approval to the reader. A stopped run grades nothing, and
+        # the kept article asks to be read again before it is answered.
+        row = draft(TARGET_V2_ARTICLE["title"])
+        row.get_by_label("判断の理由").fill("切替後の架空の理由")
+        row.get_by_role("checkbox", name="議論の問いを確認しました").check()
+        with page.expect_response(lambda res: urlsplit(res.url).path == "/api/admin/desk"):
+            row.get_by_role("button", name="記事と設問を承認").click()
+        assert posts("/api/admin/decision")[1:] == [(RUN_B, 200, None)]
+        assert harness.publish()["ids"] == [ID_TARGET]
+        page.get_by_role("button", name="← 記事一覧へ").click()
+
+        def lists() -> int:
+            return sum(e["path"] == "/api/v1/news" for e in api_log)
+
+        def answer(opener) -> None:
+            # The end of an article reads the list again. Let it finish before the run changes.
+            expect(opener).to_be_visible()
+            loaded = lists()
+            with page.expect_response(
+                lambda res: urlsplit(res.url).path == "/api/v1/news" and lists() > loaded
+            ):
+                opener.click()
+                expect(page.locator("details.practice")).to_be_visible()
+                page.locator("details.practice summary").first.click()
+                page.get_by_role("radio").nth(0).click()
+                page.get_by_role("radio").nth(3).click()
+                page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+
+        submit = page.get_by_role("button", name="採点して解説を読む")
+        answer(page.locator(f'a[id="link-{ID_TARGET}"]'))
+        harness.switch(RUN_B, enabled=False)
+        submit.click()
+        notice("停止中")
+        harness.switch(RUN_B, enabled=True)
+        check()
+        answer(page.get_by_role("button", name="記事を再読み込み"))
+        submit.click()
+        expect(page.get_by_text(TARGET_V2_QUESTION["rationale"])).to_be_visible()
+        answers = [e for e in api_log if e["path"].endswith("/answers")]
+        assert [(e["run"], e["status"]) for e in answers] == [(RUN_B, 409), (RUN_B, 200)]
+
+        # The run is gone while its article is open.
+        harness.clear()
+        page.get_by_role("button", name="運営画面へ").click()
+        notice("手動運転は開始されていません")
+        refused(RUN_B, "RUN_CHANGED")
+        for old in (V2_MARKER, NEXT_RUN_MARKER):
+            _assert_absent("state.none", "page", page.content(), old)
+        assert urlsplit(page.url).query == ""
+
+        assert all(e["run"] is None for e in api_log if e["path"] == "/api/v1/session")
+        assert not page_errors, f"{width}px page errors: {page_errors}"
+        assert not browser_net_violations, browser_net_violations
+        assert not _PYTHON_NET_VIOLATIONS, _PYTHON_NET_VIOLATIONS
+        page.close()
+    finally:
+        harness.close()
+
+
+# ---------------------------------------------------------------------------
+# 11. Step 4: Negative self-checks (inject individual defects into snapshot copy)
 # ---------------------------------------------------------------------------
 
 
@@ -2997,6 +3228,9 @@ def main() -> int:
             for width in (320, 1180):
                 last_reapp_result = run_reapproval_browser_check(browser, out, width)
                 print(f"reapproval_consistency_40 {width}px OK")
+            for width in (320, 1180):
+                run_state_check(browser, out, width)
+                print(f"run_states_40 {width}px OK")
         finally:
             browser.close()
 

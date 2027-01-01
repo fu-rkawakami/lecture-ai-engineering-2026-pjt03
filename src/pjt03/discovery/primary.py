@@ -439,7 +439,7 @@ def _rss(data, url, *, report=False):
 
 def early_window(now: datetime) -> bool:
     local = now.astimezone(JST)
-    return early.FIRST_RUN <= local < early.LAST.replace(hour=6, minute=45) and (
+    return early.FIRST_RUN <= local and (
         local.time() >= early.OPEN or (local.hour, local.minute) < (6, 45)
     )
 

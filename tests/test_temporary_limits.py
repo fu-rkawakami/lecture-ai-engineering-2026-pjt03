@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
+from manual_case import begin
 from test_early_operations import _eight_papers
 from test_early_operations import isolated as isolated
 from test_operations import call, wake
@@ -14,7 +15,7 @@ from pjt03.common.clock import JST, millis
 from pjt03.common.config import Hold
 from pjt03.daily import early
 from pjt03.discovery.search import Search, SearchPolicy
-from pjt03.operations import discovery, manual, shared_io, shared_run
+from pjt03.operations import discovery, shared_io, shared_run
 from pjt03.operations.budget_status import daily_budget_status
 from pjt03.run_control.costs import (
     HELIUM,
@@ -143,16 +144,15 @@ def test_scheduled_generation_uses_openai(isolated, monkeypatch):
     assert not openai_editorial()
 
 
-def test_frozen_manual_day_uses_real_date_for_caps(isolated):
+def test_frozen_manual_day_uses_real_date_for_caps(isolated, monkeypatch):
     _, clock = isolated
     clock.at = early.START.replace(day=26, hour=16)
-    shared_run.start(*isolated, "owner")
+    run = begin(isolated, monkeypatch, day=early.FIRST_RUN.date())
     summary = call(isolated, "admin/costs")
-    assert summary["day"] < "2026-12-26"
+    assert summary["day"] == "2026-12-26"
     assert summary["total"]["ceiling"] == 3_500_000
     assert summary["providers"]["google"]["ceiling"] == 0
-    assert summary["allocation"]["openai"]["development_limit"] == 700_000
-    run = manual.current(*isolated, "owner")
+    assert summary["allocation"]["openai"]["development_limit"] == 3_500_000
     store, simulated, _ = shared_run.session(run)
     with shared_io.isolated(store, simulated, None):
         row = dict(

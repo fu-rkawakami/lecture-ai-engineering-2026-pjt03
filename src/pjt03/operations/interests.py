@@ -5,7 +5,6 @@ from collections import Counter
 from pjt03.adapters.dynamo import Conflict
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.operations import trial
-from pjt03.operations.owner_window import window
 from pjt03.operations.runtime import deadline
 from pjt03.reader.contract import ApiError
 from pjt03.reader.daily import entry_version as public_version
@@ -21,12 +20,10 @@ def _expiry(desk, binding, news):
         limit = min(binding["until"], deadline()) // 1000
         limit = min(limit, news.get("expires_at", limit))
     else:
-        # Manual editions use a simulated publication clock but real session TTL.
-        limit = int(store.session_until.timestamp())
-    if store.settings.purpose == "daily" or window(store):
-        limit = min(limit, desk.permit.until // 1000)
-        if "release" in news:
-            limit = min(limit, news["release"]["rights"]["until"] // 1000)
+        # Manual editions use a simulated publication clock but end in real time.
+        limit = news["retention_until"]
+    if "release" in news:
+        limit = min(limit, news["release"]["rights"]["until"] // 1000)
     return min(limit, news.get("retention_until", limit))
 
 

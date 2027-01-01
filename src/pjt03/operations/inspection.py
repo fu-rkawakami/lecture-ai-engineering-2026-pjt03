@@ -3,7 +3,8 @@
 from datetime import date
 
 from pjt03.collection.feed import ARXIV_ABS_PATH
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, earliest, millis
+from pjt03.common.rehearsal import material_end
 from pjt03.daily import early, pipeline
 from pjt03.daily.desk import Desk, minute
 from pjt03.editorial.selection import Hold, exact, exclusion_key
@@ -82,8 +83,6 @@ def _read(desk: Desk):
     desk.check(now)
     day = delivery_day(now, desk.permit.purpose)
     grant = desk.permit.grant
-    if desk.permit.purpose == "early":
-        day = min(day, early.LAST.date().isoformat())
 
     # Read completed nights first. Selection may checkpoint reviews across multiple invocations.
     states = {
@@ -187,8 +186,11 @@ def record(desk, data):
         dict(
             pk="INSPECTION",
             sk=data["day"],
-            expires_at=min(
-                target.get("expires_at", desk.permit.until // 1000), desk.permit.until // 1000
+            expires_at=earliest(target.get("expires_at"), material_end(desk.permit.until) // 1000),
+            **(
+                {"retention_until": target["retention_until"]}
+                if "retention_until" in target
+                else {}
             ),
             grant=desk.permit.grant,
             event_id=target["sk"],

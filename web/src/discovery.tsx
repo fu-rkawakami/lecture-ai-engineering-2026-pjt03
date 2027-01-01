@@ -289,11 +289,10 @@ function normalizeQuery(value: string) {
   return value.normalize("NFKC").toLowerCase().trim();
 }
 
-type ConfirmSelection = (message: string) => Promise<boolean>;
 
-export function Candidates({ report, register, confirmSelection, manualNow }: {
+export function Candidates({ report, register, manualNow }: {
   manualNow?: number;
-  report: DiscoveryReport; register: PrimarySubmit; confirmSelection?: ConfirmSelection;
+  report: DiscoveryReport; register: PrimarySubmit;
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [invalidationNotice, setInvalidationNotice] = useState("");
@@ -441,7 +440,7 @@ export function Candidates({ report, register, confirmSelection, manualNow }: {
     candidatesHeadingRef.current?.focus();
   }, [activeIdsKey]);
 
-  const changeSelection = async (
+  const changeSelection = (
     targetId: string,
     checked: boolean,
     focusAfter: { kind: "remove"; id: string } | { kind: "heading" } | null,
@@ -453,7 +452,7 @@ export function Candidates({ report, register, confirmSelection, manualNow }: {
         nextIds.length === 0
           ? "最後の候補を解除すると、入力中の内容・許可チェック・事前確認をすべて破棄してフォームを閉じます。解除しますか？"
           : "選択候補を変更すると、別発表への誤登録を防ぐため入力中の内容・許可チェック・事前確認をすべて初期化します。変更しますか？";
-      if (!(confirmSelection ? await confirmSelection(message) : window.confirm(message))) return;
+      if (!window.confirm(message)) return;
     }
     pendingFocusRef.current = focusAfter;
     setInvalidationNotice("");
@@ -653,9 +652,9 @@ export function Candidates({ report, register, confirmSelection, manualNow }: {
   );
 }
 
-export function Discovery({ load, register, manage, confirmSelection, manualNow }: {
+export function Discovery({ load, register, manage, manualNow }: {
   manualNow?: number;
-  load: () => Promise<DiscoveryReport>; register: PrimarySubmit; manage: Register; confirmSelection?: ConfirmSelection;
+  load: () => Promise<DiscoveryReport>; register: PrimarySubmit; manage: Register;
 }) {
   const [report, setReport] = useState<DiscoveryReport | null>();
   const [retry, setRetry] = useState(0);
@@ -681,7 +680,7 @@ export function Discovery({ load, register, manage, confirmSelection, manualNow 
           <p role="alert">取得記録を読み込めませんでした。</p>
           <Button variant="outline" type="button" onClick={() => setRetry(retry + 1)}>再読み込み</Button>
         </>
-      ) : <Candidates report={report} manualNow={manualNow} register={register} confirmSelection={confirmSelection} />}
+      ) : <Candidates report={report} manualNow={manualNow} register={register} />}
     </section>
   );
 }

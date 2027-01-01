@@ -5,8 +5,9 @@ from collections import defaultdict
 from dataclasses import asdict, fields, replace
 from datetime import UTC, date, datetime
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
 from pjt03.discovery.board import token
@@ -75,7 +76,8 @@ def new_model_grant(
         and plan.get("metadata") is True
         and type(issued_at) is int
         and type(until) is int
-        and 0 < issued_at < until <= min(binding.get("until", 0), plan.get("until", 0))
+        and 0 < issued_at < until
+        and earliest(binding.get("until", 0), plan.get("until", 0), until) == until
         and not any(
             "revoked" not in other and other["until"] > issued_at
             for other in binding.get("record_grants", {}).values()
@@ -277,9 +279,12 @@ def snapshot(desk, day, binding, board, batch, data):
                 else:
                     decision = match(hit, notes[hit.external_id], key, rule)
                     brief = prepare_brief(data, decision, binding, **times)
-                if min(
-                    binding["until"], binding["discovery_plan"]["until"], rule["until"]
-                ) <= millis(minute(day, 7, 15)):
+                if closed(
+                    minute(day, 7, 15),
+                    binding["until"],
+                    binding["discovery_plan"]["until"],
+                    rule["until"],
+                ):
                     reasons[key] = "expires_before_review"
                     continue
             except RecordHold as exc:
@@ -324,7 +329,9 @@ def _read(store, day, ref, version, now):
     if not data or cached["expires_at"] * 1000 <= millis(now) or digest(encoded(data)) != version:
         raise Hold("EVIDENCE_CHANGED")
     try:
-        return _restore(data)
+        brief = _restore(data)
+        bind_source_end(brief.event_id, cached.get("retention_until"))
+        return brief
     except KeyError, TypeError, ValueError:
         raise Hold("EVIDENCE_CHANGED") from None
 
@@ -506,7 +513,7 @@ def collect(desk, day, board, prior):
                 day=day.isoformat(),
                 routes=routes,
                 review_until=millis(minute(day, 7, 15)) // 1000,
-                until=min(binding["until"], rule["until"], plan["until"]),
+                until=earliest(binding["until"], rule["until"], plan["until"]),
                 credit=brief.credit,
                 original=brief.source,
                 provider_url=rule["provider_url"],

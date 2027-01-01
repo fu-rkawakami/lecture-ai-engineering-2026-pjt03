@@ -16,7 +16,6 @@ from pjt03.common.config import (
     DailyLedger,
     OperationsLedger,
     PilotLedger,
-    PreviewArchive,
     Settings,
 )
 
@@ -92,7 +91,7 @@ class Store:
     def __init__(
         self,
         client,
-        settings: Settings | PilotLedger | DailyLedger | OperationsLedger | PreviewArchive,
+        settings: Settings | PilotLedger | DailyLedger | OperationsLedger,
         *,
         test_id: UUID | None = None,
     ):
@@ -111,8 +110,6 @@ class Store:
             self.table += "-test-" + test_id.hex
 
     def partition(self, pk: str) -> str:
-        if isinstance(self.settings, PreviewArchive) and pk != "DEV_PREVIEW":
-            raise ConfigError("PURPOSE_DENIED")
         if isinstance(self.settings, OperationsLedger):
             if self.settings.purpose == "daily":
                 return "DAILY#" + pk
@@ -238,7 +235,8 @@ class Store:
                 row["pk"] in ("NEWS", "REVIEW", "INSPECTION") or row["pk"].startswith("DECISION#")
             ):
                 limit = self._early_expiry()
-                row["expires_at"] = min(row.get("expires_at", limit), limit)
+                if limit is not None:
+                    row["expires_at"] = min(row.get("expires_at", limit), limit)
             put = {
                 "TableName": self.table,
                 "Item": pack(dict(row, pk=self.partition(row["pk"]), revision=rev + 1)),

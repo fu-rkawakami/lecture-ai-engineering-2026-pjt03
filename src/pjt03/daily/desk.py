@@ -1,11 +1,11 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import cache
 from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
-from pjt03.common.clock import JST, millis, morning_times, utc
+from pjt03.common.clock import JST, closed, earliest, millis, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import policy_day
 from pjt03.daily import early, quality, warnings
@@ -191,6 +191,14 @@ def _evidence_sources(row, view):
     ]
 
 
+def _retained(row, real_now):
+    """A manual run has no closing date, so a saved draft without its own end is never usable."""
+    if "revision" not in row:
+        return True  # Its end is set when it is saved.
+    end = row.get("retention_until")
+    return type(end) is int and real_now.timestamp() < end
+
+
 class Desk:
     def __init__(self, store, clock, permit):
         if (store.settings.purpose, permit.purpose) not in (
@@ -216,10 +224,7 @@ class Desk:
 
     def issue_limit(self, day: date) -> int:
         """Default daily quota. Manual review and publication have separate policies."""
-        if (
-            self.permit.purpose == "early"
-            and date(2026, 12, 23) <= policy_day(day) <= early.LAST.date()
-        ):
+        if self.permit.purpose == "early" and policy_day(day) >= date(2026, 12, 23):
             return 5
         return ISSUE_LIMIT
 
@@ -241,27 +246,17 @@ class Desk:
     def _usable(self, row, binding=None, *, at=None):
         from pjt03.operations.owner_window import window
 
-        if "owner_review" in row:
-            return False
         real_now = None
         if window(self.store) is not None:
             real_now = utc(self.store.run.clock.now())
-            if "retention_until" in row:
-                ret = row["retention_until"]
-                if type(ret) is not int or real_now >= datetime.fromtimestamp(ret, UTC):
-                    return False
-        if "release" not in row:
-            if real_now is not None and millis(real_now) >= self.permit.until:
+            if not _retained(row, real_now):
                 return False
+        if "release" not in row:
             return True
         from pjt03.operations.releases import allowed
 
         release = row["release"]
         rights = release["rights"]
-        if real_now is None and ("document" in rights or "fulltext" in rights):
-            run = getattr(self.store, "run", None)
-            if run is not None:
-                real_now = utc(run.clock.now())
         if binding is None:
             binding = self.store.get("SETUP", "READY")
         if "record_grant" in rights:
@@ -334,22 +329,17 @@ class Desk:
             if (
                 now.date().isoformat() != issue["sk"]
                 or millis(now) < issue["at"]
-                or millis(now) >= self.permit.until
+                or closed(now, self.permit.until)
             ):
                 raise Hold("PERMISSION_CHANGED")
             if millis(now) >= issue.pop("_recheck_at"):
                 return False
-            from pjt03.operations.owner_window import session_deadline_utc, window
+            from pjt03.operations.owner_window import window
 
             if window(self.store) is not None:
-                real_now = utc(self.store.run.clock.now())
-                if real_now >= session_deadline_utc(self.store):
+                real_now = self.store.run.clock.now()
+                if not all(_retained(row, real_now) for row in rows[1:] if row["pk"] == NEWS):
                     raise Hold("PERMISSION_CHANGED")
-                for row in rows[1:]:
-                    if row.get("pk") == NEWS and "retention_until" in row:
-                        ret = row["retention_until"]
-                        if type(ret) is not int or real_now >= datetime.fromtimestamp(ret, UTC):
-                            raise Hold("PERMISSION_CHANGED")
             issue["at"] = millis(now)
         self.store.commit(*rows, **conditions)
         return True
@@ -418,9 +408,10 @@ class Desk:
             else "",
             state="READY",
             grant=self.permit.grant,
-            review_until=min(self.permit.until, millis(minute(day, 7, 15))) // 1000,
+            review_until=earliest(self.permit.until, millis(minute(day, 7, 15))) // 1000,
             published_at=story.published_at,
             **({"multi_route": True} if getattr(event, "multi_route", False) else {}),
+            **{k: record[k] for k in ("retention_until",) if k in record},
             deadline=s["deadline"],
             due=day.isoformat(),
             ready_at=millis(self.now()),
@@ -470,10 +461,6 @@ class Desk:
             row["draft_format"] = "six"
         bind_draft(row)
         row["proof_binding"] = proof_binding(row)
-        if not release and self.permit.purpose == "early":
-            from pjt03.operations.owner_window import bind_paper_review
-
-            bind_paper_review(self, day, event, row)
         self._commit(row, *related)
         return True
 
@@ -520,8 +507,7 @@ class Desk:
         day = now.date() + timedelta(days=1)
         update = minute(day, 7)
         if (
-            (self.permit.purpose == "early" and day > early.LAST.date())
-            or millis(update) >= self.permit.until
+            closed(update, self.permit.until)
             or (row.get("deadline") and row["deadline"] <= millis(update))
             or not self._usable(row, at=update)
         ):
@@ -580,8 +566,6 @@ class Desk:
                 item["slots"] = slots
 
     def admin(self):
-        from pjt03.operations.owner_window import paper_review_until
-
         rows = self.rows()
 
         @cache
@@ -651,7 +635,6 @@ class Desk:
                 view["expired"] = True
             if (
                 self.permit.purpose in ("early", "daily")
-                and "owner_review" not in row
                 and not view.get("expired")
                 and row["state"] in ("READY", "APPROVED")
             ):
@@ -697,18 +680,7 @@ class Desk:
 
         items = []
         for row in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"])):
-            if "owner_review" in row:
-                if until := paper_review_until(self, row):
-                    items.append(
-                        dict(
-                            current(row),
-                            owner_review_until=until,
-                            approval_closed=True,
-                            editable=False,
-                            returnable=False,
-                        )
-                    )
-            elif self._usable(row) and ("supplement" not in row or self._reader_approved(row)):
+            if self._usable(row) and ("supplement" not in row or self._reader_approved(row)):
                 items.append(current(row))
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
@@ -745,10 +717,7 @@ class Desk:
         now = self.now()
         self.check(now, row["grant"])
         if "release" not in row and not self._usable(row):
-            from pjt03.operations.owner_window import paper_review_until
-
-            if action != "reject" or not paper_review_until(self, row):
-                raise Hold("PERMISSION_CHANGED")
+            raise Hold("PERMISSION_CHANGED")
         if action in ("approve", "approve_both", "approve_question", "rewrite"):
             six = check_news_version(self.store, row)
             if six and action in ("approve_both", "approve_question"):
@@ -850,6 +819,7 @@ class Desk:
             reason=note,
             grant=row["grant"],
             seal=row.get("seal"),
+            **({"retention_until": row["retention_until"]} if "retention_until" in row else {}),
         )
         if warning_reviews:
             log["warning_reviews"] = warning_reviews

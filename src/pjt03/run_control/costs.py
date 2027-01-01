@@ -652,10 +652,6 @@ class Budget:
             or stage not in ROUTES
         ):
             raise Hold("BUDGET_BLOCKED")
-        from pjt03.operations.owner_window import period_marked
-
-        if period_marked(self.store):
-            raise Hold("PERMISSION_CHANGED")
         if type(simulated) is not bool or type(development) is not bool:
             raise Hold("ROUTE_DENIED")
         expected = editorial_route(
@@ -948,6 +944,7 @@ class Budget:
                 amount,
                 development=development,
                 day=None if simulated else cost_day,
+                manual=bool(window_run_id),
             )
             provider["reserved"] += amount
         total["reserved_micro_usd"] += amount
@@ -1048,14 +1045,12 @@ class Budget:
                 slots["events"].append(event_id)
                 changes.append(slots)
         if window_shared:
-            from pjt03.daily.policy import OWNER_STOP
-
+            # The limits above belong to cost_day. Never save them after midnight.
+            io = rehearsal.get()
             wall = self.store.run.clock.now().astimezone(JST)
-            if wall >= OWNER_STOP:
-                io = rehearsal.get()
-                if io is None or io.store is not self.store or wall.date().isoformat() != cost_day:
-                    raise Hold("PERMISSION_CHANGED")
-                io.check_send()
+            if io is None or io.store is not self.store or wall.date().isoformat() != cost_day:
+                raise Hold("PERMISSION_CHANGED")
+            io.check_send()
         self._commit(*changes)
         return ticket
 

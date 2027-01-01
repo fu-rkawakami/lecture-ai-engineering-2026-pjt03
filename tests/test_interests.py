@@ -4,6 +4,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from manual_case import current
 from test_admin_openapi import contract as contract
 from test_daily_cycle import MORNING
 from test_early_operations import isolated as isolated
@@ -17,7 +18,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.config import Hold
 from pjt03.daily.approval import article_seal
 from pjt03.daily.desk import Desk, minute
-from pjt03.operations import api, manual, shared_run, trial
+from pjt03.operations import api, shared_run, trial
 from pjt03.reader.contract import ApiError, validate
 
 ONE, TWO = "fictional-reader-one", "fictional-reader-two"
@@ -113,10 +114,9 @@ def test_lecture_totals_sum_articles_without_linking_the_reader(env, published):
 
 def test_manual_isolated_real_deadline(isolated, draft, contract):
     assert save(isolated, draft, "approve_both")["ok"]
-    run = manual.current(*isolated, "owner")
+    run = current(isolated)
     shared_run.move(run, minute(run.day, 7))
-    run = manual.current(*isolated, "owner")
-    scoped, clock, permit = shared_run.session(run)
+    scoped, clock, permit = shared_run.session(current(isolated))
     Desk(scoped, clock, permit).publish()
     article = call(isolated, "v1/news/" + draft["id"])["article"]
     assert choice(isolated, article, True, "owner")
@@ -127,7 +127,7 @@ def test_manual_isolated_real_deadline(isolated, draft, contract):
     assert board["interests"]["articles"][0]["count"] == board["metrics"]["views"] == 1
     for pk in ("OP", "STATS"):
         (row,) = scoped.query(pk, "INTEREST#")
-        assert row["expires_at"] == int(run.session_until.timestamp())
+        assert row["expires_at"] == scoped.get("NEWS", draft["id"])["retention_until"]
         assert not list(isolated[0].query(pk, ""))
     assert not choice(isolated, article, False, "owner")
     assert not call(isolated, "admin/desk")["interests"]["lectures"]

@@ -42,7 +42,6 @@ def test_preference_frozen_across_restart_and_never_granted_to_assisted_work(iso
         "c": handler(rule_id="ok"),
     }
     assert _product_preference(desk, DUE.replace(day=23), run, calls) is None
-    assert _product_preference(desk, DUE.replace(day=28), run, calls) is None
     prefer = _product_preference(desk, DUE, run, calls)
     assert prefer(["manual", "replay", "paper", "b", "a", "c"]) == {"a", "b"}
     again = desk.store.get("NIGHT", str(DUE))

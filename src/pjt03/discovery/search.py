@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from pjt03.adapters import models
 from pjt03.adapters.dynamo import Conflict, Store
-from pjt03.common.clock import JST, Clock, millis
+from pjt03.common.clock import JST, Clock, closed, ends_within, millis
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.desk import minute
@@ -289,7 +289,7 @@ def check_access(store, day, now, grant, *, denied="PURPOSE_DENIED"):
         or binding.get("grant") != grant
         or "paused" in binding
         or "revoked" in binding
-        or millis(now) >= binding.get("until", 0)
+        or closed(now, binding.get("until", 0))
     ):
         raise Hold("PERMISSION_CHANGED")
     if purpose == "early":
@@ -299,8 +299,8 @@ def check_access(store, day, now, grant, *, denied="PURPOSE_DENIED"):
             or plan.get("metadata") is not True
             or type(plan.get("routes")) is not list
             or not plan["routes"]
-            or type(plan.get("until")) is not int
-            or not millis(now) < plan["until"] <= binding["until"]
+            or not ends_within(plan.get("until", 0), binding["until"])
+            or closed(now, plan["until"])
         ):
             raise Hold("PERMISSION_CHANGED")
     return binding
@@ -318,21 +318,15 @@ class Search:
     send: Callable[[dict, str], models.WireReply] = field(default=send_search, repr=False)
 
     def _check(self, *, reservation=None):
-        from pjt03.operations.owner_window import period_marked
+        from pjt03.operations.owner_window import window
 
-        if period_marked(self.store):
+        if window(self.store) is not None:
             raise Hold("PERMISSION_DENIED")
         policy = self.policy
         if type(policy) is not SearchPolicy or policy.bounds_verified is not True:
             raise Hold("PERMISSION_DENIED")
         now = self.clock.now().astimezone(JST)
         binding = check_access(self.store, self.day, now, self.grant, denied="PERMISSION_DENIED")
-        from pjt03.operations.owner_window import window
-
-        if window(self.store) is not None:
-            wall_ms = millis(self.store.run.clock.now())
-            if wall_ms >= min(binding["until"], binding["discovery_plan"]["until"]):
-                raise Hold("PERMISSION_CHANGED")
         is_early = binding["purpose"] == "early"
         # The early ledger also funds Gemini. OpenAI still has its own lower cap.
         if (

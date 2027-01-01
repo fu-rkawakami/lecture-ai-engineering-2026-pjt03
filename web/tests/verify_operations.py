@@ -34,6 +34,7 @@ STORY = dict(
     example="仮に、写真から荷物の状態を確認するとします。",
     significance="写真に写っていない箇所の扱いも決めておきます。",
 )
+MANUAL_RUN = "0123456789abcdef0123456789abcdef"
 DRAFT = dict(
     id="a" * 64,
     version=3,
@@ -1683,16 +1684,16 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     settings = page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
     expect(settings).to_be_visible()
     expect(settings).to_contain_text("この運転で参照する許可設定（実時刻基準）")
-    session = settings.locator("strong").first
-    expect(session).to_have_text("手動セッションの利用期限（実時刻）　2027-01-11 00:00:00 JST")
+    expect(settings).to_contain_text("終了日　なし")
+    expect(settings).to_contain_text(MANUAL_RUN)
     expect(settings).to_contain_text("AIへの送信には別途許可が必要です。")
-    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
     expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
-    expect(settings).to_contain_text("有効（一時停止・失効なし・期限内）")
+    expect(settings).to_contain_text("有効（停止・取消なし）")
     expect(settings).to_contain_text("取得時点の状態です。定期実行の稼働状態は示しません。")
     expect(settings).not_to_contain_text("手動運転中は定期実行されません。")
-    expect(settings).to_contain_text("定期実行の環境フラグ（LIVE_ENABLED）　有効")
-    expect(settings.get_by_role("button", name="一時停止する")).to_be_disabled()
+    for gone in ("利用期限", "LIVE_ENABLED", "期限内"):
+        expect(settings).not_to_contain_text(gone)
+    expect(settings.get_by_role("button")).to_have_count(0)
     expect(settings.locator("form")).to_have_count(0)
     expect(settings).not_to_contain_text("運転と費用の記録")
     expect(settings).not_to_contain_text("要照合の記録を反映")
@@ -1711,42 +1712,31 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
     if compact.is_visible() and compact.get_attribute("aria-expanded") == "true":
         compact.click()
-    # Missing or malformed session times must never fall back to the settings deadline.
-    saved_until = early_desk.pop("session_until")
     refresh = page.get_by_role("button", name="更新", exact=True)
-    refresh.click()
-    expect(session).to_contain_text("確認できません")
-    expect(settings).not_to_contain_text("2027-01-11")
-    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
-    early_desk["session_until"] = "2027-02-30T12:00:00+09:00"
-    with page.expect_response(HOME + "api/admin/desk"):
-        refresh.click()
-    expect(refresh).to_be_enabled()
-    expect(session).to_contain_text("確認できません")
-    early_desk["session_until"] = saved_until
-    # Legacy API response omitting settings_snapshot never reuses previous values
+    # A response without settings_snapshot never reuses previous values
     saved_snapshot = early_desk.pop("settings_snapshot")
-    page.get_by_role("button", name="更新", exact=True).click()
+    refresh.click()
     expect(settings).to_contain_text("取得できませんでした（未対応のAPI応答または未記録）")
     expect(settings).not_to_contain_text("$3.500000")
-    expect(settings).not_to_contain_text("2026-12-28")
-    expect(session).to_contain_text("2027-01-11 00:00:00 JST")
+    early_desk["settings_snapshot"] = dict(saved_snapshot, enabled=False)
+    refresh.click()
+    expect(settings).to_contain_text("無効（停止または取消）")
+    # Restore normal response and confirm values reappear before testing a conflict
     early_desk["settings_snapshot"] = saved_snapshot
-    # Restore normal response and confirm values reappear before testing 409 denial
-    page.get_by_role("button", name="更新", exact=True).click()
+    refresh.click()
     expect(settings).to_contain_text("設定上の1日総上限　$3.500000")
-    expect(settings).to_contain_text("設定上の利用期限　2026-12-28 00:00:00 JST")
-    # 409 denial clears previous settings instead of keeping stale values
+    expect(settings).to_contain_text("有効（停止・取消なし）")
+    # A conflict in the same run keeps the page and asks for a refresh.
     if shared_state is not None:
         shared_state["desk_status"] = 409
-        page.get_by_role("button", name="更新", exact=True).click()
+        refresh.click()
         expect(
-            page.get_by_role("region", name="この運転で参照する許可設定（実時刻基準）")
-        ).to_have_count(0)
-        expect(page.get_by_text("$3.500000")).to_have_count(0)
+            page.get_by_text("状態が変わりました。最新の情報に更新してから操作してください。")
+        ).to_be_visible()
+        expect(settings).to_be_visible()
         shared_state["desk_status"] = 200
-        page.get_by_role("button", name="更新", exact=True).click()
-        expect(menu.get_by_role("button", name="設定", exact=True)).to_be_visible()
+        refresh.click()
+        expect(refresh).to_be_enabled()
     assert len(posts) == posts_before_settings
     menu.get_by_text("運転実績").click()
     expect(page.get_by_label("収集日", exact=True)).to_have_count(0)
@@ -1966,18 +1956,20 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
         )
         published.append(feature)
         flags = dict(manual_day=feature["listed"], shared_daily=True, private_features=True)
+        session = dict(
+            flags,
+            role="operator",
+            run_id=MANUAL_RUN,
+            paused=False,
+            manual_now="2026-12-19T18:03:00+09:00",
+            early=True,
+        )
         tomorrow = dict(DRAFT, date="2026-12-20", question={**feature["q"], **marks}, judge="pass")
         early_desk.update(
             **flags,
             manual_now="2026-12-19T18:03:00+09:00",
             control=None,
-            session_until="2027-01-11T00:00:00+09:00",
-            settings_snapshot=dict(
-                until="2026-12-28T00:00:00+09:00",
-                limit_micro_usd=3_500_000,
-                enabled=True,
-                live=True,
-            ),
+            settings_snapshot=dict(limit_micro_usd=3_500_000, enabled=True),
             articles=[
                 dict(tomorrow, returnable=True, release_granted=True),
                 dict(tomorrow, id="5" * 64, title="承認用の記事"),
@@ -2017,6 +2009,8 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
         if path.startswith("/api/"):
             assert req.headers["authorization"] == "Bearer synthetic"
             assert "sample-" not in req.url
+            if path != "/api/v1/session":
+                assert req.headers.get("x-manual-run") == (MANUAL_RUN if shared else None)
             if path.endswith("/interest"):
                 assert req.method == "GET" and (shared or role == "reader")
                 assert (
@@ -2028,7 +2022,8 @@ def check(browser, out, role, width, *, early=False, preview=False, shared=False
                 return r.fulfill(status=404, json=dict(code="UNAVAILABLE"))
             if shared:
                 if path == "/api/v1/session":
-                    return r.fulfill(json=dict(role="operator", **flags))
+                    assert "x-manual-run" not in req.headers
+                    return r.fulfill(json=session)
                 if path == "/api/admin/desk":
                     if shared_state["desk_status"] != 200:
                         return r.fulfill(status=shared_state["desk_status"], json=dict(ok=False))

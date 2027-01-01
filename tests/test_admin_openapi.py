@@ -1,21 +1,25 @@
 """Compare operator API responses from fictional ledgers with the generated client's contract."""
 
 from copy import deepcopy
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
+from manual_case import begin, current
 from test_early_operations import isolated as isolated
 from test_operations import call, start
 from test_operations import env as env
 
 from pjt03.daily.desk import minute
-from pjt03.operations import manual, shared_run
+from pjt03.operations import shared_run
 from pjt03.operations.candidate_view import progress
 from pjt03.operations.insights import _DISCOVERY_STOPS
 from pjt03.reader.contract import ApiError, Validator
+
+START = date(2026, 12, 18)
+
 
 SPEC = Path(__file__).resolve().parents[1] / "contracts/admin-openapi.yaml"
 
@@ -53,7 +57,7 @@ def test_desk_initial_and_active(env, contract):
     assert not contract.is_valid(desk)
 
 
-def test_manual_days_do_not_warn_before_start(isolated, contract):
+def test_manual_days_do_not_warn_before_start(isolated, contract, monkeypatch):
     _, clock = isolated
     clock.at += timedelta(days=8)
     regular = call(isolated, "admin/desk")
@@ -63,28 +67,26 @@ def test_manual_days_do_not_warn_before_start(isolated, contract):
     assert not contract.is_valid(dict(regular, session_until=end))
     sample = deepcopy(regular)
     sample["settings_snapshot"] = dict(
-        until="2026-12-28T00:00:00+09:00",
         limit_micro_usd=3_500_000,
         enabled=True,
-        live=True,
     )
     assert not contract.is_valid(sample)
-    shared_run.start(*isolated, "owner")
+    begin(isolated, monkeypatch, day=START)
     desk = call(isolated, "admin/desk")
     contract.validate(desk)
-    assert [d["day"] for d in desk["insights"]["days"]] == [str(manual.START)]
+    assert [d["day"] for d in desk["insights"]["days"]] == [str(START)]
     assert "session_until" not in desk
     contract.validate(dict(desk, session_until=end))
     for bad in (None, "2027-01-11", "2027-01-10T15:00:00Z"):
         assert not contract.is_valid(dict(desk, session_until=bad))
     del desk["manual_now"]
     assert not contract.is_valid(desk)
-    run = manual.current(*isolated, "owner")
-    shared_run.move(run, minute(manual.START, 16))
+    run = current(isolated)
+    shared_run.move(run, minute(START, 16))
     desk = call(isolated, "admin/desk")
     contract.validate(desk)
     days = desk["insights"]["days"]
-    assert [d["day"] for d in days] == [str(manual.START), str(manual.START + timedelta(days=1))]
+    assert [d["day"] for d in days] == [str(START), str(START + timedelta(days=1))]
     assert all(d["published"] is None and d["monitor"] is None for d in days)
 
 
@@ -216,21 +218,12 @@ def test_be1_fresh_desk_validation(env, contract):
     )
 
 
-def test_shared_daily_then_constraints(isolated, contract):
+def test_shared_daily_then_constraints(isolated, contract, monkeypatch):
     isolated[1].at += timedelta(days=8)
-    shared_run.start(*isolated, "owner")
+    begin(isolated, monkeypatch, day=START)
     base = call(isolated, "admin/desk")
     contract.validate(base)
-    assert set(base["settings_snapshot"]) == {"until", "limit_micro_usd", "enabled", "live"}
-
-    fractional = deepcopy(base)
-    fractional["settings_snapshot"]["until"] = "2026-12-28T00:00:00.123+09:00"
-    contract.validate(fractional)
-    for names in (("until",), ("live",), ("until", "live")):
-        reduced = deepcopy(base)
-        for name in names:
-            reduced["settings_snapshot"].pop(name)
-        contract.validate(reduced)
+    assert set(base["settings_snapshot"]) == {"limit_micro_usd", "enabled"}
 
     mutations = [
         lambda s: s.update(control={"limit_micro_usd": 1}),
@@ -244,9 +237,8 @@ def test_shared_daily_then_constraints(isolated, contract):
         lambda s: s["settings_snapshot"].update(source="arXiv cs.IR"),
         lambda s: s["settings_snapshot"].pop("limit_micro_usd"),
         lambda s: s["settings_snapshot"].pop("enabled"),
-        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00Z"),
-        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00"),
-        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00+00:00"),
+        lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00+09:00"),
+        lambda s: s["settings_snapshot"].update(live=True),
         lambda s: s["settings_snapshot"].update(limit_micro_usd=-1),
         lambda s: s["settings_snapshot"].update(limit_micro_usd=1.5),
         lambda s: s["settings_snapshot"].update(limit_micro_usd="1"),
@@ -254,8 +246,6 @@ def test_shared_daily_then_constraints(isolated, contract):
         lambda s: s["settings_snapshot"].update(limit_micro_usd=None),
         lambda s: s["settings_snapshot"].update(enabled="true"),
         lambda s: s["settings_snapshot"].update(enabled=1),
-        lambda s: s["settings_snapshot"].update(live="false"),
-        lambda s: s["settings_snapshot"].update(live=None),
     ]
     for mutate in mutations:
         sample = deepcopy(base)

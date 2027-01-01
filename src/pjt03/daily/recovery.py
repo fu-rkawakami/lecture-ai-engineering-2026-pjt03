@@ -3,7 +3,7 @@
 import re
 from datetime import date
 
-from pjt03.common.clock import millis
+from pjt03.common.clock import closed, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest, encoded
 from pjt03.daily.desk import decision_key
 from pjt03.daily.inbox import pk_for
@@ -71,7 +71,7 @@ def resolve(store, now, receipt, *, course_grant=None):
             or target not in ("source", "google", "openai", *extra)
             or (target in extra and type(store.settings) is not OperationsLedger)
             or binding.get("revoked")
-            or at >= binding["until"]
+            or closed(now, binding["until"])
         ):
             raise Hold("INVALID_RECEIPT")
         if target == "source":

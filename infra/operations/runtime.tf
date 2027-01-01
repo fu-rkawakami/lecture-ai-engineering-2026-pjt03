@@ -129,26 +129,30 @@ locals {
       Condition = merge(local.cleanup_window, local.decision_projection)
     }] : []
   )
-  owner_prefix = "SIM#${var.owner_window_id}#"
-  owner_scope = {
+  # The run ID changes on every restart. The application checks the current one in MANUAL#SETUP.
+  # Only the operator's local procedure can write MANUAL# and the shared PROBE_DAY# costs.
+  manual_run = "SIM#????????????????????????????????#"
+  manual_scope = {
     web = [
-      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] },
-      { actions = ["dynamodb:PutItem"], keys = ["OP", "STATS"] }
+      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#*"] },
+      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = [for k in ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"] : "${local.manual_run}${k}"] },
+      { actions = ["dynamodb:PutItem"], keys = [for k in ["OP", "STATS"] : "${local.manual_run}${k}"] }
     ]
     admin = [
-      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["*"] },
-      { actions = ["dynamodb:PutItem"], keys = ["NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] }
+      { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = ["MANUAL#*"] },
+      { actions = ["dynamodb:GetItem"], keys = ["PROBE_DAY#*"] },
+      { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["${local.manual_run}*"] },
+      { actions = ["dynamodb:PutItem"], keys = [for k in ["NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
     ]
   }
-  owner_access = { for role, entries in local.owner_scope : role => [
+  manual_access = { for role, entries in local.manual_scope : role => [
     for e in entries : {
       Effect = "Allow", Action = e.actions, Resource = local.database
       Condition = {
-        DateLessThan              = { "aws:CurrentTime" = var.extended_owner_window_id != "" ? local.owner_extension_stop : local.owner_stop }
         Null                      = { "dynamodb:LeadingKeys" = "false" }
-        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = [for k in e.keys : "${local.owner_prefix}${k}"] }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = e.keys }
       }
-    } if local.december && var.owner_window_id != ""
+    } if var.manual_enabled
   ] }
   runtime_access = {
     web = concat(local.web_access, local.december ? [local.feature_access] : [], local.shared_web_access)
@@ -204,7 +208,7 @@ resource "aws_iam_role_policy" "runtime" {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = "${aws_cloudwatch_log_group.runtime[each.key].arn}:log-stream:*"
-    }], local.runtime_access[each.key], try(local.owner_access[each.key], []))
+    }], local.runtime_access[each.key], try(local.manual_access[each.key], []))
   })
 }
 
@@ -234,8 +238,8 @@ resource "aws_lambda_function" "runtime" {
   runtime          = "python3.14"
   architectures    = ["x86_64"]
   handler          = "bootstrap.${each.key}"
-  filename         = local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path
-  source_code_hash = filebase64sha256(local.december && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
+  filename         = var.manual_enabled && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path
+  source_code_hash = filebase64sha256(var.manual_enabled && contains(["web", "admin"], each.key) ? coalesce(var.owner_zip_path, var.zip_path) : var.zip_path)
   layers           = each.key == "job" && var.course_index_layer_arn != "" ? [var.course_index_layer_arn] : []
   memory_size      = 512
   timeout          = each.key == "job" ? 720 : each.key == "morning" ? 120 : 25
@@ -245,7 +249,7 @@ resource "aws_lambda_function" "runtime" {
       UNTIL   = local.stop
       PURPOSE = local.december ? "early" : "daily"
       API_ID  = aws_apigatewayv2_api.operations.id
-    }, local.runtime_environment[each.key], local.december && contains(["web", "admin"], each.key) && var.owner_window_id != "" ? { OWNER_WINDOW_ID = var.owner_window_id } : {}, each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
+    }, local.runtime_environment[each.key], var.manual_enabled && contains(["web", "admin"], each.key) ? { MANUAL_ENABLED = "true" } : {}, each.key == "job" && var.course_index_layer_arn != "" ? { PJT03_COURSE_INDEX = "enabled" } : {})
   }
   depends_on = [aws_iam_role_policy.runtime]
 }
@@ -262,24 +266,14 @@ variable "course_index_layer_arn" {
 }
 
 
-variable "owner_window_id" {
-  description = "One isolated year-end rehearsal in the owner API. Empty leaves the original deadlines intact."
-  type        = string
-  default     = ""
+variable "manual_enabled" {
+  description = "Explicit opt-in for the owner's manual run. It has no end date."
+  type        = bool
+  default     = false
   nullable    = false
   validation {
-    condition     = var.owner_window_id == "" || (var.early && var.owner_sub != "" && can(regex("^[a-f0-9]{32}$", var.owner_window_id)))
-    error_message = "An owner and a valid isolated run ID are required in early mode."
-  }
-}
-
-variable "extended_owner_window_id" {
-  description = "Explicit confirmation of the same owner-only run through Jan 10 JST. Does not extend the worker, API keys, or source grants."
-  type        = string
-  default     = ""
-  nullable    = false
-  validation {
-    condition     = var.extended_owner_window_id == "" || var.extended_owner_window_id == var.owner_window_id
-    error_message = "Confirm exactly the existing owner window ID."
+    # The two HTTP functions serve one purpose at a time, so daily delivery needs separate ones.
+    condition     = !var.manual_enabled || (var.owner_sub != "" && local.december)
+    error_message = "The manual run requires an owner and cannot share functions with daily delivery."
   }
 }

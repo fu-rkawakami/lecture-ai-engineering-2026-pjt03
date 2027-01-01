@@ -8,8 +8,9 @@ from urllib.parse import urlsplit
 
 from pjt03.adapters.dynamo import Conflict
 from pjt03.administration.policy import public_url
-from pjt03.common.clock import JST, millis
+from pjt03.common.clock import JST, closed, earliest, ends_within, millis
 from pjt03.common.config import Hold, Source, digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily import early, funnel, pipeline
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
@@ -58,12 +59,14 @@ def configure(binding, data):
         or not re.fullmatch(r"[a-z0-9_-]{1,64}", data["policy_id"])
         or data["metadata"] is not True
         or data["search_bounds_verified"] is not ("web_search" in routes)
-        or type(data["until"]) is not int
-        or not 0 < data["until"] <= binding["until"]
+        or not ends_within(data["until"], binding["until"])
         or type(data["min_interval_s"]) is not int
         or not 1 <= data["min_interval_s"] <= 86400
     ):
         raise Hold("INVALID_PERMISSION")
+    if "web_search" in routes and binding["until"] is None:
+        # Its cost would be charged to the simulated day, so a manual run never allows it.
+        raise Hold("PERMISSION_DENIED")
     binding.update(
         discovery_plan=data,
         discovery={p.route: p.fingerprint for p in _policies(data)},
@@ -82,15 +85,15 @@ def _window(day, now, purpose):
     return minute(day - timedelta(days=1), start.hour, start.minute) <= now < minute(day, 6, 45)
 
 
-def _plan(binding, now):
+def _plan(store, binding, now):
     plan = binding.get("discovery_plan")
     if (
         not plan
         or binding.get("purpose") not in ("daily", "early")
         or "paused" in binding
         or "revoked" in binding
-        or millis(now) >= min(binding["until"], plan["until"])
-        or not runtime.live()
+        or closed(now, binding["until"], plan["until"])
+        or not runtime.live(store)
     ):
         return None
     return plan
@@ -212,7 +215,7 @@ def discover(desk, day, papers):
 
     store = desk.store
     binding = store.get("SETUP", "READY")
-    plan = _plan(binding, desk.now())
+    plan = _plan(store, binding, desk.now())
     if not plan:
         return papers()
     existing = store.get(BOARD, day.isoformat())
@@ -263,7 +266,7 @@ def discover(desk, day, papers):
         grant=desk.permit.grant,
         plan=digest(encoded(plan)),
         refresh_papers=bool(error),
-        expires_at=min(plan["until"], millis(minute(day, 6, 45))) // 1000,
+        expires_at=earliest(plan["until"], millis(minute(day, 6, 45))) // 1000,
         **_search_snapshot(batch, plan),
     )
     if not error:
@@ -362,13 +365,11 @@ def _next_start(day, purpose, until):
     start = datetime.combine(day, opening(purpose), JST)
     if purpose == "early":
         start = max(start, early.FIRST_RUN)
-        if start >= early.END_RUN:
-            return None
     else:
         start = max(
             start, datetime.combine(DAILY_START.astimezone(JST).date(), opening(purpose), JST)
         )
-    return start.isoformat() if millis(start) < until else None
+    return None if closed(start, until) else start.isoformat()
 
 
 def _recent_nights(store, previous):
@@ -418,11 +419,8 @@ def dashboard(store, clock):
     now = clock.now().astimezone(JST)
     purpose = store.settings.purpose
     day = issue_date(now, purpose)
-    if purpose == "early":
-        # On the final afternoon no new board opens. Keep the final counters visible.
-        day = min(day, early.LAST.date())
     binding = store.get("SETUP", "READY")
-    plan = _plan(binding, now)
+    plan = _plan(store, binding, now)
     hours = early.freshness_hours(day)
     if not plan:
         return dict(
@@ -446,7 +444,9 @@ def dashboard(store, clock):
         freshness_hours=hours,
         window_open=opened,
         next_at=_next_start(
-            day, purpose, min(permit.until, plan["until"], binding["until"], runtime.deadline())
+            day,
+            purpose,
+            earliest(permit.until, plan["until"], binding["until"], runtime.ends_at(store)),
         ),
         can_register=False,
     )
@@ -637,7 +637,7 @@ def register(store, clock, data):
     now = clock.now().astimezone(JST)
     day = issue_date(now, store.settings.purpose)
     binding = store.get("SETUP", "READY")
-    plan = _plan(binding, now)
+    plan = _plan(store, binding, now)
     if not plan or not _window(day, now, store.settings.purpose):
         raise Hold("WINDOW_CLOSED")
     permit = runtime.active(store, now)
@@ -690,7 +690,7 @@ def register(store, clock, data):
 def verify_pending(desk, day):
     store = desk.store
     binding = store.get("SETUP", "READY")
-    plan = _plan(binding, desk.now())
+    plan = _plan(store, binding, desk.now())
     if not plan:
         return
     row = store.get(BOARD, day.isoformat())
@@ -769,7 +769,7 @@ def collect_releases(desk, day, papers):
 
     store = desk.store
     binding = store.get("SETUP", "READY")
-    plan = _plan(binding, desk.now())
+    plan = _plan(store, binding, desk.now())
     if not plan:
         return [], {}, {}
     board = store.get(BOARD, day.isoformat())
@@ -823,6 +823,7 @@ def collect_releases(desk, day, papers):
         try:
             if not pending and not pin.get("version"):
                 raise Hold("EVIDENCE_REQUIRED")
+            bind_source_end(a.event_id, board.get("retention_until"))
             event = journal.resolve_evidence(a, cache=cache, expected_version=pin.get("version"))
             invoke = ReleaseCalls(desk, day, journal, a, req["rights"])
             invoke.validate(event, desk.now())
