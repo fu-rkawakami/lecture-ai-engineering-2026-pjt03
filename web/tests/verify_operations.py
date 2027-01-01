@@ -913,14 +913,32 @@ def check_empty_reader(page, empty):
     empty["status"] = "FAILED"
     expand_filters(page)
     page.get_by_label("講義回で絞り込む").select_option("4")
-    expect(page.get_by_text("本日の更新は未完了です")).to_be_visible()
-    expect(page.get_by_role("heading", name="条件に合う記事がありません")).to_be_visible()
+    heading = page.locator(".empty h2")
+    expect(results).to_contain_text("本日の記事を確認できません")
+    expect(heading).to_have_text("条件に合う記事がありません")
     expect(titles).to_have_count(0)
     expect(pager).to_have_count(0)
-    empty["status"] = "PARTIAL"
     page.get_by_role("button", name="条件をクリア", exact=True).click()
-    expect(page.get_by_text("一部の情報源を未確認")).to_be_visible()
-    empty["status"] = "EMPTY"
+    expect(heading).to_have_text("記事を確認できません")
+    page.get_by_role("button", name="あとで読む").click()
+    expect(heading).to_have_text("保存した記事はありません")
+    page.get_by_role("button", name="記事一覧へ", exact=True).click()
+    # The day's state names no cause, and each one differs from a normal day without news.
+    empty["updated_at"] = "2026-12-19T07:00:00+09:00"
+    for status, text, title in (
+        ("FAILED", "本日の記事を確認できません", "記事を確認できません"),
+        ("PARTIAL", "本日分の一部を確認できていません", "掲載中の記事はありません"),
+        ("WITHHELD", "本日分の掲載はありません", "掲載中の記事はありません"),
+        ("EMPTY", "本日の新着なし", "掲載中の記事はありません"),
+    ):
+        empty["status"] = status
+        page.get_by_role("button", name="再読み込み", exact=True).click()
+        label = results.locator("> span > span")
+        expect(label).to_have_text(text)
+        expect(heading).to_have_text(title)
+        assert label.evaluate("el => el.getClientRects().length") == 1, text
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    empty["updated_at"] = None
     expect(results).to_contain_text("全0 件")
 
 
