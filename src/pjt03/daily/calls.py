@@ -306,6 +306,7 @@ class Calls:
         if io is None or not io.extended_owner():
             return self._call(event, stage, **fields)
         ends = [s.source.expires_at for s in event.stories if s.source.expires_at is not None]
+        # This only narrows the deadline. It cannot renew the separate news permission.
         if rights := getattr(self, "rights", None):
             ends.append(rights["until"])
         if not ends:

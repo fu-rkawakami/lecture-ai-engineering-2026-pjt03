@@ -116,6 +116,24 @@ def test_approved_hours_follow_target_morning(isolated, signed, monkeypatch):
     assert hours() == 72
 
 
+def test_approved_hours_after_morning_issue_is_final(isolated, signed, monkeypatch):
+    from pjt03.daily.desk import Desk
+
+    store, clock = isolated
+    monkeypatch.setattr(Desk, "rows", lambda self: [signed])
+    clock.at = MORNING + timedelta(minutes=5)
+
+    def hours():
+        return call(isolated, "admin/desk")["articles"][0]["freshness_hours"]
+
+    signed.pop("carry_until")
+    signed["seal"] = article_seal(signed)
+    assert hours() == 168
+    published, _ = prepare_issue([], {}, MORNING, signed["grant"], limit=5)
+    store.commit(published)
+    assert hours() == 72
+
+
 def test_empty_discovery_uses_issue_day(isolated):
     from pjt03.operations.discovery import dashboard
 

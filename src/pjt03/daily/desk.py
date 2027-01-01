@@ -1,6 +1,7 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from functools import cache
 from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
@@ -587,6 +588,10 @@ class Desk:
 
         rows = self.rows()
 
+        @cache
+        def issued(day):
+            return bool(self.store.get(ISSUE, day.isoformat()))
+
         def current(row):
             view = _view(row, True)
             if "release" in row:
@@ -656,9 +661,11 @@ class Desk:
             ):
                 day = date.fromisoformat(view.get("approval_day", row["due"]))
                 if row["state"] == "APPROVED":
-                    # After the morning publication window an unlisted approval
-                    # can only compete in a later edition, even after evidence cleanup.
-                    day = max(day, now.date() + timedelta(days=int(now.time() >= time(7, 15))))
+                    # The issue can become final before the morning window ends.
+                    closed = now.time() >= time(7, 15) or (
+                        now.time() >= time(7) and issued(now.date())
+                    )
+                    day = max(day, now.date() + timedelta(days=int(closed)))
                 if row["state"] == "APPROVED" or now <= approval_cutoff(row):
                     view["freshness_hours"] = early.publication_age(row, day) // 3600_000
             if "auto_repair" in row:

@@ -315,7 +315,7 @@ def test_source_deadline_follows_reservation(isolated, monkeypatch, step):
         assert not attempts and not total
 
 
-@pytest.mark.parametrize("failure", ["refused", "timeout"])
+@pytest.mark.parametrize("failure", ["refused", "timeout", "sleep", "wall_adjusted"])
 def test_callback_failure_keeps_unknown_reservation(isolated, monkeypatch, failure):
     send_once = models.send_once
     run, store, _, inputs, calls = setup(isolated, monkeypatch)
@@ -324,7 +324,12 @@ def test_callback_failure_keeps_unknown_reservation(isolated, monkeypatch, failu
 
     def callback(route, payload):
         calls.append("started")
-        run.clock.advance(130.001)
+        if failure == "sleep":
+            run.clock.at += timedelta(seconds=130.001)
+        else:
+            run.clock.advance(130.001)
+            if failure == "wall_adjusted":
+                run.clock.at -= timedelta(seconds=1)
         if failure == "refused":
             raise shared_io.SendRefused("PERMISSION_CHANGED")
         return models.WireReply(200, {"text": "{}"})

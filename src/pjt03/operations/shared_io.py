@@ -181,13 +181,19 @@ class Transport:
             ) from None
 
         clock = self.store.run.clock
-        started = clock.monotonic() if self.extended_owner() else None
+        if extended := self.extended_owner():
+            started = clock.monotonic()
+            wall_start = utc(clock.now())
         try:
             reply = self.inputs.send(route, payload)
         except SendRefused:
             # Once the callback starts, even this exception cannot prove non-delivery.
             raise Hold("OUTCOME_UNKNOWN") from None
-        if started is not None and clock.monotonic() - started > SEND_SECONDS:
+        # The monotonic clock can pause during sleep, and wall time can move backwards.
+        if extended and (
+            clock.monotonic() - started > SEND_SECONDS
+            or utc(clock.now()) - wall_start > timedelta(seconds=SEND_SECONDS)
+        ):
             raise Hold("OUTCOME_UNKNOWN")
         if not isinstance(reply, WireReply):
             raise Hold("INVALID_OUTPUT")
