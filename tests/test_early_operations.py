@@ -1,7 +1,7 @@
 """A private December run never publishes an unapproved draft or accepts a reader."""
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from test_early_harvest import ID, ir, issue
@@ -105,10 +105,8 @@ def test_private_cycle(isolated, monkeypatch, approve):
     clock.advance(900)
     assert wake(isolated) == "OK"
     assert not call(isolated, "admin/desk")["articles"][0]["facts"]
-    clock.at = early.LAST.replace(hour=16, minute=0)
-    wake(isolated)
     clock.at = early.STOP
-    with pytest.raises(ApiError):
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         call(isolated, "v1/news")
     assert wake(isolated) == "EXPIRED"
     assert len(calls) == 5
@@ -177,8 +175,8 @@ def test_early_schedule_slots():
                 or (hour == 7 and minute in (0, 5, 10, 15))
             )
             assert early.scheduled(day.replace(hour=hour, minute=minute)) == expected
-    assert not early.scheduled(early.START.replace(hour=7))
-    assert not early.scheduled(early.STOP.replace(minute=3))
+    # Slots carry no dates. December's schedule is closed in the worker's entry point.
+    assert early.scheduled(early.STOP.replace(month=3, minute=3))
 
 
 def test_same_table_separate_grants_and_scoped_purge(isolated, monkeypatch):
@@ -252,14 +250,13 @@ def test_early_costs_exclude_normal_ledger_and_preserve_legacy_totals(isolated):
     assert result["providers"]["google"]["today"] == result["providers"]["openai"]["today"] == 0
 
 
-def test_five_slots_only_for_final_five_owner_editions(isolated):
+def test_owner_editions_keep_five_slots_from_their_last_policy_on(isolated):
     store, clock = isolated
     owner = Desk(store, clock, runtime.active(store, clock.at))
     normal = Store(store.client, OperationsLedger("daily"))
     formal = Desk(normal, clock, Permit("daily", "fixture", owner.permit.until, frozenset()))
-    for day in range(22, 29):
-        edition = early.START.date().replace(day=day)
-        assert owner.issue_limit(edition) == (5 if 23 <= day <= 27 else 3)
+    for edition in (*(date(2026, 12, d) for d in range(22, 29)), date(2027, 2, 3)):
+        assert owner.issue_limit(edition) == (5 if edition >= date(2026, 12, 23) else 3)
         assert formal.issue_limit(edition) == 3
 
 
@@ -1123,7 +1120,7 @@ def test_legacy_press_records_are_rejected_and_ignored(isolated, monkeypatch):
         releases.revoke(desk, eid, 1)
     with pytest.raises(ValueError):
         worker.execute(*isolated, {"action": "prepare_press", "edition": str(day)}, lane="job")
-    assert "press_grants" not in shared_run._rules(binding)
+    assert "press_grants" not in shared_run.rules(binding)
     old = encoded(dict(DATA, data_through="2026-12-23", releases=[dict(RELEASE, day="2026-11-01")]))
     monkeypatch.setattr(
         discovery, "safe_get", Mock(side_effect=lambda url, *a, **k: {CURVE: old}[url])

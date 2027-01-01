@@ -2,11 +2,11 @@
 
 import pytest
 from jsonschema import Draft202012Validator
+from manual_case import begin
 from test_early_operations import isolated as isolated
 from test_operations import call
 from test_operations import env as env
 
-from pjt03.operations import shared_run
 from pjt03.reader.contract import ApiError, specification, validate, validate_query
 
 
@@ -108,15 +108,14 @@ def test_recommendations_only_identify_public_targets_when_ready():
             validate("ReviewPage", {"plans": [bad]})
 
 
-def test_session_before_and_after_manual_run_identity(isolated):
+def test_session_before_and_after_manual_run_identity(isolated, monkeypatch):
     validate("Session", call(isolated, "v1/session"))
-    shared_run.start(*isolated, "owner")
-    live = call(isolated, "v1/session")
-    validate("Session", live)  # servers that do not return run_id yet
+    begin(isolated, monkeypatch)
+    run = call(isolated, "v1/session")
+    assert run["paused"] is False
     for role in ("operator", "reader", "trial"):
         validate("Session", {"role": role})
 
-    run = live | {"run_id": "a" * 32, "paused": False}
     validate("Session", run)
     validate("Session", run | {"paused": True})
     validate("Session", {"role": "operator", "run_id": None})

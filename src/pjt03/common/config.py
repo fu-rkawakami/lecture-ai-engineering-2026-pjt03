@@ -126,15 +126,6 @@ class OperationsLedger:
 
 
 @dataclass(frozen=True)
-class PreviewArchive:
-    """Only the original two development drafts, never a delivery ledger."""
-
-    purpose = "preview"
-    env = "course"
-    table = "pjt03-course-operations"
-
-
-@dataclass(frozen=True)
 class PilotLedger:
     """Fixed ledger only. This cannot be selected via the feed environment."""
 

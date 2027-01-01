@@ -6,8 +6,8 @@ info:
     通常閲覧・架空プロフィールによる復習・試読の契約。本人用デモと運営操作は別経路。
     サーバーが認証後に用途・権限・期限を照合する。利用者IDや試験番号を入力に使わない。
     全応答を private, no-store とする。版と操作の識別子はクライアントで生成・解釈しない。
-    手動運転では GET /session を除く全要求に X-Manual-Run を付ける。run_id、paused、停止中の取得、RUN_CHANGED は先行定義で、
-    サーバーの反映前は session に run_id がなく、ヘッダーを照合しない。通常配信では付けない。
+    手動運転では GET /session を除く全要求に X-Manual-Run を付ける。欠落・不一致・運転なしは RUN_CHANGED とする。
+    停止中に応答するのは GET /session だけとする。通常配信では付けない。
 servers:
   - url: /api/v1
 paths:

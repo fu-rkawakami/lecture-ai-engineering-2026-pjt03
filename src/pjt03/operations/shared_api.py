@@ -1,12 +1,10 @@
 """Owner rehearsal of the daily desk and reader, using only the current run's ledger."""
 
-from datetime import datetime
+from datetime import date
 
 from pjt03.adapters.dynamo import Conflict
-from pjt03.common.clock import JST
 from pjt03.daily.desk import Desk
 from pjt03.operations import api, console, manual
-from pjt03.operations.owner_window import Window
 from pjt03.operations.shared_run import session
 
 
@@ -31,7 +29,10 @@ def _admin(store, clock, method, path, query, event, flags, *, server_clock):
     if method == "GET":
         if name == "desk":
             result = console.dashboard(
-                store, clock, shared_start=manual.START, server_clock=server_clock
+                store,
+                clock,
+                shared_start=date.fromisoformat(store.run.marker["first_day"]),
+                server_clock=server_clock,
             )
             if "settings_snapshot" not in result:
                 raise api.ApiError(409, "UNAVAILABLE")
@@ -54,7 +55,12 @@ def _admin(store, clock, method, path, query, event, flags, *, server_clock):
     api.deny()
 
 
-def route(run, subject, operator, method, path, query, event):
+def route(base, clock, subject, operator, method, path, query, event):
+    run = manual.current(base, clock, subject, stopped=True)
+    if not operator and (method, path) == ("GET", "/api/v1/session") and not query:
+        return _session(run)
+    if not run or event.get("headers", {}).get("x-manual-run") != run.marker["run_id"]:
+        raise api.ApiError(409, "RUN_CHANGED")
     store, clock, permit = session(run)
     from pjt03.operations.shared_io import isolated
 
@@ -62,18 +68,33 @@ def route(run, subject, operator, method, path, query, event):
         return _route(run, store, clock, permit, subject, operator, method, path, query, event)
 
 
-def _route(run, store, clock, permit, subject, operator, method, path, query, event):
-    flags = dict(
-        manual_day=run.day.isoformat(),
-        manual_now=clock.now().astimezone(JST).isoformat(),
+def _session(run):
+    """The one answer a stopped run still gives. It reads no article and no cost."""
+    if run is None:
+        return dict(role="operator", run_id=None)
+    return dict(
+        role="operator",
+        run_id=run.marker["run_id"],
+        paused="paused" in run.check(stopped=True),
+        **_flags(run),
+    )
+
+
+def _flags(run):
+    return dict(
+        manual_day=run.marker["day"],
+        manual_now=run.marker["manual_now"],
         shared_daily=True,
         early=True,
         private_features=True,
     )
+
+
+def _route(run, store, clock, permit, subject, operator, method, path, query, event):
     if operator:
-        result = _admin(store, clock, method, path, query, event, flags, server_clock=run.clock)
-    elif method == "GET" and path == "/api/v1/session" and not query:
-        result = dict(role="operator", **flags)
+        result = _admin(
+            store, clock, method, path, query, event, _flags(run), server_clock=run.clock
+        )
     elif path.startswith("/api/v1/") and not path.startswith("/api/v1/trial"):
         result = api.reader_route(
             Desk(store, clock, permit),
@@ -85,20 +106,8 @@ def _route(run, store, clock, permit, subject, operator, method, path, query, ev
             query,
             event,
             count_metric=_count,
-            receipt_limit=int(run.session_until.timestamp()),
         )
     else:
         api.deny()
     store.check()
-    if operator and method == "GET" and path == "/api/admin/desk":
-        if isinstance(run.base, Window):
-            result["session_until"] = run.session_until.astimezone(JST).isoformat()
-        # A row can expire while the rest of the dashboard is assembled.
-        now = run.clock.now()
-        result["articles"] = [
-            item
-            for item in result["articles"]
-            if "owner_review_until" not in item
-            or now < datetime.fromisoformat(item["owner_review_until"])
-        ]
     return result

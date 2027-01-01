@@ -10,14 +10,14 @@ import boto3
 from botocore.config import Config
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import millis, utc
+from pjt03.common.clock import closed, millis
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.daily import early
 from pjt03.daily.inbox import pk_for
-from pjt03.daily.policy import OWNER_STOP, Permit, parse_permit
+from pjt03.daily.policy import Permit, parse_permit
 from pjt03.daily.scope import initial_binding
 from pjt03.editorial.selection import Hold, exact
-from pjt03.operations.owner_window import deadline_for, window
+from pjt03.operations.owner_window import window
 
 
 def client(service):
@@ -50,8 +50,14 @@ def deadline():
     return min(until, millis(early.STOP)) if settings.purpose == "early" else until
 
 
-def live():
-    return os.environ.get("LIVE_ENABLED") == "true"
+def ends_at(store):
+    """The deployment's own end. The manual run has none."""
+    return None if window(store) else deadline()
+
+
+def live(store=None):
+    # A manual run exists only while MANUAL_ENABLED is set, apart from the schedule's switch.
+    return window(store) is not None or os.environ.get("LIVE_ENABLED") == "true"
 
 
 def credential(provider):
@@ -60,8 +66,6 @@ def credential(provider):
     if io := rehearsal.get():
         io.check()
         io.check_send()
-        if not io.inputs or not io.inputs.send:
-            raise Hold("PERMISSION_DENIED")
         return "isolated-transport"
 
     if not live():
@@ -95,7 +99,7 @@ class CloudPermit(Permit):
     def check(self, now, expected=None):
         row = self.store.get("SETUP", "READY")
         if (
-            millis(now) >= min(self.until, deadline_for(self.store, deadline()))
+            closed(now, self.until, ends_at(self.store))
             or expected not in (None, self.grant)
             or row.get("grant") != self.grant
             or row.get("purpose") != self.purpose
@@ -103,27 +107,6 @@ class CloudPermit(Permit):
             or "paused" in row
             or "revoked" in row
         ):
-            raise Hold("PERMISSION_CHANGED")
-
-    def check_session(self, now, session_until: datetime, expected=None):
-        """Verify an owner Window session against its validated UTC session deadline."""
-        row = self.store.get("SETUP", "READY")
-        control = self.store.get("CONTROL", "PERMISSION")
-        if (
-            window(self.store) is None
-            or utc(now) >= utc(session_until)
-            or expected not in (None, self.grant)
-            or row.get("grant") != self.grant
-            or row.get("purpose") != self.purpose
-            or row.get("owner_window") is not True
-            or row.get("until") != millis(OWNER_STOP)
-            or self.store.settings != ledger()
-            or "paused" in row
-            or "revoked" in row
-        ):
-            raise Hold("PERMISSION_CHANGED")
-        current = permit_for(self.store, control.get("data"))
-        if current.grant != self.grant or current.until != self.until:
             raise Hold("PERMISSION_CHANGED")
 
 
@@ -137,7 +120,7 @@ def permit_for(store, data):
     if not isinstance(data, dict) or len(encoded(data)) > 340_000:
         raise Hold("INVALID_PERMISSION")
     permit = parse_permit(data, store.settings.purpose, owner_window=window(store) is not None)
-    if permit.until > deadline_for(store, deadline()):
+    if not window(store) and permit.until > deadline():
         raise Hold("INVALID_PERMISSION")
     return CloudPermit(**vars(permit), store=store)
 
@@ -154,7 +137,7 @@ def install(store, now, body):
         raise Hold("ALREADY_INITIALIZED")
     data = body["permit"]
     permit = permit_for(store, data)
-    if millis(now) >= permit.until:
+    if closed(now, permit.until):
         raise Hold("INVALID_PERMISSION")
     prior = exact(body["prior"], "blocked active next_allowed_at retry_at")
     if (
@@ -193,8 +176,8 @@ def toggle(store, now, body):
     if body["enabled"]:
         data = store.get("CONTROL", "PERMISSION")["data"]
         if (
-            not live()
-            or millis(now) >= min(deadline(), row["until"])
+            not live(store)
+            or closed(now, ends_at(store), row["until"])
             or digest(encoded(data)) != row["grant"]
         ):
             raise Hold("PERMISSION_DENIED")
