@@ -322,6 +322,26 @@ def no_send(*args):
     pytest.fail("Unexpected callback")
 
 
+@pytest.mark.parametrize("field", ["send_until", "as_of"])
+def test_execute_pins_collection_terms(old, field):
+    run = prepare(old)
+    batch = replace(inputs(), send_until=run.clock.now() + timedelta(hours=1))
+    approve(run, p.collect_only(run, batch, retrieved_at=run.clock.now()))
+    start(run)
+    costs(run)
+    # Both changes would fit the session's own deadlines and virtual date.
+    changed = (
+        batch.send_until + timedelta(seconds=1)
+        if field == "send_until"
+        else batch.as_of - timedelta(seconds=1)
+    )
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        shared_run.execute(run, inputs=replace(batch, feeds={}, send=no_send, **{field: changed}))
+    store, _, _ = shared_run.session(run)
+    assert not store.get("NIGHT", str(FIRST))
+    assert not list(store.query(PROBE, "TRY#"))
+
+
 def test_only_temporary_can_retry(live):
     store, _, _ = shared_run.session(live)
     sent = []
