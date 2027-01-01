@@ -326,14 +326,7 @@ def test_a_changed_source_permission_is_never_replaced(isolated, ready, approved
 
 def test_the_issues_follow_the_business_clock(isolated, ready):
     """After the cutoff, only an article allowed to be carried over waits for the next issue."""
-    store = desk(isolated).store
-    row = store.get("NEWS", B)
-    rights = row["release"]["rights"]
-    row["carry_until"] = rights["carry_until"] = row["review_until"] + 86400
-    row["proof_binding"] = proof_binding(row)
-    setup = store.get("SETUP", "READY")
-    setup["release_grants"][rights["approval"]] = digest(encoded(rights))
-    store.commit(row, setup)
+    allow_carry(isolated, B)
     move(isolated, 6, 46)
     with pytest.raises(Hold, match="WINDOW_CLOSED"):
         decide(isolated)
@@ -494,6 +487,17 @@ def publisher(isolated, day=DUE_DAY):
     return Desk(store, sim, permit)
 
 
+def allow_carry(isolated, key):
+    """Permit the article to wait for the issue of the following day."""
+    store = desk(isolated).store
+    row, setup = store.get("NEWS", key), store.get("SETUP", "READY")
+    rights = row["release"]["rights"]
+    row["carry_until"] = rights["carry_until"] = row["review_until"] + 86400
+    row["proof_binding"] = proof_binding(row)
+    setup["release_grants"][rights["approval"]] = digest(encoded(rights))
+    store.commit(row, setup)
+
+
 def decisions(isolated):
     return [row["action"] for key, row in table(isolated[0]).items() if "#DECISION#" in key[0]]
 
@@ -546,6 +550,122 @@ def test_moving_on_includes_an_approval_saved_meanwhile(isolated, ready, monkeyp
     monkeypatch.setattr(Desk, "select", approve_first)
     shared_run.advance(current(isolated), DUE_DAY)
     assert desk(isolated).store.get("ISSUE", str(DUE_DAY))["ids"] == [A]
+
+
+@pytest.mark.parametrize("action", ["approve", "approve_both"])
+def test_moving_past_a_day_closes_every_issue_of_an_approval(isolated, ready, monkeypatch, action):
+    """The move skips today's issue and makes tomorrow's final before it saves the time."""
+    allow_carry(isolated, A)
+    before, save_time, refused = news(isolated), shared_run._save, []
+
+    def decide_first(*args):
+        with pytest.raises(Conflict):
+            decide(isolated, action)
+        refused.append((news(isolated), decisions(isolated)))
+        save_time(*args)
+
+    monkeypatch.setattr(shared_run, "_save", decide_first)
+    shared_run.advance(current(isolated), NEXT_DAY)
+    store = desk(isolated).store
+    assert refused == [(before, [])] and not store.get("ISSUE", str(DUE_DAY))
+    assert store.get("ISSUE", str(NEXT_DAY))["ids"] == []
+
+
+@pytest.mark.parametrize("action", ["approve", "approve_both", "approve_question"])
+def test_moving_past_a_day_includes_a_decision_saved_before_its_issue(
+    isolated, ready, monkeypatch, action
+):
+    allow_carry(isolated, A)
+    if action == "approve_question":
+        decide(isolated)
+    select = Desk.select
+
+    def decide_first(self, *args):
+        monkeypatch.setattr(Desk, "select", select)
+        result = select(self, *args)
+        before_write(monkeypatch, lambda: decide(isolated, action))
+        return result
+
+    monkeypatch.setattr(Desk, "select", decide_first)
+    shared_run.advance(current(isolated), NEXT_DAY)
+    assert desk(isolated).store.get("ISSUE", str(NEXT_DAY))["ids"] == [A]
+    row = news(isolated)
+    assert (row["approval"]["first"], row["approval"]["last"]) == (str(DUE_DAY), str(NEXT_DAY))
+    assert row["with_question"] is (action != "approve")
+
+
+@pytest.mark.parametrize("final", [0, 1, 2])
+def test_a_question_joins_an_approval_only_while_all_its_issues_are_open(
+    isolated, ready, monkeypatch, final
+):
+    """Only the days that the article can still reach count, whatever its record says."""
+    decide(isolated)
+    store = desk(isolated).store
+    row = store.get("NEWS", A)
+    row["approval"]["last"] = str(NEXT_DAY) if final == 2 else "9999-12-31"
+    row["seal"] = article_seal(row)
+    store.commit(row)
+    day = str(DUE_DAY + timedelta(days=final))
+    empty = dict(pk="ISSUE", sk=day, grant=row["grant"], ids=[], seals=[], target=TARGET)
+    checked = []
+
+    def finish():
+        store.commit(empty)
+
+    before_write(monkeypatch, finish)
+    write = store.client.transact_write_items
+    monkeypatch.setattr(
+        store.client,
+        "transact_write_items",
+        lambda **kw: checked.append(kw["TransactItems"]) or write(**kw),
+    )
+    if final == 2:  # Beyond the approval, so it does not matter.
+        decide(isolated, "approve_question")
+        assert news(isolated)["with_question"]
+    else:
+        with pytest.raises(Conflict):
+            decide(isolated, "approve_question")
+        assert news(isolated) == row and decisions(isolated) == ["approve"]
+    keys = [item["ConditionCheck"]["Key"] for item in checked[-1] if "ConditionCheck" in item]
+    days = [key["sk"]["S"] for key in keys if key["pk"]["S"].endswith("#ISSUE")]
+    assert days == [str(DUE_DAY + timedelta(days=n)) for n in range(2 if final == 2 else 3)]
+
+
+@pytest.mark.parametrize("case", ["later", "target", "ended", "damaged"])
+def test_no_decision_makes_an_unselected_approval_fit_the_issue(isolated, ready, monkeypatch, case):
+    """So the publication has nothing to select again, and the issue is right as it stands."""
+    decide(isolated)
+    store = desk(isolated).store
+    row = store.get("NEWS", A)
+    changed = dict(
+        later=dict(first=str(NEXT_DAY)),
+        target=dict(target=dict(TARGET, run=NEXT)),
+        ended=dict(until=millis(NOW)),
+        damaged=dict(until=millis(END) + 1),
+    )[case]
+    row["approval"].update(changed)
+    if case != "damaged":
+        row["seal"] = article_seal(row)
+    store.commit(row)
+    target = publisher(isolated)
+    outcome = []
+
+    def add_question():
+        try:
+            decide(isolated, "approve_question")
+            outcome.append("saved")
+        except Hold as exc:
+            outcome.append(exc.reason)
+
+    before_write(monkeypatch, add_question)
+    assert target.publish()["ids"] == []
+    after = news(isolated)
+    assert after["approval"] == row["approval"] and after["state"] == "APPROVED"
+    expected = dict(later="saved", damaged="NO_QUESTION").get(case, "PERMISSION_CHANGED")
+    assert outcome == [expected]
+    if case == "later":  # Its own issue still carries both parts.
+        assert publisher(isolated, NEXT_DAY).publish()["ids"] == [A]
+        assert news(isolated)["with_question"]
 
 
 @pytest.mark.parametrize("published_first", [True, False])

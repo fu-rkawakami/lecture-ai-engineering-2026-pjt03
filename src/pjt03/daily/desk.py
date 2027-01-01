@@ -551,32 +551,39 @@ class Desk:
             pass  # A damaged record cannot be published. Keep the rest of the list.
         return None
 
-    def _next_issue(self, row, now, binding):
-        """The next open issue for this article. Saving the decision must find it still open."""
-        mornings = list(self._mornings(now, now.time() >= time(7, 15)))
-        day = self._publication_day(row, now, mornings, binding)
-        if not day:
-            raise Hold("WINDOW_CLOSED")
-        return day
+    def _issue_days(self, row, now):
+        """Every issue that could carry the article if approved now, from the next open one.
 
-    def _approval(self, row, now, *, question_day=None):
+        Saving the decision must find them all open. A run can skip a day, so a later issue can
+        become final first. Freshness bounds the list, never a stored date.
+        """
+        if not self.target:
+            return ()
+        mornings = list(self._mornings(now, now.time() >= time(7, 15)))
+        first = self._publication_day(row, now, mornings, self.store.get("SETUP", "READY"))
+        if not first:
+            raise Hold("WINDOW_CLOSED")
+        days = [first]
+        last = row["approval"]["last"] if row["state"] == "APPROVED" else None
+        following = date.fromisoformat(first) + timedelta(days=1)
+        while in_issue(row, morning_times(following)[0], millis(now)):
+            if last and following.isoformat() > last:
+                break
+            days.append(following.isoformat())
+            following += timedelta(days=1)
+        return days
+
+    def _approval(self, row, days):
         """Name the target, its issues and the real end of an approval given now."""
         if not self.target:
             return None
         from pjt03.operations.releases import publication_end
 
         binding = self.store.get("SETUP", "READY")
-        first = last = question_day
-        if not question_day:
-            first = last = self._next_issue(row, now, binding)
-            following = date.fromisoformat(first) + timedelta(days=1)
-            while in_issue(row, morning_times(following)[0], millis(now)):
-                last = following.isoformat()
-                following += timedelta(days=1)
         at, until = self._real_at(), publication_end(row, binding, self.permit)
         if at >= until:
             raise Hold("PERMISSION_CHANGED")
-        return dict(target=self.target, first=first, last=last, at=at, until=until)
+        return dict(target=self.target, first=days[0], last=days[-1], at=at, until=until)
 
     def _question_day(self, row, now):
         """Only schedule during the original review window, without retaining evidence longer."""
@@ -831,7 +838,7 @@ class Desk:
         ):
             raise Hold("INVALID_ACTION")
         schedule = action == "approve_question" and row["state"] == "PUBLISHED"
-        day = None  # The first issue that a new approval is for.
+        days = ()  # The issues that this approval is for.
         if "release" in row and action.startswith("approve"):
             if not schedule and now > approval_cutoff(row):
                 raise Hold("WINDOW_CLOSED")
@@ -859,8 +866,9 @@ class Desk:
             if not day:
                 raise Hold("WINDOW_CLOSED")
             row["question_approval"] = question_approval(
-                row, millis(now), day, approval=self._approval(row, now, question_day=day)
+                row, millis(now), day, approval=self._approval(row, [day])
             )
+            days = [day]
         elif (
             action == "approve_question" and row["state"] == "APPROVED" and not row["with_question"]
         ):
@@ -874,8 +882,7 @@ class Desk:
                 or millis(now) // 1000 >= row["review_until"]
             ):
                 raise Hold("WINDOW_CLOSED")
-            if self.target:
-                day = self._next_issue(row, now, self.store.get("SETUP", "READY"))
+            days = self._issue_days(row, now)
             row.update(with_question=True, approved_at=millis(now))
             row["seal"] = article_seal(row)
         elif row["state"] == "HELD" and action == "reject":
@@ -896,9 +903,9 @@ class Desk:
                 raise Hold("REVIEW_REQUIRED")
             if action == "approve_both" and not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
-            if approval := self._approval(row, now):
+            days = self._issue_days(row, now)
+            if approval := self._approval(row, days):
                 row["approval"] = approval
-                day = approval["first"]
             row.pop("proof_binding")
             row.update(
                 state="APPROVED", approved_at=millis(now), with_question=action == "approve_both"
@@ -935,7 +942,7 @@ class Desk:
             if action == "reject":
                 check_news_version(self.store, row)
             bind_draft(row)
-        still_open = ((ISSUE, day, None),) if self.target and day else ()
+        still_open = tuple((ISSUE, day, None) for day in days) if self.target else ()
         self._commit(row, log, *related, unchanged=still_open)
 
     def select(self, rows, night, at, limit):
@@ -951,23 +958,25 @@ class Desk:
         )
 
     def _undecided(self, rows, changes, now):
-        """Pin what an approval, saved after this selection, could still add to the issue."""
+        """Pin what an approval, saved after this selection, could still add to the issue.
+
+        An approved article that was not selected needs no pin. Every later decision on it
+        keeps its approval, so none of them can make it fit this issue.
+        """
         if not self.target:
             return ()
         _, cutoff = morning_times(now.date())
-        opened = cutoff - timedelta(days=1) + timedelta(milliseconds=1)
+        yesterday = (now.date() - timedelta(days=1)).isoformat()
         chosen = {row["sk"] for row in changes}
         pins = []
         for row in rows:
             try:
-                if row["state"] in ("READY", "APPROVED"):
-                    wanted = in_issue(row, now, millis(cutoff)) and not self._approval_closed(
-                        row, opened
-                    )
+                if row["state"] == "READY":
+                    wanted = in_issue(row, now, millis(cutoff))
                 else:  # A question for an article of the day before.
                     wanted = (
                         row["state"] == "PUBLISHED"
-                        and row.get("listed") == opened.date().isoformat()
+                        and row.get("listed") == yesterday
                         and "question_approval" not in row
                         and not row["with_question"]
                         and bool(row["item"].get("question"))
