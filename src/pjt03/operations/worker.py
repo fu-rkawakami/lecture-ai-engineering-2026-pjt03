@@ -132,6 +132,9 @@ def _invoke(event, lane, context=None):
     began = clock.monotonic()
     if os.environ.get("CHECK_ONLY") == "true":
         return dict(state="DISABLED")
+    if os.environ.get("PURPOSE") == "early":
+        # December's schedule is closed for good. Manual runs call execute directly.
+        return dict(state="DISABLED")
     with job_log_scope():
         try:
             with closing(client("dynamodb")) as db:

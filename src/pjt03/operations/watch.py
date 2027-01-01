@@ -77,6 +77,9 @@ def check_delivery(store, target, grant):
 
 def inspect(event, now, result):
     settings = ledger()
+    if settings.purpose == "early":
+        # Nothing is scheduled any more, so there is no evidence to read or alarm on.
+        return "OUTSIDE_WINDOW"
     now = utc(now).astimezone(JST)
     if millis(now) >= deadline():
         return "EXPIRED"
@@ -93,12 +96,8 @@ def inspect(event, now, result):
     else:
         raise ValueError
     result.update(phase=phase, scheduled_at=target.isoformat())
-    first, last = (
-        (early.FIRST_RUN, early.END_RUN)
-        if settings.purpose == "early"
-        else (DAILY_START.replace(hour=18), DAILY_START.replace(hour=18) + timedelta(days=14))
-    )
-    if not first <= target < last:
+    first = DAILY_START.replace(hour=18)
+    if not first <= target < first + timedelta(days=14):
         return "OUTSIDE_WINDOW"
     with closing(client("dynamodb")) as db:
         store = Store(db, settings)
