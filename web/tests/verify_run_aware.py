@@ -43,6 +43,7 @@ class Server:
         self.kind, self.role, self.run, self.paused = kind, role, RUN_A, False
         self.out, self.calls, self.errors, self.posts = out, [], [], []
         self.session_status, self.fail_posts, self.refuse = 200, 0, None
+        self.hold, self.held, self.switch_after = None, [], None
         self.page = page = browser.new_page(offline=True, viewport=dict(width=width, height=850))
         page.set_default_timeout(5000)
         page.on("pageerror", lambda e: self.errors.append(str(e)))
@@ -135,12 +136,19 @@ class Server:
             if self.fail_posts:
                 self.fail_posts -= 1
                 return r.abort()
+        if u.path == self.hold:
+            self.hold = None
+            self.held.append(r)
+            return
         if self.kind == "run":
             code = "RUN_CHANGED" if sent is None or sent != self.run else None
             code = code or ("CHECK_REQUIRED" if self.paused else self.refuse)
             if code:
                 return r.fulfill(status=409, json=dict(code=code))
-        return r.fulfill(json=self.reply(req, u.path))
+        body = self.reply(req, u.path)
+        if u.path == self.switch_after:
+            self.run = RUN_B
+        return r.fulfill(json=body)
 
     def login(self):
         self.page.goto(HOME)
@@ -313,6 +321,8 @@ def check_switch(browser, out, width):
         expect(s.page.get_by_text(OLD + "・0")).to_be_visible()
         count = act(s, name)
         s.notice(SWITCHED)
+        if name == "interest":
+            assert [m for m, path, _ in s.calls if path.endswith("/interest")] == ["GET", "POST"]
         # Nothing of the old run stays in the page, and nothing is sent again.
         assert OLD not in s.page.content(), name
         assert s.page.evaluate("sessionStorage.length") == 0, name
@@ -339,6 +349,99 @@ def check_switch(browser, out, width):
             path, sent, body = s.posts[-1]
             assert len(s.posts) == 3 and sent == RUN_B and "run_id" not in body
             assert s.posts[0][2]["operation_id"] == "1" * 32 and body["operation_id"] == "2" * 32
+        s.close()
+
+
+def check_late_replies(browser, out, width):
+    # A switch between the article and its first interest check. Never check it again.
+    s = Server(browser, out, width)
+    s.login()
+    expect(s.page.get_by_text(OLD + "・0")).to_be_visible()
+    s.switch_after = "/api/v1/news/" + ID_SHORT
+    s.page.locator("#link-" + ID_SHORT).click()
+    s.notice(SWITCHED)
+    s.page.wait_for_load_state("networkidle")
+    assert [m for m, path, _ in s.calls if path.endswith("/interest")] == ["GET"]
+    assert all(sent != RUN_B for _, _, sent in s.calls)
+    s.close()
+
+    # An old decision succeeds after the switch was noticed. The desk reload that
+    # follows must not read the new run before it is opened, and must not repeat.
+    for opens in (True, False):
+        s = Server(browser, out, width)
+        s.login()
+        s.manage()
+        row = s.draft()
+        row.get_by_label("判断の理由").fill("架空の理由")
+        s.hold = "/api/admin/decision"
+        with s.page.expect_request("**/api/admin/decision"):
+            row.get_by_role("button", name="却下", exact=True).click()
+        s.run, s.paused = RUN_B, not opens
+        s.page.get_by_role("button", name="← 記事一覧へ").click()
+        s.notice(SWITCHED if opens else PAUSED)
+        before = len(s.calls)
+        with s.page.expect_response("**/api/admin/desk") as late:
+            s.held.pop().fulfill(json=dict(ok=True))
+        assert late.value.status == 409
+        s.page.wait_for_timeout(300)
+        assert s.calls[before:] == [("GET", "/api/admin/desk", None)], s.calls[before:]
+        if not opens:
+            s.paused = False
+            s.page.get_by_role("button", name="状態を確認").click()
+        s.notice(SWITCHED)
+        assert all(sent != RUN_B for _, _, sent in s.calls)
+        s.page.get_by_role("button", name="切替後の運転を開く").click()
+        expect(s.page.get_by_text(NEW + "・0")).to_be_visible()
+        assert s.calls[-1][2] == RUN_B and len(s.posts) == 1
+        s.close()
+
+
+def check_pause_controls(browser, out, width):
+    # Neither a refresh nor the cost table may drop an unsaved edit during a pause.
+    for control in ("更新", "費用"):
+        s = Server(browser, out, width)
+        s.login()
+        s.manage()
+        row = s.draft()
+        row.get_by_text("原稿を編集", exact=True).click()
+        title = row.locator('textarea[name="title"]')
+        title.fill("保存前の変更")
+        s.paused = True
+        if control == "更新":
+            s.page.get_by_role("button", name="更新", exact=True).click()
+        else:
+            compact = s.page.get_by_role("button", name="集計・費用")
+            if compact.is_visible() and compact.get_attribute("aria-expanded") == "false":
+                compact.click()
+            s.page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
+        s.notice(PAUSED)
+        s.paused = False
+        s.page.get_by_role("button", name="状態を確認").click()
+        expect(title).to_be_visible()
+        expect(title).to_have_value("保存前の変更")
+        assert not s.posts
+        s.close()
+
+    # A dialog left open must not block the pause notice.
+    for opener in ("使い方", "講義一覧", "期間を指定"):
+        s = Server(browser, out, width)
+        s.hold = "/api/v1/news"
+        with s.page.expect_request("**/api/v1/news?*"):
+            s.login()
+        more = s.page.get_by_role("button", name="絞り込み")
+        if opener == "期間を指定" and more.is_visible():
+            more.click()
+        s.page.get_by_role("button", name=opener).click()
+        expect(s.page.get_by_role("dialog")).to_be_visible()
+        s.paused = True
+        s.held.pop().fulfill(status=409, json=dict(code="CHECK_REQUIRED"))
+        s.notice(PAUSED)
+        s.page.get_by_role("button", name="状態を確認").click()
+        s.notice(PAUSED)
+        s.paused = False
+        s.page.get_by_role("button", name="状態を確認").click()
+        expect(s.page.get_by_role("button", name=opener)).to_be_visible()
+        expect(s.page.get_by_role("dialog")).to_have_count(0)
         s.close()
 
 
@@ -419,11 +522,19 @@ def check_transitions(browser, out, width):
     s.close()
 
 
+CHECKS = (
+    check_forms,
+    check_switch,
+    check_late_replies,
+    check_pause_controls,
+    check_transitions,
+)
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=True)
         for width in map(int, sys.argv[2:] or ("320", "1180")):
-            for verify in (check_forms, check_switch, check_transitions):
+            for verify in CHECKS:
                 verify(chrome, Path(sys.argv[1]).resolve(), width)
                 print("run-aware", verify.__name__, width, "OK")
         chrome.close()
