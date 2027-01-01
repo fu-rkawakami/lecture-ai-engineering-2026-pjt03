@@ -552,7 +552,7 @@ class Desk:
             pass  # A damaged record cannot be published. Keep the rest of the list.
         return None
 
-    def _issue_days(self, row, now):
+    def _issue_days(self, row, now, mornings=None, binding=None):
         """Every issue that could carry the article if approved now, from the next open one.
 
         Saving the decision must find them all open. A run can skip a day, so a later issue can
@@ -560,8 +560,10 @@ class Desk:
         """
         if not self.target:
             return ()
-        mornings = list(self._mornings(now, now.time() >= time(7, 15)))
-        first = self._publication_day(row, now, mornings, self.store.get("SETUP", "READY"))
+        if mornings is None:
+            mornings = list(self._mornings(now, now.time() >= time(7, 15)))
+        binding = binding or self.store.get("SETUP", "READY")
+        first = self._publication_day(row, now, mornings, binding)
         if not first:
             raise Hold("WINDOW_CLOSED")
         days = [first]
@@ -574,13 +576,13 @@ class Desk:
             following += timedelta(days=1)
         return days
 
-    def _approval(self, row, days):
+    def _approval(self, row, days, binding=None):
         """Name the target, its issues and the real end of an approval given now."""
         if not self.target:
             return None
         from pjt03.operations.releases import publication_end
 
-        binding = self.store.get("SETUP", "READY")
+        binding = binding or self.store.get("SETUP", "READY")
         at, until = self._real_at(), publication_end(row, binding, self.permit)
         if at >= until:
             raise Hold("PERMISSION_CHANGED")
@@ -711,6 +713,11 @@ class Desk:
                 )
                 if row["state"] in ("READY", "APPROVED"):
                     view["publication_day"] = self._publication_day(row, now, mornings, binding)
+                if self.target and row["state"] == "APPROVED":
+                    from pjt03.daily.reapproval import propose
+
+                    if again := propose(self, row, now, mornings, binding):
+                        view["reapproval"] = again.view
             if attachment := approved_attachment(row):
                 if not attachment["activated_revision"] and now < minute(
                     date.fromisoformat(attachment["scheduled_for"]), 7, 15
@@ -811,6 +818,7 @@ class Desk:
         confirmed=False,
         confirmed_article_format=None,
         warning_reviews=None,
+        reapproval_confirmation=None,
         review=None,
     ):
         row = self.store.get(NEWS, id)
@@ -838,6 +846,15 @@ class Desk:
             action != "approve" or confirmed_article_format != "six"
         ):
             raise Hold("INVALID_ACTION")
+        again = None
+        if reapproval_confirmation is not None:
+            from pjt03.daily.reapproval import propose
+
+            if action not in ("approve", "approve_both") or confirmed is not True:
+                raise Hold("REVIEW_REQUIRED")
+            again = propose(self, row, now)
+            if not again or again.view["confirmation"] != reapproval_confirmation:
+                raise Hold("REVISION_MISMATCH")
         schedule = action == "approve_question" and row["state"] == "PUBLISHED"
         days = ()  # The issues that this approval is for.
         if "release" in row and action.startswith("approve"):
@@ -855,6 +872,13 @@ class Desk:
         note = plain(reason, jp=False)
         if self.permit.purpose in ("daily", "early"):
             quality.record(row, now, action, review)
+        previous, proof = None, None
+        if again:
+            # Recorded as approved above. From here on it is approved like a waiting draft.
+            previous = {
+                k: row[k] for k in ("seal", "approved_at", "with_question", "approval") if k in row
+            }
+            row.update(state=again.row["state"], proof_binding=again.row["proof_binding"])
         related = ()
         if action == "rewrite":
             from pjt03.daily.followup import request_rewrite
@@ -904,10 +928,11 @@ class Desk:
                 raise Hold("REVIEW_REQUIRED")
             if action == "approve_both" and not row["item"]["question"]:
                 raise Hold("NO_QUESTION")
-            days = self._issue_days(row, now)
-            if approval := self._approval(row, days):
+            # The confirmed issues, not those of a later reading.
+            days = again.days if again else self._issue_days(row, now)
+            if approval := again.approval if again else self._approval(row, days):
                 row["approval"] = approval
-            row.pop("proof_binding")
+            proof = row.pop("proof_binding")
             row.update(
                 state="APPROVED", approved_at=millis(now), with_question=action == "approve_both"
             )
@@ -937,6 +962,14 @@ class Desk:
         )
         if warning_reviews:
             log["warning_reviews"] = warning_reviews
+        if self.target and proof:
+            log["proof"] = proof
+        if again:
+            log["reapproval"] = dict(
+                reason=again.view["reason"],
+                confirmation=reapproval_confirmation,
+                previous=previous,
+            )
         if schedule:
             log["question_approval"] = row["question_approval"]
         if action in ("approve", "rewrite", "reject"):

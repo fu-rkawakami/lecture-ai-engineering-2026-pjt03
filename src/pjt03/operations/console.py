@@ -342,6 +342,11 @@ def route(store, clock, path, method, data):
                 if type(data["warning_reviews"]) is not list:
                     raise ValueError
                 keys += " warning_reviews"
+            if "reapproval_confirmation" in data:
+                value = data["reapproval_confirmation"]
+                if type(value) is not str or not re.fullmatch("[a-f0-9]{64}", value):
+                    raise ValueError
+                keys += " reapproval_confirmation"
             exact(data, keys)
             if type(data["confirmed"]) is not bool:
                 raise ValueError
