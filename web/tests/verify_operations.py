@@ -1,6 +1,7 @@
 """Offline smoke test of the operations export with synthetic Cognito and API responses."""
 
 import mimetypes
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -1558,6 +1559,297 @@ def check_shared_daily_insights(page, early_desk, posts=None):
             "現在公開中の記録はまだありません。"
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 6. 号はあるが件数を確定できない日: 集計・詳細・補完分・推移が同じ値で、警告も残る
+        replay = dict(drafts=1, approved=1, published=None)
+        days = [
+            empty_shared_day(
+                f"2026-12-{18 + i}",
+                state="DONE",
+                monitor="OK",
+                publication_integrity=integrity,
+                published=published,
+                visible=visible,
+                fact_replay=replay,
+            )
+            for i, (integrity, published, visible) in enumerate(
+                [
+                    ("UNKNOWN", None, None),
+                    ("MISSING", None, 0),
+                    ("UNAPPROVED", None, 1),
+                    ("MISMATCH", None, None),
+                    ("MISSING", 0, 0),
+                    (None, 2, 2),
+                ]
+            )
+        ]
+        days.append(empty_shared_day("2026-12-24", state="DONE", fact_replay=replay))
+        early_desk.update(
+            manual_day="2026-12-24",
+            insights={**orig_insights, "visible_total": 3, "days": days},
+        )
+        # (見出し, 警告, 朝の掲載, 整合性, 補完分, 推移の朝の掲載, 現在公開中, 推移の現在公開中)
+        scenes = {
+            "2026-12-18": (
+                "朝の掲載件数を確定できません",
+                "注意掲載整合性を確認できません",
+                "未確定",
+                "（証跡不完全（要確認））",
+                "未確定",
+                "未確定",
+                "未確定",
+                "未確定",
+            ),
+            "2026-12-19": (
+                "掲載対象がありましたが、朝の掲載結果を確認できません",
+                "要対応朝の掲載結果を確認できません",
+                "未確定",
+                "（掲載対象あり・掲載結果は未確認）",
+                "未確定",
+                "未確定",
+                "0 件",
+                "0",
+            ),
+            "2026-12-20": (
+                "未承認版の公開が検出されました",
+                "要対応未承認版の公開を検出",
+                "未確定",
+                "（未承認版を検出）",
+                "未確定",
+                "未確定",
+                "1 件",
+                "1",
+            ),
+            "2026-12-21": (
+                "掲載内容に不一致が検出されました",
+                "要対応掲載内容の不一致",
+                "未確定",
+                "（掲載内容に不一致）",
+                "未確定",
+                "未確定",
+                "未確定",
+                "未確定",
+            ),
+            "2026-12-22": (
+                "掲載対象がありましたが、朝の掲載は0件でした",
+                "要対応朝の掲載が0件",
+                "0 件",
+                "（掲載対象あり・未掲載）",
+                "未確定",
+                "0",
+                "0 件",
+                "0",
+            ),
+            "2026-12-23": (
+                "朝に2件掲載しました",
+                None,
+                "2 件",
+                "",
+                "未確定",
+                "2",
+                "2 件",
+                "2",
+            ),
+        }
+        before = (None, None, "掲載前", "", "掲載前", "掲載前", "掲載前", "掲載前")
+        waiting = (None, None, "結果待ち", "", "結果待ち", "待ち", "結果待ち", "待ち")
+        missing = (
+            "朝の掲載結果を確認できません",
+            "注意朝の掲載記録なし",
+            "記録なし",
+            "",
+            "記録なし",
+            "欠測",
+            "記録なし",
+            "欠測",
+        )
+
+        def value(region, label):
+            return (
+                region.locator("div").filter(has=page.get_by_text(label, exact=True)).locator("dd")
+            )
+
+        for clock, latest in (
+            ("06:30:00", before),
+            ("07:00:00", waiting),
+            ("07:18:00", missing),
+        ):
+            early_desk["manual_now"] = f"2026-12-24T{clock}+09:00"
+            refresh.click()
+            picker.select_option("2026-12-24")
+            publish = page.get_by_role("region", name="掲載と監視")
+            attention = page.get_by_role("region", name="確認・対応する項目")
+            expect(value(publish, "07:00 朝の掲載")).to_have_text(latest[2])
+            for day, expected in {**scenes, "2026-12-24": latest}.items():
+                headline, warning, morning, integrity, extra, cell, now, now_cell = expected
+                picker.select_option(day)
+                if headline:
+                    expect(result.get_by_role("heading", level=3)).to_have_text(headline)
+                # Exactly one publication warning: the count does not hide or double it.
+                expect(attention.locator("li").filter(has_text=re.compile("掲載"))).to_have_text(
+                    [re.compile(warning)] if warning else []
+                )
+                expect(value(publish, "07:00 朝の掲載")).to_have_text(morning + integrity)
+                expect(value(publish, "現在公開中")).to_have_text(now)
+                expect(page.get_by_role("region", name="確認・承認の状況")).to_contain_text(
+                    f"朝の掲載 {extra}。"
+                )
+                for metric, shown in (("朝の掲載", cell), ("現在公開中", now_cell)):
+                    trend.get_by_role("button", name=metric, exact=True).click()
+                    row = trend.get_by_role("list", name=f"{metric}の7日推移").locator("li")
+                    bar = row.filter(has=page.locator(f'time[datetime="{day}"]'))
+                    expect(bar.locator("button > span").first).to_have_text(shown)
+                    bar.get_by_role("button").click()
+                    text = shown + "件" if shown.isdigit() else shown.replace("待ち", "結果待ち")
+                    expect(trend.locator('[aria-live="polite"]')).to_contain_text(
+                        f"{day}　{metric}　{text}"
+                    )
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 7. 号の記録だけがある1日: どの数値もなくても、推移に「未確定」を出す
+        early_desk.update(
+            manual_day="2026-12-18",
+            manual_now="2026-12-18T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 0,
+                "days": [empty_shared_day("2026-12-18", publication_integrity="UNKNOWN")],
+            },
+        )
+        refresh.click()
+        trend = page.get_by_role("region", name="配信日の推移")
+        for metric in ("現在公開中", "朝の掲載"):
+            trend.get_by_role("button", name=metric, exact=True).click()
+            expect(
+                trend.get_by_role("button", name=f"2026-12-18 {metric} 未確定", exact=True)
+            ).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 8. 号がなく監視の記録だけがある日: 07:15 でも詳細と推移が「記録なし」でそろう
+        early_desk.update(
+            manual_now="2026-12-18T07:15:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 1,
+                "days": [
+                    empty_shared_day("2026-12-17", monitor="OK", published=1, visible=1),
+                    empty_shared_day("2026-12-18", state="DONE", monitor="OK"),
+                ],
+            },
+        )
+        refresh.click()
+        for label, metric in (("07:00 朝の掲載", "朝の掲載"), ("現在公開中", "現在公開中")):
+            expect(value(publish, label)).to_have_text("記録なし")
+            trend.get_by_role("button", name=metric, exact=True).click()
+            expect(
+                trend.get_by_role("button", name=f"2026-12-18 {metric} 欠測（記録なし）")
+            ).to_have_text(re.compile("^欠測"))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 9. 朝の0件の理由: 朝が0件と確定した日だけ、朝の理由と分かる形で出す
+        reason = "締切までに承認が完了しなかった原稿が1件ありました。"
+        early_desk.update(
+            manual_day="2026-12-21",
+            manual_now="2026-12-21T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 1,
+                "days": [
+                    empty_shared_day(
+                        f"2026-12-{18 + i}",
+                        state="DONE",
+                        monitor="OK",
+                        publication_integrity=integrity,
+                        published=published,
+                        visible=visible,
+                        features=features,
+                        zero_reason=reason,
+                    )
+                    for i, (integrity, published, visible, features) in enumerate(
+                        [("UNKNOWN", None, 0, 0), ("OK", 2, 0, 0), ("OK", 0, 1, 1), ("OK", 0, 0, 0)]
+                    )
+                ],
+            },
+        )
+        refresh.click()
+        notes = trend.locator('[aria-live="polite"]')
+        for day, shown in (
+            ("2026-12-18", False),
+            ("2026-12-19", False),
+            ("2026-12-20", True),
+            ("2026-12-21", True),
+        ):
+            picker.select_option(day)
+            expect(result.get_by_text(reason)).to_have_count(int(shown))
+            for metric, zeros in (
+                ("現在公開中", ["12/21"]),
+                ("朝の掲載", ["12/20", "12/21"]),
+            ):
+                trend.get_by_role("button", name=metric, exact=True).click()
+                expect(notes.get_by_text(reason)).to_have_text(
+                    [f"{zero}（朝の掲載0件）：{reason}" for zero in zeros]
+                )
+                trend.get_by_role("button", name=f"{day} {metric}").click()
+                expect(notes.get_by_text(reason)).to_have_text(
+                    [f"朝の掲載0件の理由：{reason}"] if shown else []
+                )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # 10. 原稿0件・掲載0件: 整合性の警告がある日は、0件の理由も初回の収集の説明も出さない
+        first_run = "初回の収集で、選定に回せる素材はありませんでした。"
+        cases = [
+            # (整合性, 朝の掲載, zero_reason, 上部に出る説明)
+            ("MISSING", 0, reason, None),
+            ("MISSING", 0, None, None),
+            ("UNKNOWN", 0, reason, None),
+            ("UNKNOWN", 0, None, None),
+            ("OK", 0, reason, reason),
+            (None, 0, None, first_run),
+            (None, None, None, first_run),
+        ]
+        early_desk.update(
+            manual_day="2026-12-24",
+            manual_now="2026-12-24T08:00:00+09:00",
+            insights={
+                **orig_insights,
+                "visible_total": 0,
+                "days": [
+                    empty_shared_day(
+                        f"2026-12-{18 + i}",
+                        state="DONE",
+                        monitor="OK",
+                        received=0,
+                        drafts=0,
+                        publication_integrity=integrity,
+                        published=published,
+                        visible=published,
+                        **({"zero_reason": given} if given else {}),
+                    )
+                    for i, (integrity, published, given, _) in enumerate(cases)
+                ],
+            },
+        )
+        refresh.click()
+        trend = page.get_by_role("region", name="7日推移")
+        notes = trend.locator('[aria-live="polite"]')
+        for i, (integrity, _, _, shown) in enumerate(cases):
+            day = f"2026-12-{18 + i}"
+            picker.select_option(day)
+            expect(result).to_contain_text(f"{day} 配信分")
+            for text in (reason, first_run):
+                expect(result.get_by_text(text)).to_have_count(int(text == shown))
+            warned = integrity in ("MISSING", "UNKNOWN")
+            title = "朝の掲載が0件" if integrity == "MISSING" else "掲載整合性を確認できません"
+            expect(attention.get_by_text(title, exact=True)).to_have_count(int(warned))
+            for metric in ("現在公開中", "朝の掲載"):
+                trend.get_by_role("button", name=metric, exact=True).click()
+                expect(notes.get_by_text(reason)).to_have_text([f"12/22（朝の掲載0件）：{reason}"])
+                trend.get_by_role("button", name=f"{day} {metric}").click()
+                expect(notes).to_contain_text(f"{day}　{metric}")
+                expect(notes.get_by_text(reason)).to_have_text(
+                    [f"朝の掲載0件の理由：{reason}"] if shown == reason else []
+                )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if posts_before is not None:
             assert len(posts) == posts_before
         early_desk.update(manual_day=orig_day, manual_now=orig_now, insights=orig_insights)
@@ -1860,6 +2152,7 @@ def check(browser, out, role, width, *, early=False, shared=False):
             drafts=0,
             approved=0,
             published=None,
+            publication_integrity=None,
             visible=None,
             monitor=None,
             received=0,
@@ -1923,7 +2216,14 @@ def check(browser, out, role, width, *, early=False, shared=False):
         days = early_desk["insights"]["days"]
         days[:] = [
             dict(days[0], day="2026-12-19", published=1),
-            dict(days[1], day="2026-12-20", monitor=None, published=None),
+            dict(
+                days[1],
+                day="2026-12-20",
+                monitor=None,
+                published=None,
+                publication_integrity=None,
+                visible=None,
+            ),
         ]
 
     def route(r):
