@@ -148,10 +148,8 @@ def _make_desk(articles: list[dict[str, object]]) -> dict[str, object]:
         private_features=True,
         control=None,
         settings_snapshot=dict(
-            until="2027-01-10T23:59:59+09:00",
             limit_micro_usd=3_500_000,
             enabled=True,
-            live=True,
         ),
         articles=articles,
         sources=[],
