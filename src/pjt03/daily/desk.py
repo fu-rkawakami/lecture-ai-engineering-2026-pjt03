@@ -194,7 +194,7 @@ def _evidence_sources(row, view):
 def _retained(row, real_now):
     """A manual run has no closing date, so a saved draft without its own end is never usable."""
     if "revision" not in row:
-        return True  # Its end is set when it is saved. A held draft ends with its entry.
+        return True  # Its end is set when it is saved.
     end = row.get("retention_until")
     return type(end) is int and real_now.timestamp() < end
 
