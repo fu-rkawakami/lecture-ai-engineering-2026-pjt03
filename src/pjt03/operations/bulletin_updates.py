@@ -7,7 +7,7 @@ from itertools import zip_longest
 
 from pjt03.common.clock import JST, closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.common.rehearsal import grant_time, policy_day
+from pjt03.common.rehearsal import bind_source_end, grant_time, policy_day
 from pjt03.daily.desk import minute
 from pjt03.daily.early import WEEK_FIRST
 from pjt03.discovery import bulletins as feeds
@@ -242,6 +242,9 @@ def _resume(desk, day, binding, marker, *, only=None, counts=None):
             desk.now()
         ):
             raise Hold("EVIDENCE_CHANGED")
+        end = cache.get("retention_until")
+        for item in cache["rows"]:
+            bind_source_end(item["rights"]["event"], end)
         rows.extend(cache["rows"])
     if digest(encoded(rows)) != marker["checksum"]:
         raise Hold("EVIDENCE_CHANGED")

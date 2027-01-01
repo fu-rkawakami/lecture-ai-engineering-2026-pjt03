@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
-from pjt03.common.rehearsal import grant_time, policy_day, review_date
+from pjt03.common.rehearsal import bind_source_end, grant_time, policy_day, review_date
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
 from pjt03.discovery import cloud_notes as cloud
@@ -204,6 +204,7 @@ def _resume(desk, day, key, rule, marker, *, comparison=False, metrics=None):
     events, calls = [], {}
     for row in rows:
         auth, event = _event(key, rule, day, row)
+        bind_source_end(event.event_id, cached.get("retention_until"))
         rights = row["rights"]
         if row["product"].startswith("Claude ") != ("garden_grant" in rights):
             raise Hold("PERMISSION_CHANGED")

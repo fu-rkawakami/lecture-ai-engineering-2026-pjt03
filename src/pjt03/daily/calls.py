@@ -10,7 +10,7 @@ from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import EPOCH, JST, closed, earliest, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, digest, encoded
-from pjt03.common.rehearsal import SendRefused, policy_day, rehearsal
+from pjt03.common.rehearsal import SendRefused, policy_day, rehearsal, source_end
 from pjt03.daily import early, policy
 from pjt03.daily.desk import check_news_version, minute
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END
@@ -463,7 +463,12 @@ class Calls:
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.runtime import credential
 
-            key = credential(route.provider)
+            try:
+                key = credential(route.provider)
+            except Hold as exc:
+                if exc.reason != "RETRY_BLOCKED":
+                    raise
+                raise Pause(exc.reason, self._retry_at(route.provider)) from None
         else:
             key = os.environ.get(
                 {"openai": "PJT03_OPENAI_KEY", "google": "PJT03_GEMINI_KEY"}[route.provider]
@@ -594,6 +599,8 @@ class Calls:
         except Exception as exc:
             if window_shared and not sent and isinstance(exc, SendRefused):
                 budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
+                if exc.reason == "RETRY_BLOCKED":
+                    raise Pause(exc.reason, self._retry_at(route.provider)) from None
                 raise
             budget.settle(ticket, desk.now(), "UNKNOWN", reason="OUTCOME_UNKNOWN")
             raise Hold("OUTCOME_UNKNOWN") from None
@@ -666,6 +673,7 @@ class Calls:
             result = article_output(result, fields["treatment"], event, six=six)
             text = encoded(result).decode("utf-8")
         if millis(at) < millis(minute(self.day, 7, 15)):
+            end = source_end(event.event_id)
             store.commit(
                 dict(
                     pk="CACHE",
@@ -673,6 +681,7 @@ class Calls:
                     hash=digest(text.encode()),
                     text=text,
                     expires_at=cache_until,
+                    **({"retention_until": end} if end is not None else {}),
                 ),
                 active_grant=permit.grant,
             )

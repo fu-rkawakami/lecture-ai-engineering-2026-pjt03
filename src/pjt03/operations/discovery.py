@@ -10,6 +10,7 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, closed, earliest, ends_within, millis
 from pjt03.common.config import Hold, Source, digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily import early, funnel, pipeline
 from pjt03.daily.calls import Pause
 from pjt03.daily.desk import minute
@@ -822,6 +823,7 @@ def collect_releases(desk, day, papers):
         try:
             if not pending and not pin.get("version"):
                 raise Hold("EVIDENCE_REQUIRED")
+            bind_source_end(a.event_id, board.get("retention_until"))
             event = journal.resolve_evidence(a, cache=cache, expected_version=pin.get("version"))
             invoke = ReleaseCalls(desk, day, journal, a, req["rights"])
             invoke.validate(event, desk.now())

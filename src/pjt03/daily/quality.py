@@ -4,7 +4,7 @@ from dataclasses import asdict
 
 from pjt03.common.clock import earliest, millis
 from pjt03.common.config import digest
-from pjt03.common.rehearsal import material_end
+from pjt03.common.rehearsal import material_end, source_end
 from pjt03.daily import early
 from pjt03.editorial.paper_pilot import instruction
 from pjt03.editorial.selection import Hold, exact, plain
@@ -111,6 +111,7 @@ def save_hold(desk, day, event, draft, selection, reason, *, repairable=False):
         sample_id = first_draft_id(event.event_id)
         if desk.store.get("QA_HOLD", sample_id) or desk.store.get("QA_SCORE", sample_id):
             return
+    end = source_end(event.event_id)
     desk._commit(
         dict(
             pk="QA_HOLD",
@@ -119,6 +120,7 @@ def save_hold(desk, day, event, draft, selection, reason, *, repairable=False):
             grant=desk.permit.grant,
             review_until=until,
             expires_at=until,
+            **({"retention_until": end} if end is not None else {}),
             state="AUDIT",
             issue=reason,
             judge_profile=profile(),
@@ -188,5 +190,6 @@ def assess(desk, id, version, reason, review):
             grant=row["grant"],
             operator_log=[entry],
             expires_at=material_end(desk.permit.until) // 1000,
+            **({"retention_until": row["retention_until"]} if "retention_until" in row else {}),
         ),
     )

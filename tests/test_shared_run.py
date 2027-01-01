@@ -225,3 +225,49 @@ def test_missing_inputs_and_no_permission_to_send_never_open_connections(run, mo
         with pytest.raises(Hold, match="ROUTE_DENIED"):
             rehearsal.get().send("google", {})
     assert sent == [SOL]
+
+
+def test_draft_and_derived_copies_keep_source_retention_deadline(isolated, monkeypatch):
+    from pjt03.daily.desk import Desk
+    from pjt03.daily.revision import FIELDS, edit
+
+    real_start = datetime(2027, 1, 5, 12, tzinfo=JST)
+    isolated[1].at = real_start
+    run = begin(isolated, monkeypatch, day=date(2027, 1, 5))
+    shared_run.move(run, minute(run.day, 16))
+    run = current(isolated)
+    store, sim, _ = shared_run.session(run)
+    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert shared_run.execute(run, inputs=inputs(run, send=None, send_until=None))["state"] in (
+        "WAITING",
+        "PARTIAL",
+    )
+    assert not [c for c in calls if c != "rss"]
+    end = int((real_start + RETENTION).timestamp())
+    inbox_row = raw(store, "INBOX#cs.IR", f"ITEM#{run.day}#00000000")
+    assert inbox_row["expires_at"] == end
+    # Advance only real time by 25 days, then draft on the same simulated day.
+    isolated[1].at = real_start + timedelta(days=25)
+    shared_run.move(run, minute(run.day, 18, 3))
+    run = current(isolated)
+    store, sim, permit = shared_run.session(run)
+    calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
+    assert shared_run.execute(run, inputs=inputs(run))["state"] in ("DONE", "PARTIAL")
+    (news,) = list(store.query("NEWS", ""))
+    assert raw(store, "NEWS", news["sk"])["expires_at"] == end
+    assert news["retention_until"] == end
+    for cache_row in store.query("CACHE", ""):
+        assert raw(store, "CACHE", cache_row["sk"])["expires_at"] == end
+    # Edit must keep the original retention deadline, never extending it.
+    desk = Desk(store, sim, permit)
+    changes = {k: news["item"][k] for k in FIELDS}
+    changes["title"] += "の検討"
+    edit(desk, news["sk"], news["revision"], "article", changes, "事実確認")
+    assert raw(store, "NEWS", news["sk"])["expires_at"] == end
+    # Once the original 30-day deadline passes, both source and draft are unusable.
+    isolated[1].at = real_start + RETENTION
+    run = current(isolated)
+    expired_store, expired_sim, expired_permit = shared_run.session(run)
+    assert not expired_store.get("INBOX#cs.IR", f"ITEM#{run.day}#00000000")
+    assert not expired_store.get("NEWS", news["sk"])
+    assert not Desk(expired_store, expired_sim, expired_permit).admin()

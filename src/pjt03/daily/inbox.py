@@ -19,6 +19,7 @@ from pjt03.common.diagnostics import (
     safe_elapsed_ms,
     trial_diagnostics,
 )
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily import early
 from pjt03.daily.harvest import Harvest, HarvestError, _source, fetch
 from pjt03.daily.window import CollectionWindow, collection_window
@@ -91,6 +92,9 @@ def _snapshot(store, run, grant):
     for page in store.query(pk_for(run["purpose"]), "ITEM#" + run["day"] + "#"):
         if page["grant"] != grant:
             raise HarvestError("PURPOSE_DENIED", block=True)
+        end = page.get("retention_until")
+        for item in page["items"]:
+            bind_source_end(item["event_id"], end)
         rows.extend(page["items"])
     if digest(encoded(rows)) != run["snapshot_hash"]:
         raise HarvestError("RECOVERY_UNAVAILABLE")

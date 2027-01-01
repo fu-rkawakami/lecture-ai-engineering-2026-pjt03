@@ -402,3 +402,39 @@ def test_a_bulletin_past_its_real_end_cannot_reserve(isolated, monkeypatch):
         assert releases.allowed(binding, sender.rights, sim.now())
         with pytest.raises(Hold, match="PERMISSION_CHANGED"):
             sender(event, "select")
+
+
+@pytest.mark.parametrize(
+    "scope,reason", [("openai", "BILLING_BLOCKED"), ("dev_openai", "ROUTE_BLOCKED")]
+)
+def test_restart_refuses_unresolved_provider_stop_and_ignores_december(
+    isolated, monkeypatch, scope, reason
+):
+    from manual_case import begin
+
+    from pjt03.operations.owner_window import Window
+    from pjt03.reader.contract import ApiError
+
+    run, store, sim, _, _ = setup(isolated, monkeypatch)
+    # Seed an unresolved stop and an attempt row in run A.
+    store.commit(
+        dict(pk="PROBE_STOP", sk=scope, stopped=True, reason=reason),
+        dict(pk="PROBE#" + VIRTUAL_DUE, sk="TRY#old#1", status="SETTLED"),
+    )
+    # Stop run A, then try restarting with a new run ID.
+    rev = run.marker["revision"]
+    manual.switch(run.base, run.clock, "owner", run.marker["run_id"], enabled=False)
+    with pytest.raises(ApiError) as exc:
+        begin(isolated, monkeypatch, run_id="c" * 32, day=run.day, replace=rev)
+    assert exc.value.status == 409
+    # Explicitly clear run A's stop, and seed an unrelated December unprefixed stop.
+    base = manual.plain(run.base)
+    stop_row = base.get(run.base.prefix + "PROBE_STOP", scope)
+    base.commit(dict(stop_row, stopped=False, reason=""))
+    base.commit(dict(pk="PROBE_STOP", sk="openai", stopped=True, reason="BILLING_BLOCKED"))
+    # Restart now succeeds with a fresh run ID; old December stop is ignored and attempt rows are NOT carried over.
+    new_run = begin(isolated, monkeypatch, run_id="d" * 32, day=run.day, replace=rev)
+    new_store, _, _ = shared_run.session(new_run)
+    assert not list(new_store.query("PROBE#" + VIRTUAL_DUE, "TRY#"))
+    assert not list(new_store.query("PROBE_STOP", ""))
+    assert isinstance(new_run.base, Window)

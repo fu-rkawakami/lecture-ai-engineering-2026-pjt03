@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 
 from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
 from pjt03.discovery.board import token
@@ -328,7 +329,9 @@ def _read(store, day, ref, version, now):
     if not data or cached["expires_at"] * 1000 <= millis(now) or digest(encoded(data)) != version:
         raise Hold("EVIDENCE_CHANGED")
     try:
-        return _restore(data)
+        brief = _restore(data)
+        bind_source_end(brief.event_id, cached.get("retention_until"))
+        return brief
     except KeyError, TypeError, ValueError:
         raise Hold("EVIDENCE_CHANGED") from None
 
