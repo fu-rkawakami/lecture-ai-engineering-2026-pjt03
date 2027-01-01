@@ -226,6 +226,11 @@ def test_shared_daily_then_constraints(isolated, contract):
     fractional = deepcopy(base)
     fractional["settings_snapshot"]["until"] = "2026-12-28T00:00:00.123+09:00"
     contract.validate(fractional)
+    for names in (("until",), ("live",), ("until", "live")):
+        reduced = deepcopy(base)
+        for name in names:
+            reduced["settings_snapshot"].pop(name)
+        contract.validate(reduced)
 
     mutations = [
         lambda s: s.update(control={"limit_micro_usd": 1}),
@@ -237,10 +242,8 @@ def test_shared_daily_then_constraints(isolated, contract):
         lambda s: s.update(settings_snapshot=None),
         lambda s: s["settings_snapshot"].update(revision=1),
         lambda s: s["settings_snapshot"].update(source="arXiv cs.IR"),
-        lambda s: s["settings_snapshot"].pop("until"),
         lambda s: s["settings_snapshot"].pop("limit_micro_usd"),
         lambda s: s["settings_snapshot"].pop("enabled"),
-        lambda s: s["settings_snapshot"].pop("live"),
         lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00Z"),
         lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00"),
         lambda s: s["settings_snapshot"].update(until="2026-12-28T00:00:00+00:00"),
@@ -613,3 +616,15 @@ def test_correction_promoted_article(contract):
         bad = deepcopy(corrected)
         change(bad)
         assert not v.is_valid(bad)
+
+
+def test_manual_run_header_and_conflicts():
+    doc = yaml.safe_load(SPEC.read_text())
+    for methods in doc["paths"].values():
+        for op in methods.values():
+            (header,) = [p for p in op["parameters"] if p["in"] == "header"]
+            assert header["name"] == "X-Manual-Run"
+            assert not header.get("required")
+            assert op["responses"]["409"] == {"$ref": "#/components/responses/Conflict"}
+    codes = doc["components"]["schemas"]["ConflictError"]["properties"]["code"]["enum"]
+    assert {"RUN_CHANGED", "CHECK_REQUIRED", "UNAVAILABLE"} <= set(codes)

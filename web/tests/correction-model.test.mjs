@@ -465,7 +465,7 @@ test("helpers cover empty reason fallback, UUID v4, diffs, and all error message
   assert.match(proposalErrorMessage("VALIDATION_FAILED"), /検査/);
   assert.match(revisionErrorMessage("TARGET_AMBIGUOUS"), /項目名・文番号/);
   assert.match(conflictErrorMessage("REVISION_MISMATCH"), /破棄/);
-  assert.match(conflictErrorMessage("CHECK_REQUIRED"), /運転状態/);
+  assert.match(conflictErrorMessage("CHECK_REQUIRED"), /「更新」/);
   assert.equal(shouldDiscardSelectionsOnConflict("REVISION_MISMATCH"), true);
   assert.equal(shouldDiscardSelectionsOnConflict("DRAFT_LIMIT"), false);
   assert.deepEqual(parseCorrectionErrorBody({ code: "PAUSED", retry_at: RETRY_AT }), {

@@ -17,16 +17,17 @@ export function parseSettingsSnapshot(value: unknown): AdminSettingsSnapshot | n
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
   const { until, limit_micro_usd: limitMicroUsd, enabled, live } = obj;
-  if (typeof until !== "string" || !isValidJstDateTime(until)) return null;
+  // Older servers still send the deadline and the schedule flag. Never guess a missing one.
+  if (until !== undefined && (typeof until !== "string" || !isValidJstDateTime(until))) return null;
   if (typeof limitMicroUsd !== "number" || !Number.isInteger(limitMicroUsd) || limitMicroUsd < 0) {
     return null;
   }
-  if (typeof enabled !== "boolean" || typeof live !== "boolean") return null;
+  if (typeof enabled !== "boolean" || (live !== undefined && typeof live !== "boolean")) return null;
   return {
-    until,
+    ...(until !== undefined && { until }),
     limit_micro_usd: limitMicroUsd,
     enabled,
-    live,
+    ...(live !== undefined && { live }),
   };
 }
 

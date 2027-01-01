@@ -2,8 +2,12 @@
 
 import pytest
 from jsonschema import Draft202012Validator
+from test_early_operations import isolated as isolated
+from test_operations import call
+from test_operations import env as env
 
-from pjt03.reader.contract import ApiError, specification, validate
+from pjt03.operations import shared_run
+from pjt03.reader.contract import ApiError, specification, validate, validate_query
 
 
 def test_paths_scopes_and_response_schemas():
@@ -16,6 +20,7 @@ def test_paths_scopes_and_response_schemas():
         for method, op in methods.items()
     }
     access = {
+        ("/session", "get"): {"Reader", "Trial"},
         ("/news", "get"): {"Reader", "Review", "Monitor"},
         ("/news/{entry_id}", "get"): {"Reader", "Review", "Monitor"},
         ("/news/{entry_id}/interest", "get"): {"Reader"},
@@ -101,3 +106,57 @@ def test_recommendations_only_identify_public_targets_when_ready():
     for bad in (plan | target, plan | {"status": "READY"}, plan | {"profile_id": "other"}):
         with pytest.raises(ApiError, match="INVALID_RESPONSE"):
             validate("ReviewPage", {"plans": [bad]})
+
+
+def test_session_before_and_after_manual_run_identity(isolated):
+    validate("Session", call(isolated, "v1/session"))
+    shared_run.start(*isolated, "owner")
+    live = call(isolated, "v1/session")
+    validate("Session", live)  # servers that do not return run_id yet
+    for role in ("operator", "reader", "trial"):
+        validate("Session", {"role": role})
+
+    run = live | {"run_id": "a" * 32, "paused": False}
+    validate("Session", run)
+    validate("Session", run | {"paused": True})
+    validate("Session", {"role": "operator", "run_id": None})
+    for bad in [
+        {"role": "operator", "run_id": None, "paused": False},
+        {"role": "reader", "run_id": None},
+        {"role": "operator", "paused": True},
+        {"role": "operator", "run_id": "a" * 32},
+        run | {"run_id": "A" * 32},
+        run | {"run_id": ""},
+        run | {"paused": None},
+        run | {"role": "reader"},
+        run | {"shared_daily": False},
+        run | {"session_until": "2027-01-11T00:00:00+09:00"},
+        *({k: v for k, v in run.items() if k != name} for name in ("paused", "manual_day")),
+    ]:
+        with pytest.raises(ApiError, match="INVALID_RESPONSE"):
+            validate("Session", bad)
+
+
+def test_manual_run_header_never_becomes_a_query():
+    doc = specification()
+    used = {
+        (path, method)
+        for path, methods in doc["paths"].items()
+        for method, op in methods.items()
+        for p in op.get("parameters", ())
+        if p["in"] == "header" and p["name"] == "X-Manual-Run" and not p.get("required")
+    }
+    assert used == {
+        ("/news", "get"),
+        ("/news/{entry_id}", "get"),
+        ("/news/{entry_id}/interest", "get"),
+        ("/news/{entry_id}/interest", "post"),
+        ("/practice/{question_id}/answers", "post"),
+    }
+    for path, method in used:
+        assert doc["paths"][path][method]["responses"]["409"] == {
+            "$ref": "#/components/responses/Conflict"
+        }
+    validate_query("/news", {"q": "架空"})
+    with pytest.raises(ApiError, match="INVALID_INPUT"):
+        validate_query("/news", {"X-Manual-Run": "a" * 32})
