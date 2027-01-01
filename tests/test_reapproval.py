@@ -42,10 +42,10 @@ from pjt03.adapters.dynamo import Conflict
 from pjt03.common.clock import millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily import desk as desk_module
-from pjt03.daily import reapproval
+from pjt03.daily import quality, reapproval
 from pjt03.daily.approval import article_seal, is_approved, proof_binding
 from pjt03.daily.desk import decision_key, minute
-from pjt03.operations import manual, shared_run
+from pjt03.operations import fulltext, manual, shared_run
 
 MOVED = dict(TARGET, run=NEXT)
 OTHER = "d" * 32
@@ -252,6 +252,30 @@ def test_what_is_not_this_confirmation_is_refused(isolated, ready, changes, erro
     assert news(isolated) == before and counter(isolated) == calls
 
 
+def test_an_assessment_never_takes_a_confirmation(isolated, ready, monkeypatch):
+    """It goes another way than the decisions, so the entrance refuses it."""
+    moved(isolated)
+    reached = []
+    monkeypatch.setattr(quality, "assess", lambda *args: reached.append(args))
+    body = request(isolated, "assess", confirmed_article_format=None)
+    with pytest.raises(Hold, match="REVIEW_REQUIRED"):
+        send(isolated, body)
+    with pytest.raises(ValueError) as caught:  # The form is checked first, as everywhere.
+        send(isolated, dict(body, reapproval_confirmation="x"))
+    assert not isinstance(caught.value, Hold) and not reached
+    send(isolated, {k: v for k, v in body.items() if k != "reapproval_confirmation"})
+    assert len(reached) == 1
+
+
+@pytest.mark.parametrize("action", ["approve_question", "reject", "hide", "rewrite"])
+def test_the_desk_itself_refuses_it_for_other_decisions(isolated, ready, action):
+    moved(isolated)
+    body, before = request(isolated, action, confirmed_article_format=None), news(isolated)
+    with pytest.raises(Hold, match="REVIEW_REQUIRED"):
+        desk(isolated).decide(**body)
+    assert news(isolated) == before
+
+
 def test_a_first_approval_never_takes_a_confirmation(isolated, ready):
     moved(isolated)
     body = request(isolated)
@@ -395,6 +419,65 @@ def test_the_list_and_the_decision_close_at_the_second_that_is_shown(isolated, r
     assert offer(isolated) == given
     send(isolated, body)
     assert news(isolated)["approval"]["until"] == millis(soon)
+
+
+def full_text(isolated, publish):
+    """The real permission to publish the whole page, registered as the owner does."""
+    store = desk(isolated).store
+    row, setup = store.get("NEWS", A), store.get("SETUP", "READY")
+    rights, version = row["release"]["rights"], "e" * 64
+    until = millis(NOW + timedelta(days=10))
+    fulltext.register(
+        setup,
+        "gcp",
+        A,
+        version,
+        "https://docs.cloud.google.com/gemini/platform/example",
+        minute(DUE_DAY, 0),  # Both clocks must be past the time of issue.
+        basis="架空の許可",
+        fetch_until=until,
+        store_until=until,
+        ai_until=until,
+        publish_until=millis(publish),
+        checked=True,
+        owner_approved=True,
+    )
+    rights["version"] = row["release"]["version"] = row["evidence"]["source_version"] = version
+    fulltext.bind(setup, rights)
+    row["proof_binding"] = proof_binding(row)
+    setup["release_grants"][rights["approval"]] = digest(encoded(rights))
+    store.commit(row, setup)
+
+
+@pytest.mark.parametrize("source", ["official", "full_text", "paper"])
+@pytest.mark.parametrize("late", [0, 300])
+def test_nothing_is_saved_from_the_second_that_was_shown(isolated, monkeypatch, source, late):
+    """With the real end of each kind. It passes after the last check and before the write."""
+    key, soon = A, NOW + timedelta(hours=1, milliseconds=900)
+    if source == "paper":
+        key = paper(isolated, monkeypatch)["id"]
+    else:
+        prepare(isolated, monkeypatch, ends=(soon if source == "official" else END, END))
+        if source == "full_text":
+            full_text(isolated, soon)
+    moved(isolated, keys=(key,))
+    body, given, before = request(isolated, key=key), offer(isolated, key), news(isolated, key)
+    end = datetime.fromisoformat(given["valid_until"])
+    assert source == "paper" or end == soon.replace(microsecond=0)
+    isolated[1].at = end - timedelta(milliseconds=1)
+    commit = desk_module.Desk._commit
+
+    def then_end(self, *rows, **options):
+        isolated[1].at = end + timedelta(milliseconds=late)
+        return commit(self, *rows, **options)
+
+    monkeypatch.setattr(desk_module.Desk, "_commit", then_end)
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        send(isolated, body)
+    monkeypatch.setattr(desk_module.Desk, "_commit", commit)
+    isolated[1].at = end - timedelta(milliseconds=1)
+    assert news(isolated, key) == before
+    send(isolated, body)
 
 
 @pytest.mark.parametrize(
@@ -555,6 +638,32 @@ def test_a_history_that_does_not_explain_the_approval(isolated, ready, case):
     with pytest.raises(Hold, match="REVISION_MISMATCH"):
         send(isolated, body)
     decide(isolated, "hide")
+
+
+@pytest.mark.parametrize("bad", [-(10**18), -1, 0, True, "1", None, 10**18])
+def test_a_damaged_version_stays_with_its_article(isolated, ready, bad):
+    """However far it is from the saved one, the rest of the list is shown."""
+    moved(isolated, keys=(A, B))
+    store = desk(isolated).store
+    row = store.get("NEWS", A)
+    row["operator_log"][-1]["version"] = bad
+    save(store, row)
+    assert shown(isolated)["state"] == "APPROVED" and offer(isolated) is None
+    assert offer(isolated, B)
+    decide(isolated, "hide")
+
+
+def test_every_version_since_the_approval_is_checked(isolated, ready):
+    decide(isolated)
+    decide(isolated, "approve_question")
+    rename_run(isolated)
+    assert offer(isolated)
+    store = desk(isolated).store
+    for bad in (-(10**18), 1, 3, True):
+        row = store.get("NEWS", A)
+        row["operator_log"][-1]["version"] = bad
+        save(store, row)
+        assert offer(isolated) is None
 
 
 def test_the_store_failing_is_not_an_answer(isolated, ready, monkeypatch):

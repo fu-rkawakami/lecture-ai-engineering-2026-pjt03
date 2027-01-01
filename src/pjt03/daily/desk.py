@@ -293,8 +293,11 @@ class Desk:
             and allowed(binding, rights, at or self.now())
         )
 
-    def _commit(self, *rows, unchanged=()) -> bool:
-        """Return False only when a pending issue needs a fresh selection before writing."""
+    def _commit(self, *rows, unchanged=(), end=None) -> bool:
+        """Return False only when a pending issue needs a fresh selection before writing.
+
+        `end` is a real second from which nothing may be saved, whatever permits it still.
+        """
         self.check(self.now())
         if self.target and rows[0]["pk"] == ISSUE:
             issue, at = rows[0], self._real_at()
@@ -362,6 +365,8 @@ class Desk:
                 if not all(_retained(row, real_now) for row in rows[1:] if row["pk"] == NEWS):
                     raise Hold("PERMISSION_CHANGED")
             issue["at"] = millis(now)
+        if end is not None and self._real_at() // 1000 >= end:
+            raise Hold("PERMISSION_CHANGED")
         self.store.commit(*rows, **conditions)
         return True
 
@@ -980,7 +985,7 @@ class Desk:
             # Saved with every approval, so that an issue selected before it is selected again.
             pk, sk = APPROVAL_REVISION
             related = (*related, self.store.get(pk, sk) or dict(pk=pk, sk=sk))
-        self._commit(row, log, *related, unchanged=still_open)
+        self._commit(row, log, *related, unchanged=still_open, end=again and again.end)
 
     def select(self, rows, night, at, limit):
         """Choose an issue, or preview one, by the same rules."""

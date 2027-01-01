@@ -346,6 +346,8 @@ def route(store, clock, path, method, data):
                 value = data["reapproval_confirmation"]
                 if type(value) is not str or not re.fullmatch("[a-f0-9]{64}", value):
                     raise ValueError
+                if data.get("action") not in ("approve", "approve_both"):
+                    raise Hold("REVIEW_REQUIRED")
                 keys += " reapproval_confirmation"
             exact(data, keys)
             if type(data["confirmed"]) is not bool:

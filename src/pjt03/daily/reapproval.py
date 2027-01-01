@@ -20,6 +20,7 @@ class Offer:
     row: dict  # The draft as it is approved again.
     days: list
     approval: dict
+    end: int  # The real second that was shown. Nothing is offered or saved from then on.
 
 
 def _for_another_target(row, target):
@@ -35,9 +36,14 @@ def _backed(store, row, proof):
     entries = row["operator_log"]
     start = max(i for i, entry in enumerate(entries) if entry["action"] in _DECIDED)
     entries = entries[start:]
-    version = entries[0]["version"]
-    if [entry["version"] for entry in entries] != list(range(version, row["revision"])):
-        return False  # Something else was saved in between.
+    versions = [entry["version"] for entry in entries]
+    version = versions[0]
+    if (
+        any(type(v) is not int or v < 1 for v in versions)
+        or versions != list(range(version, version + len(versions)))
+        or row["revision"] != version + len(versions)
+    ):
+        return False  # Damaged, or something else was saved in between.
     logs = []
     for entry in entries:
         key = decision_key(store, row["sk"], entry["version"])
@@ -108,4 +114,4 @@ def propose(desk, row, now, mornings=None, binding=None):
     # Nothing here changes by reading again. The seal binds the old approval and the source.
     parts = [desk.target, row["sk"], row["revision"], row["seal"], row["grant"], proof]
     view["confirmation"] = digest(encoded(["reapproval-v1", *parts, approval["until"], view]))
-    return Offer(view, fresh, days, approval)
+    return Offer(view, fresh, days, approval, end)
