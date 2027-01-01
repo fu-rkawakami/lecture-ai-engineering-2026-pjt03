@@ -1559,6 +1559,9 @@ def _extract_reader_target_exercise(
     pre_outcome_expanded = page.locator(".outcome").count()
     pre_notes_expanded = page.locator(".notes").count()
     pre_dom_expanded = _capture_dom_views(page)
+    pre_storage = page.evaluate(
+        "JSON.stringify([{...localStorage}, {...sessionStorage}, history.state, document.cookie])"
+    )
 
     situation = _norm_ws(page.locator(".quiz p.situation").inner_text())
     choice_opts = _read_option_map(page, "どの案を選びますか？")
@@ -1673,6 +1676,7 @@ def _extract_reader_target_exercise(
         pre_notes_count=pre_notes_collapsed + pre_notes_expanded,
         pre_dom_collapsed=pre_dom_collapsed,
         pre_dom_expanded=pre_dom_expanded,
+        pre_storage=pre_storage,
         post_dom_correct=post_dom_correct,
         post_dom_wrong=post_dom_wrong,
         situation=situation,
@@ -1777,6 +1781,31 @@ def _assert_pre_answer_exercise_api(
         *[("condition", c) for c in exp["choices_to_conditions"].values()],
     ]:
         _assert_absent(screen, leak_label, pre_api_dump, leak_value)
+
+
+def _assert_pre_answer_fetched(
+    screen: str, api_log: list[dict[str, Any]], storage: str, exp: dict[str, Any]
+) -> None:
+    """Check every Reader response before the first answer, plus what the tab has stored.
+
+    The operator's desk shows answers by design, so only the Reader API is in scope.
+    """
+    first_answer = next(
+        i for i, e in enumerate(api_log) if e["path"].startswith("/api/v1/practice/")
+    )
+    seen = [e for e in api_log[:first_answer] if e["path"].startswith("/api/v1/")]
+    kinds = {e["data"].get("kind") for e in seen}
+    assert "exercise" in kinds and any(e["path"] == "/api/v1/news" for e in seen), (
+        f"{screen}: list and exercise responses were not captured"
+    )
+    fetched = json.dumps([e["data"] for e in seen], ensure_ascii=False)
+    for source, text in (("fetched", fetched), ("storage", storage)):
+        for name in ("explanation", "focus", "discussion", "rationale"):
+            _assert_absent(screen, f"{source}.{name}", text, exp[name])
+        for condition in exp["choices_to_conditions"].values():
+            _assert_absent(screen, f"{source}.condition", text, condition)
+        for key in ("solution", "answer", "rationale", "conditions", "commentary", "correct"):
+            _assert_absent(screen, f"{source}.key", text, f'"{key}"')
 
 
 def _assert_pre_answer_dom(screen: str, rt: dict[str, Any], exp: dict[str, Any]) -> None:
@@ -2282,6 +2311,12 @@ def run_browser_check(browser, out: Path, width: int) -> dict[str, Any]:
         reader_target = _extract_reader_target_exercise(
             page, harness.expected["target"], screen="reader.target"
         )
+        _assert_pre_answer_fetched(
+            "reader.target.pre_answer_fetched",
+            api_log,
+            reader_target["pre_storage"],
+            harness.expected["target"],
+        )
         assert (
             reader_target["correct_feedback"]["entry_version"]
             == det_t_api["article"]["entry_version"]
@@ -2545,6 +2580,12 @@ def run_reapproval_browser_check(browser, out: Path, width: int) -> dict[str, An
 
         reader_target = _extract_reader_target_exercise(
             page, harness.expected, screen="reader.reapproval"
+        )
+        _assert_pre_answer_fetched(
+            "reader.reapproval.pre_answer_fetched",
+            api_log,
+            reader_target["pre_storage"],
+            harness.expected,
         )
         assert (
             reader_target["correct_feedback"]["entry_version"]
