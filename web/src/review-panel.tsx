@@ -53,7 +53,7 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
           {publication && status !== "NO_CANDIDATE" && <span>{publication}</span>}
         </span>
       </span>
-      <time dateTime={date}>{date}</time>
+      <span className={ui.day}>{publication && <small>元の配信予定</small>}<time dateTime={date}>{date}</time></span>
       <ChevronDown size={17} aria-hidden />
     </summary>
   );
