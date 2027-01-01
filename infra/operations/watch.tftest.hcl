@@ -31,6 +31,7 @@ run "opt_in_required" {
   command = plan
   assert {
     condition = (
+      length(aws_cloudwatch_query_definition.operations) == 0 &&
       length(aws_lambda_function.watch) == 0 &&
       length(aws_scheduler_schedule.watch) == 0 &&
       length(aws_iam_role.watch) == 0 &&
@@ -138,5 +139,36 @@ run "daily_watch_with_active_grant" {
       ])
     )
     error_message = "Only the active daily grant may enable both monitoring schedules."
+  }
+}
+
+run "saved_queries_without_watch" {
+  command = plan
+  variables { save_log_queries = true }
+  assert {
+    condition = (
+      length(aws_cloudwatch_query_definition.operations) == 3 &&
+      length(aws_cloudwatch_query_definition.operations["failures"].log_group_names) == 2 &&
+      one(aws_cloudwatch_query_definition.operations["fetch"].log_group_names) == "/aws/lambda/pjt03-course-operations-job" &&
+      alltrue([for q in aws_cloudwatch_query_definition.operations :
+        strcontains(q.query_string, "stats count(*)") && !strcontains(q.query_string, "@message")
+      ])
+    )
+    error_message = "Save only aggregate queries scoped to existing worker logs."
+  }
+}
+
+run "saved_queries_with_watch" {
+  command = plan
+  variables {
+    save_log_queries = true
+    watch_zip_path   = "watch.tf"
+  }
+  assert {
+    condition = (
+      length(aws_cloudwatch_query_definition.operations) == 4 &&
+      one(aws_cloudwatch_query_definition.operations["delivery"].log_group_names) == "/aws/lambda/pjt03-course-operations-watch"
+    )
+    error_message = "Only include the monitor query with its dedicated log group."
   }
 }
