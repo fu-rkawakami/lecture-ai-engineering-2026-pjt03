@@ -48,7 +48,7 @@ test("parseSettingsSnapshot rejects missing, malformed, non-JST, invalid-date, a
     [],
     "string",
     {},
-    { ...valid, until: undefined },
+    { ...valid, until: null },
     { ...valid, until: "2026-12-28T00:00:00Z" },
     { ...valid, until: "2026-12-28T00:00:00+00:00" },
     { ...valid, until: "2026-02-30T12:00:00+09:00" },
@@ -58,9 +58,15 @@ test("parseSettingsSnapshot rejects missing, malformed, non-JST, invalid-date, a
     { ...valid, limit_micro_usd: "1000" },
     { ...valid, enabled: "true" },
     { ...valid, live: 1 },
+    { ...valid, live: null },
   ]) {
     assert.equal(parseSettingsSnapshot(bad), null, JSON.stringify(bad));
   }
+});
+
+test("parseSettingsSnapshot accepts a snapshot without a deadline or schedule flag", () => {
+  assert.deepEqual(parseSettingsSnapshot({ limit_micro_usd: 3000000, enabled: true }),
+    { limit_micro_usd: 3000000, enabled: true });
 });
 
 test("formatSettingsUntilJst formats JST ISO timestamp cleanly", () => {

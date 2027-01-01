@@ -1,4 +1,5 @@
 import type { Exercise } from "./api";
+import { currentRun } from "./manual-run.ts";
 
 // A 401 permits authentication and a manual retry. A 403 ends the operation.
 export function discardOnFailure(status: number) {
@@ -21,6 +22,8 @@ export function operationFor(item: Exercise) {
       prior?.entry_id === item.article.entry_id &&
       prior?.entry_version === item.article.entry_version &&
       prior?.question_version === item.question.question_version &&
+      // The same article can appear in a later run under the same identifiers.
+      prior?.run_id === currentRun() &&
       typeof prior.operation_id === "string" &&
       Date.parse(prior.operation_expires_at) > Date.now()
     ) {
@@ -43,7 +46,7 @@ export function rememberOperation(item: Exercise, operation: Exercise["operation
   try {
     sessionStorage.setItem(
       marker,
-      JSON.stringify({ ...ids, operation_expires_at: operation.operation_expires_at }),
+      JSON.stringify({ ...ids, run_id: currentRun(), operation_expires_at: operation.operation_expires_at }),
     );
   } catch {
     /* the in-memory operation can still be reused */

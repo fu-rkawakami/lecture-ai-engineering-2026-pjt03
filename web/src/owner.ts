@@ -1,7 +1,12 @@
+import { runHeaders, setCurrentRun } from "./manual-run";
 import { clearPending } from "./pending-answer";
 // The access token never enters the URL, browser storage, or the local build.
 let access = "";
 export function ownerHeaders(): Record<string, string> {
+  return { ...sessionHeaders(), ...runHeaders() };
+}
+// Only GET /session is read without naming a run.
+export function sessionHeaders(): Record<string, string> {
   return process.env.NEXT_PUBLIC_PJT03_OWNER === "1" || process.env.NEXT_PUBLIC_PJT03_OPERATIONS === "1"
     ? { Authorization: "Bearer " + access }
     : { "X-PJT03-Reader": "local" };
@@ -108,6 +113,7 @@ export async function finish() {
 export async function logout(explicit = true) {
   if (explicit) clearPending();
   access = "";
+  setCurrentRun();
   try {
     const { login, client } = await config();
     location.replace(

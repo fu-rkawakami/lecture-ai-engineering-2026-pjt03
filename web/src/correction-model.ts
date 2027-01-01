@@ -589,7 +589,7 @@ export function badRequestErrorMessage(code?: string): string {
 
 export function conflictErrorMessage(code?: string, retryAt?: string | null): string {
   const retryText = retryAt ? `（次回目安 ${formatCorrectionTimeJst(retryAt)} JST）` : "";
-  switch (code as AdminConflictCode | "CHECK_REQUIRED" | undefined) {
+  switch (code as AdminConflictCode | undefined) {
     case "REVISION_MISMATCH":
       return "原稿の版が更新されています。古い選択を破棄したため、最新状態を取得してから操作してください。";
     case "IDEMPOTENCY_CONFLICT":
@@ -617,7 +617,7 @@ export function conflictErrorMessage(code?: string, retryAt?: string | null): st
     case "INVALID_STATE":
       return "現在の原稿の状態ではこの操作を受け付けられません。最新状態を取得してください。";
     case "CHECK_REQUIRED":
-      return "運転状態が変化しました。最新状態を取得して確認してください。";
+      return "状態が変わりました。「更新」で最新の情報を取得してから操作してください。";
     default:
       return "状態が変わりました。最新の情報に更新してから操作してください。";
   }
