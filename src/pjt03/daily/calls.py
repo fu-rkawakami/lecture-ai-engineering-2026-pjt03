@@ -318,7 +318,11 @@ class Calls:
         if io is None:
             return self._call(event, stage, **fields)
         # This only narrows the deadline. It cannot renew the separate news permission.
-        end = earliest(*self._real_ends(event))
+        retained = source_end(event.event_id)
+        end = earliest(
+            *self._real_ends(event),
+            None if retained is None else retained * 1000,
+        )
         if end is None:
             return self._call(event, stage, **fields)
         token = rehearsal.set(replace(io, source_until=EPOCH + timedelta(milliseconds=end)))
@@ -558,6 +562,8 @@ class Calls:
                 raise Pause("RESERVATION_DAY_CHANGED")
         except (Hold, Pause) as exc:
             budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
+            if window_shared and isinstance(exc, Pause) and exc.reason == "RETRY_BLOCKED":
+                raise Hold(exc.reason) from None
             raise
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.owner_window import window
@@ -599,8 +605,6 @@ class Calls:
         except Exception as exc:
             if window_shared and not sent and isinstance(exc, SendRefused):
                 budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
-                if exc.reason == "RETRY_BLOCKED":
-                    raise Pause(exc.reason, self._retry_at(route.provider)) from None
                 raise
             budget.settle(ticket, desk.now(), "UNKNOWN", reason="OUTCOME_UNKNOWN")
             raise Hold("OUTCOME_UNKNOWN") from None

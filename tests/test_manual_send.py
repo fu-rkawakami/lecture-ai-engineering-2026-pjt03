@@ -416,9 +416,10 @@ def test_restart_refuses_unresolved_provider_stop_and_ignores_december(
     from pjt03.reader.contract import ApiError
 
     run, store, sim, _, _ = setup(isolated, monkeypatch)
-    # Seed an unresolved stop and an attempt row in run A.
+    # Seed an unresolved stop, a blocked discovery stop (no clear mechanism), and an attempt row.
     store.commit(
         dict(pk="PROBE_STOP", sk=scope, stopped=True, reason=reason),
+        dict(pk="DISCOVERY_STOP", sk="official", blocked=True),
         dict(pk="PROBE#" + VIRTUAL_DUE, sk="TRY#old#1", status="SETTLED"),
     )
     # Stop run A, then try restarting with a new run ID.

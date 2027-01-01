@@ -89,9 +89,6 @@ def start(store, clock, owner, *, day=None, replace=None):
         stops = {row["sk"]: row for row in old_base.query(old.prefix + "PROBE_STOP", "")}
         if any(row.get("stopped") for row in stops.values()):
             raise ApiError(409, "UNAVAILABLE")
-        for row in old_base.query(old.prefix + "DISCOVERY_STOP", ""):
-            if row.get("blocked"):
-                raise ApiError(409, "UNAVAILABLE")
         checks = [same_revision(old, ("SETUP", "READY"), last["revision"])]
         for sk in ("openai", "google", "web_search", "dev_openai", "dev_google", "dev_web_search"):
             if sk in stops:

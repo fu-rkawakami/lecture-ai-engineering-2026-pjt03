@@ -819,6 +819,7 @@ class Desk:
             reason=note,
             grant=row["grant"],
             seal=row.get("seal"),
+            **({"retention_until": row["retention_until"]} if "retention_until" in row else {}),
         )
         if warning_reviews:
             log["warning_reviews"] = warning_reviews
