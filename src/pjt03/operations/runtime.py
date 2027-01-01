@@ -60,16 +60,7 @@ def live(store=None):
     return window(store) is not None or os.environ.get("LIVE_ENABLED") == "true"
 
 
-def credential(provider):
-    from pjt03.common.rehearsal import rehearsal
-
-    if io := rehearsal.get():
-        io.check()
-        io.check_send()
-        return "isolated-transport"
-
-    if not live():
-        raise Hold("PERMISSION_DENIED")
+def _fetch_secret(provider):
     if provider == "search":
         arn = os.environ.get("SEARCH_SECRET_ARN", "")
         if (
@@ -90,6 +81,19 @@ def credential(provider):
     ):
         raise Hold("MISSING_KEY")
     return value
+
+
+def credential(provider):
+    from pjt03.common.rehearsal import rehearsal
+
+    if io := rehearsal.get():
+        io.check()
+        io.check_send()
+        return "isolated-transport"
+
+    if not live():
+        raise Hold("PERMISSION_DENIED")
+    return _fetch_secret(provider)
 
 
 @dataclass(frozen=True, kw_only=True)
