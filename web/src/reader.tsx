@@ -19,6 +19,14 @@ import { Article } from "./article";
 import { InterestButton } from "./interest";
 import { Pager } from "./pager";
 import { Lecture, lectures, Save, type Saved } from "./meta";
+import {
+  SAVED_ARTICLES_STORAGE_KEY,
+  filterSavedCards,
+  loadSavedArticleIds,
+  saveSavedArticleIds,
+  savedCatalogSummary,
+  toggleSavedArticleId,
+} from "./saved-articles";
 import { Button } from "./ui/button";
 
 const PAGE_SIZE = 10;
@@ -167,7 +175,7 @@ function Help({ daily, personal, sharedDaily }: { daily: boolean; personal: bool
           記事は回答せずに読めます。「考える問い」は採点されません。メモは任意です。以前の記事には、判断と理由を選んで採点する問題や、問いと着眼点で振り返る理解度チェックもあります。
         </p>
         <p>
-          {sharedDaily ? "手動運転の利用状況に、本人の記事閲覧と回答を集計します。" : personal ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのタブでのみ有効で、再読み込みすると消えます。
+          {sharedDaily ? "手動運転の利用状況に、本人の記事閲覧と回答を集計します。" : personal ? "回答は採点のみに使い、保存・集計しません。" : editionNotice}「あとで読む」はこのブラウザに保存されます。別端末や別ブラウザには引き継がれません。
         </p>
       </dialog>
     </>
@@ -441,11 +449,25 @@ export function Reader({
   const [issueDay, setIssueDay] = useState<string>();
   const today = manualDay ? laterDay(manualDay, issueDay)! : realDay;
   const [stored, setStored] = useState<string[]>([]);
+  const [storageAvailable, setStorageAvailable] = useState(true);
   const informed = useRef(false);
-  const [saveNotice, setSaveNotice] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<"saved" | "session-only" | null>(null);
+  useEffect(() => {
+    const initial = loadSavedArticleIds();
+    setStored(initial.ids);
+    setStorageAvailable(initial.available);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== SAVED_ARTICLES_STORAGE_KEY) return;
+      const synced = loadSavedArticleIds();
+      setStored(synced.ids);
+      setStorageAvailable(synced.available);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   useEffect(() => {
     if (!saveNotice) return;
-    const timer = window.setTimeout(() => setSaveNotice(false), 5500);
+    const timer = window.setTimeout(() => setSaveNotice(null), 5500);
     return () => window.clearTimeout(timer);
   }, [saveNotice]);
   const [savedTab, setSavedTab] = useState(false);
@@ -567,7 +589,7 @@ export function Reader({
   }
   function go(id?: string, target = page) {
     pageFocus.current = false;
-    setSaveNotice(false);
+    setSaveNotice(null);
     if (id && !location?.entry) restore.current = { scroll: window.scrollY, entry: id };
     const context = ++scope.current;
     if (id) {
@@ -590,17 +612,23 @@ export function Reader({
     return {
       active: stored.includes(key),
       onToggle: () => {
-        if (!informed.current && !stored.includes(key)) {
+        const adding = !stored.includes(key);
+        const next = toggleSavedArticleId(stored, key);
+        const result = saveSavedArticleIds(next);
+        setStorageAvailable(result.persisted);
+        setStored(result.ids);
+        if (adding && (!informed.current || !result.persisted)) {
           informed.current = true;
-          setSaveNotice(true);
+          setSaveNotice(result.persisted ? "saved" : "session-only");
         } else {
-          setSaveNotice(false);
+          setSaveNotice(null);
         }
-        setStored((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
       },
     };
   }
-  const rows = view.data?.items.filter((c) => !savedTab || stored.includes(c.entry_id)) ?? [];
+  const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
+  const rows = filterSavedCards(view.data?.items, stored, savedTab);
+  const savedSummary = savedCatalogSummary(stored, view.data, filtered);
   const total = savedTab ? rows.length : view.data?.total ?? rows.length;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const current = Math.min(page, pages);
@@ -615,7 +643,6 @@ export function Reader({
   const fresh = view.data?.issue_day === today
     ? view.data.today_count
     : rows.filter(c => c.date === today).length;
-  const filtered = Boolean(filters.q || filters.lecture_no || filters.since || filters.through);
   const detailView = Boolean(location?.entry || location?.invalid);
   const clear = (focusSearch = false) => {
     focusAfterClear.current = focusSearch;
@@ -672,7 +699,7 @@ export function Reader({
             }} />
             <button aria-current={savedTab && !detailView ? "page" : undefined} onClick={() => home(true)}>
               <Bookmark size={17} />
-              あとで読む{stored.length > 0 && <span>{stored.length}</span>}
+              あとで読む{savedSummary.badgeCount > 0 && <span>{savedSummary.badgeCount}</span>}
             </button>
           </nav>
           {!detailView && <Tools daily={daily} filters={filters} onChange={setFilters} key={toolVersion} />}
@@ -680,7 +707,11 @@ export function Reader({
       </header>
       <main className="shell">
         <div className="save-notice" role="status">
-          {saveNotice && "このタブに保存しました。再読み込みで消えます。"}
+          {saveNotice === "saved"
+            ? "このブラウザの「あとで読む」に保存しました。"
+            : saveNotice === "session-only"
+              ? "このタブに保存しました。ブラウザの保存領域を使えないため、再読み込みで消えます。"
+              : null}
         </div>
         {detailView && editionLabel}
         {!detailView && (
@@ -734,7 +765,29 @@ export function Reader({
                 <button className="text-link" onClick={() => clear(true)}>条件をクリア</button>
               </div>
             )}
-            {savedTab && <p className="saved-note">このタブで保存した記事です。再読み込みすると解除されます。</p>}
+            {savedTab && (
+              <p className="saved-note">
+                {storageAvailable
+                  ? "このブラウザに保存した記事です。"
+                  : "このタブで保存した記事です。ブラウザの保存領域を使えないため、再読み込みすると解除されます。"}
+                {savedSummary.unavailableCount > 0 && (
+                  <>
+                    {" "}現在表示できない保存済み記事が{savedSummary.unavailableCount}件あります。
+                    <button
+                      type="button"
+                      className="text-link ml-2"
+                      onClick={() => {
+                        const result = saveSavedArticleIds(savedSummary.availableIds);
+                        setStorageAvailable(result.persisted);
+                        setStored(result.ids);
+                      }}
+                    >
+                      保存一覧から除く
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
             <div className="stories">
               {visible.map((c) => (
                 <article key={c.entry_id} className="story-card">
