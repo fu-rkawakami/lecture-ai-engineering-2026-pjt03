@@ -130,12 +130,14 @@ locals {
     }] : []
   )
   # Until cutover the current run selects the ledger. Afterwards IAM pins that same prefix.
-  pinned                = var.editorial_ledger_id != null
-  manual_run            = "SIM#${coalesce(var.editorial_ledger_id, "????????????????????????????????")}#"
-  manual_setup          = local.pinned ? "MANUAL#SETUP" : "MANUAL#*"
-  owner_stop            = local.pinned ? "READ#${var.editorial_ledger_id}#owner#STOP" : null
-  owner_read_models     = local.pinned ? ["READ#${var.editorial_ledger_id}#owner#ISSUE", "READ#${var.editorial_ledger_id}#owner#NEWS"] : []
-  owner_stop_attributes = ["pk", "sk", "revision", "stopped_at"]
+  pinned                         = var.editorial_ledger_id != null
+  manual_run                     = "SIM#${coalesce(var.editorial_ledger_id, "????????????????????????????????")}#"
+  manual_setup                   = local.pinned ? "MANUAL#SETUP" : "MANUAL#*"
+  owner_stop                     = local.pinned ? "READ#${var.editorial_ledger_id}#owner#STOP" : null
+  owner_read_models              = local.pinned ? ["READ#${var.editorial_ledger_id}#owner#ISSUE", "READ#${var.editorial_ledger_id}#owner#NEWS"] : []
+  owner_stop_attributes          = ["pk", "sk", "revision", "stopped_at"]
+  owner_control_attributes       = ["pk", "sk", "revision", "paused"]
+  owner_control_audit_attributes = ["pk", "sk", "revision", "enabled", "at"]
   manual_environment = merge(
     { MANUAL_ENABLED = "true" },
     local.pinned ? { EDITORIAL_LEDGER_ID = var.editorial_ledger_id } : {}
@@ -158,9 +160,58 @@ locals {
       { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = [local.manual_setup] },
       { actions = ["dynamodb:GetItem"], keys = ["PROBE_DAY#*"] },
       { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["${local.manual_run}*"] },
-      { actions = ["dynamodb:PutItem"], keys = [for k in ["NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
+      { actions = ["dynamodb:PutItem"], keys = [for k in ["SETUP", "SOURCES", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
     ]
   }
+  # Manual control pause/resume isolates OWNER_SETUP to 4 attributes (no PutItem/DeleteItem)
+  # and writes audit entries to dedicated CONTROL_AUDIT so OWNER_CONTROL/PERMISSION,
+  # MANUAL#SETUP (including SEND), and PROBE_DAY#* remain strictly non-writable by admin.
+  manual_admin_control_access = var.manual_enabled ? [
+    {
+      Effect   = "Allow"
+      Action   = ["dynamodb:UpdateItem"]
+      Resource = local.database
+      Condition = merge(
+        {
+          Null = {
+            "dynamodb:LeadingKeys" = "false"
+            "dynamodb:Attributes"  = "false"
+          }
+          "ForAllValues:StringEquals" = merge(
+            { "dynamodb:Attributes" = local.owner_control_attributes },
+            local.pinned ? { "dynamodb:LeadingKeys" = ["${local.manual_run}OWNER_SETUP"] } : {}
+          )
+        },
+        local.pinned ? {} : {
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["${local.manual_run}OWNER_SETUP"]
+          }
+        }
+      )
+    },
+    {
+      Effect   = "Allow"
+      Action   = ["dynamodb:PutItem"]
+      Resource = local.database
+      Condition = merge(
+        {
+          Null = {
+            "dynamodb:LeadingKeys" = "false"
+            "dynamodb:Attributes"  = "false"
+          }
+          "ForAllValues:StringEquals" = merge(
+            { "dynamodb:Attributes" = local.owner_control_audit_attributes },
+            local.pinned ? { "dynamodb:LeadingKeys" = ["${local.manual_run}CONTROL_AUDIT"] } : {}
+          )
+        },
+        local.pinned ? {} : {
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["${local.manual_run}CONTROL_AUDIT"]
+          }
+        }
+      )
+    }
+  ] : []
   # Pinned owner read-model permissions:
   # - STOP forbids UpdateItem/DeleteItem and TTL attributes via IAM; overwrite prevention
   #   (attribute_not_exists) and sk format are enforced in application code.
@@ -228,7 +279,7 @@ locals {
         "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = e.keys }
       }
     } if var.manual_enabled
-  ], try(local.owner_read_access[role], [])) if role != "editor" || local.editor }
+  ], role == "admin" ? local.manual_admin_control_access : [], try(local.owner_read_access[role], [])) if role != "editor" || local.editor }
   runtime_access = {
     web = concat(local.web_access, local.december ? [local.feature_access] : [], local.shared_web_access)
     admin = concat(
