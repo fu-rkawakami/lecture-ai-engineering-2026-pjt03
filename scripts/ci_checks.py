@@ -1,7 +1,9 @@
-"""Determine which CI suites must run for changed paths."""
+"""Determine which CI suites must run for changed paths and shard pytest files."""
 
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 KEYS = ("python", "infra", "web")
 
@@ -98,13 +100,80 @@ def detect(base: str, head: str) -> dict[str, bool]:
     return plan(paths)
 
 
-def main() -> int:
-    """Print GitHub Actions output lines for BASE_SHA and HEAD_SHA."""
-    result = detect(os.environ.get("BASE_SHA", ""), os.environ.get("HEAD_SHA", ""))
-    for key in KEYS:
-        value = "true" if result[key] else "false"
-        print(f"{key}={value}")
-    return 0
+def parse_shard(spec: str) -> tuple[int, int]:
+    """Parse strict '<shard>/<total>' (1-indexed) specification."""
+    if not isinstance(spec, str):
+        raise ValueError("Shard specification must be a string")
+    parts = spec.split("/")
+    if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
+        raise ValueError(f"Invalid shard specification: {spec!r}")
+    shard, total = int(parts[0]), int(parts[1])
+    if total < 1 or shard < 1 or shard > total:
+        raise ValueError(f"Shard out of range: {spec!r}")
+    return shard, total
+
+
+def shard_tests(tests_dir: Path, shard: int, total: int) -> list[str]:
+    """Deterministically partition pytest files in tests_dir into `total` balanced shards."""
+    if total < 1 or shard < 1 or shard > total:
+        raise ValueError(f"Shard out of range: {shard}/{total}")
+    if not tests_dir.is_dir():
+        raise ValueError(f"Tests directory not found: {tests_dir}")
+
+    base = tests_dir.parent
+    candidates: list[tuple[int, str]] = []
+    for path in tests_dir.rglob("*.py"):
+        if not path.is_file():
+            continue
+        inner_parts = path.relative_to(tests_dir).parts
+        if any(part == "__pycache__" or part.startswith(".") for part in inner_parts):
+            continue
+        if not (path.name.startswith("test_") or path.name.endswith("_test.py")):
+            continue
+        rel = path.relative_to(base).as_posix()
+        if not _is_valid_path(rel):
+            raise ValueError(f"Unsafe test path: {rel!r}")
+        candidates.append((path.stat().st_size, rel))
+
+    if not candidates:
+        raise ValueError(f"No pytest files found under {tests_dir}")
+
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    loads = [0] * total
+    buckets: list[list[str]] = [[] for _ in range(total)]
+    for size, rel in candidates:
+        target = min(range(total), key=lambda idx: (loads[idx], len(buckets[idx]), idx))
+        buckets[target].append(rel)
+        loads[target] += size
+
+    selected = sorted(buckets[shard - 1])
+    if not selected:
+        raise ValueError(f"Shard {shard}/{total} has no assigned test files")
+    return selected
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print GitHub Actions output lines or execute one pytest shard."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        result = detect(os.environ.get("BASE_SHA", ""), os.environ.get("HEAD_SHA", ""))
+        for key in KEYS:
+            value = "true" if result[key] else "false"
+            print(f"{key}={value}")
+        return 0
+
+    if len(args) >= 4 and args[0] == "--exec-shard" and args[2] == "--":
+        try:
+            shard, total = parse_shard(args[1])
+            files = shard_tests(Path("tests"), shard, total)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        proc = subprocess.run([sys.executable, *args[3:], *files], check=False)
+        return proc.returncode
+
+    print(f"Unsupported arguments: {args!r}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

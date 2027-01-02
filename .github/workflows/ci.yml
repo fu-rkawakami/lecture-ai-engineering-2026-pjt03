@@ -65,11 +65,15 @@ jobs:
         run: python3 scripts/check_submission.py
 
   check:
-    name: Local Checks
+    name: Local Checks (${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 30
     needs: plan
     if: needs.plan.outputs.python == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -86,8 +90,16 @@ jobs:
       - name: Pull DynamoDB Local image
         run: docker pull amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
 
-      - name: Run local checks
-        run: make check-local
+      - name: Run lint and demo
+        if: matrix.shard == 1
+        run: |
+          make lint
+          make demo
+
+      - name: Run local tests (shard ${{ matrix.shard }}/4)
+        env:
+          SHARD: ${{ matrix.shard }}/4
+        run: make test-local-shard
 
   infra:
     name: Terraform Mock Tests
