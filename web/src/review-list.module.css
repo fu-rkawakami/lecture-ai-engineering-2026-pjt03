@@ -165,6 +165,24 @@
   border-radius: 4px;
   font-weight: 700;
 }
+.byline .unsaved {
+  margin-left: 8px;
+  color: #8c4804;
+  background: #fff1d6;
+  border: 1px solid #d89b3c;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-weight: 700;
+}
+.byline .drafting {
+  margin-left: 8px;
+  color: #164878;
+  background: #e7f1ff;
+  border: 1px solid #9dc0e8;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-weight: 700;
+}
 @media (max-width: 700px) {
-  .byline .flagged, .byline .reserve, .byline .fixes { margin-left: 5px; }
+  .byline .flagged, .byline .reserve, .byline .fixes, .byline .unsaved, .byline .drafting { margin-left: 5px; }
 }

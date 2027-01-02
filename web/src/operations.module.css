@@ -22,8 +22,25 @@
 .stats dt, .story small { font: 500 13px/1.7 sans-serif; color: var(--muted); }
 .stats dd { font-size: clamp(17px,2.3vw,21px); font-weight: 650; font-variant-numeric: tabular-nums; }
 .tabs { display: flex; border-bottom: 1px solid var(--color-line); gap: 6px; }
-.tabs button { flex: 1; max-width: 132px; padding: 12px 0; font-size: 15px; font-weight: 600; border-bottom: 3px solid transparent; }
+.tabs button { flex: 1; max-width: 132px; padding: 12px 0; font-size: 15px; font-weight: 600; border-bottom: 3px solid transparent; position: relative; }
 .tabs button[aria-pressed=true] { color: var(--color-accent); border-color: currentColor; }
+.unsavedDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #c97312;
+  margin-left: 6px;
+  vertical-align: middle;
+  flex: none;
+}
+.unsavedBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
 .tabs button:hover, .page summary:hover { color: var(--color-accent); }
 .page h2 { margin: 28px 0 8px; font-size: 21px; font-weight: 700; line-height: 1.45; font-family: inherit; }
 .count { font: 600 14px/1.6 sans-serif; color: var(--color-accent); margin-left: 14px; display: inline-block; }

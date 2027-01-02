@@ -9,16 +9,33 @@ import ui from "./review-list.module.css";
 const tabs: Record<Bucket, string> = {
   ready: "確認待ち", held: "要修正", published: "掲載", history: "非掲載", all: "すべて",
 };
-const initial: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
+export const initialReviewFilters: Filters = { bucket: "ready", query: "", kind: "all", from: "", to: "" };
 const pageSize = 10;
 const identity = (row: ReviewRow) => row.item.id;
 
-export function ReviewList({ rows, send, children }: {
-  rows: ReviewRow[]; send: Send;
+export function ReviewList({
+  rows,
+  send,
+  filter: controlledFilter,
+  onFilterChange,
+  page: controlledPage,
+  onPageChange,
+  children,
+}: {
+  rows: ReviewRow[];
+  send: Send;
+  filter?: Filters;
+  onFilterChange?: (next: Filters) => void;
+  page?: number;
+  onPageChange?: (next: number) => void;
   children: (row: ReviewRow, submit: Send) => ReactNode;
 }) {
-  const [filter, setFilter] = useState(initial);
-  const [page, setPage] = useState(1);
+  const [localFilter, setLocalFilter] = useState(initialReviewFilters);
+  const [localPage, setLocalPage] = useState(1);
+  const filter = controlledFilter ?? localFilter;
+  const setFilter = onFilterChange ?? setLocalFilter;
+  const page = controlledPage ?? localPage;
+  const setPage = onPageChange ?? setLocalPage;
   const [calendar, setCalendar] = useState(false);
   const [advance, setAdvance] = useState<string[] | null>(null);
   const edited = useRef(new Set<string>());
@@ -118,7 +135,7 @@ export function ReviewList({ rows, send, children }: {
       <div className={ui.meta}>
         <span aria-live="polite">{matches.length ? (start+1) + "–" + (start+shown.length) + " / " : ""}{matches.length}件
           {(from || to) && "　" + (from || "") + " ～ " + (to || "")}</span>
-        {active && <button type="button" onClick={() => update({...initial, bucket})}><X size={14} aria-hidden />条件をクリア</button>}
+        {active && <button type="button" onClick={() => update({...initialReviewFilters, bucket})}><X size={14} aria-hidden />条件をクリア</button>}
       </div>
       {bucket === "held" && <small>照合で指摘があり修正が必要な原稿と、改稿・再照合の完了待ちの原稿です。</small>}
       {slots && <p className={ui.slots} role="status">
