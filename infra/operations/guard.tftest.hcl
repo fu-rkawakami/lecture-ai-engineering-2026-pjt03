@@ -750,7 +750,14 @@ run "pinned_owner_ledger" {
               startswith(key, "SIM#${var.editorial_ledger_id}#") || contains(["MANUAL#SETUP", "PROBE_DAY#*", "PROBE_DAY#????-??-??"], key)
             ]), false) ||
             try(
-              rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] == ["READ#${var.editorial_ledger_id}#owner#STOP"] &&
+              length(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) > 0 &&
+              alltrue([for key in rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] :
+                contains([
+                  "READ#${var.editorial_ledger_id}#owner#STOP",
+                  "READ#${var.editorial_ledger_id}#owner#ISSUE",
+                  "READ#${var.editorial_ledger_id}#owner#NEWS",
+                ], key)
+              ]) &&
               !contains(keys(rule.Condition), "ForAllValues:StringLike"),
               false
             )
@@ -758,7 +765,7 @@ run "pinned_owner_ledger" {
         ) if rule.Action != "secretsmanager:GetSecretValue" && !try(toset(rule.Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]), false)
       ])
     ])
-    error_message = "No owner role may retain an unscoped table grant, a wildcard across old ledgers, or any READ# key other than exact owner STOP."
+    error_message = "No owner role may retain an unscoped table grant, a wildcard across old ledgers, or any READ# key other than exact owner STOP/ISSUE/NEWS."
   }
   assert {
     condition = (
@@ -795,24 +802,68 @@ run "pinned_owner_ledger" {
       ] if rule.Effect == "Allow" && toset(rule.Action) != toset(["logs:CreateLogStream", "logs:PutLogEvents"])
       ])) == toset(concat(
       ["dynamodb:GetItem MANUAL#SETUP", "dynamodb:ConditionCheckItem MANUAL#SETUP"],
-      ["dynamodb:GetItem READ#${var.editorial_ledger_id}#owner#STOP"],
+      [
+        "dynamodb:GetItem READ#${var.editorial_ledger_id}#owner#STOP",
+        "dynamodb:ConditionCheckItem READ#${var.editorial_ledger_id}#owner#STOP",
+      ],
+      [for pair in setproduct(
+        ["GetItem", "Query", "ConditionCheckItem"],
+        ["ISSUE", "NEWS"]
+      ) : "dynamodb:${pair[0]} READ#${var.editorial_ledger_id}#owner#${pair[1]}"],
       [for pair in setproduct(
         ["GetItem", "Query", "ConditionCheckItem"],
         ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"]
       ) : "dynamodb:${pair[0]} SIM#${var.editorial_ledger_id}#${pair[1]}"],
       [for key in ["OP", "STATS"] : "dynamodb:PutItem SIM#${var.editorial_ledger_id}#${key}"]
     )), false)
-    error_message = "The pinned reader may write only receipts and usage, and may read only the listed owner keys plus exact STOP."
+    error_message = "The pinned reader may write only receipts and usage, and may read only the listed owner keys plus exact STOP/ISSUE/NEWS."
   }
-  # Web and editor may only GetItem on exact owner STOP, with exact Effect, Resource, and Condition keys.
+  # Editor may only GetItem on exact owner STOP (no ISSUE or NEWS access).
   assert {
-    condition = alltrue([
-      for policy in [
-        aws_iam_role_policy.runtime["web"].policy,
-        aws_iam_role_policy.editor[0].policy,
-        ] : try(
+    condition = try(
+      one([
+        for rule in jsondecode(aws_iam_role_policy.editor[0].policy).Statement : {
+          effect    = rule.Effect
+          resource  = rule.Resource
+          actions   = toset(rule.Action)
+          cond_keys = toset(keys(rule.Condition))
+          null_keys = toset(keys(rule.Condition.Null))
+          null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
+          eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
+          keys      = rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
+          } if anytrue([for k in coalesce(
+            try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+            try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+            []
+        ) : startswith(k, "READ#")])
+        ]) == {
+        effect    = "Allow"
+        resource  = local.database
+        actions   = toset(["dynamodb:GetItem"])
+        cond_keys = toset(["Null", "ForAllValues:StringEquals"])
+        null_keys = toset(["dynamodb:LeadingKeys"])
+        null_key  = "false"
+        eq_keys   = toset(["dynamodb:LeadingKeys"])
+        keys      = ["READ#${var.editorial_ledger_id}#owner#STOP"]
+      },
+      false
+    )
+    error_message = "Pinned editor READ# access must match exact Allow GetItem on exact owner STOP only."
+  }
+  # Web READ# access must match exact Allow GetItem/ConditionCheckItem on STOP and GetItem/Query/ConditionCheckItem on ISSUE/NEWS (never writes).
+  assert {
+    condition = (
+      try(length([
+        for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement : rule
+        if anytrue([for k in coalesce(
+          try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+          try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+          []
+        ) : startswith(k, "READ#")])
+      ]) == 2, false) &&
+      try(
         one([
-          for rule in jsondecode(policy).Statement : {
+          for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement : {
             effect    = rule.Effect
             resource  = rule.Resource
             actions   = toset(rule.Action)
@@ -821,7 +872,7 @@ run "pinned_owner_ledger" {
             null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
             eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
             keys      = rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
-            } if anytrue([for k in coalesce(
+            } if !contains(rule.Action, "dynamodb:Query") && anytrue([for k in coalesce(
               try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
               try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
               []
@@ -829,7 +880,7 @@ run "pinned_owner_ledger" {
           ]) == {
           effect    = "Allow"
           resource  = local.database
-          actions   = toset(["dynamodb:GetItem"])
+          actions   = toset(["dynamodb:GetItem", "dynamodb:ConditionCheckItem"])
           cond_keys = toset(["Null", "ForAllValues:StringEquals"])
           null_keys = toset(["dynamodb:LeadingKeys"])
           null_key  = "false"
@@ -837,11 +888,39 @@ run "pinned_owner_ledger" {
           keys      = ["READ#${var.editorial_ledger_id}#owner#STOP"]
         },
         false
+      ) &&
+      try(
+        one([
+          for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement : {
+            effect    = rule.Effect
+            resource  = rule.Resource
+            actions   = toset(rule.Action)
+            cond_keys = toset(keys(rule.Condition))
+            null_keys = toset(keys(rule.Condition.Null))
+            null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
+            eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
+            keys      = toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"])
+            } if contains(rule.Action, "dynamodb:Query") && anytrue([for k in coalesce(
+              try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+              try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+              []
+          ) : startswith(k, "READ#")])
+          ]) == {
+          effect    = "Allow"
+          resource  = local.database
+          actions   = toset(["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"])
+          cond_keys = toset(["Null", "ForAllValues:StringEquals"])
+          null_keys = toset(["dynamodb:LeadingKeys"])
+          null_key  = "false"
+          eq_keys   = toset(["dynamodb:LeadingKeys"])
+          keys      = toset(["READ#${var.editorial_ledger_id}#owner#ISSUE", "READ#${var.editorial_ledger_id}#owner#NEWS"])
+        },
+        false
       )
-    ])
-    error_message = "Pinned web and editor STOP access must match exact Allow GetItem on exact owner STOP without extra conditions."
+    )
+    error_message = "Pinned web READ# statements must match exact Allow GetItem/ConditionCheckItem on STOP and GetItem/Query/ConditionCheckItem on ISSUE/NEWS."
   }
-  # Admin STOP access must have exact Effect, Resource, Condition keys, and isolate PutItem to strictly 4 non-TTL attributes.
+  # Admin READ# access must match exact STOP statements plus read-only GetItem/Query on ISSUE/NEWS (never writes ISSUE/NEWS).
   assert {
     condition = (
       try(length([
@@ -851,7 +930,7 @@ run "pinned_owner_ledger" {
           try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
           []
         ) : startswith(k, "READ#")])
-      ]) == 2, false) &&
+      ]) == 3, false) &&
       try(
         one([
           for rule in jsondecode(aws_iam_role_policy.runtime["admin"].policy).Statement : {
@@ -863,7 +942,7 @@ run "pinned_owner_ledger" {
             null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
             eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
             keys      = rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
-            } if !contains(rule.Action, "dynamodb:PutItem") && anytrue([for k in coalesce(
+            } if contains(rule.Action, "dynamodb:ConditionCheckItem") && anytrue([for k in coalesce(
               try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
               try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
               []
@@ -911,9 +990,37 @@ run "pinned_owner_ledger" {
           attrs     = toset(["pk", "sk", "revision", "stopped_at"])
         },
         false
+      ) &&
+      try(
+        one([
+          for rule in jsondecode(aws_iam_role_policy.runtime["admin"].policy).Statement : {
+            effect    = rule.Effect
+            resource  = rule.Resource
+            actions   = toset(rule.Action)
+            cond_keys = toset(keys(rule.Condition))
+            null_keys = toset(keys(rule.Condition.Null))
+            null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
+            eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
+            keys      = toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"])
+            } if contains(rule.Action, "dynamodb:Query") && anytrue([for k in coalesce(
+              try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+              try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+              []
+          ) : startswith(k, "READ#")])
+          ]) == {
+          effect    = "Allow"
+          resource  = local.database
+          actions   = toset(["dynamodb:GetItem", "dynamodb:Query"])
+          cond_keys = toset(["Null", "ForAllValues:StringEquals"])
+          null_keys = toset(["dynamodb:LeadingKeys"])
+          null_key  = "false"
+          eq_keys   = toset(["dynamodb:LeadingKeys"])
+          keys      = toset(["READ#${var.editorial_ledger_id}#owner#ISSUE", "READ#${var.editorial_ledger_id}#owner#NEWS"])
+        },
+        false
       )
     )
-    error_message = "Pinned admin STOP statements must match exact Allow GetItem/ConditionCheckItem and 4-attribute PutItem on exact STOP without extra conditions."
+    error_message = "Pinned admin READ# statements must match exact STOP read/4-attr PutItem plus read-only GetItem/Query on ISSUE/NEWS."
   }
 }
 
