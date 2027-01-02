@@ -5,6 +5,7 @@ from functools import partial
 
 from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.config import Hold, digest, encoded
+from pjt03.daily.read_model import read_guards
 from pjt03.operations import trial
 from pjt03.operations.releases import last_second
 from pjt03.reader.contract import ApiError
@@ -88,7 +89,7 @@ def state(desk, clock, subject, key, entry_version, interested=None):
         total.update(count=count, expires_at=expires)
         # Purging evidence can change the storage revision without changing
         # the public version. Pin the actual record that passed publication checks.
-        guards = (("NEWS", key, news["revision"]),)
+        guards = read_guards(store, key, news)
         if daily:
             guards += ((trial.CONFIG, trial._id(subject), None),)
         still_counted = partial(_still_counted, still_open, expires)

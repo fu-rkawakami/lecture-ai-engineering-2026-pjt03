@@ -376,14 +376,18 @@ def test_feed_rule_revoke_is_4way_atomic_and_blocks_all_reads_and_forward_ops(
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         rc.validate(dummy_event, d_tampered.now())
 
-    # 6. Check order: absent STOP never bypasses missing permissions (bad seal still fails).
+    # 6. Check order: absent STOP never bypasses missing permissions (bad seal on READ#NEWS fails).
+    from pjt03.daily.read_model import read_news_sk
+
     b_row = d_tampered.store.get("NEWS", B)
-    bad_b = dict(b_row, seal="0" * 64)
-    _put_scoped_row(d_tampered.store, bad_b)
+    news_pk = read_pk(RUN, "NEWS")
+    b_read_sk = read_news_sk(B, b_row["published_revision"], question=False)
+    b_read_orig = raw_item(base, news_pk, b_read_sk)
+    base.client.put_item(TableName=base.table, Item=pack(dict(b_read_orig, seal="0" * 64)))
     with pytest.raises(Hold, match="UNAVAILABLE"):
         d_tampered.publication(B)
-    # Restore B.
-    _put_scoped_row(d_tampered.store, b_row)
+    # Restore READ#NEWS/B.
+    base.client.put_item(TableName=base.table, Item=pack(b_read_orig))
 
     # 7. Malformed digest in rights fails closed.
     assert source_digests_for_rights({"rule_id": "not-hex"}) is None

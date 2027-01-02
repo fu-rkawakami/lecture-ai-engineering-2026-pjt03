@@ -872,31 +872,57 @@ def test_read_news_body_and_question_clamp_to_news_physical_end_under_inputs_and
     assert raw_body["expires_at"] == raw_news_1["expires_at"]
     assert raw_body["retention_until"] == raw_news_1["expires_at"]
 
-    # Day 2 publish (#Q row): clamp even shorter to short_end_q (NOW + 2d).
+    # Day 2 publish (#Q row):
+    # First verify M4-2: attempting to clamp SIM#NEWS shorter than existing READ#NEWS body
+    # (short_end_q < short_end) is rejected with Hold("PERMISSION_CHANGED") so SIM#NEWS never
+    # expires earlier than the immutable READ#NEWS body!
     decide(isolated, "approve_question", A)
     short_end_q = NOW + timedelta(days=2)
     move(isolated, 7, 0, NEXT_DAY)
     if clamp_source == "inputs_retention_until":
-        inputs2 = Inputs(
+        inputs_shorter = Inputs(
             as_of=minute(NEXT_DAY, 7),
             until=NOW + timedelta(days=20),
             retention_until=short_end_q,
         )
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            shared_run.execute(current(isolated), inputs=inputs_shorter)
+    elif clamp_source == "inputs_until":
+        inputs_shorter = Inputs(as_of=minute(NEXT_DAY, 7), until=short_end_q)
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            shared_run.execute(current(isolated), inputs=inputs_shorter)
+    else:
+        d_bad = desk(isolated)
+        d_bad.store.bound_end(A, int(short_end_q.timestamp()))
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            d_bad.publish()
+    assert not raw_item(
+        base, news_pk, read_news_sk(A, raw_news_1["published_revision"], question=True)
+    )
+
+    # Publishing Day 2 (#Q row) at the same real-clock end (short_end) on the next slot succeeds and clamps #Q cleanly.
+    move(isolated, 7, 5, NEXT_DAY)
+    if clamp_source == "inputs_retention_until":
+        inputs2 = Inputs(
+            as_of=minute(NEXT_DAY, 7, 5),
+            until=NOW + timedelta(days=20),
+            retention_until=short_end,
+        )
         res2 = shared_run.execute(current(isolated), inputs=inputs2)
         assert res2["state"] == "NO_PUBLICATION"
     elif clamp_source == "inputs_until":
-        inputs2 = Inputs(as_of=minute(NEXT_DAY, 7), until=short_end_q)
+        inputs2 = Inputs(as_of=minute(NEXT_DAY, 7, 5), until=short_end)
         res2 = shared_run.execute(current(isolated), inputs=inputs2)
         assert res2["state"] == "NO_PUBLICATION"
     else:
         d_pub2 = desk(isolated)
-        d_pub2.store.bound_end(A, int(short_end_q.timestamp()))
+        d_pub2.store.bound_end(A, int(short_end.timestamp()))
         d_pub2.publish()
 
     raw_news_2 = raw_item(base, d.store.partition("NEWS"), A)
     q_sk = read_news_sk(A, raw_news_1["published_revision"], question=True)
     raw_q = raw_item(base, news_pk, q_sk)
-    assert raw_news_2["expires_at"] == int(short_end_q.timestamp())
+    assert raw_news_2["expires_at"] == int(short_end.timestamp())
     assert raw_q["expires_at"] == raw_news_2["expires_at"]
     assert raw_q["retention_until"] == raw_news_2["expires_at"]
 

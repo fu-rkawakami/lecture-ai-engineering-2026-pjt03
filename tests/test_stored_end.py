@@ -59,8 +59,21 @@ class Shelf:
         return day["published"], day["visible"], chosen.get(self.key)
 
     def shorten(self, field, end):
+        ts = int(end.timestamp())
         row = self.store.get("NEWS", self.key)
-        self.store.commit(dict(row, **{field: int(end.timestamp())}))
+        if getattr(self.store, "target", None) is not None and field == "retention_until":
+            from pjt03.adapters.dynamo import pack
+            from pjt03.daily.read_model import read_news_sk, read_pk
+
+            news_pk = read_pk(self.store.target["ledger"], "NEWS")
+            body_sk = read_news_sk(self.key, row["published_revision"], question=False)
+            body = self.store.get(news_pk, body_sk)
+            if body:
+                self.store.client.put_item(
+                    TableName=self.store.table,
+                    Item=pack(dict(body, pk=news_pk, expires_at=ts, retention_until=ts)),
+                )
+        self.store.commit(dict(row, **{field: ts}))
 
     def text_shown(self):
         """Whether the operator's screen still holds any of this article's own text."""

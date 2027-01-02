@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
 
-from pjt03.adapters.dynamo import Conflict
+from pjt03.adapters.dynamo import Conflict, Store
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, closed, earliest, millis, moment, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
@@ -35,16 +35,29 @@ from pjt03.daily.publication import (
     read_issue,
 )
 from pjt03.daily.read_model import (
+    ReadModelArticle,
     any_source_stopped,
     article_stop_write,
     build_read_model_rows,
     check_tx_limits,
+    find_read_news_body_for_takedown,
     is_article_stopped,
     is_legacy_article_id,
+    is_source_stopped,
     legacy_article_days,
     legacy_article_matches,
     legacy_issue_matches,
+    read_model_item,
+    read_news_sk,
+    read_pk,
     real_now_ms,
+    stop_pk,
+    takedown_decision_key,
+    takedown_versions,
+    valid_issue_sk,
+    valid_read_issue_row,
+    valid_read_news_body_row,
+    valid_read_news_question_row,
     validate_legacy_issues,
 )
 from pjt03.editorial.flags import review_flags
@@ -942,6 +955,38 @@ class Desk:
         review=None,
     ):
         row = self.store.get(NEWS, id)
+        if not row and action == "hide" and stop_pk(self.store) is not None:
+            now = self.now()
+            self.check(now)
+            if (
+                confirmed_article_format is not None
+                or warning_reviews is not None
+                or reapproval_confirmation is not None
+            ):
+                raise Hold("INVALID_ACTION")
+            read_body = find_read_news_body_for_takedown(
+                self.store, id, expected_grant=self.permit.grant
+            )
+            if read_body is None or version not in takedown_versions(self.store, id, read_body):
+                raise Hold("REVISION_MISMATCH")
+            note = plain(reason, jp=False)
+            stop_rows, stop_checks = article_stop_write(
+                self.store, id, real_now_ms(self.store, now)
+            )
+            key = takedown_decision_key(self.store, id, version, now, suffix="HIDE")
+            log = dict(
+                **key,
+                at=millis(now),
+                action="hide",
+                confirmed=confirmed is True,
+                reason=note,
+                grant=self.permit.grant,
+                seal=read_body.get("seal"),
+                real_at=self._real_at(),
+                read_model_only=True,
+            )
+            self._commit(log, *stop_rows, unchanged=stop_checks)
+            return
         if not row or "archived_at" in row or row["revision"] != version:
             raise Hold("REVISION_MISMATCH")
         if not self._known(row):
@@ -1287,6 +1332,14 @@ class Desk:
                 purpose=self.permit.purpose, target_day=row.get("listed"), error_type=error_type
             )
 
+    def _uses_read_model(self) -> bool:
+        """Whether reader paths use pinned owner READ#ISSUE/READ#NEWS/READ#STOP partitions."""
+        return (
+            type(self.target) is dict
+            and self.target.get("readers") == "owner"
+            and stop_pk(self.store) is not None
+        )
+
     def _legacy_issues(self):
         """Return validated CURRENT.legacy_issues on a pinned owner ledger, or None."""
         run = getattr(self.store, "run", None)
@@ -1299,14 +1352,7 @@ class Desk:
     def detail(self, id):
         return self.publication(id)[0]
 
-    def publication(self, id):
-        """Return the public projection and its exact backing row for conditional writes."""
-        legacy_issues = self._legacy_issues()
-        legacy_days = (
-            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
-            if legacy_issues is not None
-            else {}
-        )
+    def _publication_legacy(self, id, legacy_issues, legacy_days):
         row = self.store.get(NEWS, id)
         if not row or "archived_at" in row or not self._known(row) or row["state"] != "PUBLISHED":
             raise Hold("UNAVAILABLE")
@@ -1328,6 +1374,190 @@ class Desk:
             raise Hold("UNAVAILABLE")
         return _view(row), row
 
+    def _check_legacy_read_model_collision(
+        self, legacy_issues, legacy_days, raw_issues, raw_news=()
+    ):
+        """Fail closed if any READ#ISSUE or READ#NEWS overlaps CURRENT.legacy_issues."""
+        if legacy_issues is None:
+            return
+        for raw_issue in raw_issues:
+            if not isinstance(raw_issue, dict):
+                continue
+            if type(raw_issue.get("sk")) is str and raw_issue["sk"] in legacy_issues:
+                raise Hold("PURPOSE_DENIED")
+            ids = raw_issue.get("ids")
+            if isinstance(ids, list) and any(
+                type(eid) is str and eid in legacy_days for eid in ids
+            ):
+                raise Hold("PURPOSE_DENIED")
+            updates = raw_issue.get("question_updates")
+            if isinstance(updates, list) and any(
+                isinstance(entry, dict)
+                and type(entry.get("id")) is str
+                and entry["id"] in legacy_days
+                for entry in updates
+            ):
+                raise Hold("PURPOSE_DENIED")
+        for raw_n in raw_news:
+            if not isinstance(raw_n, dict):
+                continue
+            if (type(raw_n.get("listed")) is str and raw_n["listed"] in legacy_issues) or (
+                type(raw_n.get("id")) is str and raw_n["id"] in legacy_days
+            ):
+                raise Hold("PURPOSE_DENIED")
+
+    def _publication_read_model(self, id):
+        legacy_issues = self._legacy_issues()
+        legacy_days = (
+            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
+            if legacy_issues is not None
+            else {}
+        )
+        ledger_id = self.target["ledger"]
+        issue_pk = read_pk(ledger_id, "ISSUE")
+        news_pk = read_pk(ledger_id, "NEWS")
+        stop = stop_pk(self.store)
+
+        if type(id) is str and id in legacy_days:
+            raw_issues = list(self.store.query(issue_pk, ""))
+            try:
+                self._check_legacy_read_model_collision(legacy_issues, legacy_days, raw_issues)
+            except Hold:
+                raise Hold("UNAVAILABLE") from None
+            if id and any(self.store.query(news_pk, id + "#")):
+                raise Hold("UNAVAILABLE")
+            return self._publication_legacy(id, legacy_issues, legacy_days)
+
+        if type(id) is not str or not id:
+            raise Hold("UNAVAILABLE")
+        raw_issues = list(self.store.query(issue_pk, ""))
+        try:
+            self._check_legacy_read_model_collision(legacy_issues, legacy_days, raw_issues)
+        except Hold:
+            raise Hold("UNAVAILABLE") from None
+
+        body_matches = []
+        question_matches = []
+        for raw_issue in raw_issues:
+            if not valid_read_issue_row(
+                raw_issue,
+                expected_pk=issue_pk,
+                expected_grant=self.permit.grant,
+                expected_target=self.target,
+            ):
+                continue
+            for rank, (eid, seal, first_rev) in enumerate(
+                zip(
+                    raw_issue["ids"],
+                    raw_issue["seals"],
+                    raw_issue["first_revisions"],
+                    strict=True,
+                ),
+                1,
+            ):
+                if eid == id:
+                    body_matches.append((raw_issue, rank, seal, first_rev))
+            for entry in raw_issue.get("question_updates", ()):
+                if entry["id"] == id:
+                    question_matches.append((raw_issue, entry))
+
+        if len(body_matches) != 1:
+            raise Hold("UNAVAILABLE")
+
+        issue, rank, seal, first_rev = body_matches[0]
+        try:
+            body_sk = read_news_sk(id, first_rev, question=False)
+        except Hold:
+            raise Hold("UNAVAILABLE") from None
+        body = self.store.get(news_pk, body_sk)
+        real_now = utc(self.store.run.clock.now())
+        if not valid_read_news_body_row(
+            body,
+            issue,
+            expected_pk=news_pk,
+            expected_grant=self.permit.grant,
+            expected_target=self.target,
+            real_now=real_now,
+        ):
+            raise Hold("UNAVAILABLE")
+        if body["rank"] != rank or body["seal"] != seal:
+            raise Hold("UNAVAILABLE")
+
+        self.check(self.now(), body["grant"])
+        if is_article_stopped(self.store, id) or any(
+            is_source_stopped(self.store, d) for d in body["source_digests"]
+        ):
+            raise Hold("UNAVAILABLE")
+
+        active_q = None
+        active_q_issue = None
+        question_phys_rev = None
+        try:
+            q_sk = read_news_sk(id, first_rev, question=True)
+        except Hold:
+            q_sk = None
+        if q_sk is not None:
+            phys_q = Store.get(self.store, news_pk, q_sk)
+            if phys_q:
+                q_rev = phys_q.get("revision")
+                if type(q_rev) is not int or q_rev < 1:
+                    raise Hold("UNAVAILABLE")
+                question_phys_rev = q_rev
+                if not question_matches and valid_issue_sk(phys_q.get("scheduled_for")):
+                    # Handle a publish that landed between the READ#ISSUE query and phys_q read.
+                    late_issue = self.store.get(issue_pk, phys_q["scheduled_for"])
+                    if valid_read_issue_row(
+                        late_issue,
+                        expected_pk=issue_pk,
+                        expected_grant=self.permit.grant,
+                        expected_target=self.target,
+                    ):
+                        for entry in late_issue.get("question_updates", ()):
+                            if entry["id"] == id:
+                                question_matches.append((late_issue, entry))
+                if len(question_matches) == 1:
+                    q_issue, qu_entry = question_matches[0]
+                    if valid_read_news_question_row(
+                        phys_q,
+                        body,
+                        q_issue,
+                        qu_entry,
+                        expected_pk=news_pk,
+                        expected_grant=self.permit.grant,
+                        expected_target=self.target,
+                        real_now=real_now,
+                    ) and not any(
+                        is_source_stopped(self.store, d) for d in phys_q["source_digests"]
+                    ):
+                        active_q = phys_q
+                        active_q_issue = q_issue
+
+        item = read_model_item(body, active_q)
+        backing = ReadModelArticle(
+            issue_pk=issue_pk,
+            news_pk=news_pk,
+            stop_pk=stop,
+            article_id=id,
+            body=body,
+            issue=issue,
+            question=active_q,
+            question_issue=active_q_issue,
+            question_physical_revision=question_phys_rev,
+        )
+        return item, backing
+
+    def publication(self, id):
+        """Return the public projection and its exact backing row for conditional writes."""
+        if self._uses_read_model():
+            return self._publication_read_model(id)
+        legacy_issues = self._legacy_issues()
+        legacy_days = (
+            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
+            if legacy_issues is not None
+            else {}
+        )
+        return self._publication_legacy(id, legacy_issues, legacy_days)
+
     def answer(self, id, version, choice, reason):
         item = self.detail(id)
         quiz = item["question"]
@@ -1335,11 +1565,47 @@ class Desk:
             raise Hold("UNAVAILABLE")
         return item, feedback(quiz, choice, reason)
 
+    def _issue_order_read_model(self):
+        legacy_issues = self._legacy_issues()
+        legacy_days = (
+            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
+            if legacy_issues is not None
+            else {}
+        )
+        days, placed = {}, set()
+        if legacy_issues is not None:
+            for legacy_day, legacy in legacy_issues.items():
+                places = {entry["id"]: entry["rank"] for entry in legacy["entries"]}
+                days[legacy_day] = places
+                placed.update(places)
+        ledger_id = self.target["ledger"]
+        issue_pk = read_pk(ledger_id, "ISSUE")
+        raw_issues = list(self.store.query(issue_pk, ""))
+        self._check_legacy_read_model_collision(legacy_issues, legacy_days, raw_issues)
+        for raw_issue in raw_issues:
+            day = raw_issue.get("sk") if isinstance(raw_issue, dict) else None
+            if not valid_read_issue_row(
+                raw_issue,
+                expected_pk=issue_pk,
+                expected_grant=self.permit.grant,
+                expected_target=self.target,
+            ):
+                continue
+            places = {
+                key: place for place, key in enumerate(raw_issue["ids"], 1) if key not in placed
+            }
+            if places:
+                days[day] = places
+                placed.update(places)
+        return {day: sorted(days[day], key=days[day].get) for day in sorted(days, reverse=True)}
+
     def issue_order(self):
         """The place of every article that was ever listed, whether or not it may still be read.
 
         A page that was cut off after an article goes on from here. Nothing is shown because of it.
         """
+        if self._uses_read_model():
+            return self._issue_order_read_model()
         days, placed = {}, set()
         for issue in self.store.query(ISSUE, ""):
             ids, whose = issue.get("ids"), issue.get("grant")
@@ -1399,6 +1665,235 @@ class Desk:
                 continue
             return today, issues, rows, had_article
 
+    def _listing_read_model(self, start, end, number, q):
+        legacy_issues = self._legacy_issues()
+        legacy_days = (
+            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
+            if legacy_issues is not None
+            else {}
+        )
+        ledger_id = self.target["ledger"]
+        issue_pk = read_pk(ledger_id, "ISSUE")
+        news_pk = read_pk(ledger_id, "NEWS")
+
+        for attempt in range(2):
+            today = self.now().date().isoformat()
+            raw_read_issues = list(self.store.query(issue_pk, ""))
+            raw_read_news = list(Store.query(self.store, news_pk, ""))
+            real_now_ts = self.store.run.clock.now().timestamp()
+            read_issue_days = {
+                r["sk"] for r in raw_read_issues if isinstance(r, dict) and type(r.get("sk")) is str
+            }
+            has_today_read_news = any(
+                isinstance(r, dict)
+                and r.get("listed") == today
+                and r.get("grant") == self.permit.grant
+                and type(r.get("expires_at")) is int
+                and real_now_ts < r["expires_at"]
+                and not (type(r.get("sk")) is str and r["sk"].endswith("#Q"))
+                for r in raw_read_news
+            )
+            if (
+                today not in read_issue_days
+                and has_today_read_news
+                and attempt == 0
+                and self.store.get(issue_pk, today)
+            ):
+                continue
+            break
+
+        self._check_legacy_read_model_collision(
+            legacy_issues, legacy_days, raw_read_issues, raw_read_news
+        )
+
+        valid_read_issues = {}
+        invalid_read_issue_days = set()
+        id_issue_counts = {}
+        question_updates_by_id = {}
+        for raw_issue in raw_read_issues:
+            day = raw_issue.get("sk") if isinstance(raw_issue, dict) else None
+            if not valid_read_issue_row(
+                raw_issue,
+                expected_pk=issue_pk,
+                expected_grant=self.permit.grant,
+                expected_target=self.target,
+            ):
+                if type(day) is str:
+                    invalid_read_issue_days.add(day)
+                continue
+            if day in valid_read_issues:
+                invalid_read_issue_days.add(day)
+                del valid_read_issues[day]
+                continue
+            valid_read_issues[day] = raw_issue
+            for eid in raw_issue["ids"]:
+                id_issue_counts[eid] = id_issue_counts.get(eid, 0) + 1
+            for entry in raw_issue.get("question_updates", ()):
+                question_updates_by_id.setdefault(entry["id"], []).append((raw_issue, entry))
+
+        read_news_by_sk = {}
+        for row in raw_read_news:
+            if isinstance(row, dict) and type(row.get("sk")) is str:
+                read_news_by_sk[row["sk"]] = row
+
+        real_now = utc(self.store.run.clock.now())
+        matches = []
+        visible = 0
+        for day, issue in valid_read_issues.items():
+            for rank, (eid, _seal, first_rev) in enumerate(
+                zip(issue["ids"], issue["seals"], issue["first_revisions"], strict=True), 1
+            ):
+                if id_issue_counts.get(eid, 0) != 1:
+                    continue
+                try:
+                    body_sk = read_news_sk(eid, first_rev, question=False)
+                except Hold:
+                    continue
+                body = read_news_by_sk.get(body_sk)
+                if not valid_read_news_body_row(
+                    body,
+                    issue,
+                    expected_pk=news_pk,
+                    expected_grant=self.permit.grant,
+                    expected_target=self.target,
+                    real_now=real_now,
+                ):
+                    if body is not None and not (
+                        type(body.get("expires_at")) is int
+                        and real_now.timestamp() >= body["expires_at"]
+                    ):
+                        self._report({"sk": eid, "listed": day})
+                    continue
+                if is_article_stopped(self.store, eid) or any(
+                    is_source_stopped(self.store, d) for d in body["source_digests"]
+                ):
+                    continue
+                try:
+                    q_sk = read_news_sk(eid, first_rev, question=True)
+                except Hold:
+                    q_sk = None
+                phys_q = read_news_by_sk.get(q_sk) if q_sk is not None else None
+                if phys_q is not None:
+                    q_rev = phys_q.get("revision")
+                    if type(q_rev) is not int or q_rev < 1:
+                        self._report({"sk": eid, "listed": day})
+                        continue
+                active_q = None
+                updates = question_updates_by_id.get(eid, ())
+                if len(updates) == 1 and phys_q is not None:
+                    q_issue, qu_entry = updates[0]
+                    if valid_read_news_question_row(
+                        phys_q,
+                        body,
+                        q_issue,
+                        qu_entry,
+                        expected_pk=news_pk,
+                        expected_grant=self.permit.grant,
+                        expected_target=self.target,
+                        real_now=real_now,
+                    ) and not any(
+                        is_source_stopped(self.store, d) for d in phys_q["source_digests"]
+                    ):
+                        active_q = phys_q
+                item = read_model_item(body, active_q)
+                visible += int(item["date"] == today)
+                if (
+                    start <= date.fromisoformat(item["date"]) <= end
+                    and (
+                        not number
+                        or number == item["primary"]
+                        or ("related" in item and number in item["related"])
+                    )
+                    and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
+                ):
+                    matches.append((rank, item))
+
+        legacy_sim_issues = {}
+        legacy_had_today_article = False
+        if legacy_issues is not None:
+            for legacy_day, legacy in legacy_issues.items():
+                sim_issue = self.store.get(ISSUE, legacy_day)
+                if not legacy_issue_matches(legacy, sim_issue):
+                    raise Hold("PURPOSE_DENIED")
+                legacy_sim_issues[legacy_day] = sim_issue
+            for legacy_day, legacy in legacy_issues.items():
+                sim_issue = legacy_sim_issues[legacy_day]
+                for entry in legacy["entries"]:
+                    row = self.store.get(NEWS, entry["id"])
+                    if not row or "archived_at" in row:
+                        continue
+                    if published_day(row, self.permit.grant) == today:
+                        legacy_had_today_article = True
+                    if not self._known(row) or row["state"] != "PUBLISHED":
+                        continue
+                    row_day = row.get("listed")
+                    if row_day == legacy_day:
+                        if not self._reader_approved(row, lambda _, issue=sim_issue: issue):
+                            continue
+                        if not legacy_article_matches(legacy, row):
+                            raise Hold("PURPOSE_DENIED")
+                    elif named(row_day):
+                        try:
+                            approved_ok = is_approved(row)
+                        except KeyError, TypeError, ValueError, AttributeError:
+                            approved_ok = False
+                        if approved_ok:
+                            raise Hold("PURPOSE_DENIED")
+                        self._report(row)
+                        continue
+                    else:
+                        self._report(row)
+                        continue
+                    if (
+                        not self.readable(row)
+                        or is_article_stopped(self.store, row["sk"])
+                        or any_source_stopped(self.store, row)
+                    ):
+                        continue
+                    item = _view(row)
+                    visible += int(item["date"] == today)
+                    if (
+                        start <= date.fromisoformat(item["date"]) <= end
+                        and (
+                            not number
+                            or number == item["primary"]
+                            or ("related" in item and number in item["related"])
+                        )
+                        and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
+                    ):
+                        matches.append((row["rank"], item))
+
+        matches.sort(key=lambda p: (-date.fromisoformat(p[1]["date"]).toordinal(), p[0]))
+        if legacy_issues is not None and today in legacy_issues:
+            self.edition = (
+                today,
+                *self._edition(legacy_sim_issues[today], visible, legacy_had_today_article),
+            )
+        elif today in invalid_read_issue_days:
+            self.edition = (today, "FAILED", None)
+        elif today in valid_read_issues:
+            today_issue = valid_read_issues[today]
+            had_article = bool(today_issue["ids"]) or has_today_read_news
+            self.edition = (today, *self._edition(today_issue, visible, had_article))
+        elif has_today_read_news:
+            self.edition = (today, "FAILED", None)
+        else:
+            self.edition = (today, "PENDING", None)
+        _, state, at = self.edition
+        new = f"本日の新着 {visible} 件"
+        status = dict(
+            PENDING="本日の更新待ち",
+            PUBLISHED=new,
+            PARTIAL=new + "（一部未確認）",
+            FAILED="本日の更新は未完了です",
+            WITHHELD="本日の掲載は見送り",
+            EMPTY="本日の新着なし",
+        )[state]
+        if at:
+            status += f"　{at:%H時%M分} 更新"
+        self.check(self.now())
+        return [item for _, item in matches], status
+
     def listing(self, q="", lecture_no="", since="", through=""):
         try:
             start = date.fromisoformat(since) if since else date.min
@@ -1408,6 +1903,8 @@ class Desk:
                 raise ValueError
         except TypeError, ValueError:
             raise Hold("INVALID_FILTER") from None
+        if self._uses_read_model():
+            return self._listing_read_model(start, end, number, q)
         legacy_issues = self._legacy_issues()
         legacy_days = (
             {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
