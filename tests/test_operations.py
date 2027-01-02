@@ -21,7 +21,7 @@ from pjt03.common.config import OperationsLedger
 from pjt03.daily.scope import exclusions
 from pjt03.editorial.paper_pilot import TERMS
 from pjt03.editorial.selection import ROOT, Hold
-from pjt03.operations import api, probe, runtime, worker
+from pjt03.operations import api, probe, releases, runtime, worker
 from pjt03.reader.contract import ApiError
 from pjt03.run_control.costs import ROUTES, Usage
 
@@ -511,7 +511,10 @@ def test_operation_expiry_matches_stored_seconds_and_deployment(env, monkeypatch
     clock.at += timedelta(milliseconds=700)
     expected = MORNING + timedelta(seconds=stop_in)
     if stop_in < 900:
-        monkeypatch.setattr(api, "ends_at", lambda store: int(expected.timestamp()) * 1000 + 900)
+        for module in (api, releases):
+            monkeypatch.setattr(
+                module, "ends_at", lambda store: int(expected.timestamp()) * 1000 + 900
+            )
     detail = call(env, "v1/news/" + key, user="reader")
     op = detail["operation"]
     assert datetime.fromisoformat(op["operation_expires_at"]) == expected

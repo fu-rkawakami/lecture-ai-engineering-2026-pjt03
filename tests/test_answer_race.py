@@ -29,6 +29,7 @@ from pjt03.common.config import LOCAL_ENDPOINT, Hold, OperationsLedger, digest, 
 from pjt03.daily import early
 from pjt03.daily.approval import article_seal, proof_binding
 from pjt03.daily.desk import Desk
+from pjt03.daily.publication import _snapshot_digest, _version_token, publication_metrics
 from pjt03.operations import api, manual, products, shared_run, trial
 from pjt03.reader import views
 from pjt03.reader.contract import ApiError
@@ -347,6 +348,41 @@ def test_other_manual_articles_that_end_at_the_write(isolated, monkeypatch, kind
     check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
 
 
+def naming(issue, row):
+    """As if the morning had published this article after the others."""
+    grant, day = issue["grant"], issue["sk"]
+    found = {**dict(zip(issue["ids"], issue["seals"], strict=True)), row["sk"]: row["seal"]}
+    tokens = [_version_token(grant, day, key, seal) for key, seal in found.items()]
+    saved = {k: v for k, v in issue["publication_snapshot"].items() if k != "digest"}
+    saved.update(expected=tokens, approved=sorted(tokens))
+    saved.update(approved_at_cutoff=len(tokens), publishable_at_release=len(tokens))
+    saved["digest"] = _snapshot_digest(grant, day, issue["cutoff"], saved)
+    issue.update(ids=[*found], seals=[*found.values()], publication_snapshot=saved)
+    assert publication_metrics(issue)["publication_integrity"] == "OK"
+    return issue
+
+
+def add_official(store, **ends):
+    """A published official article in the daily ledger. Its `rights` or its `plan` may end early."""
+    setup = store.get("SETUP", "READY")
+    ends = {
+        name: millis(ends[name]) if name in ends else setup["until"] for name in ("rights", "plan")
+    }
+    plan = dict(until=ends["plan"])
+    row = _build_release_article(A, grant=setup["grant"], plan=plan)
+    rights = row["release"]["rights"]
+    rights["until"] = ends["rights"]
+    row.update(state="PUBLISHED", listed=str(MORNING.date()), rank=2, published_revision=1)
+    row["proof_binding"] = proof_binding(row)
+    row["seal"] = article_seal(row)
+    setup.update(
+        discovery_plan=plan,
+        primary_approvals=[rights["approval"]],
+        release_grants={rights["approval"]: digest(encoded(rights))},
+    )
+    store.commit(setup, row, naming(store.get("ISSUE", row["listed"]), row))
+
+
 @pytest.mark.parametrize("opened", ["daily"], indirect=True)
 @pytest.mark.parametrize("moment", ["before", "sending"])
 @pytest.mark.parametrize("used", [False, True])
@@ -356,23 +392,21 @@ def test_daily_articles_that_end_at_the_write(opened, monkeypatch, kind, used, m
     end = MORNING + timedelta(days=16)
     if kind != "service":
         end = MORNING + timedelta(minutes=5)
-        store = opened.store
-        setup = store.get("SETUP", "READY")
-        plan = dict(until=millis(end) if kind == "plan" else setup["until"])
-        row = _build_release_article(A, grant=setup["grant"], plan=plan)
-        rights = row["release"]["rights"]
-        rights["until"] = millis(end) if kind == "rights" else setup["until"]
-        row.update(state="PUBLISHED", listed=str(MORNING.date()), rank=2)
-        row["proof_binding"] = proof_binding(row)
-        row["seal"] = article_seal(row)
-        setup.update(
-            discovery_plan=plan,
-            primary_approvals=[rights["approval"]],
-            release_grants={rights["approval"]: digest(encoded(rights))},
-        )
-        store.commit(setup, row)
+        add_official(opened.store, **{kind: end})
         opened.key = A
     only_receipt(opened, end - timedelta(minutes=5))
+    check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
+
+
+@pytest.mark.parametrize("opened", ["daily"], indirect=True)
+@pytest.mark.parametrize("moment", ["before", "sending"])
+@pytest.mark.parametrize("used", [False, True])
+def test_the_end_of_the_service_holds_without_the_receipt(opened, monkeypatch, used, moment):
+    """Not a receipt as it is issued. Its end is moved by hand, 10 minutes past the service."""
+    end = MORNING + timedelta(days=16)
+    only_receipt(opened, end - timedelta(minutes=5))
+    (row,) = opened.store.query("OP", "")
+    opened.store.commit(dict(row, expires_at=int(end.timestamp()) + 600))
     check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
 
 
@@ -491,7 +525,8 @@ def test_two_answers_on_one_store_keep_their_own_checks(opened, monkeypatch, use
 
 
 @pytest.mark.parametrize("used", [False, True])
-def test_a_harmless_change_of_the_settings_is_a_conflict(opened, monkeypatch, used):
+@pytest.mark.parametrize("read", [1, 2])
+def test_a_harmless_change_of_the_settings_is_a_conflict(opened, monkeypatch, read, used):
     """The write names the settings read before the article, not any that were read since."""
     if used:
         opened.answer()
@@ -501,7 +536,7 @@ def test_a_harmless_change_of_the_settings_is_a_conflict(opened, monkeypatch, us
     def then_change(self, key):
         result = public(self, key)
         reads.append(1)
-        if len(reads) == 2:
+        if len(reads) == read:
             change(opened.store, "SETUP", "READY", count=7)
         return result
 

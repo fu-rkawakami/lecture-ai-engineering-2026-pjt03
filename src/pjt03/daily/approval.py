@@ -170,7 +170,7 @@ def approved_attachment(row):
     record = row.get("question_approval")
     if (
         type(record) is not dict
-        or row["state"] != "PUBLISHED"
+        or row.get("state") != "PUBLISHED"
         or row["with_question"]
         or not row["item"].get("question")
         or "supplement" in row

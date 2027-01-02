@@ -8,6 +8,7 @@ from test_daily_desk import desk as desk
 
 from pjt03.common.clock import FixtureClock
 from pjt03.common.config import Hold
+from pjt03.daily.policy import Permit
 from pjt03.reader.contract import ApiError
 from pjt03.reader.daily import DailyShelf
 from pjt03.reader.service import Reader, Role
@@ -134,6 +135,89 @@ def test_pagination_survives_withdrawal_and_is_bound_to_filters(desk):
     assert api.news()["today_count"] == 2
     desk.clock.at += timedelta(seconds=1)
     assert api.news()["today_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "days, damaged, rest",
+    [
+        (8, 0, ["entry-1-2", "entry-0-1", "entry-0-2"]),
+        (8, 1, ["entry-1-2", "entry-0-0", "entry-0-1", "entry-0-2"]),
+        (7, 0, ["entry-0-2"]),
+    ],
+)
+@pytest.mark.parametrize("lost", ["withdrawn", "ended", "unplaced", "deleted"])
+@pytest.mark.parametrize("name", ["seals", "ids"])
+def test_a_page_goes_on_past_a_lost_article_and_a_damaged_issue(
+    desk, monkeypatch, days, damaged, rest, lost, name
+):
+    """Only what cannot be read is left out. The cursor still names the last article shown."""
+    from dataclasses import replace
+
+    from pjt03.common.clock import millis
+
+    desk.permit = replace(desk.permit, until=millis(MORNING + timedelta(days=12)))
+    for i in range(days):
+        at = MORNING + timedelta(days=i)
+        desk.clock.at = at - timedelta(hours=1)
+        for j in range(3):
+            queue(desk, f"entry-{i}-{j}", age=24 - 24 * i)
+            desk.decide(
+                f"entry-{i}-{j}",
+                1,
+                "approve",
+                "確認",
+                confirmed=True,
+                confirmed_article_format="legacy",
+            )
+        night(desk, at.date())
+        desk.clock.at = at
+        desk.publish()
+    api = _api(desk)
+    first = api.news(lecture_no=4)
+    last = first["items"][-1]["entry_id"]
+    assert last == f"entry-{days - 7}-1" and first["total"] == 3 * days
+
+    store, row = desk.store, desk.store.get("NEWS", last)
+    if lost == "withdrawn":
+        desk.decide(last, row["revision"], "hide", "訂正")
+    elif lost == "ended":
+        # Only there has a row its own end. This permission has no file to compare it with.
+        desk.permit = replace(desk.permit, purpose="daily")
+        monkeypatch.setattr(Permit, "check", lambda *_: None)
+        store.commit(
+            dict(row, retention_until=millis(desk.now()) // 1000),
+            dict(pk="SETUP", sk="READY", grant=desk.permit.grant, purpose="daily"),
+        )
+    elif lost == "unplaced":
+        store.commit({k: v for k, v in row.items() if k != "rank"})
+    else:
+        store.client.delete_item(TableName=store.table, Key=store.key("NEWS", last))
+    issue = store.get("ISSUE", str((MORNING + timedelta(days=damaged)).date()))
+    store.commit(dict(issue, **{name: [" ", *issue[name][1:]]}))
+
+    more = api.news(lecture_no=4, cursor=first["next_cursor"])
+    assert [c["entry_id"] for c in more["items"]] == rest and more["next_cursor"] is None
+    assert more["total"] == 3 * days - 2 and more["today_count"] == 3
+    for query in (dict(lecture_no=5), dict(), dict(lecture_no=4, q="別の語")):
+        with pytest.raises(ApiError, match="INVALID_INPUT"):
+            api.news(**query, cursor=first["next_cursor"])
+
+
+def test_the_order_keeps_every_place_that_can_be_read(desk):
+    desk.store.commit(
+        *(
+            dict(pk="ISSUE", sk=f"2026-12-{day}", grant=grant, ids=ids)
+            for day, grant, ids in [
+                (14, "other", ["a"]),
+                (15, desk.permit.grant, ["b", "c"]),
+                (16, desk.permit.grant, 7),
+                (17, desk.permit.grant, ["d", "", "d", "e"]),
+                (18, None, ["f"]),
+            ]
+        )
+    )
+    order = {"2026-12-18": ["f"], "2026-12-17": ["d", "e"], "2026-12-15": ["b", "c"]}
+    assert desk.issue_order() == order
 
 
 def test_body_in_article_only(desk):

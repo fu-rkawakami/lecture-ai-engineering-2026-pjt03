@@ -11,7 +11,7 @@ from time import sleep
 from types import SimpleNamespace
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
-from pjt03.common.clock import JST, Clock, closed, earliest, millis
+from pjt03.common.clock import JST, Clock, closed
 from pjt03.common.config import digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
@@ -20,6 +20,7 @@ from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, interests, trial
 from pjt03.operations.owner_window import enabled
+from pjt03.operations.releases import last_second
 from pjt03.operations.runtime import active, client, deadline, ends_at, ledger, served
 from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
@@ -137,7 +138,8 @@ def _read_once(desk, clock, subject, role, key):
     conditions = dict(
         active_grant=desk.permit.grant, setup_revision=binding["revision"], unchanged=unchanged
     )
-    return item, reader, conditions, partial(_still_open, desk, clock, binding, news)
+    last = partial(last_second, desk, binding, news)
+    return item, reader, conditions, last, partial(_still_open, desk, clock, binding, news)
 
 
 def _still_open(desk, clock, binding, news, receipt=None):
@@ -146,12 +148,26 @@ def _still_open(desk, clock, binding, news, receipt=None):
     An end changes no stored row, so no condition of a write can notice it. This reads nothing.
     """
     now = clock.now()
+    ended = receipt is not None and int(now.timestamp()) >= min(
+        receipt["expires_at"], last_second(desk, binding, news)
+    )
     if (
-        (receipt is not None and int(now.timestamp()) >= receipt["expires_at"])
+        ended
         or closed(now, desk.permit.until, ends_at(desk.store))
-        or (news is not None and not desk._usable(news, binding))
+        or (news is not None and not desk.readable(news, binding))
     ):
         raise ApiError(409, "OPERATION_EXPIRED")
+
+
+def _receipt(desk, subject, secret):
+    """The key of one operation. Once the ledger is pinned, it also names the run and its readers.
+
+    Only the server knows that target. After a change of the run, an old operation is not found.
+    """
+    parts = [subject, secret]
+    if desk.target:
+        parts.append(desk.target)
+    return digest(encoded(parts))
 
 
 def _wait(attempt):
@@ -166,18 +182,18 @@ def _detail(desk, clock, subject, role, key, params):
     store = desk.store
     for attempt in range(TRIES):
         view = desk.now().date().isoformat() + "#" + key if role == "reader" else None
-        _, reader, conditions, still_open = _read_once(desk, clock, subject, role, key)
+        _, reader, conditions, last, still_open = _read_once(desk, clock, subject, role, key)
         data = reader.detail(key, **params)
         receipts = []
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
-            expires_at = earliest(millis(issue.expires), desk.permit.until, ends_at(store)) // 1000
+            expires_at = min(int(issue.expires.timestamp()), last())
             op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
             receipts = [
                 dict(
                     pk="OP",
-                    sk=digest(encoded([subject, secret])),
+                    sk=_receipt(desk, subject, secret),
                     entry=key,
                     versions=list(issue.versions),
                     expires_at=expires_at,
@@ -198,10 +214,10 @@ def _answer(desk, clock, subject, role, question, body):
     """Grade one stored article, and return the result only if it held until the last moment."""
     store = desk.store
     entry, key = body["entry_id"], body["operation_id"]
-    receipt = digest(encoded([subject, key]))
+    receipt = _receipt(desk, subject, key)
     for attempt in range(TRIES):
         bucket = desk.now().date().isoformat() + "#ANSWERS#"
-        item, reader, conditions, still_open = _read_once(desk, clock, subject, role, entry)
+        item, reader, conditions, _, still_open = _read_once(desk, clock, subject, role, entry)
         row = store.get("OP", receipt)
         if not row:
             raise ApiError(409, "OPERATION_EXPIRED")
@@ -212,6 +228,7 @@ def _answer(desk, clock, subject, role, question, body):
             key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
         )
         result = reader.answer(question, body)
+        _public(desk, entry)
         used = row.get("used", False)
         updates = []
         if used:
@@ -224,7 +241,6 @@ def _answer(desk, clock, subject, role, question, body):
                 total = store.get("STATS", topic) or dict(pk="STATS", sk=topic, answers=0)
                 total["answers"] += 1
                 updates.append(total)
-        _public(desk, entry)
         try:
             # Keep the receipt and its anonymous count together, even on a lost response.
             store.commit(*updates, **conditions, before_send=still_open)

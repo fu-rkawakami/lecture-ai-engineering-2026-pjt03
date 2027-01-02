@@ -13,6 +13,7 @@ ISSUE = "ISSUE"
 _SNAPSHOT = "publication_snapshot"
 _CAPPED = 1
 _ALL_APPROVED = 2
+_WAITING = ("APPROVED", "READY", "RECHECK", "REWRITE", "HELD")
 _METRICS = ("approved_at_cutoff", "publishable_at_release", "publication_limit")
 
 
@@ -67,19 +68,82 @@ def _snapshot_digest(grant, day, cutoff, snapshot):
     return digest(encoded(["publication-snapshot-v1", grant, day, cutoff, snapshot]))
 
 
+def named(value):
+    """Whether this can identify anything. Its form is not limited here."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _iso_day(value):
+    """Whether this is a real calendar day in YYYY-MM-DD form."""
+    if type(value) is not str:
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _places(issue):
+    """Each place as (article, seal), False for what cannot be read, or None without places."""
+    ids = issue.get("ids")
+    # The first issues were saved with neither seals nor a snapshot.
+    first = "seals" not in issue and _SNAPSHOT not in issue
+    seals = ids if first else issue.get("seals")
+    if not isinstance(ids, list) or not isinstance(seals, list) or len(ids) != len(seals):
+        return None
+    return [
+        (named(key) and key, None if first else named(seal) and seal)
+        for key, seal in zip(ids, seals, strict=True)
+    ]
+
+
+def issue_entries(issue):
+    """The articles this issue names, each with its seal, or None if that cannot be told."""
+    places = _places(issue)
+    if places is None or any(False in place for place in places):
+        return None
+    return places if len({key for key, _ in places}) == len(places) else None
+
+
+def names_article(issue, row):
+    """Whether this issue published this article: its day, its place and the approved version.
+
+    Another place that cannot be read says nothing against this one.
+    """
+    places, rank, first = _places(issue), row.get("rank"), row.get("published_revision")
+    if not places or type(rank) is not int or not 0 < rank <= len(places):
+        return False
+    key, seal = places[rank - 1]
+    if _SNAPSHOT not in issue and "published_revision" not in row:
+        first = row["revision"]  # It was not recorded before the snapshots were.
+    return (
+        issue.get("grant") == row["grant"]
+        and _iso_day(issue.get("sk"))
+        and issue["sk"] == row["listed"]
+        and [k for k, _ in places].count(row["sk"]) == 1
+        and key == row["sk"]
+        and seal in (None, row["seal"])
+        and type(first) is int
+        and 0 < first <= row["revision"]
+    )
+
+
 def publication_metrics(issue):
     """Compare the issued versions with the original selection, independent of later edits."""
     empty = dict.fromkeys((*_METRICS, "publication_integrity"))
-    if not issue or _SNAPSHOT not in issue:
-        return empty
     unknown = dict(empty, publication_integrity="UNKNOWN")
+    if not issue:
+        return empty
+    if _SNAPSHOT not in issue:
+        clear = named(issue.get("grant")) and issue_entries(issue) is not None
+        return empty if clear else unknown
     saved = issue[_SNAPSHOT]
     if not isinstance(saved, dict) or saved.get("version") not in (_CAPPED, _ALL_APPROVED):
         return unknown
     snapshot = saved.copy()
     signature = snapshot.pop("digest", None)
     grant, day, cutoff = issue.get("grant"), issue.get("sk"), issue.get("cutoff")
-    if not isinstance(grant, str) or not isinstance(day, str) or type(cutoff) is not int:
+    if not named(grant) or not isinstance(day, str) or type(cutoff) is not int:
         return unknown
     counts = {field: snapshot.get(field) for field in _METRICS}
     approved, expected = snapshot.get("approved"), snapshot.get("expected")
@@ -131,6 +195,43 @@ def publication_metrics(issue):
     return dict(counts, publication_integrity=status)
 
 
+def published_day(row, grant):
+    """The day this article was published under this grant, or None.
+
+    An article that was hidden or archived since then was published all the same. So was one
+    whose state is unknown by now, because only a publication gives it that day.
+    """
+    day, state = row.get("listed"), row.get("state")
+    published = state in ("PUBLISHED", "HIDDEN") or not named(state)
+    return day if named(day) and published and row.get("grant") == grant else None
+
+
+def pending_count(issue):
+    """How many drafts were still waiting, or None if a morning without articles cannot tell."""
+    number = issue.get("pending")
+    return number if _is_nonneg_int(number) else None
+
+
+def read_issue(issue, had_article):
+    """The articles of an issue and its metrics, compared with the articles of its own day.
+
+    An issue without articles is not believed if one of its grant was published on that day.
+    What is known to be missing stays so, with the numbers that show it. And without knowing
+    what was still waiting or undone, no article is a number, but not a complete morning.
+    """
+    entries, metrics = issue_entries(issue), publication_metrics(issue)
+    if not issue and had_article:
+        return None, dict(metrics, publication_integrity="UNKNOWN")
+    if entries == [] and had_article:
+        if metrics["publication_integrity"] != "MISSING":
+            metrics = dict(dict.fromkeys(metrics), publication_integrity="UNKNOWN")
+        return None, metrics
+    told = pending_count(issue) is not None and type(issue.get("partial")) is bool
+    if entries == [] and issue and not told and metrics["publication_integrity"] in (None, "OK"):
+        metrics = dict(metrics, publication_integrity="UNKNOWN")
+    return entries, metrics
+
+
 def prepare_issue(
     rows: Iterable[dict],
     night: dict,
@@ -159,7 +260,20 @@ def prepare_issue(
     attachments = []
     approved_tokens: set[str] = set()
     pending = stale = candidates = 0
+    unclear = False
     for row in rows:
+        owned, state = named(row.get("grant")), row.get("state")
+        if not owned or not named(state):
+            # Nobody could decide on it. A morning without articles must not pass over it.
+            waiting = "listed" not in row and (not named(state) or state in _WAITING)
+            if waiting and _reaches(row, day):
+                expires_at = _expires_at(row, day)
+                if row["published_at"] <= at < expires_at:
+                    recheck_at = min(recheck_at, expires_at)
+                    # It is not counted without its grant. The morning is not complete then.
+                    pending += owned
+                    unclear = unclear or not owned
+            continue
         if attachment := approved_attachment(row):
             if (
                 not attachment["activated_revision"]
@@ -189,7 +303,7 @@ def prepare_issue(
             and row["published_at"] <= cutoff < _expires_at(row, day)
         ):
             candidates += 1
-        if row["state"] not in ("APPROVED", "READY", "RECHECK", "REWRITE", "HELD"):
+        if row["state"] not in _WAITING:
             continue
         expires_at = _expires_at(row, day)
         approved_at = row.get("approved_at")
@@ -239,7 +353,7 @@ def prepare_issue(
     )
     for rank, row in enumerate(selected, 1):
         row.update(state="PUBLISHED", listed=key, rank=rank, published_revision=row["revision"] + 1)
-    partial = night.get("state") != "DONE" or night.get("grant") != grant
+    partial = unclear or night.get("state") != "DONE" or night.get("grant") != grant
     expected = [_version_token(grant, key, r["sk"], r["seal"]) for r in selected]
     approved = sorted(approved_tokens)
     snapshot = dict(

@@ -150,6 +150,24 @@ def test_owner_body_is_versioned_and_hidden_until_approval(isolated):
     assert "answer" not in entry["q"]
 
 
+def test_an_owner_feature_says_nothing_about_the_articles_of_the_morning(isolated):
+    """It joins the same list on the same day. No issue ever names it."""
+    store, clock = isolated
+    ref, today = seed(isolated), clock.now().astimezone(early.JST).date().isoformat()
+    grant = store.get("SETUP", "READY")["grant"]
+    store.commit(
+        dict(pk="ISSUE", sk=today, grant=grant, ids=[], pending=0, partial=False),
+        dict(pk="NIGHT", sk=today, grant=grant, state="DONE", received=0),
+    )
+    for action, version, visible in [("approve", 1, 1), ("withdraw", 2, 0)]:
+        decision = dict(ref, version=version, action=action, confirmed=True)
+        assert call(isolated, BASE + "decision", decision)["ok"]
+        day = next(d for d in call(isolated, "admin/desk")["insights"]["days"] if d["day"] == today)
+        assert day["visible"] == day["features"] == visible
+        assert (day["published"], day["publication_integrity"]) == (0, None)
+        assert "zero_reason" in day
+
+
 def test_owner_uses_common_news_and_practice(isolated):
     ref = seed(isolated)
     key = ref["id"]

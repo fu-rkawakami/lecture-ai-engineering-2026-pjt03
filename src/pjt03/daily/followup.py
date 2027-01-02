@@ -37,7 +37,7 @@ def request_rewrite(desk, row, note, confirmed):
     related = ()
     if row["state"] == "REJECTED":
         related = (_capacity(desk, row["due"], row["review_until"]),)
-        if occupied(desk.rows(), row["due"]) >= desk.review_limit(date.fromisoformat(row["due"])):
+        if desk.taken(row["due"]) >= desk.review_limit(date.fromisoformat(row["due"])):
             raise Hold("DRAFT_LIMIT")
     check_exclusions(note, desk.permit.banned)
     row.update(
@@ -142,7 +142,7 @@ def _source(desk, day, row):
     from pjt03.operations.releases import ReleaseCalls
 
     binding = desk.store.get("SETUP", "READY")
-    if not desk._usable(row, binding):
+    if not desk.readable(row, binding):
         raise Hold("PERMISSION_CHANGED")
     stored = row["release"]["rights"]
     rights = fulltext.original(stored)

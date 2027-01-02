@@ -3,9 +3,12 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from test_operations import env as env
 
-from pjt03.operations.insights import insights
+from pjt03.common.clock import millis, moment
+from pjt03.daily.publication import published_day
+from pjt03.operations.insights import aggregate, attach_visibility, insights
 
 GRANT = "active"
 AT = datetime(2026, 12, 16, 9, tzinfo=UTC)
@@ -264,8 +267,6 @@ def test_issue_spend_uses_only_settled_attempts_including_previous_evening(env):
 
 
 def test_attach_visibility_sums_all_dates_and_separates_history_and_features(env):
-    from pjt03.operations.insights import attach_visibility
-
     store, _ = env
     store.commit(
         dict(pk="NIGHT", sk=DAY, grant=GRANT, state="DONE", received=2, skipped=0),
@@ -306,9 +307,72 @@ def test_attach_visibility_sums_all_dates_and_separates_history_and_features(env
     assert by_day["2026-12-14"]["visible"] is None
 
 
-def test_attach_visibility_empty_listing_distinguishes_vacant_from_missing(env):
-    from pjt03.operations.insights import attach_visibility
+@pytest.mark.parametrize("state", ["PUBLISHED", "HIDDEN"])
+@pytest.mark.parametrize("issue", [dict(ids=[]), dict(ids=[], seals=[])])
+def test_a_morning_without_articles_is_checked_against_the_day_of_publication(env, issue, state):
+    """Not against the due day, which may be the day before."""
+    store, _ = env
+    before = str(AT.date() - timedelta(days=1))
+    store.commit(
+        dict(issue, pk="ISSUE", sk=DAY, grant=GRANT, pending=0, partial=False),
+        dict(pk="NIGHT", sk=DAY, grant=GRANT, state="DONE", received=0),
+    )
+    told = {}
+    replay = _row("a", state="REJECTED") | dict(release=dict(rights=dict(replay_id="r")))
+    for name, row in dict(
+        today=_row("a", state=state, due=before) | dict(listed=DAY, rank=1),
+        today_archived=_row("a", state=state) | dict(listed=DAY, rank=1, archived_at=1),
+        today_replay=replay | dict(state=state, listed=DAY, rank=1),
+        unpublished=_row("a", state="HIDDEN"),
+        unpublished_replay=replay,
+        unpublished_archived=_row("a", state="APPROVED") | dict(archived_at=1),
+        other_grant=_row("a", state=state, grant="other") | dict(listed=DAY, rank=1),
+        day_before=_row("a", state=state) | dict(listed=before, rank=1),
+        unreadable=_row("a", state=state) | dict(listed=[DAY], rank=1),
+    ).items():
+        for dates in ([DAY], [before, DAY]):
+            for saved in ([row], None):
+                if saved is None:
+                    old = store.get("NEWS", "a")
+                    store.commit(row | dict(revision=old["revision"]) if old else row)
+                day = aggregate(store, dates, GRANT, saved=saved, admin_rows=[])["days"][-1]
+                found = day["published"], day["publication_integrity"], "zero_reason" in day
+                assert day["approved_at_cutoff"] is None
+                assert ("fact_replay" in day) == ("replay_id" in str(row))
+                assert day.get("fact_replay", day)["published"] == day["published"]
+                detail = aggregate(
+                    store, dates, GRANT, saved=saved, admin_rows=[], detail=lambda *_: None
+                )
+                assert detail["days"][-1]["published"] == day["published"]
+                assert told.setdefault(name, found) == found
+    for name in ("today", "today_archived", "today_replay"):
+        assert told.pop(name) == (None, "UNKNOWN", False)
+    assert set(told.values()) == {(0, None, True)}
 
+
+def test_only_an_article_shows_that_a_morning_had_one(env):
+    store, _ = env
+    rated = _row("a", state="HIDDEN") | dict(pk="QA_SCORE", listed=DAY, rank=1)
+    store.commit(
+        dict(pk="ISSUE", sk=DAY, grant=GRANT, ids=[], pending=0, partial=False),
+        dict(pk="NIGHT", sk=DAY, grant=GRANT, state="DONE", received=0),
+        rated,
+    )
+    for saved in ([], None):
+        (day,) = aggregate(store, [DAY], GRANT, saved=saved, admin_rows=[])["days"]
+        assert (day["published"], day["publication_integrity"]) == (0, None)
+        assert "zero_reason" in day
+
+
+def test_the_day_of_publication_is_told_only_if_it_can_name_one():
+    row = _row("a", state="HIDDEN")
+    assert published_day(row | dict(listed=DAY), GRANT) == DAY
+    for listed in ([DAY], {DAY: 1}, 7, True, "", " ", None):
+        assert published_day(row | dict(listed=listed), GRANT) is None
+    assert published_day(row, GRANT) is None
+
+
+def test_attach_visibility_empty_listing_distinguishes_vacant_from_missing(env):
     store, _ = env
     store.commit(dict(pk="ISSUE", sk=DAY, grant=GRANT, ids=[]))
     data = insights(store, AT, GRANT)
@@ -431,3 +495,53 @@ def test_monitor_diagnostics_do_not_leak_private_reasons_or_other_grants(env):
     assert "確認できません" in rows[2]["monitor_note"]
     assert "private-exception" not in str(rows)
     assert "monitor_note" not in rows[3] and rows[3]["monitor"] is None
+
+
+without_grant = object()
+UNNAMED = [without_grant, "", " ", "\u3000", 7]
+
+
+@pytest.mark.parametrize("monitored", [True, False])
+@pytest.mark.parametrize("night", [GRANT, "other", None])
+@pytest.mark.parametrize("grant", [GRANT, *UNNAMED, "other"])
+def test_an_issue_is_counted_and_joined_only_on_known_grounds(env, night, grant, monitored):
+    store, _ = env
+    day = "2026-12-17"
+    finished, later = millis(AT), millis(AT) + 1000
+    issue = dict(pk="ISSUE", sk=day, grant=grant, ids=["a", "b"], question_updates=["c"], pending=0)
+    issue["at"] = later
+    if grant is without_grant:
+        del issue["grant"]
+    store.commit(issue)
+    if night:
+        store.commit(dict(pk="NIGHT", sk=day, grant=night, state="DONE", finished=finished))
+    if monitored:
+        store.commit(dict(pk="MONITOR", sk=day, state="CHECK_REQUIRED", reason="PARTIAL"))
+    own, tonight = grant == GRANT, night == GRANT
+    counted = own or (tonight and grant != "other")
+
+    replay = dict(_row("a", state="PUBLISHED"), release=dict(rights=dict(replay_id="r")))
+    result = aggregate(store, [day], GRANT, saved=[replay], admin_rows=[])
+    (row,) = result["days"]
+    assert row["fact_replay"] == dict(drafts=1, approved=1, published=1 if own else None)
+    expected = later if own else finished if tonight else None
+    assert row["updated_at"] == (expected and moment(expected).isoformat())
+    assert row["published"] == (2 if counted else None)
+    assert row["publication_integrity"] == ("UNKNOWN" if counted and not own else None)
+    assert row["state"] == ("DONE" if tonight else None)
+    joined = monitored and (own or tonight)
+    assert row["monitor"] == ("CHECK_REQUIRED" if joined else None)
+    assert ("monitor_note" in row) == joined and "zero_reason" not in row
+    assert result["issued"] == (
+        dict(ids={"a", "b"}, question_updates={"c"})
+        if own
+        else dict(ids=set(), question_updates=set())
+    )
+    attach_visibility(result, [])
+    assert row["visible"] == (0 if counted else None)
+
+    seen = []
+    (row,) = aggregate(store, [day], GRANT, detail=lambda *args: seen.append(args))["days"]
+    ((_, got_night, got_issue, got_monitor, _),) = seen
+    assert bool(got_issue) == own and row["published"] == (2 if own else None)
+    assert bool(got_night) == tonight and bool(got_monitor) == joined

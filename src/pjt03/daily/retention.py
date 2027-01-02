@@ -170,7 +170,7 @@ def _clear_news(store, at):
                     store.commit(row)
                 continue
             redact_evidence(row)
-            if row["state"] in ("READY", "RECHECK", "REWRITE", "HELD"):
+            if row.get("state") in ("READY", "RECHECK", "REWRITE", "HELD"):
                 row.update(state="REJECTED", expired=True)
             store.commit(row)
             count += 1

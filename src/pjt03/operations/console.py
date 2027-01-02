@@ -150,8 +150,9 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None, again=False
     if enabled:
         desk = Desk(store, clock, active(store, now))
         # One reading, so that the list and its counts agree. Before the pin there were two.
-        saved = desk.saved() if desk.target else None
-        admin_rows = desk.admin(saved)
+        found = desk.found() if desk.target else None
+        saved = found and found[0]
+        admin_rows = desk.admin(found)
         articles = admin_rows + quality.samples(desk)
         result["insights"] = insights(
             store,

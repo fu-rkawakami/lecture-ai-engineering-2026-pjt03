@@ -5,10 +5,11 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import material_end
 from pjt03.daily import early
 from pjt03.daily.calls import Calls
-from pjt03.daily.desk import decision_key, minute
+from pjt03.daily.desk import decision_key, minute, stored_ends
 
 from . import fulltext
 from .release_identity import announcement_key, coverage_key
+from .runtime import ends_at
 
 
 def grant_draft(binding, req, approval, plan, day, permit):
@@ -92,16 +93,22 @@ def allowed(binding, rights, now):
     )
 
 
-def publication_end(row, binding, permit):
+def publication_end(row, binding, permit, *, published=False):
     """The first real moment, in ms, that ends any permission or storage behind this article.
 
     Editing deadlines follow the business clock and are not read here. A source that should
     have an end but has none is refused. Only a scope may be granted without a closing date.
+
+    A `published` article is shown while its own permissions last. A paper then outlives the
+    plan that found it, and only a manual run gives every row an end of its own.
     """
     try:
         plan = binding.get("discovery_plan")
+        if published and "release" not in row:
+            plan = None
         scopes = [permit.until, binding["until"], *([plan["until"]] if plan else [])]
-        ends = [row["retention_until"] * 1000]
+        manual = not published or permit.until is None
+        ends = [end * 1000 for end in stored_ends(row, manual)]
         if "release" in row:
             rights = row["release"]["rights"]
             ends.append(rights["until"])
@@ -115,6 +122,14 @@ def publication_end(row, binding, permit):
     except KeyError, TypeError:
         raise Hold("PERMISSION_CHANGED") from None
     return earliest(*scopes, *ends)
+
+
+def last_second(desk, binding, news):
+    """From this second, no operation on this article is valid. It is never rounded up."""
+    ends = [desk.permit.until, ends_at(desk.store)]
+    if news is not None:
+        ends.append(publication_end(news, binding, desk.permit, published=True))
+    return earliest(*ends) // 1000
 
 
 class ReleaseCalls(Calls):
@@ -149,7 +164,12 @@ def revoke(desk, identifier, version):
     desk.check(now)
     row = desk.store.get("NEWS", identifier)
     binding = desk.store.get("SETUP", "READY")
-    if "release" not in row or row.get("revision") != version or not desk._usable(row, binding):
+    if (
+        "release" not in row
+        or row.get("revision") != version
+        or not desk._known(row)
+        or not desk._usable(row, binding)
+    ):
         raise Hold("REVISION_MISMATCH")
     fingerprint = row["release"]["rights"]["approval"]
     del binding["release_grants"][fingerprint]

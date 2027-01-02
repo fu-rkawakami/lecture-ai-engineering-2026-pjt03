@@ -4,7 +4,7 @@ import copy
 from datetime import date, datetime, timedelta
 
 import pytest
-from manual_case import begin, current
+from manual_case import add_to_issue, begin, current
 from test_early_operations import isolated as isolated
 from test_operations import call
 from test_operations import env as env
@@ -273,15 +273,17 @@ def test_damaged_published_row_is_hidden_without_breaking_the_list(isolated, mon
 
 def test_paper_lasts_as_long_as_its_row(isolated, monkeypatch):
     ctx = _setup_published_window(isolated, monkeypatch)
-    _store, clock, row = ctx["store"], ctx["clock"], ctx["rows"][0]
+    store, clock, row = ctx["store"], ctx["clock"], ctx["rows"][0]
     paper = copy.deepcopy(row)
     paper["sk"] = "e" * 64
     paper["item"]["id"] = paper["sk"]
+    paper["rank"] = 2
     paper.pop("release", None)
     end = END + timedelta(days=5)  # No rights apply, only the end of the row.
     paper["retention_until"] = int(end.timestamp())
     paper["seal"] = article_seal(paper)
     _set_raw_news(ctx, paper)
+    add_to_issue(store, paper)
 
     clock.at = end - timedelta(milliseconds=1)
     assert paper["sk"] in {i["entry_id"] for i in call(isolated, "v1/news")["items"]}
@@ -457,7 +459,15 @@ def test_end_reached_during_a_request_blocks_operation_and_answer(isolated, monk
     question = det_before["question"]
     op_sk = digest(encoded(["owner", op["operation_id"]]))
     scoped_pre, _, _ = shared_run.session(current(isolated))
-    op_count_before = len(list(scoped_pre.query("OP", "")))
+    (issued,) = scoped_pre.query("OP", "")
+    assert issued["sk"] == op_sk and "used" not in issued
+
+    def unchanged():
+        # The receipt ends with its article, so it is read a moment before.
+        clock.at = END - timedelta(milliseconds=1)
+        assert list(scoped_pre.query("OP", "")) == [issued]
+        clock.at = END
+        assert not list(scoped_pre.query("OP", "")) and not scoped_pre.get("OP", op_sk)
 
     # The request starts while the article is live. The wall clock reaches END
     # before the article is read.
@@ -475,7 +485,7 @@ def test_end_reached_during_a_request_blocks_operation_and_answer(isolated, monk
         call(isolated, f"v1/news/{row['sk']}")
     assert get_exc.value.status == 404
     assert get_exc.value.code == "UNAVAILABLE"
-    assert len(list(scoped_pre.query("OP", ""))) == op_count_before
+    unchanged()
 
     # POST answer must fail with 404 UNAVAILABLE and leave OP.used unset.
     clock.at = END - timedelta(milliseconds=1)
@@ -494,4 +504,4 @@ def test_end_reached_during_a_request_blocks_operation_and_answer(isolated, monk
         )
     assert post_exc.value.status == 404
     assert post_exc.value.code == "UNAVAILABLE"
-    assert not scoped_pre.get("OP", op_sk).get("used")
+    unchanged()

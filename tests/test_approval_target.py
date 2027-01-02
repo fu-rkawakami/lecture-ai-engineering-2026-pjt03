@@ -30,7 +30,12 @@ from pjt03.daily.approval import (
 )
 from pjt03.daily.desk import Desk, minute
 from pjt03.daily.policy import Permit
-from pjt03.daily.publication import prepare_issue
+from pjt03.daily.publication import (
+    _snapshot_digest,
+    _version_token,
+    prepare_issue,
+    publication_metrics,
+)
 from pjt03.daily.retention import expire
 from pjt03.operations import manual, releases, shared_run
 from pjt03.operations.owner_window import CURRENT
@@ -125,8 +130,15 @@ def sign(store, key, **values):
     row["seal"] = article_seal(row)
     save(store, row)
     issue = store.get("ISSUE", row["listed"])
-    issue["seals"][row["rank"] - 1] = row["seal"]
-    change(store, "ISSUE", row["listed"], seals=issue["seals"])
+    grant, day, seals, place = issue["grant"], issue["sk"], issue["seals"], row["rank"] - 1
+    old, new = (_version_token(grant, day, key, seal) for seal in (seals[place], row["seal"]))
+    seals[place] = row["seal"]
+    saved = {k: v for k, v in issue["publication_snapshot"].items() if k != "digest"}
+    for name in ("expected", "approved"):
+        saved[name] = [new if token == old else token for token in saved[name]]
+    saved["digest"] = _snapshot_digest(grant, day, issue["cutoff"], saved)
+    change(store, "ISSUE", day, seals=seals, publication_snapshot=saved)
+    assert publication_metrics(store.get("ISSUE", day))["publication_integrity"] == "OK"
 
 
 def rename_run(isolated):
@@ -939,6 +951,29 @@ def test_every_preview_ranks_only_what_this_target_can_publish(isolated, ready, 
         reserve.suggest_reserve(target, rows, shown)
         assert ("reserve_suggestion" in shown[1]) is suggested
     assert publish(isolated)["ids"] == [B]
+
+
+def test_no_question_joins_an_issue_whose_record_names_another_version(isolated, ready):
+    """The article and its place in the issue agree. Only the signed record is of before."""
+    decide(isolated)
+    publish(isolated)
+    store, day = desk(isolated).store, str(DUE_DAY)
+    record = store.get("ISSUE", day)["publication_snapshot"]
+
+    def offered():
+        (shown,) = [i for i in dispatch(isolated, "admin/desk")["articles"] if i["id"] == A]
+        return shown.get("can_schedule_question", False)
+
+    sign(store, A, last=day)
+    assert offered()
+    change(store, "ISSUE", day, publication_snapshot=record)
+    issue = store.get("ISSUE", day)
+    assert publication_metrics(issue)["publication_integrity"] == "UNAPPROVED"
+    before = news(isolated)
+    assert issue["seals"] == [before["seal"]] and not offered()
+    with pytest.raises(Hold, match="WINDOW_CLOSED"):
+        decide(isolated, "approve_question")
+    assert news(isolated) == before
 
 
 def test_a_question_joins_only_its_articles_target(isolated, ready):

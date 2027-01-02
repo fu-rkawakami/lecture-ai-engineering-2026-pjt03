@@ -60,7 +60,7 @@ QUIZ = dict(
 def _context(desk, row):
     now = desk.now()
     desk.check(now, row["grant"])
-    if not desk._usable(row):
+    if not desk.readable(row):
         raise Hold("PERMISSION_CHANGED")
     bind_source_end(row["sk"], row.get("retention_until"))
     if desk.permit.purpose not in ("daily", "rehearsal", "early"):
@@ -100,10 +100,12 @@ def _validate(desk, row, sel):
 
 def edit(desk, ident, version, kind, values, reason, *, review=None):
     row = desk.store.get(NEWS, ident)
-    if "archived_at" in row or "release" in row or (row and not desk._usable(row)):
+    if "archived_at" in row or "release" in row or (row and not desk.readable(row)):
         raise Hold("PURPOSE_DENIED")
     if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
         raise Hold("REVISION_MISMATCH")
+    if not desk._known(row):
+        raise Hold("PERMISSION_CHANGED")
     six = check_news_version(desk.store, row)
     sel = _context(desk, row)
     approved = row["state"] == "APPROVED"

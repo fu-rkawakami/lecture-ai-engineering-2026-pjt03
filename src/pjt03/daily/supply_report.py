@@ -7,7 +7,7 @@ and no raw text, identifiers, URLs, grants, or file paths in outputs or errors.
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from pjt03.discovery.briefs import CHART
@@ -24,6 +24,7 @@ from pjt03.editorial.selection import LECTURES, TOPICS
 from pjt03.operations.release_identity import announcement_key
 
 from . import pipeline, supply
+from .publication import named, published_day, read_issue
 from .route_outcomes import _RECORD_OUTCOMES
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -769,7 +770,10 @@ def build_report(payload: object) -> dict:
     # Detect duplicate/missing IDs across the news snapshot.
     seen_ids: set[str] = set()
     news_has_dup_ids = False
+    published_on: dict[str, list] = defaultdict(list)
     for row in news:
+        if named(grant := row.get("grant")) and (listed := published_day(row, grant)):
+            published_on[listed].append(grant)
         rid = _row_id(row)
         if rid is None or rid in seen_ids:
             news_has_dup_ids = True
@@ -938,11 +942,9 @@ def build_report(payload: object) -> dict:
         night = entry["night"]
         counts = entry["counts"]
         raw_issue = issues.get(day_str)
-        published = (
-            len(raw_issue["ids"])
-            if isinstance(raw_issue, dict) and isinstance(raw_issue.get("ids"), list)
-            else None
-        )
+        issue = raw_issue if isinstance(raw_issue, dict) else {}
+        entries, _ = read_issue(issue, issue.get("grant") in published_on[day_str])
+        published = None if entries is None else len(entries)
         raw_bul = bulletins.get(day_str)
         overlap_held: int | None = None
         if isinstance(raw_bul, dict) and _non_neg_int(raw_bul.get("overlap_count")) is not None:

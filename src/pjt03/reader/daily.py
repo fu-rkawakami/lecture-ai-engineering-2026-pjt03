@@ -131,19 +131,9 @@ class DailyShelf:
         query = {k: v for k, v in filters.items() if k != "cursor"}
         try:
             rows, _ = self.desk.listing(**query)
-            today = self.desk.now().date().isoformat()
-            issue = self.desk.store.get("ISSUE", today)
-            status, updated = "PENDING", None
-            if issue and issue["grant"] == self.desk.permit.grant:
-                live, _ = self.desk.listing(since=today, through=today)
-                live = [item for item in live if not item.get("private_feature")]
-                if issue["partial"]:
-                    status = "PARTIAL" if live else "FAILED"
-                elif live:
-                    status = "PUBLISHED"
-                else:
-                    status = "WITHHELD" if issue["pending"] or issue["ids"] else "EMPTY"
-                updated = datetime.fromtimestamp(issue["at"] / 1000, JST).isoformat()
+            # Of all articles of today, whatever was asked for.
+            today, status, at = self.desk.edition
+            today = today or self.desk.now().date().isoformat()
 
             def cursor(key):
                 return digest(encoded(["daily-page", key, query]))
@@ -173,7 +163,7 @@ class DailyShelf:
                 total=total,
                 issue_day=today,
                 today_count=today_count,
-                updated_at=updated,
+                updated_at=at and at.isoformat(),
                 items=[_card(r) for r in rows[:20]],
                 next_cursor=cursor(rows[19]["id"]) if len(rows) > 20 else None,
             )

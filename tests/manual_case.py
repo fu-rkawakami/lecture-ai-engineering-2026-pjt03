@@ -86,3 +86,12 @@ def inputs(run, **changes):
             **changes,
         )
     )
+
+
+def add_to_issue(store, row):
+    """Name one more published article in the issue of its day, as the morning would have."""
+    issue = store.get("ISSUE", row["listed"])
+    issue["ids"].append(row["sk"])
+    issue["seals"].append(row["seal"])
+    assert row["rank"] == len(issue["ids"])
+    store.commit(issue)

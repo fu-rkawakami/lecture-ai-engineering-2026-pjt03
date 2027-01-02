@@ -330,13 +330,13 @@ def test_hold_has_new_text_and_revised_evidence(isolated, review, monkeypatch):
 
 
 def test_full_queue_before_proposal_does_not_send(isolated, review, monkeypatch):
-    from pjt03.operations import release_edit
+    from pjt03.daily.desk import Desk
 
     item, calls = review[:2]
     before = calls[:]
     _, _, busy = propose(isolated, review, monkeypatch, wait=False)
     with monkeypatch.context() as patch:
-        patch.setattr(release_edit, "occupied", lambda *_: 99)
+        patch.setattr(Desk, "taken", lambda *_: 99)
         assert step(isolated)["version"] == busy["version"]
         assert calls == before
     assert step(isolated)["correction"]["proposal_set"]["state"] == "READY_TO_REVIEW"
@@ -528,7 +528,7 @@ def test_closed_proposal_even_if_full(isolated, review, monkeypatch):
     store, clock = isolated
     before = review[1][:]
     clock.at = datetime.fromisoformat(busy["correction"]["edit_until"])
-    monkeypatch.setattr(release_edit, "occupied", lambda *_: 99)
+    monkeypatch.setattr(Desk, "taken", lambda *_: 99)
     assert article(isolated)["correction"]["blocked_reason"] == "WINDOW_CLOSED"
     release_edit.recheck(Desk(store, clock, active(store, clock.at)), clock.at.date())
     result = article(isolated)["correction"]

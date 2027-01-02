@@ -4,7 +4,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from manual_case import current
+from manual_case import add_to_issue, current
 from test_admin_openapi import contract as contract
 from test_daily_cycle import MORNING
 from test_early_operations import isolated as isolated
@@ -99,11 +99,12 @@ def test_lecture_totals_sum_articles_without_linking_the_reader(env, published):
         row = store.get("NEWS", published["entry_id"])
         key = str(rank) * 64
         row.pop("revision")
-        row.update(sk=key, rank=rank)
+        row.update(sk=key, rank=rank, published_revision=1)  # A new row, published as it is.
         row["item"].update(id=key, primary=lecture, title=f"架空の記事{rank}")
         row["selection"]["primary"] = lecture
         row["seal"] = article_seal(row)
         store.commit(row)
+        add_to_issue(store, row)
         item = call(env, "v1/news/" + key, user=ONE)["article"]
         assert choice(env, item, True)
     summary = call(env, "admin/desk")["interests"]
