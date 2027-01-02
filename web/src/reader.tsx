@@ -37,9 +37,9 @@ const statusText = {
   PENDING: "本日の更新待ち",
   PUBLISHED: "本日配信済み",
   EMPTY: "本日の新着なし",
-  WITHHELD: "本日の掲載は見送り",
-  PARTIAL: "一部の情報源を未確認",
-  FAILED: "本日の更新は未完了です",
+  WITHHELD: "本日分の掲載はありません",
+  PARTIAL: "本日分の一部を確認できていません",
+  FAILED: "本日の記事を確認できません",
 };
 const issueTime = new Intl.DateTimeFormat("ja-JP", {
   timeZone: "Asia/Tokyo", month: "numeric", day: "numeric",
@@ -782,7 +782,7 @@ export function Reader({
                     : savedTab
                       ? "保存した記事はありません"
                       : daily
-                        ? "掲載中の記事はありません"
+                        ? view.data.status === "FAILED" ? "記事を確認できません" : "掲載中の記事はありません"
                         : "表示できる原稿がありません"}
                 </h2>
                 {filtered ? (
