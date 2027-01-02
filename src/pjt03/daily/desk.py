@@ -1679,7 +1679,8 @@ class Desk:
         for attempt in range(2):
             today = self.now().date().isoformat()
             raw_read_issues = list(self.store.query(issue_pk, ""))
-            raw_read_news = list(self.store.query(news_pk, ""))
+            raw_read_news = list(Store.query(self.store, news_pk, ""))
+            real_now_ts = self.store.run.clock.now().timestamp()
             read_issue_days = {
                 r["sk"] for r in raw_read_issues if isinstance(r, dict) and type(r.get("sk")) is str
             }
@@ -1687,6 +1688,8 @@ class Desk:
                 isinstance(r, dict)
                 and r.get("listed") == today
                 and r.get("grant") == self.permit.grant
+                and type(r.get("expires_at")) is int
+                and real_now_ts < r["expires_at"]
                 and not (type(r.get("sk")) is str and r["sk"].endswith("#Q"))
                 for r in raw_read_news
             )
@@ -1755,39 +1758,43 @@ class Desk:
                     expected_target=self.target,
                     real_now=real_now,
                 ):
-                    if body is not None:
+                    if body is not None and not (
+                        type(body.get("expires_at")) is int
+                        and real_now.timestamp() >= body["expires_at"]
+                    ):
                         self._report({"sk": eid, "listed": day})
                     continue
                 if is_article_stopped(self.store, eid) or any(
                     is_source_stopped(self.store, d) for d in body["source_digests"]
                 ):
                     continue
+                try:
+                    q_sk = read_news_sk(eid, first_rev, question=True)
+                except Hold:
+                    q_sk = None
+                phys_q = read_news_by_sk.get(q_sk) if q_sk is not None else None
+                if phys_q is not None:
+                    q_rev = phys_q.get("revision")
+                    if type(q_rev) is not int or q_rev < 1:
+                        self._report({"sk": eid, "listed": day})
+                        continue
                 active_q = None
                 updates = question_updates_by_id.get(eid, ())
-                if len(updates) == 1:
+                if len(updates) == 1 and phys_q is not None:
                     q_issue, qu_entry = updates[0]
-                    try:
-                        q_sk = read_news_sk(eid, first_rev, question=True)
-                    except Hold:
-                        q_sk = None
-                    q_row = read_news_by_sk.get(q_sk) if q_sk is not None else None
-                    if (
-                        q_row is not None
-                        and valid_read_news_question_row(
-                            q_row,
-                            body,
-                            q_issue,
-                            qu_entry,
-                            expected_pk=news_pk,
-                            expected_grant=self.permit.grant,
-                            expected_target=self.target,
-                            real_now=real_now,
-                        )
-                        and not any(
-                            is_source_stopped(self.store, d) for d in q_row["source_digests"]
-                        )
+                    if valid_read_news_question_row(
+                        phys_q,
+                        body,
+                        q_issue,
+                        qu_entry,
+                        expected_pk=news_pk,
+                        expected_grant=self.permit.grant,
+                        expected_target=self.target,
+                        real_now=real_now,
+                    ) and not any(
+                        is_source_stopped(self.store, d) for d in phys_q["source_digests"]
                     ):
-                        active_q = q_row
+                        active_q = phys_q
                 item = read_model_item(body, active_q)
                 visible += int(item["date"] == today)
                 if (

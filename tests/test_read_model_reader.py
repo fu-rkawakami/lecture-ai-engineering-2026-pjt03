@@ -1238,15 +1238,16 @@ def test_m2_question_field_corruptions_disable_only_question_without_crash(
 
 
 def test_m3_corrupted_physical_question_revision_fails_closed(isolated, monkeypatch):
-    """M3: physical #Q with invalid revision (0 or str) fails closed rather than guessing."""
+    """M3+r3: physical #Q with invalid/missing revision isolates only A; list returns B, admin OK."""
     prepare(isolated, monkeypatch, pinned=True, with_question=False)
-    base, _ = isolated
+    base, clock = isolated
     d = desk(isolated)
     a_row = d.store.get("NEWS", A)
     a_row["item"]["question"] = _sample_question()
     a_row["proof_binding"] = proof_binding(a_row)
     _raw_put(base, SIM_NEWS, A, dict(a_row, expires_at=a_row["retention_until"]))
     decide(isolated, "approve", A)
+    decide(isolated, "approve", B)
     publish(isolated)
     decide(isolated, "approve_question", A)
     move(isolated, 7, 5, NEXT_DAY)
@@ -1256,11 +1257,27 @@ def test_m3_corrupted_physical_question_revision_fails_closed(isolated, monkeypa
     a_first_rev = news(isolated, A)["published_revision"]
     q_sk = read_news_sk(A, a_first_rev, question=True)
     raw_q = raw_item(base, news_pk, q_sk)
-    for bad_rev in (0, "bad"):
-        _raw_put(base, news_pk, q_sk, dict(raw_q, revision=bad_rev))
-        with pytest.raises(ApiError) as err:
-            dispatch(isolated, f"v1/news/{A}")
-        assert err.value.status == 404
+    past = int(clock.now().timestamp())
+    cases = [
+        dict(raw_q, revision=0),
+        dict(raw_q, revision="bad"),
+        dict(raw_q, revision=True),
+        {k: v for k, v in raw_q.items() if k != "revision"},
+        # Also when the corrupted physical #Q is already expired (hidden by Scoped.query).
+        dict(raw_q, revision=0, expires_at=past, retention_until=past),
+    ]
+    for bad_q in cases:
+        _raw_put(base, news_pk, q_sk, bad_q)
+        with _block_sim_editorial_access(base.client, monkeypatch):
+            listed = dispatch(isolated, "v1/news")
+            assert [i["entry_id"] for i in listed["items"]] == [B]
+            with pytest.raises(ApiError) as err:
+                dispatch(isolated, f"v1/news/{A}")
+            assert err.value.status == 404
+            det_b = dispatch(isolated, f"v1/news/{B}")
+            assert det_b["article"]["entry_id"] == B
+        board = dispatch(isolated, "admin/desk")
+        assert board["metrics"]["published"] == 1
 
 
 @pytest.mark.parametrize("path", ["decide", "revoke", "recovery"])
