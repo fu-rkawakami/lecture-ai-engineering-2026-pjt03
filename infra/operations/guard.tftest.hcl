@@ -661,7 +661,7 @@ run "manual_has_no_end_date_and_only_its_own_keys" {
     condition = (
       toset(flatten([for e in local.manual_scope.web : e.keys if contains(e.actions, "dynamodb:PutItem")])) == toset([for k in ["OP", "STATS"] : "${local.manual_run}${k}"]) &&
       !contains(flatten(local.manual_scope.web[*].keys), "PROBE_DAY#*") &&
-      toset(local.manual_scope.admin[3].keys) == toset([for k in ["SETUP", "SOURCES", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"])
+      toset(local.manual_scope.admin[3].keys) == toset([for k in ["SETUP", "SOURCES", "DISCOVERY_BOARD", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"])
     )
     error_message = "The reader role writes only answers and usage, cannot read costs, and admin PutItem stays scoped to editable run partitions."
   }
@@ -1114,7 +1114,7 @@ run "pinned_owner_ledger" {
         ["dynamodb:GetItem MANUAL#SETUP", "dynamodb:ConditionCheckItem MANUAL#SETUP"],
         ["dynamodb:GetItem PROBE_DAY#*"],
         [for a in ["GetItem", "Query", "ConditionCheckItem"] : "dynamodb:${a} SIM#${var.editorial_ledger_id}#*"],
-        [for k in ["SETUP", "SOURCES", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "dynamodb:PutItem SIM#${var.editorial_ledger_id}#${k}"],
+        [for k in ["SETUP", "SOURCES", "DISCOVERY_BOARD", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "dynamodb:PutItem SIM#${var.editorial_ledger_id}#${k}"],
         [
           "dynamodb:UpdateItem SIM#${var.editorial_ledger_id}#OWNER_SETUP",
           "dynamodb:PutItem SIM#${var.editorial_ledger_id}#CONTROL_AUDIT",
