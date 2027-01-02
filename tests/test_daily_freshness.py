@@ -103,7 +103,7 @@ def test_approved_hours_follow_target_morning(isolated, signed, monkeypatch):
     from pjt03.daily.desk import Desk
 
     _, clock = isolated
-    monkeypatch.setattr(Desk, "rows", lambda self, saved=None: [signed])
+    monkeypatch.setattr(Desk, "found", lambda self: ([signed], []))
 
     def hours():
         return call(isolated, "admin/desk")["articles"][0]["freshness_hours"]
@@ -120,7 +120,7 @@ def test_approved_hours_after_morning_issue_is_final(isolated, signed, monkeypat
     from pjt03.daily.desk import Desk
 
     store, clock = isolated
-    monkeypatch.setattr(Desk, "rows", lambda self, saved=None: [signed])
+    monkeypatch.setattr(Desk, "found", lambda self: ([signed], []))
     clock.at = MORNING + timedelta(minutes=5)
 
     def hours():

@@ -21,6 +21,16 @@ def millis(dt: datetime) -> int:
     return (utc(dt) - EPOCH) // timedelta(milliseconds=1)
 
 
+def moment(value) -> datetime | None:
+    """The time of a saved number of milliseconds, or None if it is not one."""
+    if type(value) is not int or value <= 0:
+        return None
+    try:
+        return (EPOCH + timedelta(milliseconds=value)).astimezone(JST)
+    except OverflowError, ValueError, OSError:
+        return None
+
+
 def earliest(*ends: int | None) -> int | None:
     """None is a permission without a closing date. It never stands for a missing value."""
     return min((end for end in ends if end is not None), default=None)

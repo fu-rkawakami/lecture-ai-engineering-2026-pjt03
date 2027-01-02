@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
 
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
-from pjt03.common.clock import JST, closed, earliest, millis, morning_times, utc
+from pjt03.common.clock import JST, closed, earliest, millis, moment, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.common.diagnostics import emit_hidden_article_log
 from pjt03.common.rehearsal import policy_day
@@ -21,7 +21,17 @@ from pjt03.daily.approval import (
     proof_binding,
     question_approval,
 )
-from pjt03.daily.publication import ISSUE, in_issue, prepare_issue
+from pjt03.daily.publication import (
+    ISSUE,
+    in_issue,
+    issue_entries,
+    named,
+    names_article,
+    prepare_issue,
+    publication_metrics,
+    published_day,
+    read_issue,
+)
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, legacy_fields, plain
 from pjt03.learning.scoring import feedback
@@ -194,6 +204,16 @@ def _evidence_sources(row, view):
     ]
 
 
+def stored_ends(row, manual):
+    """The seconds from which the stored text may not be shown, each in real time.
+
+    The `expires_at` of a manual run follows its simulated clock, and ends nothing here.
+    """
+    if manual:
+        return [row.get("retention_until")]
+    return [row[k] for k in ("retention_until", "expires_at") if k in row]
+
+
 def _retained(row, real_now):
     """A manual run has no closing date, so a saved draft without its own end is never usable."""
     if "revision" not in row:
@@ -213,6 +233,7 @@ class Desk:
             raise Hold("PURPOSE_DENIED")
         self.store, self.clock, self.permit = store, clock, permit
         self._hidden = set()
+        self.edition = None, "PENDING", None  # As the last list found it.
 
     def now(self):
         return self.clock.now().astimezone(JST)
@@ -322,7 +343,7 @@ class Desk:
                 raise Hold("INPUT_TOO_LARGE")
             binding = self.store.get("SETUP", "READY")
             now = self.now()
-            if not all(self._usable(r, binding, at=now) for r in protected):
+            if not all(self.readable(r, binding, at=now) for r in protected):
                 raise Hold("PERMISSION_CHANGED")
             for row in protected:
                 if row["state"] != "PUBLISHED" or "record_grant" not in row["release"]["rights"]:
@@ -363,6 +384,9 @@ class Desk:
             if window(self.store) is not None:
                 real_now = self.store.run.clock.now()
                 if not all(_retained(row, real_now) for row in rows[1:] if row["pk"] == NEWS):
+                    raise Hold("PERMISSION_CHANGED")
+            elif self.permit.purpose == "daily":
+                if not all(self.readable(row, at=now) for row in rows[1:] if row["pk"] == NEWS):
                     raise Hold("PERMISSION_CHANGED")
             issue["at"] = millis(now)
         if end is not None and self._real_at() // 1000 >= end:
@@ -501,6 +525,28 @@ class Desk:
         # Retain the original NEWS for historical metrics, duplicate checks and expiry.
         return [r for r in (self.saved() if saved is None else saved) if "archived_at" not in r]
 
+    def found(self):
+        """saved(), and apart from it each article whose grant cannot be told.
+
+        Only to show, decide on and publish the others. Whoever collects or compares articles
+        needs every one of them, and still stops at it.
+        """
+        self.check(self.now())
+        own, unclear = [], []
+        for row in self.store.query(NEWS, ""):
+            if row.get("grant") == self.permit.grant:
+                own.append(row)
+            elif not named(row.get("grant")):
+                unclear.append(row)
+        self.check(self.now())
+        return own, unclear
+
+    def taken(self, day, found=None):
+        """occupied(), where an article of that day holds its place also if it cannot be told."""
+        own, unclear = found or self.found()
+        rows = [r | dict(state=r.get("state")) for r in own + unclear if "archived_at" not in r]
+        return occupied(rows, day)
+
     def can_return(self, row):
         return (
             self.permit.purpose in ("daily", "early")
@@ -511,7 +557,7 @@ class Desk:
             and bool(row.get("selection") and row["evidence"].get("facts"))
             and self.now() < minute(date.fromisoformat(row["due"]), 6, 30)
             and millis(self.now()) < row["review_until"] * 1000
-            and self._usable(row)
+            and self.readable(row)
         )
 
     def _approval_closed(self, row, now):
@@ -550,7 +596,7 @@ class Desk:
                 if (
                     in_issue(row, at, approved_at)
                     and (not given or applies(row, self.target, day, real_at))
-                    and self._usable(row, binding, at=at)
+                    and self.readable(row, binding, at=at)
                 ):
                     return day
         except KeyError, TypeError, ValueError, AttributeError:
@@ -615,18 +661,20 @@ class Desk:
         if (
             closed(update, self.permit.until)
             or (row.get("deadline") and row["deadline"] <= millis(update))
-            or not self._usable(row, at=update)
+            or not self.readable(row, at=update)
         ):
             return None
         issue = self.store.get(ISSUE, row["listed"])
-        rank = row.get("rank")
+        entries, at, rank = issue_entries(issue), moment(issue.get("at")), row.get("rank")
         if (
-            issue.get("grant") == row["grant"]
+            entries is not None
+            and at is not None
+            and publication_metrics(issue)["publication_integrity"] in (None, "OK")
+            and issue["grant"] == row["grant"]
             and type(rank) is int
-            and 0 < rank <= len(issue.get("ids", [])) == len(issue.get("seals", []))
-            and issue["ids"][rank - 1] == row["sk"]
-            and issue["seals"][rank - 1] == row["seal"]
-            and millis(minute(now.date(), 7)) <= issue.get("at", 0) <= millis(now)
+            and 0 < rank <= len(entries)
+            and entries[rank - 1] == (row["sk"], row["seal"])
+            and minute(now.date(), 7) <= at <= now
             and not (self.target and self.store.get(ISSUE, day.isoformat()))
         ):
             return day.isoformat()
@@ -672,10 +720,11 @@ class Desk:
                     slots["rank"] = ranked[item["id"]]
                 item["slots"] = slots
 
-    def admin(self, saved=None):
+    def admin(self, found=None):
         from pjt03.daily.reapproval import propose
 
-        rows = self.rows(saved)
+        found = found or self.found()
+        rows = [r for part in found for r in part if "archived_at" not in r and self._known(r)]
         now = self.now()  # One instant for every date in this list.
         # The issue can become final before the morning window ends.
         closed_today = now.time() >= time(7, 15) or (
@@ -697,7 +746,7 @@ class Desk:
                     returnable=self.can_return(row)
                     and (
                         row["state"] != "REJECTED"
-                        or occupied(rows, row["due"])
+                        or self.taken(row["due"], found)
                         < self.review_limit(date.fromisoformat(row["due"]))
                     ),
                     edition=quality.edition(row),
@@ -793,7 +842,7 @@ class Desk:
 
         items = []
         for row in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"])):
-            if self._usable(row) and ("supplement" not in row or self._reader_approved(row)):
+            if self.readable(row) and ("supplement" not in row or self._reader_approved(row)):
                 items.append(current(row))
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
@@ -828,9 +877,15 @@ class Desk:
         row = self.store.get(NEWS, id)
         if not row or "archived_at" in row or row["revision"] != version:
             raise Hold("REVISION_MISMATCH")
+        if not self._known(row):
+            raise Hold("REVISION_MISMATCH" if named(row.get("grant")) else "PERMISSION_CHANGED")
         now = self.now()
         self.check(now, row["grant"])
-        if "release" not in row and not self._usable(row):
+        if "release" not in row and not (
+            self.readable(row)
+            if action in ("approve", "approve_both", "approve_question", "rewrite")
+            else self._usable(row)
+        ):
             raise Hold("PERMISSION_CHANGED")
         if action in ("approve", "approve_both", "approve_question", "rewrite"):
             six = check_news_version(self.store, row)
@@ -864,7 +919,7 @@ class Desk:
         if "release" in row and action.startswith("approve"):
             if not schedule and now > approval_cutoff(row):
                 raise Hold("WINDOW_CLOSED")
-            if not self._usable(row):
+            if not self.readable(row):
                 raise Hold("PERMISSION_CHANGED")
         if (
             action in ("approve", "approve_both", "approve_question")
@@ -1016,7 +1071,13 @@ class Desk:
         if self.target:  # Read before the articles. None means that nothing was approved yet.
             revision = self.store.get(*APPROVAL_REVISION).get("revision")
             approvals = ((*APPROVAL_REVISION, revision),)
-        eligible = [row for row in self.rows() if self._usable(row)]
+        # One without a state or grant is only looked at while its text may still be shown.
+        eligible = [
+            row
+            for part in self.found()
+            for row in part
+            if "archived_at" not in row and (self._known(row), self.readable(row))[1]
+        ]
         night = self.store.get("NIGHT", key)
         # Each row can enter and then leave its time window at most once.
         # Rebuild from untouched snapshots before any writes take place.
@@ -1029,32 +1090,49 @@ class Desk:
                 return issue
         raise Hold("STORE_CONFLICT")
 
-    def _reader_rows(self):
-        """Unlike rows(), pass a row that lost its grant to the approval check, which hides it."""
-        self.check(self.now())
-        grant = self.permit.grant
-        rows = [
-            r
-            for r in self.store.query(NEWS, "")
-            if r.get("grant", grant) == grant and "archived_at" not in r
-        ]
-        self.check(self.now())
-        return rows
+    def readable(self, row, binding=None, *, at=None):
+        """Whether its text may be shown now. Withdrawing an article does not ask this."""
+        if self.permit.purpose == "daily":  # `_usable` already looks at the end of a manual row.
+            ends = stored_ends(row, manual=False)
+            when = (at or self.now()).timestamp()
+            if not all(type(end) is int and when < end for end in ends):
+                return False
+        return self._usable(row, binding, at=at)
 
-    def _reader_approved(self, row):
-        """Hide only the article whose approval cannot be verified. Publication stays strict."""
-        error_type = None
+    def _reader_rows(self):
+        """Unlike rows(), pass on a row that lost its grant, which is then hidden and reported."""
+        return [row for part in self.found() for row in part]
+
+    def _reader_approved(self, row, issue_of=None):
+        """Hide only the article whose approval cannot be verified. Publication stays strict.
+
+        For a reader, its issue must name it as well. No other day or place stands in for the one
+        it recorded. The operator may still withdraw it when the issue cannot be read.
+        """
+        error_type, day = None, row.get("listed")
         try:
-            if is_approved(row):
+            if is_approved(row) and (
+                issue_of is None or named(day) and names_article(issue_of(day), row)
+            ):
                 return True
         except (KeyError, TypeError) as exc:
             error_type = type(exc).__name__
+        self._report(row, error_type)
+        return False
+
+    def _known(self, row):
+        """Without a state or a grant, nothing may be done with an article. None is made up."""
+        lost = [k for k in ("state", "grant") if not named(row.get(k))]
+        if lost:
+            self._report(row, None if all(k in row for k in lost) else "KeyError")
+        return not lost
+
+    def _report(self, row, error_type=None):
         if row["sk"] not in self._hidden:  # One request reads the same list more than once.
             self._hidden.add(row["sk"])
             emit_hidden_article_log(
                 purpose=self.permit.purpose, target_day=row.get("listed"), error_type=error_type
             )
-        return False
 
     def detail(self, id):
         return self.publication(id)[0]
@@ -1065,9 +1143,10 @@ class Desk:
         if (
             not row
             or "archived_at" in row
+            or not self._known(row)
             or row["state"] != "PUBLISHED"
-            or not self._reader_approved(row)
-            or not self._usable(row)
+            or not self._reader_approved(row, lambda day: self.store.get(ISSUE, day))
+            or not self.readable(row)
         ):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
@@ -1081,8 +1160,68 @@ class Desk:
         return item, feedback(quiz, choice, reason)
 
     def issue_order(self):
-        issues = sorted(self.store.query(ISSUE, ""), key=lambda i: i["sk"], reverse=True)
-        return {day["sk"]: day["ids"] for day in issues if day["grant"] == self.permit.grant}
+        """The place of every article that was ever listed, whether or not it may still be read.
+
+        A page that was cut off after an article goes on from here. Nothing is shown because of it.
+        """
+        days, placed = {}, set()
+        for issue in self.store.query(ISSUE, ""):
+            ids, whose = issue.get("ids"), issue.get("grant")
+            if isinstance(ids, list) and (whose == self.permit.grant or not named(whose)):
+                places = {key: place for place, key in reversed([*enumerate(ids, 1)]) if named(key)}
+                days[issue["sk"]] = places
+                placed.update(places)
+        for row in self.store.query(NEWS, ""):  # Also those whose issue no longer names them.
+            day, rank = row.get("listed"), row.get("rank")
+            if (
+                row.get("grant") == self.permit.grant
+                and named(day)
+                and type(rank) is int
+                and row["sk"] not in placed
+            ):
+                days.setdefault(day, {})[row["sk"]] = rank
+        return {day: sorted(days[day], key=days[day].get) for day in sorted(days, reverse=True)}
+
+    def _edition(self, issue, visible, had_article):
+        """What today's issue is called with this many of its articles open, and when it was saved.
+
+        Nothing else tells it, neither the words of a list nor the pages of a reader.
+        `had_article` is whether any article was published today, also if it is hidden by now.
+        """
+        whose, at = issue.get("grant"), moment(issue.get("at"))
+        if not issue:
+            return ("FAILED" if had_article else "PENDING"), None
+        if named(whose) and whose != self.permit.grant:
+            return "PENDING", None
+        entries, metrics = read_issue(issue, had_article)
+        if (
+            issue.get("partial") is not False
+            or at is None
+            or entries is None
+            or metrics["publication_integrity"] not in (None, "OK")
+        ):
+            state = "PARTIAL" if visible else "FAILED"
+        elif visible:
+            state = "PUBLISHED"
+        else:
+            state = "WITHHELD" if entries or issue["pending"] else "EMPTY"
+        return state, at if named(whose) else None
+
+    def _reader_edition(self):
+        """Read today's issues and articles together, re-reading once if an issue just landed."""
+        for attempt in range(2):
+            today = self.now().date().isoformat()
+            issues = {issue["sk"]: issue for issue in self.store.query(ISSUE, "")}
+            rows = self._reader_rows()
+            had_article = any(published_day(row, self.permit.grant) == today for row in rows)
+            if (
+                not issues.get(today)
+                and had_article
+                and attempt == 0
+                and self.store.get(ISSUE, today)
+            ):
+                continue
+            return today, issues, rows, had_article
 
     def listing(self, q="", lecture_no="", since="", through=""):
         try:
@@ -1093,14 +1232,16 @@ class Desk:
                 raise ValueError
         except TypeError, ValueError:
             raise Hold("INVALID_FILTER") from None
+        today, issues, rows, had_article = self._reader_edition()
         matches = []
-        today = self.now().date().isoformat()
         visible = 0
-        for row in self._reader_rows():
+        for row in rows:
             if (
-                row["state"] != "PUBLISHED"
-                or not self._reader_approved(row)
-                or not self._usable(row)
+                "archived_at" in row
+                or not self._known(row)
+                or row["state"] != "PUBLISHED"
+                or not self._reader_approved(row, lambda day: issues.get(day, {}))
+                or not self.readable(row)
             ):
                 continue
             item = _view(row)
@@ -1115,20 +1256,20 @@ class Desk:
                 and fold(q.strip()) in fold(item["title"] + " " + item["summary"])
             ):
                 matches.append((row["rank"], item))
+        today_issue = issues.get(today, {})
         matches.sort(key=lambda p: (-date.fromisoformat(p[1]["date"]).toordinal(), p[0]))
-        issue = self.store.get(ISSUE, today)
-        if not issue or issue["grant"] != self.permit.grant:
-            status = "本日の更新待ち"
-        elif visible:
-            status = f"本日の新着 {visible} 件"
-        elif issue["pending"] or issue["ids"]:
-            status = "本日の掲載は見送り"
-        else:
-            status = "本日の新着なし"
-        if issue.get("partial"):
-            status = (status + "（一部未確認）") if visible else "本日の更新は未完了です"
-        if issue and issue.get("at"):
-            updated = datetime.fromtimestamp(issue["at"] / 1000, JST)
-            status += f"　{updated:%H時%M分} 更新"
+        self.edition = (today, *self._edition(today_issue, visible, had_article))
+        _, state, at = self.edition
+        new = f"本日の新着 {visible} 件"
+        status = dict(
+            PENDING="本日の更新待ち",
+            PUBLISHED=new,
+            PARTIAL=new + "（一部未確認）",
+            FAILED="本日の更新は未完了です",
+            WITHHELD="本日の掲載は見送り",
+            EMPTY="本日の新着なし",
+        )[state]
+        if at:
+            status += f"　{at:%H時%M分} 更新"
         self.check(self.now())
         return [item for _, item in matches], status

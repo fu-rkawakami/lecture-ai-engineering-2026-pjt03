@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
-from pjt03.common.clock import EPOCH, JST, millis, utc
+from pjt03.common.clock import EPOCH, JST, millis, moment, utc
 from pjt03.daily import early, funnel, pipeline, source_outcomes
 from pjt03.daily.approval import approved_attachment
-from pjt03.daily.publication import publication_metrics
+from pjt03.daily.publication import issue_entries, named, published_day, read_issue
 from pjt03.daily.quality import first_draft_id
 from pjt03.daily.revision import BODY_LABELS, FIELDS, QUIZ
 
@@ -124,7 +124,7 @@ def overtaken(saved, issued, listing):
     """
     published = issued["ids"] | {item["id"] for item in listing}
     for row in saved:
-        if row["state"] == "APPROVED" and row["sk"] in published:
+        if row.get("state") == "APPROVED" and row["sk"] in published:
             return True
         if row["sk"] in issued["question_updates"] and (attachment := approved_attachment(row)):
             if attachment["activated_revision"] is None:
@@ -152,18 +152,9 @@ def _day_review_metrics(rows, pending_ids, measured, approvals=None):
     return dict(pending=pending, reviewed=reviewed, reviewed_edited=reviewed_edited)
 
 
-def _millis_dt(value):
-    if type(value) is not int or value <= 0:
-        return None
-    try:
-        return (EPOCH + timedelta(milliseconds=value)).astimezone(JST)
-    except OverflowError, ValueError, OSError:
-        return None
-
-
 def _log_dt(value):
     if type(value) is int:
-        return _millis_dt(value)
+        return moment(value)
     if type(value) is not str:
         return None
     try:
@@ -180,11 +171,11 @@ def _updated_at(night, issue, monitor, rows):
         issue.get("at") if isinstance(issue, dict) else None,
         monitor.get("at"),
     ):
-        if (dt := _millis_dt(value)) is not None:
+        if (dt := moment(value)) is not None:
             stamps.append(dt)
     for row in rows:
         for key in ("ready_at", "approved_at", "hidden_at"):
-            if (dt := _millis_dt(row.get(key))) is not None:
+            if (dt := moment(row.get(key))) is not None:
                 stamps.append(dt)
         for entry in _logs(row):
             if isinstance(entry, dict) and (dt := _log_dt(entry.get("at"))) is not None:
@@ -314,7 +305,9 @@ def attach_visibility(data, listing):
     data["visible_total"] = sum(visible.values())
     for day in data["days"]:
         key = day["day"]
-        day["visible"] = visible[key] if key in visible or day["published"] is not None else None
+        # An unclear issue is still one. Only the number it had in the morning is unknown.
+        issued = day["published"] is not None or day["publication_integrity"] is not None
+        day["visible"] = visible[key] if key in visible or issued else None
         day["features"] = features[key]
 
 
@@ -327,15 +320,16 @@ def _rejected_by(entry, cutoff):
             at = millis(datetime.fromisoformat(at))
         except ValueError, OverflowError:
             return False
-    return type(at) is int and 0 < at <= cutoff
+    return type(at) is type(cutoff) is int and 0 < at <= cutoff
 
 
 def zero_reason(night, issue, drafts=()):
     """Explain a frozen morning result without exposing operator notes or model output."""
-    if not issue or issue.get("ids") != []:
+    if not issue or issue_entries(issue) != []:
         return None
-    if issue.get("pending"):
-        return f"締切までに承認が完了しなかった原稿が{issue['pending']}件ありました（照合・修正中を含む）。"
+    pending, cutoff = issue.get("pending"), issue.get("cutoff")
+    if type(pending) is int and pending > 0:
+        return f"締切までに承認が完了しなかった原稿が{pending}件ありました（照合・修正中を含む）。"
     if issue.get("stale"):
         return "記事の鮮度または対応期限の条件を満たしませんでした。"
     if issue.get("partial") or night.get("state") != "DONE":
@@ -345,8 +339,7 @@ def zero_reason(night, issue, drafts=()):
     if night.get("skipped") == night.get("received") and night.get("received"):
         return "収集分はすべて除外対象でした。"
     if drafts and all(
-        any(_rejected_by(a, issue.get("cutoff", 0)) for a in row.get("operator_log", ()))
-        for row in drafts
+        any(_rejected_by(a, cutoff) for a in row.get("operator_log", ())) for row in drafts
     ):
         return "確認原稿はすべて締切までに却下されました。"
     if night.get("held"):
@@ -431,20 +424,35 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
     """
 
     def dated(pk):
-        return {
-            r["sk"]: r for r in store.query(pk, "") if r["sk"] in dates and r.get("grant") == grant
-        }
+        return {r["sk"]: r for r in store.query(pk, "") if r["sk"] in dates}
 
-    nights, issues = dated("NIGHT"), dated("ISSUE")
+    def granted(rows):
+        return {day: r for day, r in rows.items() if r.get("grant") == grant}
+
+    nights, every_issue = granted(dated("NIGHT")), dated("ISSUE")
+    issues = granted(every_issue)
+    unnamed = {}
+    if not detail:  # There, a number would stand without its publication_integrity.
+        # Only the night of the same day can tell whose issue it is once it names no grant.
+        # Its number and its integrity are shown then, and nothing else of it.
+        unnamed = {
+            day: r for day, r in every_issue.items() if day in nights and not named(r.get("grant"))
+        }
     # MONITOR has no grant of its own. Join only to a run or issue in this grant.
     monitors = {
         r["sk"]: r for r in store.query("MONITOR", "") if r["sk"] in nights or r["sk"] in issues
     }
 
+    had_article = set()
+
     def by_due(pk, rows=None):
         result = defaultdict(list)
         for row in store.query(pk, "") if rows is None else rows:
-            if row.get("grant") == grant and row.get("due") in dates:
+            # Not by the due day. An article may be published on the day after it.
+            if pk == "NEWS" and (listed := published_day(row, grant)) in dates:
+                had_article.add(listed)
+            known = pk != "NEWS" or named(row.get("state"))
+            if known and row.get("grant") == grant and row.get("due") in dates:
                 result[row["due"]].append(row)
         return result
 
@@ -468,6 +476,11 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
     days = []
     for day in dates:
         night, issue = nights.get(day, {}), issues.get(day)
+        counted = issue or unnamed.get(day)
+        # Only a day without any saved issue of its own turns an orphaned article into UNKNOWN.
+        entries, metrics = read_issue(
+            counted or {}, day in had_article and (bool(counted) or day not in every_issue)
+        )
         received = night.get("received")
         skipped = night.get("skipped")
         eligible = received - skipped if type(received) is int and type(skipped) is int else None
@@ -485,7 +498,7 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
             eligible=eligible,
             related=night.get("related"),
             held=night.get("held"),
-            published=len(issue["ids"]) if issue and isinstance(issue.get("ids"), list) else None,
+            published=None if entries is None else len(entries),
             monitor=monitor.get("state"),
             cost=_cost(attempts, night, eligible),
             seconds=_measure(_rounds(drafts[day], scores[day]), quality),
@@ -496,16 +509,13 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
             daily["monitor"] = _allow(daily["monitor"], _MONITORS)
             daily.update(_day_review_metrics(drafts[day], pending_ids, measured, approvals))
             daily["updated_at"] = _updated_at(night, issue, monitor, drafts[day])
-            daily.update(publication_metrics(issue))
+            daily.update(metrics)
             daily["source_outcomes"] = source_outcomes.display(night)
             # Keep the frozen initial funnel and historical totals intact.
             replay = [row for row in drafts[day] if early.is_fact_replay(row)]
             if replay:
-                published = issue["ids"] if daily["published"] is not None else None
-                if published is not None:
-                    # One damaged id leaves the number unknown. The other articles are shown.
-                    valid = all(type(key) is str for key in published)
-                    published = set(published) if valid else None
+                # One damaged id leaves the number unknown. The other articles are shown.
+                published = {key for key, _ in entries} if issue and entries is not None else None
                 daily["fact_replay"] = dict(
                     drafts=len(replay),
                     approved=_summary(replay, approvals)["approved"],
@@ -555,7 +565,8 @@ def aggregate(store, dates, grant, *, detail=None, admin_rows=None, saved=None):
             total = night.get("route_outcomes", {}).get("durability", {}).get("count")
             if type(dated) is int and type(total) is int and 0 <= dated <= total:
                 daily["durability_dated_count"] = dated
-        if not detail and (reason := zero_reason(night, issue, drafts[day])):
+        sound = not detail and daily["publication_integrity"] in (None, "OK")
+        if sound and (reason := zero_reason(night, issue, drafts[day])):
             daily["zero_reason"] = reason
         if night.get("route_outcomes"):
             daily["route_outcomes"] = night["route_outcomes"]

@@ -13,6 +13,7 @@ from test_operator_quality import desk, save
 from pjt03.adapters import models
 from pjt03.common.config import Hold
 from pjt03.daily import early, jobs
+from pjt03.daily.desk import Desk
 from pjt03.daily.revision import fields_for
 from pjt03.operations import release_edit
 
@@ -97,7 +98,7 @@ def test_full_queue_and_stale_grant(isolated, review, monkeypatch):
     store, clock = isolated
     item, calls, *_ = review
     with monkeypatch.context() as patch:
-        patch.setattr(release_edit, "occupied", lambda *a: 3)
+        patch.setattr(Desk, "taken", lambda *a: 3)
         assert not desk(isolated)["articles"][0]["editable"]
         with pytest.raises(Hold):
             edit(isolated, item, title="修正した見出し")
@@ -135,14 +136,13 @@ def test_retry_after_capacity_conflict_cannot_send_twice(isolated, review, monke
     assert not list(store.query("NEWS", ""))
     assert calls == before + ["check"]
     # Bypass the scheduler's own duplicate check to simulate a competing worker.
-    from pjt03.daily.desk import Desk
     from pjt03.operations.runtime import active
 
     worker = Desk(store, clock, active(store, clock.now()))
     day = early.issue_date(clock.now(), "early")
     assert release_edit.recheck(worker, day) == dict(state="WAITING")
     with monkeypatch.context() as patch:
-        patch.setattr(release_edit, "occupied", lambda *a: 3)
+        patch.setattr(Desk, "taken", lambda *a: 3)
         clock.advance(900)
         wake(isolated)
         assert desk(isolated)["articles"][0]["state"] == "RECHECK"
@@ -224,7 +224,6 @@ def test_check_requires_the_current_lease_and_time_to_finish(isolated, review):
     from datetime import timedelta
 
     from pjt03.common.clock import millis
-    from pjt03.daily.desk import Desk
     from pjt03.operations.runtime import active
 
     store, clock = isolated
@@ -252,7 +251,6 @@ def test_check_requires_the_current_lease_and_time_to_finish(isolated, review):
 
 
 def test_release_edit_uses_review_limit_not_issue_limit(isolated, review, monkeypatch):
-    from pjt03.daily.desk import Desk
     from pjt03.operations.runtime import active
     from pjt03.operations.shared_run import Scoped
 
@@ -308,6 +306,6 @@ def test_release_edit_uses_review_limit_not_issue_limit(isolated, review, monkey
     assert calls == before
     change(19, "REJECTED")
     assert release_edit.recheck(worker, day) == {"state": "READY"}
-    assert release_edit.occupied(worker.rows(), str(day)) == 20
+    assert worker.taken(str(day)) == 20
     assert calls == before + ["check"] and not call(isolated, "v1/news")["items"]
     assert worker.issue_limit(day) == 5

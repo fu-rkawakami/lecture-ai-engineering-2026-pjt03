@@ -1045,3 +1045,63 @@ def test_aggregate_measured_diversity_contract_and_immutability():
     assert lec_p == {"2": 1, "7": 1}
     assert top_p == {"K02": 1, "K07": 1}
     assert news == snapshot
+
+
+@pytest.mark.parametrize("state", ["PUBLISHED", "HIDDEN"])
+@pytest.mark.parametrize("complete", [True, False])
+def test_an_issue_without_articles_is_compared_with_those_of_its_day(state, complete):
+    """By the permission and the day of publication only, whatever run it came from."""
+    payload = dict(_seven_day_fixture(), news_complete=complete)
+    day, (row, *rest) = payload["start_day"], payload["news"]
+    grant = row["run_id"]
+    row = dict(row, state=state, grant=grant, listed=day, rank=1)
+    before, own = "2026-12-17", dict(grant=grant)
+    assert day == "2026-12-18"
+
+    def first(row, issue, **changes):
+        report = build_report(dict(payload, news=[row, *rest], issues={day: issue}, **changes))
+        return report["days"][0]["published"], report["days"][0]["low_publication"]
+
+    for old in (dict(own, ids=[]), dict(own, ids=[], seals=[])):
+        for found in (
+            row,
+            dict(row, archived_at=1),
+            dict(row, due=before),
+            dict(row, run_id="other"),
+            dict(row, run_id="other", due=before),
+        ):
+            assert first(found, old) == (None, None)
+        for other in (
+            {k: v for k, v in row.items() if k != "listed"},
+            dict(row, listed=before),
+            dict(row, listed=[day]),
+            dict(row, state="APPROVED"),
+            dict(row, grant="other"),
+            dict(row, grant=[grant]),
+            {k: v for k, v in row.items() if k != "grant"},
+        ):
+            assert first(other, old) == (0, True)
+        for unproven in ("other", "", 7, [grant], {"a": grant}):
+            assert first(row, dict(old, grant=unproven)) == (0, True)
+        # No night is needed, and no other day is touched.
+        assert first(row, old, nights={}) == (None, None)
+        later = build_report(dict(payload, news=[row, *rest], issues={"2026-12-19": old}))
+        assert later["days"][1]["published"] == 0
+    nobody = {k: v for k, v in row.items() if k != "grant"}
+    assert first(nobody, dict(ids=[])) == first(row, dict(ids=[])) == (0, True)
+    assert first(row, dict(own, ids=[row["sk"]])) == (1, True)
+
+
+def test_a_damaged_issue_has_no_known_number_of_articles():
+    payload = _seven_day_fixture()
+    day = payload["start_day"]
+    for issue, number in [
+        (dict(ids=["a", "b"]), 2),
+        (dict(ids=["a", "b"], seals=["s", "t"]), 2),
+        (dict(ids=["a", "b"], seals=["s"]), None),
+        (dict(ids=["a", "a"], seals=["s", "t"]), None),
+        (dict(ids=[], seals=["s"]), None),
+    ]:
+        first = build_report(dict(payload, issues={day: issue}))["days"][0]
+        assert first["published"] == number
+        assert first["low_publication"] is (None if number is None else True)

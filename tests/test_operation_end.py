@@ -145,7 +145,7 @@ def test_an_end_that_was_set_after_the_page_was_opened(opened, field, used):
     opened.clock.at = end - timedelta(milliseconds=1)
     assert opened.answer()["already_counted"] is used
     opened.clock.at = end
-    assert opened.refused() == REFUSED
+    assert opened.refused() == GONE  # The text itself has ended.
 
 
 def test_a_page_without_a_question_is_shown_until_its_own_end(isolated, monkeypatch):

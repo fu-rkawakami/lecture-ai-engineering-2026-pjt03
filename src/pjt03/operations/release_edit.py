@@ -10,7 +10,7 @@ from pjt03.common.rehearsal import source_end
 from pjt03.daily import early, quality
 from pjt03.daily.approval import bind_draft, check_draft_version
 from pjt03.daily.calls import Pause
-from pjt03.daily.desk import minute, occupied
+from pjt03.daily.desk import minute
 from pjt03.daily.followup import _capacity, _source
 from pjt03.daily.revision import fields_for
 from pjt03.editorial import claims
@@ -130,7 +130,7 @@ def _open(desk, day):
     return (
         night.get("state") in ("DONE", "PARTIAL")
         and night.get("grant") == desk.permit.grant
-        and occupied(desk.rows(), day.isoformat()) < desk.review_limit(day)
+        and desk.taken(day.isoformat()) < desk.review_limit(day)
     )
 
 

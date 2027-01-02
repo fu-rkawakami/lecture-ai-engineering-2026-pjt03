@@ -115,6 +115,12 @@ DAMAGE = {
     "no_grant": (lambda r: r.pop("grant"), "KeyError"),
     "no_due": (lambda r: r.pop("due"), "KeyError"),
     "no_evidence": (lambda r: r.pop("evidence"), "KeyError"),
+    "other_day": (lambda r: r.update(listed="2027-02-07"), None),
+    "unreal_day": (lambda r: r.update(listed="2027-02-31"), None),
+    "no_day": (lambda r: r.pop("listed"), None),
+    "other_place": (lambda r: r.update(rank=3 - r["rank"]), None),
+    "no_place": (lambda r: r.pop("rank"), None),
+    "no_first_version": (lambda r: r.pop("published_revision"), None),
     "text_evidence": (lambda r: r.update(evidence=SECRET), "TypeError"),
 }
 
@@ -166,8 +172,10 @@ def test_only_the_damaged_article_disappears(route, caplog, damage, error_type):
         purpose="daily" if route.name == "daily" else "early",
         status="HELD",
         reason="REVISION_MISMATCH",
-        target_day=str(DAY),
     )
+    day = unpack(route.raw()).get("listed")  # As it is recorded.
+    if day is not None:
+        expected.update(target_day=day)
     if error_type:
         expected.update(error_type=error_type)
     assert entry.pop("timestamp") and entry == expected

@@ -11,7 +11,7 @@ from time import sleep
 from types import SimpleNamespace
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
-from pjt03.common.clock import JST, Clock, closed, earliest
+from pjt03.common.clock import JST, Clock, closed
 from pjt03.common.config import digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
@@ -20,7 +20,7 @@ from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, interests, trial
 from pjt03.operations.owner_window import enabled
-from pjt03.operations.releases import publication_end
+from pjt03.operations.releases import last_second
 from pjt03.operations.runtime import active, client, deadline, ends_at, ledger, served
 from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
@@ -138,16 +138,8 @@ def _read_once(desk, clock, subject, role, key):
     conditions = dict(
         active_grant=desk.permit.grant, setup_revision=binding["revision"], unchanged=unchanged
     )
-    last = partial(_last_second, desk, binding, news)
+    last = partial(last_second, desk, binding, news)
     return item, reader, conditions, last, partial(_still_open, desk, clock, binding, news)
-
-
-def _last_second(desk, binding, news):
-    """From this second, no operation on this article is valid. It is never rounded up."""
-    ends = [desk.permit.until, ends_at(desk.store)]
-    if news is not None:
-        ends.append(publication_end(news, binding, desk.permit, published=True))
-    return earliest(*ends) // 1000
 
 
 def _still_open(desk, clock, binding, news, receipt=None):
@@ -157,12 +149,12 @@ def _still_open(desk, clock, binding, news, receipt=None):
     """
     now = clock.now()
     ended = receipt is not None and int(now.timestamp()) >= min(
-        receipt["expires_at"], _last_second(desk, binding, news)
+        receipt["expires_at"], last_second(desk, binding, news)
     )
     if (
         ended
         or closed(now, desk.permit.until, ends_at(desk.store))
-        or (news is not None and not desk._usable(news, binding))
+        or (news is not None and not desk.readable(news, binding))
     ):
         raise ApiError(409, "OPERATION_EXPIRED")
 
@@ -236,6 +228,7 @@ def _answer(desk, clock, subject, role, question, body):
             key, Operation(row["entry"], tuple(row["versions"]), expires, Role.READER)
         )
         result = reader.answer(question, body)
+        _public(desk, entry)
         used = row.get("used", False)
         updates = []
         if used:
@@ -248,7 +241,6 @@ def _answer(desk, clock, subject, role, question, body):
                 total = store.get("STATS", topic) or dict(pk="STATS", sk=topic, answers=0)
                 total["answers"] += 1
                 updates.append(total)
-        _public(desk, entry)
         try:
             # Keep the receipt and its anonymous count together, even on a lost response.
             store.commit(*updates, **conditions, before_send=still_open)

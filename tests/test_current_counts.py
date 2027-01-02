@@ -246,17 +246,17 @@ def test_a_damaged_record_leaves_the_other_counts(isolated, ready):
 
 def late_publication(monkeypatch, isolated, *actions):
     """Run one action after each of the next readings of the articles."""
-    saved, waiting, readings = Desk.saved, list(actions), []
+    found, waiting, readings = Desk.found, list(actions), []
 
     def then_act(self):
-        rows = saved(self)
+        rows = found(self)
         if sys._getframe(1).f_code.co_name == "dashboard":
             readings.append(1)
             if waiting:
                 waiting.pop(0)()
         return rows
 
-    monkeypatch.setattr(Desk, "saved", then_act)
+    monkeypatch.setattr(Desk, "found", then_act)
     return readings
 
 
@@ -358,17 +358,17 @@ def test_it_is_read_again_only_once(isolated, ready, monkeypatch):
     """The second answer is given as it is, even if yet another issue was faster."""
     decide(isolated, "approve_both")
     move(isolated, 7, 5)
-    old, readings = desk(isolated).saved(), []
+    old, readings = desk(isolated).found(), []
     desk(isolated).publish()
-    saved = Desk.saved
+    found = Desk.found
 
     def behind(self):
         if sys._getframe(1).f_code.co_name != "dashboard":
-            return saved(self)
+            return found(self)
         readings.append(1)
         return deepcopy(old)
 
-    monkeypatch.setattr(Desk, "saved", behind)
+    monkeypatch.setattr(Desk, "found", behind)
     assert whole(isolated)[2][A][0] == "APPROVED" and len(readings) == 2
 
 
@@ -388,5 +388,5 @@ def test_a_damaged_issue_does_not_stop_the_answer(isolated, ready, monkeypatch, 
     assert row[: len(FIELDS)] == [3, 2, 0, 0, 2] and len(readings) == 1
     assert supplement == dict(drafts=1, approved=1, published=None)
     assert {k: v[0] for k, v in listed.items()} == {A: "PUBLISHED", B: "READY", key: "PUBLISHED"}
-    assert visible == 2
+    assert visible == (1 if ids == [key, {}] else 0)  # Readers only see what the issue names.
     contract.validate(dispatch(isolated, "admin/desk"))
