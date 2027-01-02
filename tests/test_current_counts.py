@@ -117,17 +117,22 @@ def test_an_approval_that_cannot_be_given_again(isolated, ready):
 def test_the_list_and_the_counts_come_from_one_reading(isolated, monkeypatch, pinned):
     """A decision in between is in both or in neither. Older ledgers keep their two readings."""
     prepare(isolated, monkeypatch, pinned=pinned)
-    admin, client, read = Desk.admin, isolated[0].client, []
+    admin, client, read, deciding = Desk.admin, isolated[0].client, [], False
     query = client.query
 
     def then_approve(self, *args):
+        nonlocal deciding
         result = admin(self, *args)
         monkeypatch.setattr(Desk, "admin", admin)
-        decide(isolated, "approve_both")
+        deciding = True
+        try:
+            decide(isolated, "approve_both")
+        finally:
+            deciding = False
         return result
 
     def count(**kwargs):
-        if kwargs["ExpressionAttributeValues"][":pk"]["S"].endswith("#NEWS"):
+        if not deciding and kwargs["ExpressionAttributeValues"][":pk"]["S"].endswith("#NEWS"):
             assert kwargs["ConsistentRead"] is True
             read.append(1)
         return query(**kwargs)

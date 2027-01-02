@@ -206,7 +206,7 @@ class Store:
     def _extra_checks(self):
         return []
 
-    def commit(
+    def _build_actions(
         self,
         *rows: Row,
         guard: tuple[str, int] | None = None,
@@ -214,15 +214,8 @@ class Store:
         setup_revision: int | None = None,
         unchanged: tuple[tuple[str, str, int | None], ...] = (),
         view: str | None = None,
-        before_send: Callable[[], None] | None = None,
-    ) -> None:
-        """Use the previous revision of every changed row as a compare-and-swap.
-        Unchanged rows must match the supplied revision, or be absent for None.
-        For an owned operation the first item is RUN. It also checks owner and expiry
-        inside that same Put, including when a worker releases its lease.
-        `view` names the STATS row whose views are raised by one.
-        `before_send` runs after every other read and check. If it raises, nothing is sent.
-        """
+        mutate_rows: bool = False,
+    ) -> list[dict]:
         actions = []
         if active_grant is not None:
             actions.append(
@@ -255,15 +248,19 @@ class Store:
             )
         for index, row in enumerate(rows):
             rev = row.get("revision", 0)
+            target_row = row if mutate_rows else dict(row)
             if self.settings.purpose == "early" and (
-                row["pk"] in ("NEWS", "REVIEW", "INSPECTION") or row["pk"].startswith("DECISION#")
+                target_row["pk"] in ("NEWS", "REVIEW", "INSPECTION")
+                or target_row["pk"].startswith("DECISION#")
             ):
                 limit = self._early_expiry()
                 if limit is not None:
-                    row["expires_at"] = min(row.get("expires_at", limit), limit)
+                    target_row["expires_at"] = min(target_row.get("expires_at", limit), limit)
             put = {
                 "TableName": self.table,
-                "Item": pack(dict(row, pk=self.partition(row["pk"]), revision=rev + 1)),
+                "Item": pack(
+                    dict(target_row, pk=self.partition(target_row["pk"]), revision=rev + 1)
+                ),
             }
             if rev:
                 put.update(
@@ -274,7 +271,7 @@ class Store:
             else:
                 put["ConditionExpression"] = "attribute_not_exists(pk)"
             if guard is not None and index == 0:
-                if not rev or not row["sk"].startswith("RUN#"):
+                if not rev or not target_row["sk"].startswith("RUN#"):
                     raise ValueError("missing run revision")
                 owner, now = guard
                 put["ConditionExpression"] += " AND #who = :who AND lease_until > :now"
@@ -284,6 +281,38 @@ class Store:
         if view is not None:
             actions.append(self._one_more_view(view))
         actions.extend(self._extra_checks())
+        return actions
+
+    def plan_commit(self, *rows: Row, **conditions) -> list[dict]:
+        """Build the exact TransactItems list without writing or mutating any row."""
+        return self._build_actions(*rows, **conditions, mutate_rows=False)
+
+    def commit(
+        self,
+        *rows: Row,
+        guard: tuple[str, int] | None = None,
+        active_grant: str | None = None,
+        setup_revision: int | None = None,
+        unchanged: tuple[tuple[str, str, int | None], ...] = (),
+        view: str | None = None,
+        before_send: Callable[[], None] | None = None,
+    ) -> None:
+        """Use the previous revision of every changed row as a compare-and-swap.
+        Unchanged rows must match the supplied revision, or be absent for None.
+        For an owned operation the first item is RUN. It also checks owner and expiry
+        inside that same Put, including when a worker releases its lease.
+        `view` names the STATS row whose views are raised by one.
+        `before_send` runs after every other read and check. If it raises, nothing is sent.
+        """
+        actions = self._build_actions(
+            *rows,
+            guard=guard,
+            active_grant=active_grant,
+            setup_revision=setup_revision,
+            unchanged=unchanged,
+            view=view,
+            mutate_rows=True,
+        )
         if before_send is None:
             self._transact(actions)
         else:

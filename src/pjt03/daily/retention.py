@@ -39,7 +39,7 @@ def _decisions(store):
         request["ExclusiveStartKey"] = result["LastEvaluatedKey"]
 
 
-def _purge(store, row, *, redact=False, expiry=None):
+def _purge(store, row, *, redact=False, expiry=None, expiry_attr=None):
     revision = row.get("revision")
     if type(revision) is not int or revision <= 0:
         raise Hold("STORE_CONFLICT")
@@ -51,8 +51,8 @@ def _purge(store, row, *, redact=False, expiry=None):
         ExpressionAttributeValues=pack({":rev": revision}),
     )
     if expiry is not None:
-        request["ExpressionAttributeNames"]["#expiry"] = getattr(
-            store, "expiry_field", "expires_at"
+        request["ExpressionAttributeNames"]["#expiry"] = (
+            expiry_attr if expiry_attr is not None else getattr(store, "expiry_field", "expires_at")
         )
         request["ConditionExpression"] += " AND #expiry = :expiry"
         request["ExpressionAttributeValues"].update(pack({":expiry": expiry}))
@@ -67,7 +67,11 @@ def _purge(store, row, *, redact=False, expiry=None):
         store.erase("Update" if redact else "Delete", request)
         return 1
     except Conflict:
-        current = store.get(row["pk"], row["sk"])
+        current = (
+            Store.get(store, row["pk"], row["sk"])
+            if row["pk"].startswith("READ#")
+            else store.get(row["pk"], row["sk"])
+        )
         if not current or (redact and "reason" not in current):
             return 0
         if current.get("revision") == revision:
@@ -118,6 +122,26 @@ def expire(store: Store, now: datetime, *, revoke=False) -> int:
                 count += _purge(store, row, expiry=expiry)
     if not revoke and store.settings.purpose != "candidate":
         count += _clear_news(store, at)
+    target = getattr(store, "target", None)
+    if (
+        type(target) is dict
+        and target.get("readers") == "owner"
+        and type(target.get("ledger")) is str
+        and getattr(store, "run", None) is not None
+    ):
+        from pjt03.daily.read_model import read_pk
+
+        read_news_pk = read_pk(target["ledger"], "NEWS")
+        real_at = millis(store.run.clock.now()) // 1000
+        # Physical query bypasses Scoped._logical hiding of already-expired rows.
+        # READ#ISSUE and READ#STOP are never deleted here (even when revoke=True).
+        for row in Store.query(store, read_news_pk, ""):
+            if revoke:
+                count += _purge(store, row)
+            else:
+                expiry = row.get("expires_at")
+                if type(expiry) is int and expiry <= real_at:
+                    count += _purge(store, row, expiry=expiry, expiry_attr="expires_at")
     if revoke:
         if store.settings.purpose == "rehearsal":
             for row in store.query(pk_for(store.settings.purpose), "RUN#"):

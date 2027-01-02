@@ -332,7 +332,7 @@ def test_conditions_changed_since_they_were_shown(isolated, monkeypatch, case):
         end = NOW + timedelta(days=20)
         monkeypatch.setattr(
             "pjt03.operations.releases.publication_end",
-            lambda *a: millis(end) if by else millis(END) + 1,
+            lambda *a, **kw: millis(end) if by else millis(END) + 1,
         )
     elif case == "target":
         change(isolated[0], *manual.CURRENT, run_id=OTHER)
@@ -405,7 +405,7 @@ def test_the_real_end_passes_while_the_business_clock_stands_still(isolated, mon
 def test_the_list_and_the_decision_close_at_the_second_that_is_shown(isolated, ready, monkeypatch):
     """Some ends are not whole seconds. The screen compares its clock with what it was given."""
     soon = NOW + timedelta(hours=1, milliseconds=900)
-    monkeypatch.setattr("pjt03.operations.releases.publication_end", lambda *a: millis(soon))
+    monkeypatch.setattr("pjt03.operations.releases.publication_end", lambda *a, **kw: millis(soon))
     moved(isolated)
     body, given = request(isolated), offer(isolated)
     end = soon.replace(microsecond=0)
@@ -806,7 +806,7 @@ def test_the_confirmed_end_is_the_one_that_is_saved(isolated, ready, monkeypatch
 
     def then_extend(*args):
         result = propose(*args)
-        monkeypatch.setattr(end, lambda *a: millis(END + timedelta(days=1)))
+        monkeypatch.setattr(end, lambda *a, **kw: millis(END + timedelta(days=1)))
         return result
 
     monkeypatch.setattr(reapproval, "propose", then_extend)

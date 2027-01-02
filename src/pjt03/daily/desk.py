@@ -1,5 +1,6 @@
 """One durable review queue. CAS the approved content, listing and question together."""
 
+from copy import deepcopy
 from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
 
@@ -8,7 +9,7 @@ from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, closed, earliest, millis, moment, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
 from pjt03.common.diagnostics import emit_hidden_article_log
-from pjt03.common.rehearsal import policy_day
+from pjt03.common.rehearsal import RETENTION, policy_day
 from pjt03.daily import early, quality, warnings
 from pjt03.daily.approval import (
     APPROVAL_REVISION,
@@ -36,6 +37,8 @@ from pjt03.daily.publication import (
 from pjt03.daily.read_model import (
     any_source_stopped,
     article_stop_write,
+    build_read_model_rows,
+    check_tx_limits,
     is_article_stopped,
     real_now_ms,
 )
@@ -337,6 +340,11 @@ class Desk:
         conditions = dict(active_grant=grant)
         if unchanged:
             conditions["unchanged"] = unchanged
+        is_issue = rows[0]["pk"] == ISSUE
+        binding = None
+        if is_issue and grant is not None:
+            binding = self.store.get("SETUP", "READY")
+            conditions["setup_revision"] = binding["revision"]
         protected = [
             r
             for r in rows
@@ -348,16 +356,15 @@ class Desk:
                 for r in protected
             ):
                 raise Hold("INPUT_TOO_LARGE")
-            binding = self.store.get("SETUP", "READY")
+            if binding is None:
+                binding = self.store.get("SETUP", "READY")
             now = self.now()
             if not all(self.readable(r, binding, at=now) for r in protected):
-                if rows[0]["pk"] == ISSUE and any(
-                    any_source_stopped(self.store, r) for r in protected
-                ):
+                if is_issue and any(any_source_stopped(self.store, r) for r in protected):
                     raise Conflict
                 raise Hold("PERMISSION_CHANGED")
             if any(any_source_stopped(self.store, r) for r in protected):
-                if rows[0]["pk"] == ISSUE:
+                if is_issue:
                     raise Conflict
                 raise Hold("PERMISSION_CHANGED")
             for row in protected:
@@ -383,7 +390,8 @@ class Desk:
                 ):
                     raise Hold("PERMISSION_CHANGED")
             conditions["setup_revision"] = binding["revision"]
-        if rows[0]["pk"] == ISSUE:
+        read_rows = ()
+        if is_issue:
             issue = rows[0]
             now = self.now()
             if (
@@ -397,7 +405,7 @@ class Desk:
             from pjt03.operations.owner_window import window
 
             if window(self.store) is not None:
-                real_now = self.store.run.clock.now()
+                real_now = utc(self.store.run.clock.now())
                 if not all(_retained(row, real_now) for row in rows[1:] if row["pk"] == NEWS):
                     raise Hold("PERMISSION_CHANGED")
             elif self.permit.purpose == "daily":
@@ -410,9 +418,24 @@ class Desk:
             ):
                 raise Conflict
             issue["at"] = millis(now)
+            if self.target:
+                read_rows = tuple(
+                    build_read_model_rows(
+                        issue,
+                        [r for r in rows[1:] if r["pk"] == NEWS],
+                        binding=binding,
+                        permit=self.permit,
+                        target=self.target,
+                        real_now=utc(self.store.run.clock.now()),
+                        max_retention=RETENTION,
+                        view_fn=_view,
+                    )
+                )
         if end is not None and self._real_at() // 1000 >= end:
             raise Hold("PERMISSION_CHANGED")
-        self.store.commit(*rows, **conditions)
+        if is_issue and self.target:
+            check_tx_limits(self.store.plan_commit(*rows, *read_rows, **conditions))
+        self.store.commit(*rows, *read_rows, **conditions)
         return True
 
     def enqueue(
@@ -1079,12 +1102,76 @@ class Desk:
             bind_draft(row)
         still_open = tuple((ISSUE, day, None) for day in days) if self.target else ()
         if still_open:
-            # Saved with every approval, so that an issue selected before it is selected again.
+            # Read APPROVAL_REVISION BEFORE found() and assembly so concurrent approvals
+            # cannot both pass the 100-op / 4MB check against stale snapshots.
             pk, sk = APPROVAL_REVISION
-            related = (*related, self.store.get(pk, sk) or dict(pk=pk, sk=sk))
+            approval_marker = self.store.get(pk, sk) or dict(pk=pk, sk=sk)
+            self._check_approval_limits(row, days, approval_rev=approval_marker.get("revision"))
+            related = (*related, approval_marker)
         self._commit(
             row, log, *related, unchanged=(*still_open, *stop_checks), end=again and again.end
         )
+
+    def _check_approval_limits(self, candidate_row, days, *, approval_rev):
+        """Dry-run publish assembly across every open future issue day before committing approval."""
+        binding = self.store.get("SETUP", "READY")
+        real_now = utc(self.store.run.clock.now())
+        grant = self.permit.grant if self.permit.purpose != "demo" else None
+        sim_candidate = deepcopy(candidate_row)
+        sim_candidate["revision"] = candidate_row.get("revision", 0) + 1
+        found_rows = [r for part in self.found() for r in part]
+        sim_approvals = ((*APPROVAL_REVISION, approval_rev),)
+        for day_str in days:
+            day = date.fromisoformat(day_str)
+            sim_at = morning_times(day)[0]
+            eligible = []
+            replaced = False
+            for r in found_rows:
+                if r["sk"] == sim_candidate["sk"]:
+                    cur = deepcopy(sim_candidate)
+                    replaced = True
+                else:
+                    cur = r
+                if (
+                    "archived_at" not in cur
+                    and self._known(cur)
+                    and self.readable(cur, binding, at=sim_at)
+                    and not is_article_stopped(self.store, cur["sk"])
+                    and not any_source_stopped(self.store, cur)
+                ):
+                    eligible.append(cur)
+            if not replaced:
+                eligible.append(deepcopy(sim_candidate))
+            night = self.store.get("NIGHT", day_str)
+            sim_issue, sim_changes = prepare_issue(
+                eligible,
+                night,
+                sim_at,
+                self.permit.grant,
+                limit=self.publication_limit(day),
+                target=self.target,
+                real_at=self._real_at(),
+            )
+            sim_issue.pop("_recheck_at", None)
+            sim_read_rows = build_read_model_rows(
+                sim_issue,
+                sim_changes,
+                binding=binding,
+                permit=self.permit,
+                target=self.target,
+                real_now=real_now,
+                max_retention=RETENTION,
+                view_fn=_view,
+            )
+            planned = self.store.plan_commit(
+                sim_issue,
+                *sim_changes,
+                *sim_read_rows,
+                active_grant=grant,
+                setup_revision=binding["revision"],
+                unchanged=sim_approvals,
+            )
+            check_tx_limits(planned)
 
     def select(self, rows, night, at, limit):
         """Choose an issue, or preview one, by the same rules."""

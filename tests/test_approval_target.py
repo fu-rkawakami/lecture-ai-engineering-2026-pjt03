@@ -267,7 +267,7 @@ def test_nothing_is_approved_after_its_real_end(isolated, monkeypatch):
         decide(isolated, version=version)
     isolated[1].at = NOW
     # This check stands alone. Most ends are also read elsewhere, but against the business clock.
-    monkeypatch.setattr(releases, "publication_end", lambda *a: millis(NOW))
+    monkeypatch.setattr(releases, "publication_end", lambda *a, **kw: millis(NOW))
     with pytest.raises(Hold, match="PERMISSION_CHANGED"):
         decide(isolated)
     assert news(isolated)["state"] == "READY"
@@ -733,17 +733,22 @@ def test_an_article_that_only_now_became_ready_is_not_left_out(
 
 
 def test_an_approval_between_two_pages_is_not_left_out(isolated, ready, monkeypatch):
-    client, pages = isolated[0].client, []
+    client, pages, deciding = isolated[0].client, [], False
     query = client.query
 
     def one_by_one(**kwargs):
-        if not kwargs["ExpressionAttributeValues"][":pk"]["S"].endswith("#NEWS"):
+        nonlocal deciding
+        if deciding or not kwargs["ExpressionAttributeValues"][":pk"]["S"].endswith("#NEWS"):
             return query(**kwargs)
         assert kwargs["ConsistentRead"] is True and "IndexName" not in kwargs
         result = query(**kwargs, Limit=1)
         pages.append([item["sk"]["S"] for item in result["Items"]])
         if len(pages) == 1:
-            decide(isolated)  # Its page was already read, as not approved.
+            deciding = True
+            try:
+                decide(isolated)  # Its page was already read, as not approved.
+            finally:
+                deciding = False
         return result
 
     target = publisher(isolated)

@@ -16,6 +16,8 @@ from pjt03.daily.read_model import (
     read_kind,
     source_stop_write,
     stop_pk,
+    validate_issue_row,
+    validate_read_news_row,
     validate_stop_row,
 )
 from pjt03.operations import runtime
@@ -49,6 +51,8 @@ def _kind(pk, sk):
     """Anything not listed may hold source text or a reason, and lasts 30 days at most."""
     if pk == "OP" or (pk == "STATS" and sk.startswith("INTEREST#")):
         return "timed"
+    if read_kind(pk) == "NEWS":
+        return "read_news"
     if (
         pk in _RECORDS
         or (pk, sk) == APPROVAL_REVISION
@@ -246,7 +250,7 @@ class Scoped(Store):
         pk = pk_attr.get("S", "") if isinstance(pk_attr, dict) else ""
         if isinstance(pk, str) and pk.startswith("READ#"):
             self.partition(pk)
-            if read_kind(pk) == "STOP":
+            if read_kind(pk) in ("STOP", "ISSUE"):
                 raise Hold("PURPOSE_DENIED")
         self._transact([{kind: request}, *self._extra_checks()])
 
@@ -256,7 +260,8 @@ class Scoped(Store):
             return {}
         key = row["pk"], row["sk"]
         end = row.pop("expires_at", None)
-        if _kind(*key) != "record":
+        kind = _kind(*key)
+        if kind != "record":
             if type(end) is not int:
                 return {}  # A text without an end is unusable, and nothing may replace it.
             if self.run.clock.now().timestamp() >= end:
@@ -264,7 +269,9 @@ class Scoped(Store):
                 return {}
             self._ends[key] = end
         self._expired.pop(key, None)
-        if self.expiry_field in row:
+        if kind == "read_news":
+            row["expires_at"] = end
+        elif self.expiry_field in row:
             row["expires_at"] = row.pop(self.expiry_field)
         return row
 
@@ -291,18 +298,26 @@ class Scoped(Store):
             if stop.get("retry_at", 0) > millis(at):
                 raise Hold("RETRY_BLOCKED")
 
-    def _material_end(self, row, now, limit):
+    def _material_end(self, row, now, limit, *, dry_run=False):
         """The first of 30 days, the inputs, the article's rights and every earlier end."""
         key = row["pk"], row["sk"]
         ends = [int((now + RETENTION).timestamp())]
         if limit is not None:
             ends.append(int(limit.timestamp()))
         if row.get("revision", 0):
-            if key not in self._ends:
+            if key in self._ends:
+                ends.append(self._ends[key])
+            elif dry_run:
+                existing = super().get(*key)
+                existing_end = existing.get("expires_at")
+                if type(existing_end) is not int or now.timestamp() >= existing_end:
+                    raise Hold("PERMISSION_CHANGED")
+                ends.append(existing_end)
+            else:
                 self.get(*key)
-            if key not in self._ends:
-                raise Hold("PERMISSION_CHANGED")
-            ends.append(self._ends[key])
+                if key not in self._ends:
+                    raise Hold("PERMISSION_CHANGED")
+                ends.append(self._ends[key])
         if "retention_until" in row:
             ends.append(row["retention_until"])
         if row["pk"] in ("NEWS", "REVIEW") and row["sk"] in self._source_ends:
@@ -314,7 +329,7 @@ class Scoped(Store):
             raise Hold("PERMISSION_CHANGED")
         return end
 
-    def commit(self, *rows, **conditions):
+    def _prepare_physical(self, rows, *, dry_run=False):
         now = utc(self.run.clock.now())
         io = rehearsal.get()
         limit = None
@@ -322,6 +337,8 @@ class Scoped(Store):
             io.check()
             limit = io.retention_deadline()
         physical = []
+        news_ends: dict[str, int] = {}
+        read_news_indices: list[int] = []
         for row in rows:
             key = row["pk"], row["sk"]
             if key[0].startswith("READ#"):
@@ -329,9 +346,17 @@ class Scoped(Store):
             rk = read_kind(key[0])
             if rk == "STOP":
                 validate_stop_row(row)
-            elif rk == "ISSUE" and ("expires_at" in row or "retention_until" in row):
-                raise Hold("PURPOSE_DENIED")
+            elif rk == "ISSUE":
+                validate_issue_row(row)
+            elif rk == "NEWS":
+                validate_read_news_row(row, now, max_retention=RETENTION)
             kind = _kind(*key)
+            if kind == "read_news":
+                if key in self._expired:
+                    raise Hold("PURPOSE_DENIED")
+                read_news_indices.append(len(physical))
+                physical.append(dict(row))
+                continue
             saved = {k: v for k, v in row.items() if k != "expires_at"}
             if "expires_at" in row:
                 # The worker's own expiry follows the simulated clock. AWS reads the real one.
@@ -339,13 +364,41 @@ class Scoped(Store):
             if kind == "timed":
                 saved["expires_at"] = row["expires_at"]
             elif kind == "material":
-                end = self._material_end(row, now, limit)
+                end = self._material_end(row, now, limit, dry_run=dry_run)
                 saved.update(expires_at=end, retention_until=end)
+                if key[0] == "NEWS":
+                    news_ends[key[1]] = end
             if not row.get("revision") and key in self._expired:
                 if key[0] == "NEWS":
                     raise Hold("PURPOSE_DENIED")
                 saved["revision"] = self._expired[key]
             physical.append(saved)
+        for idx in read_news_indices:
+            saved = physical[idx]
+            article_id = saved["id"]
+            ends = [saved["expires_at"], int((now + RETENTION).timestamp())]
+            if limit is not None:
+                ends.append(int(limit.timestamp()))
+            if article_id in news_ends:
+                ends.append(news_ends[article_id])
+            if ("NEWS", article_id) in self._ends:
+                ends.append(self._ends[("NEWS", article_id)])
+            if article_id in self._source_ends:
+                ends.append(self._source_ends[article_id])
+            end = min(ends)
+            if type(end) is not int or now.timestamp() >= end:
+                raise Hold("PERMISSION_CHANGED")
+            saved["expires_at"] = end
+            saved["retention_until"] = end
+        return physical
+
+    def plan_commit(self, *rows, **conditions):
+        """Build the exact physical TransactItems list without writing or mutating state."""
+        physical = self._prepare_physical(rows, dry_run=True)
+        return super().plan_commit(*physical, **conditions)
+
+    def commit(self, *rows, **conditions):
+        physical = self._prepare_physical(rows, dry_run=False)
         super().commit(*physical, **conditions)
         for row, saved in zip(rows, physical, strict=True):
             row["revision"] = saved["revision"]
@@ -353,6 +406,8 @@ class Scoped(Store):
             self._expired.pop(key, None)
             if "expires_at" in saved:
                 self._ends[key] = saved["expires_at"]
+                if _kind(*key) == "read_news":
+                    row["expires_at"] = saved["expires_at"]
             if "retention_until" in saved:
                 row["retention_until"] = saved["retention_until"]
 
