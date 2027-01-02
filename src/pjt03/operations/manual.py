@@ -85,8 +85,41 @@ class Run:
             or "revoked" in setup
             or ("paused" in setup and not stopped)
         ):
+            latest = self.base.get(*CURRENT)
+            if latest.get("run_id") != self.marker["run_id"]:
+                raise ApiError(409, "RUN_CHANGED")
+            if latest != self.marker:
+                raise ApiError(409, "UNAVAILABLE")
             raise Hold("PERMISSION_CHANGED")
         return setup
+
+    def refresh(self):
+        """Accept a newer CURRENT row only when nothing except `rules` and `revision` changed."""
+        marker = self.base.get(*CURRENT)
+        if marker.get("run_id") != self.marker["run_id"]:
+            raise ApiError(409, "RUN_CHANGED")
+        if {k: v for k, v in marker.items() if k not in {"rules", "revision"}} != {
+            k: v for k, v in self.marker.items() if k not in {"rules", "revision"}
+        }:
+            raise ApiError(409, "UNAVAILABLE")
+        rev = marker.get("revision")
+        old_rev = self.marker.get("revision")
+        if (
+            type(rev) is not int
+            or type(old_rev) is not int
+            or rev < old_rev
+            or (rev == old_rev and marker != self.marker)
+            or type(marker.get("rules")) is not str
+            or not marker["rules"].strip()
+        ):
+            raise ApiError(409, "UNAVAILABLE")
+        previous = self.marker
+        self.marker = marker
+        try:
+            return self.check()
+        except Exception:
+            self.marker = previous
+            raise
 
     def unchanged(self):
         """The condition that the current row, its run and its ledger are still those checked."""

@@ -10,6 +10,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import bind_source_end, grant_time, policy_day
 from pjt03.daily.desk import minute
 from pjt03.daily.early import WEEK_FIRST
+from pjt03.daily.read_model import is_hex64, is_source_stopped
 from pjt03.discovery import bulletins as feeds
 from pjt03.discovery.cloud_notes import DRAFT_BASIS, LICENSE
 from pjt03.discovery.pipeline import Approval
@@ -76,6 +77,40 @@ def register(binding, name, now, *, checked, owner_approved):
     key = _key(binding, rule)
     binding.setdefault("bulletin_grants", {})[name] = {"key": key, "rule": rule}
     return key
+
+
+def add(store, clock, name, *, checked, owner_approved):
+    """Persist one official bulletin grant atomically across manual or live setup."""
+    from .shared_run import sync_manual_setup
+
+    now = clock.now()
+
+    def _mutate(binding):
+        return register(binding, name, now, checked=checked, owner_approved=owner_approved)
+
+    return sync_manual_setup(store, _mutate, stopped=False, check_digest=lambda key: key)
+
+
+def revoke(store, name, *, key=None):
+    """Revoke one official bulletin grant atomically, writing SOURCE# STOP on pinned ledgers."""
+    from .shared_run import sync_manual_setup
+
+    def _mutate(binding):
+        if not binding or "revoked" in binding:
+            raise Hold("PERMISSION_CHANGED")
+        grants = binding.get("bulletin_grants")
+        if not isinstance(grants, dict) or name not in grants:
+            raise Hold("PERMISSION_CHANGED")
+        item = grants[name]
+        if not isinstance(item, dict):
+            raise Hold("PERMISSION_CHANGED")
+        digest_val = item.get("key")
+        if not is_hex64(digest_val) or (key is not None and digest_val != key):
+            raise Hold("PERMISSION_CHANGED")
+        del grants[name]
+        return digest_val
+
+    return sync_manual_setup(store, _mutate, stopped=True, stop_digest=lambda val: val)
 
 
 def scopes(binding, day):
@@ -393,7 +428,11 @@ def collect(desk, day, journal, existing, *, metrics=None):
     store = desk.store
     desk.check(desk.now())
     binding = store.get("SETUP", "READY")
-    grants = scopes(binding, day)
+    grants = {
+        name: item
+        for name, item in scopes(binding, day).items()
+        if not is_source_stopped(store, item["key"])
+    }
     if (
         not grants
         or journal.permit is not desk.permit

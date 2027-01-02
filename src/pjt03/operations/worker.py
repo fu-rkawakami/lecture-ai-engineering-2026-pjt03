@@ -20,6 +20,26 @@ from pjt03.operations.runtime import active, client, ends_at, ledger, live, serv
 from pjt03.run_control.costs import scheduled_editorial
 
 
+def _finish_scheduled(store, row):
+    from pjt03.operations.manual import Run
+    from pjt03.reader.contract import ApiError
+
+    try:
+        store.commit(row)
+    except Conflict:
+        run = getattr(store, "run", None)
+        if not isinstance(run, Run):
+            raise
+        run.refresh()
+        store.commit(row)
+    except ApiError as exc:
+        run = getattr(store, "run", None)
+        if not isinstance(run, Run) or exc.code != "UNAVAILABLE":
+            raise
+        run.refresh()
+        store.commit(row)
+
+
 def execute(store, clock, event, *, lane=None, began=None, context=None):
     if began is None:
         began = clock.monotonic()
@@ -113,7 +133,7 @@ def execute(store, clock, event, *, lane=None, began=None, context=None):
         raise
     finally:
         row["finished"] = millis(clock.now())
-        store.commit(row)
+        _finish_scheduled(store, row)
     return dict(state=row["state"])
 
 

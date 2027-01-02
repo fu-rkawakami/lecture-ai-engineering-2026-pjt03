@@ -16,6 +16,7 @@ from pjt03.daily.approval import (
 from pjt03.daily.calls import Calls, Pause, check_input
 from pjt03.daily.desk import NEWS, check_news_version, decision_key, minute
 from pjt03.daily.harvest import _source
+from pjt03.daily.read_model import is_article_stopped
 from pjt03.daily.window import collection_window
 from pjt03.editorial.checks import article, article_fields, check_hints, question, six_article
 from pjt03.editorial.claims import JudgeHold, reference, sentences, verify_claims
@@ -100,7 +101,12 @@ def _validate(desk, row, sel):
 
 def edit(desk, ident, version, kind, values, reason, *, review=None):
     row = desk.store.get(NEWS, ident)
-    if "archived_at" in row or "release" in row or (row and not desk.readable(row)):
+    if (
+        "archived_at" in row
+        or "release" in row
+        or is_article_stopped(desk.store, ident)
+        or (row and not desk.readable(row))
+    ):
         raise Hold("PURPOSE_DENIED")
     if row.get("revision") != version or row.get("state") not in ("READY", "APPROVED", "HELD"):
         raise Hold("REVISION_MISMATCH")

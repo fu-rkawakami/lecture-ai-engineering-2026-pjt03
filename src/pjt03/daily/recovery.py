@@ -7,6 +7,8 @@ from pjt03.common.clock import closed, millis
 from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest, encoded
 from pjt03.daily.desk import decision_key
 from pjt03.daily.inbox import pk_for
+from pjt03.daily.publication import named
+from pjt03.daily.read_model import article_stop_write, real_now_ms
 from pjt03.editorial.paper_pilot import DAILY_LIMITS
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import Attempt, Budget, Usage
@@ -42,27 +44,44 @@ def resolve(store, now, receipt, *, course_grant=None):
     common = {"action", "revision", "evidence"}
     if action == "hide":
         # A missing or expired permit must never prevent an emergency takedown.
-        if set(receipt) != common | {"id"}:
+        if set(receipt) != common | {"id"} or not named(receipt.get("id")):
             raise Hold("INVALID_RECEIPT")
         row = store.get("NEWS", receipt["id"])
         if (
-            row.get("state") not in ("PUBLISHED", "APPROVED")
-            or row["revision"] != receipt["revision"]
+            not row
+            or "archived_at" in row
+            or row.get("state") not in ("PUBLISHED", "APPROVED")
+            or row.get("revision") != receipt["revision"]
         ):
             raise Hold("REVISION_MISMATCH")
+        grant, seal = row.get("grant"), row.get("seal")
+        if named(grant) and grant != binding.get("grant"):
+            raise Hold("PERMISSION_CHANGED")
+        was_published = row["state"] == "PUBLISHED"
         row.update(state="HIDDEN", hidden_at=at)
-        store.commit(
-            row,
-            dict(
-                **decision_key(store, row["sk"], row["revision"]),
-                at=at,
-                action="hide",
-                grant=row["grant"],
-                seal=row["seal"],
-                evidence=receipt["evidence"],
-            ),
-            audit,
+        log = dict(
+            **decision_key(store, row["sk"], row["revision"]),
+            at=at,
+            action="hide",
+            evidence=receipt["evidence"],
         )
+        missing = []
+        if named(grant):
+            log["grant"] = grant
+        else:
+            missing.append("grant")
+        if named(seal):
+            log["seal"] = seal
+        else:
+            missing.append("seal")
+        if missing:
+            log["missing_fields"] = missing
+        extra, stop_checks = (
+            article_stop_write(store, row["sk"], real_now_ms(store, now))
+            if was_published
+            else ((), ())
+        )
+        store.commit(row, log, audit, *extra, unchanged=stop_checks)
     elif action == "resume":
         target = receipt.get("target")
         extra = ("web_search", "dev_openai", "dev_google", "dev_web_search")

@@ -70,6 +70,19 @@ def _purge(store, row, *, redact=False, expiry=None):
         current = store.get(row["pk"], row["sk"])
         if not current or (redact and "reason" not in current):
             return 0
+        if current.get("revision") == revision:
+            from pjt03.operations.manual import Run
+            from pjt03.reader.contract import ApiError
+
+            run = getattr(store, "run", None)
+            if isinstance(run, Run):
+                try:
+                    run.check()
+                except ApiError as exc:
+                    if exc.code == "UNAVAILABLE":
+                        raise
+                except Hold:
+                    pass
         raise Hold("STORE_CONFLICT") from None
 
 

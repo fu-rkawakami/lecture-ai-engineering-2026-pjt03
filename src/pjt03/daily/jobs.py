@@ -24,6 +24,7 @@ from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
 from pjt03.daily.desk import Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
+from pjt03.daily.read_model import is_article_stopped
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
@@ -196,6 +197,7 @@ def _night(desk, day):
             for e in within_age
             if e.event_id not in permit.excluded
             and e.event_id not in recovered
+            and not is_article_stopped(store, e.event_id)
             and not store.get("NEWS", e.event_id)
             and retryable(store.get("REVIEW", e.event_id), key)
         }
@@ -531,6 +533,14 @@ def tick(store, clock, permit, *, scheduled_start=None):
         return dict(state="CONFLICT")
 
 
+def _within_slot(now, cur) -> bool:
+    if cur.date() != now.date():
+        return False
+    if time(7) <= now.time() < time(7, 15):
+        return cur.time() < time(7, 15)
+    return True
+
+
 def _tick(store, clock, permit, *, scheduled_start=None):
     now = scheduled_start or clock.now().astimezone(JST)
     morning = scheduled_start is not None and permit.purpose == "daily" and 7 <= now.hour < 18
@@ -561,10 +571,27 @@ def _tick(store, clock, permit, *, scheduled_start=None):
         return dict(state="EXPIRED")
     permit.check(now)
     if not morning:
+        from pjt03.operations.manual import Run
+        from pjt03.reader.contract import ApiError
+
+        run = getattr(store, "run", None)
         try:
             expire(store, now)
         except Conflict:
             # Cleanup runs only in the night job on the split stack.
+            if isinstance(run, Run):
+                if not _within_slot(now, clock.now().astimezone(JST)):
+                    raise
+                run.refresh()
+            expire(store, clock.now())
+        except ApiError as exc:
+            if (
+                not isinstance(run, Run)
+                or exc.code != "UNAVAILABLE"
+                or not _within_slot(now, clock.now().astimezone(JST))
+            ):
+                raise
+            run.refresh()
             expire(store, clock.now())
     if permit.purpose == "candidate":
         end = EXTENDED_END if permit.extended else CANDIDATE_END
@@ -606,15 +633,45 @@ def _tick(store, clock, permit, *, scheduled_start=None):
                     return dict(result, discovery="CONFLICT")
             return result
         if time(7) <= now.time() < time(7, 15):
+            from pjt03.operations.manual import Run
+            from pjt03.reader.contract import ApiError
+
+            run = getattr(store, "run", None)
             try:
                 issue = desk.publish()
             except Conflict:
                 # No external calls in publish. Rebuild once from current grants and
                 # withdrawals; never commit a subset of the issue or its updates.
-                if desk.now().date() != now.date() or desk.now().time() >= time(7, 15):
+                if not _within_slot(now, desk.now()):
                     raise
+                if isinstance(run, Run):
+                    run.refresh()
                 issue = desk.publish()
-            check = check_delivery(desk, issue)
+            except ApiError as exc:
+                if (
+                    not isinstance(run, Run)
+                    or exc.code != "UNAVAILABLE"
+                    or not _within_slot(now, desk.now())
+                ):
+                    raise
+                run.refresh()
+                issue = desk.publish()
+            try:
+                check = check_delivery(desk, issue)
+            except Conflict:
+                if not isinstance(run, Run) or not _within_slot(now, desk.now()):
+                    raise
+                run.refresh()
+                check = check_delivery(desk, issue)
+            except ApiError as exc:
+                if (
+                    not isinstance(run, Run)
+                    or exc.code != "UNAVAILABLE"
+                    or not _within_slot(now, desk.now())
+                ):
+                    raise
+                run.refresh()
+                check = check_delivery(desk, issue)
             state = "PUBLISHED" if issue["ids"] else "NO_PUBLICATION"
             return dict(
                 state=state if check["state"] == "OK" else "CHECK_REQUIRED",
