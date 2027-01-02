@@ -1955,14 +1955,17 @@ def check_shared_daily(page, posts, confirmations, early_desk, shared_state=None
     expect(settings).not_to_contain_text("要照合の記録を反映")
     assert len(posts) == posts_before_settings
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    # Cost breakdown shows virtual day vs real-date ceiling distinction
+    # Cost breakdown shows JST real-date aggregation for both day and ceiling
     compact = page.get_by_role("button", name="集計・費用")
     if compact.is_visible() and compact.get_attribute("aria-expanded") == "false":
         compact.click()
     page.get_by_role("button", name="本日のAPI費用 · 内訳").click()
     costs = page.get_by_role("region", name="API費用の内訳")
     expect(costs).to_contain_text("日額上限（実日付基準）")
-    expect(costs).to_contain_text("費用の集計日（2026-12-19）が仮想日の場合があり")
+    expect(costs).to_contain_text(
+        "費用の集計日（2026-12-19）と日額上限はともに日本時間の実日付基準で集計・適用されます"
+    )
+    expect(costs).not_to_contain_text("仮想日の場合があり")
     assert len(posts) == posts_before_settings
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.get_by_role("button", name="本日のAPI費用 · 閉じる").click()
