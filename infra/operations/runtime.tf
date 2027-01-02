@@ -160,7 +160,7 @@ locals {
       { actions = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], keys = [local.manual_setup] },
       { actions = ["dynamodb:GetItem"], keys = ["PROBE_DAY#*"] },
       { actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], keys = ["${local.manual_run}*"] },
-      { actions = ["dynamodb:PutItem"], keys = [for k in ["SETUP", "SOURCES", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
+      { actions = ["dynamodb:PutItem"], keys = [for k in ["SETUP", "SOURCES", "DISCOVERY_BOARD", "NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
     ]
   }
   # Manual control pause/resume isolates OWNER_SETUP to 4 attributes (no PutItem/DeleteItem)
