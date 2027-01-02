@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildCostTableView, formatMicroUsd } from "../src/api-costs-model.ts";
 import {
   badRequestErrorMessage,
   conflictErrorMessage,
@@ -389,4 +390,72 @@ test("reload and combined filter scenarios keep operator queue, unsaved edits, a
   });
   saveSavedArticleIds(fullSummary.availableIds, storage);
   assert.deepEqual(loadSavedArticleIds(storage).ids, ["story_eval_1", "story_ops_2"]);
+});
+
+test("manual-run cost scenario aligns session snapshot, JST real-date ceiling, and manual allocation rows", () => {
+  const manualSession = parseManualRun({
+    role: "operator",
+    run_id: RUN_A,
+    paused: false,
+    shared_daily: true,
+    private_features: true,
+    manual_day: "2026-12-20",
+    manual_now: "2026-12-20T06:15:00+09:00",
+  });
+  assert.deepEqual(manualSession, { id: RUN_A, paused: false });
+
+  const snapshot = parseSettingsSnapshot({ limit_micro_usd: 4_000_000, enabled: true });
+  assert.ok(snapshot);
+
+  const costs = {
+    day: "2027-01-15",
+    incomplete: false,
+    providers: {
+      openai: { today: 450_000, reserved: 50_000, ceiling: 3_000_000, month: 1_450_000, month_reserved: 50_000 },
+      google: { today: 150_000, reserved: 25_000, ceiling: 1_000_000, month: 350_000, month_reserved: 25_000 },
+    },
+    total: { today: 600_000, reserved: 75_000, ceiling: 4_000_000, month: 1_800_000, month_reserved: 75_000 },
+    allocation: {
+      openai: {
+        daily: { spent: 150_000, reserved: 0 },
+        manual: { spent: 250_000, reserved: 50_000 },
+        development: { spent: 50_000, reserved: 0 },
+        unallocated: { spent: 0, reserved: 0 },
+        daily_available: 2_500_000,
+        manual_available: 2_500_000,
+        development_limit: 600_000,
+        development_available: 550_000,
+      },
+      google: {
+        daily: { spent: 50_000, reserved: 0 },
+        manual: { spent: 100_000, reserved: 25_000 },
+        development: { spent: 0, reserved: 0 },
+        unallocated: { spent: 0, reserved: 0 },
+        daily_available: 825_000,
+        manual_available: 825_000,
+        development_limit: 200_000,
+        development_available: 200_000,
+      },
+    },
+  };
+
+  const view = buildCostTableView(costs, true);
+  // Real-date cost ceiling matches the operator settings snapshot even when manual_day is a virtual date.
+  assert.equal(view.summaryRows.find((r) => r.key === "ceiling")?.total, formatMicroUsd(snapshot.limit_micro_usd));
+  assert.match(view.sharedDailyNote ?? "", /費用の集計日（2027-01-15）と日額上限はともに日本時間の実日付基準/);
+  assert.equal(view.allocation?.rows.find((r) => r.key === "openaimanual")?.spent, "$0.25");
+  assert.equal(view.allocation?.rows.find((r) => r.key === "openaimanual")?.reserved, "$0.05");
+  assert.equal(view.allocation?.rows.find((r) => r.key === "openaimanual")?.available, "$2.50");
+  assert.equal(view.allocation?.rows.find((r) => r.key === "googlemanual")?.spent, "$0.10");
+  assert.equal(view.allocation?.rows.find((r) => r.key === "googlemanual")?.reserved, "$0.025");
+  assert.equal(view.allocation?.rows.find((r) => r.key === "googlemanual")?.available, "$0.825");
+  // Sum of allocation rows matches total today and total reserved.
+  assert.equal(
+    view.allocation?.rows.reduce((sum, row) => sum + row.spentMicroUsd, 0),
+    costs.total.today,
+  );
+  assert.equal(
+    view.allocation?.rows.reduce((sum, row) => sum + row.reservedMicroUsd, 0),
+    costs.total.reserved,
+  );
 });
