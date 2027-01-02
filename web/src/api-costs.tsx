@@ -32,7 +32,7 @@ export function CostTable({ data, sharedDaily }: { data: ApiCosts; sharedDaily?:
           <thead><tr><th scope="col">用途</th><th scope="col">推定額</th><th scope="col">未精算</th><th scope="col">予約可能</th></tr></thead>
           <tbody>
             {view.allocation.rows.map((row) => (
-              <tr key={row.key}>
+              <tr key={row.key} data-pool={row.pool}>
                 <th scope="row">{row.label}</th>
                 <td>{row.spent}</td>
                 <td>{row.reserved}</td>
