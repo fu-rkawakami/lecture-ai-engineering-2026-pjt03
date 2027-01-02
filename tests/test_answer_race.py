@@ -347,6 +347,27 @@ def test_other_manual_articles_that_end_at_the_write(isolated, monkeypatch, kind
     check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))
 
 
+def add_official(store, **ends):
+    """A published official article in the daily ledger. Its `rights` or its `plan` may end early."""
+    setup = store.get("SETUP", "READY")
+    ends = {
+        name: millis(ends[name]) if name in ends else setup["until"] for name in ("rights", "plan")
+    }
+    plan = dict(until=ends["plan"])
+    row = _build_release_article(A, grant=setup["grant"], plan=plan)
+    rights = row["release"]["rights"]
+    rights["until"] = ends["rights"]
+    row.update(state="PUBLISHED", listed=str(MORNING.date()), rank=2)
+    row["proof_binding"] = proof_binding(row)
+    row["seal"] = article_seal(row)
+    setup.update(
+        discovery_plan=plan,
+        primary_approvals=[rights["approval"]],
+        release_grants={rights["approval"]: digest(encoded(rights))},
+    )
+    store.commit(setup, row)
+
+
 @pytest.mark.parametrize("opened", ["daily"], indirect=True)
 @pytest.mark.parametrize("moment", ["before", "sending"])
 @pytest.mark.parametrize("used", [False, True])
@@ -356,21 +377,7 @@ def test_daily_articles_that_end_at_the_write(opened, monkeypatch, kind, used, m
     end = MORNING + timedelta(days=16)
     if kind != "service":
         end = MORNING + timedelta(minutes=5)
-        store = opened.store
-        setup = store.get("SETUP", "READY")
-        plan = dict(until=millis(end) if kind == "plan" else setup["until"])
-        row = _build_release_article(A, grant=setup["grant"], plan=plan)
-        rights = row["release"]["rights"]
-        rights["until"] = millis(end) if kind == "rights" else setup["until"]
-        row.update(state="PUBLISHED", listed=str(MORNING.date()), rank=2)
-        row["proof_binding"] = proof_binding(row)
-        row["seal"] = article_seal(row)
-        setup.update(
-            discovery_plan=plan,
-            primary_approvals=[rights["approval"]],
-            release_grants={rights["approval"]: digest(encoded(rights))},
-        )
-        store.commit(setup, row)
+        add_official(opened.store, **{kind: end})
         opened.key = A
     only_receipt(opened, end - timedelta(minutes=5))
     check_an_end(opened, monkeypatch, moment, used, end, (404, "UNAVAILABLE"))

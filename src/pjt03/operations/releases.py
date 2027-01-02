@@ -92,16 +92,24 @@ def allowed(binding, rights, now):
     )
 
 
-def publication_end(row, binding, permit):
+def publication_end(row, binding, permit, *, published=False):
     """The first real moment, in ms, that ends any permission or storage behind this article.
 
     Editing deadlines follow the business clock and are not read here. A source that should
     have an end but has none is refused. Only a scope may be granted without a closing date.
+
+    A `published` article is shown while its own permissions last. A paper then outlives the
+    plan that found it, and only a manual run gives every row an end of its own.
     """
     try:
         plan = binding.get("discovery_plan")
+        if published and "release" not in row:
+            plan = None
         scopes = [permit.until, binding["until"], *([plan["until"]] if plan else [])]
-        ends = [row["retention_until"] * 1000]
+        kept = ["retention_until"]
+        if published and permit.until is not None:
+            kept = [k for k in ("retention_until", "expires_at") if k in row]
+        ends = [row[k] * 1000 for k in kept]
         if "release" in row:
             rights = row["release"]["rights"]
             ends.append(rights["until"])

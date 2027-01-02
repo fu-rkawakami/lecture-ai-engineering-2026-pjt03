@@ -11,7 +11,7 @@ from time import sleep
 from types import SimpleNamespace
 
 from pjt03.adapters.dynamo import Conflict, Store, pack
-from pjt03.common.clock import JST, Clock, closed, earliest, millis
+from pjt03.common.clock import JST, Clock, closed, earliest
 from pjt03.common.config import digest, encoded
 from pjt03.daily.desk import Desk
 from pjt03.editorial.selection import Hold
@@ -20,6 +20,7 @@ from pjt03.entrypoints.reader import _pairs, _query, list_query
 from pjt03.evaluation import WEB_DAYS
 from pjt03.operations import console, interests, trial
 from pjt03.operations.owner_window import enabled
+from pjt03.operations.releases import publication_end
 from pjt03.operations.runtime import active, client, deadline, ends_at, ledger, served
 from pjt03.reader.contract import ApiError, validate, validate_query
 from pjt03.reader.daily import DailyShelf
@@ -137,7 +138,16 @@ def _read_once(desk, clock, subject, role, key):
     conditions = dict(
         active_grant=desk.permit.grant, setup_revision=binding["revision"], unchanged=unchanged
     )
-    return item, reader, conditions, partial(_still_open, desk, clock, binding, news)
+    last = partial(_last_second, desk, binding, news)
+    return item, reader, conditions, last, partial(_still_open, desk, clock, binding, news)
+
+
+def _last_second(desk, binding, news):
+    """From this second, no operation on this article is valid. It is never rounded up."""
+    ends = [desk.permit.until, ends_at(desk.store)]
+    if news is not None:
+        ends.append(publication_end(news, binding, desk.permit, published=True))
+    return earliest(*ends) // 1000
 
 
 def _still_open(desk, clock, binding, news, receipt=None):
@@ -146,8 +156,11 @@ def _still_open(desk, clock, binding, news, receipt=None):
     An end changes no stored row, so no condition of a write can notice it. This reads nothing.
     """
     now = clock.now()
+    ended = receipt is not None and int(now.timestamp()) >= min(
+        receipt["expires_at"], _last_second(desk, binding, news)
+    )
     if (
-        (receipt is not None and int(now.timestamp()) >= receipt["expires_at"])
+        ended
         or closed(now, desk.permit.until, ends_at(desk.store))
         or (news is not None and not desk._usable(news, binding))
     ):
@@ -177,13 +190,13 @@ def _detail(desk, clock, subject, role, key, params):
     store = desk.store
     for attempt in range(TRIES):
         view = desk.now().date().isoformat() + "#" + key if role == "reader" else None
-        _, reader, conditions, still_open = _read_once(desk, clock, subject, role, key)
+        _, reader, conditions, last, still_open = _read_once(desk, clock, subject, role, key)
         data = reader.detail(key, **params)
         receipts = []
         if op := data.get("operation"):
             secret = op["operation_id"]
             issue = reader.issued_operation(secret)
-            expires_at = earliest(millis(issue.expires), desk.permit.until, ends_at(store)) // 1000
+            expires_at = min(int(issue.expires.timestamp()), last())
             op["operation_expires_at"] = datetime.fromtimestamp(expires_at, JST).isoformat()
             receipts = [
                 dict(
@@ -212,7 +225,7 @@ def _answer(desk, clock, subject, role, question, body):
     receipt = _receipt(desk, subject, key)
     for attempt in range(TRIES):
         bucket = desk.now().date().isoformat() + "#ANSWERS#"
-        item, reader, conditions, still_open = _read_once(desk, clock, subject, role, entry)
+        item, reader, conditions, _, still_open = _read_once(desk, clock, subject, role, entry)
         row = store.get("OP", receipt)
         if not row:
             raise ApiError(409, "OPERATION_EXPIRED")
