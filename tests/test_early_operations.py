@@ -121,7 +121,9 @@ def test_provider_limit(isolated, stage, outputs):
     assert PROVIDER_LIMITS[route.provider] < 2 * route.micros(8192, outputs) <= b.limit_micro_usd
 
     def request(event):
-        return b.reserve(clock.at.date(), clock.at, event, stage, "x", simulated=False)
+        return b.reserve(
+            clock.at.date(), clock.at, event, stage, "x", simulated=False, budget_purpose="daily"
+        )
 
     t = request("a")
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
@@ -140,7 +142,15 @@ def test_shorter_ttl_and_unresolved_reservation(isolated):
     b = Budget(store, 4_000_000, 8192, 65_536)
 
     def request(event):
-        return b.reserve(clock.at.date(), clock.at, event, "article", "x", simulated=False)
+        return b.reserve(
+            clock.at.date(),
+            clock.at,
+            event,
+            "article",
+            "x",
+            simulated=False,
+            budget_purpose="daily",
+        )
 
     b.settle(request("a"), clock.at, "CANCELLED")
     b.settle(request("b"), clock.at, "UNKNOWN")
@@ -236,10 +246,9 @@ def test_early_costs_exclude_normal_ledger_and_preserve_legacy_totals(isolated):
     store, clock = isolated
     day = clock.now().date().isoformat()
     normal = Store(store.client, OperationsLedger())
-    for db, value in [(normal, 99), (store, 12)]:
-        db.commit(
-            dict(pk="PROBE_DAY#" + day, sk="TOTAL", spent_micro_usd=value, reserved_micro_usd=4)
-        )
+    assert normal.partition("PROBE_DAY#" + day) == store.partition("PROBE_DAY#" + day)
+    store.commit(dict(pk="PROBE_DAY#" + day, sk="TOTAL", spent_micro_usd=12, reserved_micro_usd=4))
+    assert normal.get("PROBE_DAY#" + day, "TOTAL")["spent_micro_usd"] == 12
     result = call(isolated, "admin/costs")
     assert result["incomplete"]
     assert result["total"] == dict(

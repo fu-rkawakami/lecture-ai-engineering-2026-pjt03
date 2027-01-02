@@ -35,7 +35,13 @@ def test_jst_boundary_and_settlement(isolated):
 
     def reserve(at):
         return budget.reserve(
-            early.LAST.date(), at, at.isoformat(), "article", "request", simulated=False
+            early.LAST.date(),
+            at,
+            at.isoformat(),
+            "article",
+            "request",
+            simulated=False,
+            budget_purpose="daily",
         )
 
     start = datetime(2026, 12, 25, 15, tzinfo=UTC)
@@ -96,6 +102,7 @@ def test_temporary_cap_including_prior_usage_and_search(isolated):
         Mock(),
         SearchPolicy(131072, setup["until"], True),
         send=Mock(),
+        budget_purpose="daily",
     )
     row, _ = search._reserve("TRY#WEB#ja", "fixture")
     assert row["reserved_micro_usd"] > 250000
@@ -117,7 +124,13 @@ def test_development_share_and_regular_work(isolated):
 
     def reserve(event, development):
         return budget.reserve(
-            day, clock.at, event, "check", "request", simulated=False, development=development
+            day,
+            clock.at,
+            event,
+            "check",
+            "request",
+            simulated=False,
+            budget_purpose="dev" if development else "daily",
         )
 
     ticket = reserve("one", True)
@@ -152,7 +165,8 @@ def test_frozen_manual_day_uses_real_date_for_caps(isolated, monkeypatch):
     assert summary["day"] == "2026-12-26"
     assert summary["total"]["ceiling"] == 3_500_000
     assert summary["providers"]["google"]["ceiling"] == 0
-    assert summary["allocation"]["openai"]["development_limit"] == 3_500_000
+    assert summary["allocation"]["openai"]["manual_available"] == 3_500_000
+    assert summary["allocation"]["openai"]["development_limit"] == 700_000
     store, simulated, _ = shared_run.session(run)
     with shared_io.isolated(store, simulated, None):
         row = dict(
@@ -177,14 +191,37 @@ def test_scheduled_routes_expire_and_old_charge_can_still_settle(isolated):
         assert editorial_route("article", rewrite_version=1) == LUNA
         assert editorial_route("article", correction_version=1) == LUNA
         with pytest.raises(Hold, match="RESERVATION_DAY_CHANGED"):
-            budget.reserve(day, end, "midnight", "article", "expired", route=SOL, simulated=False)
+            budget.reserve(
+                day,
+                end,
+                "midnight",
+                "article",
+                "expired",
+                route=SOL,
+                simulated=False,
+                budget_purpose="daily",
+            )
         for route in (LUNA, HELIUM):
             with pytest.raises(Hold, match="ROUTE_DENIED"):
                 budget.reserve(
-                    day, before, "invalid", "article", "denied", route=route, simulated=False
+                    day,
+                    before,
+                    "invalid",
+                    "article",
+                    "denied",
+                    route=route,
+                    simulated=False,
+                    budget_purpose="daily",
                 )
         ticket = budget.reserve(
-            day, before, "draft", "article", "request", route=SOL, simulated=False
+            day,
+            before,
+            "draft",
+            "article",
+            "request",
+            route=SOL,
+            simulated=False,
+            budget_purpose="daily",
         )
     assert not openai_editorial()
     with scheduled_editorial(store, end):

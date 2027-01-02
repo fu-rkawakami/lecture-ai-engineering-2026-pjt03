@@ -309,14 +309,15 @@ class Scoped(Store):
             if logical := self._logical(row):
                 yield logical
 
-    def check_openai_stops(self, at):
+    def check_openai_stops(self, at=None):
+        now_ms = millis(self.run.clock.now())
         for scope in ("openai", "dev_openai"):
             stop = self.get("PROBE_STOP", scope)
             if stop.get("stopped"):
                 reason = stop.get("reason") if scope == "openai" else None
                 known = reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
                 raise Hold(reason if known else "ROUTE_BLOCKED")
-            if stop.get("retry_at", 0) > millis(at):
+            if stop.get("retry_at", 0) > now_ms:
                 raise Hold("RETRY_BLOCKED")
 
     def _material_end(self, row, now, limit, *, dry_run=False):

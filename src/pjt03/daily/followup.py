@@ -17,10 +17,13 @@ from pjt03.editorial.paper_pilot import GROUNDED_EDITION, generate_selected
 from pjt03.editorial.selection import Selection, check_exclusions, legacy_fields, saved_selection
 from pjt03.run_control.costs import (
     MAX_DRAFT_EVENTS,
+    budget_purpose_for_store,
     budgeted_supply,
     can_repair,
-    draft_slot_key,
     owner_window_supply,
+    real_now_ms,
+    retry_waiting,
+    started_draft_events,
 )
 
 
@@ -61,9 +64,7 @@ def save_spares(desk, day, rows, eligible, calls):
     if desk.permit.purpose not in ("daily", "early"):
         return
     store = desk.store
-    started = set(
-        store.get("PROBE#" + day.isoformat(), draft_slot_key(store, day)).get("events", ())
-    )
+    started = started_draft_events(store, day, purpose=budget_purpose_for_store(store))
     remaining = (
         None if budgeted_supply(store.settings, day) else max(0, MAX_DRAFT_EVENTS - len(started))
     )
@@ -308,12 +309,23 @@ def _rewrite(desk, day, row):
     try:
         result, _ = _generate(desk, day, row, rewrite=True)
     except Pause as exc:
-        retry = max(exc.retry_at, millis(desk.now()) + 900_000)
-        if retry < millis(minute(day, 6, 45)):
-            row.update(retry_at=retry)
-            desk._commit(row)
-            return dict(state="WAITING")
-        result = dict(status="HELD", reason=exc.reason)
+        if exc.real_clock:
+            if millis(desk.now()) < millis(minute(day, 6, 45)):
+                row.update(
+                    retry_at=max(exc.retry_at, real_now_ms(desk.store, desk.now())),
+                    retry_at_clock="real",
+                )
+                desk._commit(row)
+                return dict(state="WAITING")
+            result = dict(status="HELD", reason=exc.reason)
+        else:
+            retry = max(exc.retry_at, millis(desk.now()) + 900_000)
+            if retry < millis(minute(day, 6, 45)):
+                row.pop("retry_at_clock", None)
+                row.update(retry_at=retry)
+                desk._commit(row)
+                return dict(state="WAITING")
+            result = dict(status="HELD", reason=exc.reason)
     except Hold as exc:
         result = dict(status="HELD", reason=exc.reason)
     row.pop("rewrite_note", None)
@@ -373,7 +385,7 @@ def _refill(desk, day, rows):
         batch.get("grant") != desk.permit.grant
         or not batch.get("entries")
         or batch["expires_at"] * 1000 <= millis(desk.now())
-        or batch.get("retry_at", 0) > millis(desk.now())
+        or retry_waiting(store, desk.now(), batch)
     ):
         return None
     while batch["entries"]:
@@ -409,7 +421,14 @@ def _refill(desk, day, rows):
             result = dict(status="HELD", reason=exc.reason)
         except Pause as exc:
             batch["entries"].insert(0, item)
-            batch.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000))
+            if exc.real_clock:
+                batch.update(
+                    retry_at=max(exc.retry_at, real_now_ms(store, desk.now())),
+                    retry_at_clock="real",
+                )
+            else:
+                batch.pop("retry_at_clock", None)
+                batch.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000))
             store.commit(batch, active_grant=desk.permit.grant)
             return dict(state="WAITING")
         related = [batch]
@@ -469,7 +488,7 @@ def follow_up(desk, day):
         return None
     rows = [r for r in desk.rows() if r["due"] == day.isoformat()]
     for row in rows:
-        if row["state"] == "REWRITE" and row["retry_at"] <= millis(desk.now()):
+        if row["state"] == "REWRITE" and not retry_waiting(desk.store, desk.now(), row):
             return _rewrite(desk, day, row)
     if night.get("state") in ("DONE", "PARTIAL"):
         if desk.permit.purpose == "early":

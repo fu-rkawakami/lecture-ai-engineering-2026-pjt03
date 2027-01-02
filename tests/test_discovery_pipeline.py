@@ -176,6 +176,7 @@ def journal():
             Mock(return_value="key"),
             policy=sp,
             send=Mock(return_value=WireReply(200, reply())),
+            budget_purpose="daily",
         )
         permit = Mock(purpose="daily", grant="g", excluded=frozenset(), until=UNTIL)
         yield Journal(Runs(store, clock, DAY, "g", get, search), permit, POLICIES)

@@ -39,11 +39,14 @@ def daily_budget_status(
     total: object,
     *,
     day: str | None = None,
+    legacy_conflict: bool = False,
 ) -> BudgetStatus | None:
     """Classify today's real PROBE_DAY TOTAL ledger against applicable caps."""
     if limit is None or (type(limit) is int and limit == 0):
         return None
     if type(limit) is not int or limit < 0:
+        return "UNKNOWN"
+    if legacy_conflict:
         return "UNKNOWN"
     if total is None:
         total = {}

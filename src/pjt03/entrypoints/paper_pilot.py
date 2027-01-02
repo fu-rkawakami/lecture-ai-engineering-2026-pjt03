@@ -72,7 +72,9 @@ class PaidCalls:
                 ]
             )
         )
-        ticket = budget.reserve(day, now, event.event_id, stage, fingerprint, simulated=False)
+        ticket = budget.reserve(
+            day, now, event.event_id, stage, fingerprint, simulated=False, budget_purpose="dev"
+        )
         try:
             self.guard()
             if self.clock.now().astimezone(JST).date() != day:

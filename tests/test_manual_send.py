@@ -38,6 +38,7 @@ def reserve(store, sim, event="e" * 64):
         "f" * 64,
         route=SOL,
         simulated=False,
+        budget_purpose="manual",
         repair_phase="initial",
     )
 
@@ -487,6 +488,7 @@ def test_restart_refuses_active_pending_after_stop_during_send_and_date_change(
     manual.switch(run.base, run.clock, "owner", run.marker["run_id"], enabled=True)
     active_run = current(isolated)
     active_store, active_sim, _ = shared_run.session(active_run)
+    isolated[1].advance(LEASE_MS / 1000)
     shared_run.move(active_run, active_sim.now() + timedelta(milliseconds=LEASE_MS))
     active_run = current(isolated)
     active_store, active_sim, _ = shared_run.session(active_run)

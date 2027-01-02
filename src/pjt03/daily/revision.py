@@ -22,6 +22,7 @@ from pjt03.editorial.checks import article, article_fields, check_hints, questio
 from pjt03.editorial.claims import JudgeHold, reference, sentences, verify_claims
 from pjt03.editorial.events import Announcement, Event, Story
 from pjt03.editorial.selection import Hold, plain, saved_selection
+from pjt03.run_control.costs import real_now_ms, retry_waiting
 
 FIELDS = dict(
     title="見出し", summary="要約", explanation="解説", focus="着眼点", discussion="議論の問い"
@@ -167,7 +168,7 @@ def recheck(desk, day):
     for row in desk.rows():
         if row["state"] != "RECHECK" or row["due"] != day.isoformat():
             continue
-        if row.get("retry_at", 0) > millis(desk.now()):
+        if retry_waiting(desk.store, desk.now(), row):
             continue
         if processed >= limit or desk.clock.monotonic() - started >= 450:
             break
@@ -196,9 +197,20 @@ def recheck(desk, day):
             _context(desk, row)
             warnings.set_proof(row["evidence"], asdict(proof))
             row["proof_binding"] = proof_binding(row)
+            row.pop("retry_at_clock", None)
             row.update(state="READY", ready_at=millis(desk.now()), issue="")
         except Pause as exc:
-            row.update(retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason)
+            if exc.real_clock:
+                row.update(
+                    retry_at=max(exc.retry_at, real_now_ms(desk.store, desk.now())),
+                    retry_at_clock="real",
+                    issue=exc.reason,
+                )
+            else:
+                row.pop("retry_at_clock", None)
+                row.update(
+                    retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason
+                )
             desk._commit(row)
             continue
         except Hold as exc:

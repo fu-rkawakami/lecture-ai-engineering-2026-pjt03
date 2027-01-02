@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import date, timedelta
 
 from pjt03.adapters import models
+from pjt03.adapters.dynamo import Store
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import EPOCH, JST, closed, earliest, millis
@@ -33,8 +34,11 @@ from pjt03.run_control.costs import (
     TerminalHold,
     Usage,
     _strict_iso_date,
+    budget_purpose_for_store,
     editorial_route,
     openai_editorial,
+    real_now,
+    validate_budget_purpose,
 )
 from pjt03.run_control.model_policy import classify_failure
 
@@ -54,9 +58,10 @@ def _fulltext_size(route, stage, prompt, data, output):
 class Pause(Exception):
     """Stop the entire pass before ranking partially evaluated candidates."""
 
-    def __init__(self, reason, retry_at=0):
+    def __init__(self, reason, retry_at=0, *, real_clock: bool = False):
         self.retry_at = retry_at
         self.reason = reason
+        self.real_clock = real_clock
         super().__init__(reason)
 
 
@@ -146,7 +151,7 @@ def _limit_reason(stage, text, usage, cap, *, six=False):
 
 
 class Calls:
-    def __init__(self, desk, day, *, night_papers=False):
+    def __init__(self, desk, day, *, night_papers=False, budget_purpose: str | None = None):
         if type(desk.store.settings) not in (
             DailyLedger,
             OperationsLedger,
@@ -159,6 +164,15 @@ class Calls:
         self.desk = desk
         self.day = day
         self.night_papers = night_papers
+        self.budget_purpose = (
+            validate_budget_purpose(budget_purpose)
+            if budget_purpose is not None
+            else budget_purpose_for_store(
+                desk.store, development=bool(getattr(self, "development", False))
+            )
+        )
+        if self.budget_purpose == "daily" and type(desk.store) is not Store:
+            raise Hold("PURPOSE_DENIED")
         self.start = desk.clock.monotonic()
 
     def limits(self, stage):
@@ -193,15 +207,33 @@ class Calls:
         except Hold as exc:
             if exc.reason != "RETRY_BLOCKED":
                 raise
-            raise Pause(exc.reason, self._retry_at("openai")) from None
+            from pjt03.operations.owner_window import window
+
+            raise Pause(
+                exc.reason,
+                self._retry_at("openai"),
+                real_clock=window(self.desk.store) is not None,
+            ) from None
         return now
 
     def _retry_at(self, provider):
         from pjt03.operations.owner_window import window
 
         store = self.desk.store
-        scopes = (provider, "dev_" + provider) if window(store) else (provider,)
+        purpose = self._resolved_budget_purpose()
+        scopes = (
+            (provider, "dev_" + provider)
+            if (window(store) is not None or purpose == "dev")
+            else (provider,)
+        )
         return max(store.get("PROBE_STOP", scope).get("retry_at", 0) for scope in scopes)
+
+    def _resolved_budget_purpose(self) -> str:
+        if getattr(self, "development", False):
+            return "dev"
+        if hasattr(self, "budget_purpose"):
+            return self.budget_purpose
+        return budget_purpose_for_store(self.desk.store)
 
     def _real_ends(self, event):
         # The source of a release closes on its simulated morning. Its real end is in its rights.
@@ -464,6 +496,9 @@ class Calls:
         )
         if cached is not None:
             return cached
+        from pjt03.operations.owner_window import window
+
+        is_window = window(store) is not None
         if type(store.settings) is OperationsLedger:
             from pjt03.operations.runtime import credential
 
@@ -472,7 +507,9 @@ class Calls:
             except Hold as exc:
                 if exc.reason != "RETRY_BLOCKED":
                     raise
-                raise Pause(exc.reason, self._retry_at(route.provider)) from None
+                raise Pause(
+                    exc.reason, self._retry_at(route.provider), real_clock=is_window
+                ) from None
         else:
             key = os.environ.get(
                 {"openai": "PJT03_OPENAI_KEY", "google": "PJT03_GEMINI_KEY"}[route.provider]
@@ -482,15 +519,10 @@ class Calls:
         budget = Budget(store, permit.limit, *limits)
         now = self.guard(event)
         window_shared = False
-        if type(store.settings) is OperationsLedger:
-            from pjt03.operations.owner_window import window
-
+        if type(store.settings) is OperationsLedger and is_window:
             marker = getattr(getattr(store, "run", None), "marker", None)
-            window_shared = (
-                window(store) is not None
-                and isinstance(marker, dict)
-                and marker.get("shared_daily") is True
-            )
+            window_shared = isinstance(marker, dict) and marker.get("shared_daily") is True
+        purpose = self._resolved_budget_purpose()
         try:
             ticket = budget.reserve(
                 self.day,
@@ -504,7 +536,7 @@ class Calls:
                 correction_version=correction_version,
                 rewrite_version=rewrite_version,
                 repair_phase=repair_phase,
-                development=getattr(self, "development", False),
+                budget_purpose=purpose,
             )
         except Hold as exc:
             if isinstance(exc, TerminalHold):
@@ -512,12 +544,23 @@ class Calls:
             if exc.reason == "RESERVATION_DAY_CHANGED":
                 raise Pause(exc.reason) from None
             if exc.reason == "BUDGET_BLOCKED":
-                raise Pause(exc.reason, millis(minute(now.date() + timedelta(days=1), 0))) from None
+                real_day_dt = real_now(store, now).astimezone(JST)
+                raise Pause(
+                    exc.reason,
+                    millis(minute(real_day_dt.date() + timedelta(days=1), 0)),
+                    real_clock=is_window,
+                ) from None
             if exc.reason in ("RETRY_BLOCKED", "RESERVATION_CONFLICT"):
-                raise Pause(exc.reason, self._retry_at(route.provider)) from None
+                raise Pause(
+                    exc.reason, self._retry_at(route.provider), real_clock=is_window
+                ) from None
             raise
-        if window_shared and not budget.is_fresh_reservation(
-            ticket, self.day, event.event_id, stage, fingerprint
+        if (
+            window_shared
+            and purpose == "manual"
+            and not budget.is_fresh_reservation(
+                ticket, self.day, event.event_id, stage, fingerprint
+            )
         ):
             raise TerminalHold("OUTCOME_UNKNOWN")
         try:
@@ -558,41 +601,40 @@ class Calls:
                 ):
                     raise Hold("RESERVATION_CONFLICT")
                 self.validate(event, desk.now())
-            if at.date() != now.date():
-                raise Pause("RESERVATION_DAY_CHANGED")
         except (Hold, Pause) as exc:
             budget.settle(ticket, desk.now(), "CANCELLED", reason=exc.reason)
             if window_shared and isinstance(exc, Pause) and exc.reason == "RETRY_BLOCKED":
                 raise Hold(exc.reason) from None
             raise
-        if type(store.settings) is OperationsLedger:
-            from pjt03.operations.owner_window import window
-
-            if window(store):
-                attempt_row = store.get(ticket.pk, ticket.sk) or {}
-                real_day = store.run.clock.now().astimezone(JST).date().isoformat()
-                reserved_d = _strict_iso_date(attempt_row.get("cost_day"))
-                observed_d = _strict_iso_date(real_day)
-                if observed_d < reserved_d:
-                    budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
-                    raise TerminalHold("RESERVATION_DAY_CHANGED")
-                if observed_d > reserved_d:
-                    if window_shared:
-                        resumable = budget.cancel_day_rollover(
-                            ticket,
-                            desk.now(),
-                            day=self.day,
-                            event_id=event.event_id,
-                            stage=stage,
-                            request_hash=fingerprint,
-                            observed_real_day=real_day,
-                        )
-                        if resumable:
-                            raise Pause("RESERVATION_DAY_CHANGED")
-                        raise TerminalHold("RETRY_BLOCKED")
-                    budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+        attempt_row = store.get(ticket.pk, ticket.sk) or {}
+        real_day = real_now(store, at).astimezone(JST).date().isoformat()
+        reserved_d = _strict_iso_date(attempt_row.get("cost_day"))
+        observed_d = _strict_iso_date(real_day)
+        if observed_d < reserved_d:
+            budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+            raise TerminalHold("RESERVATION_DAY_CHANGED")
+        if observed_d > reserved_d:
+            if window_shared and purpose == "manual":
+                resumable = budget.cancel_day_rollover(
+                    ticket,
+                    desk.now(),
+                    day=self.day,
+                    event_id=event.event_id,
+                    stage=stage,
+                    request_hash=fingerprint,
+                    observed_real_day=real_day,
+                )
+                if resumable:
                     raise Pause("RESERVATION_DAY_CHANGED")
-        if window_shared:
+                raise TerminalHold("RETRY_BLOCKED")
+            budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+            raise Pause("RESERVATION_DAY_CHANGED")
+        if at.date() != now.date():
+            budget.settle(ticket, desk.now(), "CANCELLED", reason="RESERVATION_DAY_CHANGED")
+            if at.date() < now.date():
+                raise TerminalHold("RESERVATION_DAY_CHANGED")
+            raise Pause("RESERVATION_DAY_CHANGED")
+        if window_shared and purpose == "manual":
             budget.consume_fresh_reservation(ticket, self.day, event.event_id, stage, fingerprint)
         sent = False
         try:
@@ -611,7 +653,7 @@ class Calls:
         at = desk.now()
         if reply.status != 200:
             decision = classify_failure(
-                route.provider, reply.status, reply.code, reply.retry_after, at
+                route.provider, reply.status, reply.code, reply.retry_after, real_now(store, at)
             )
             budget.settle(
                 ticket,
@@ -627,7 +669,7 @@ class Calls:
                 and ticket.number < 3
                 and repair_phase != "repair"
             ):
-                raise Pause(decision.reason, decision.retry_at)
+                raise Pause(decision.reason, decision.retry_at, real_clock=is_window)
             raise Hold(decision.reason)
         out = digest(text.encode("utf-8", "surrogatepass")) if text else ""
         track_limit = (

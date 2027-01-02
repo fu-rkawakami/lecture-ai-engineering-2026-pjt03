@@ -21,7 +21,11 @@ from pjt03.operations.insights import attach_visibility, insights, overtaken
 from pjt03.operations.owner_window import window
 from pjt03.operations.runtime import active, install, live, toggle
 from pjt03.reader.contract import ApiError
-from pjt03.run_control.allocations import breakdown, effective_limit
+from pjt03.run_control.allocations import (
+    breakdown,
+    effective_limit,
+    has_legacy_daily_probe_day,
+)
 
 
 def save_source(store, body):
@@ -75,7 +79,7 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None, again=False
     binding = store.get("SETUP", "READY")
     stats = list(store.query("STATS", ""))
     last = store.get("MONITOR", now.date().isoformat())
-    cost_day = _cost_day(store, clock).isoformat() if window(store) else now.date().isoformat()
+    cost_day = _cost_day(store, clock).isoformat() if window(store) else real_now.date().isoformat()
     total = store.get("PROBE_DAY#" + cost_day, "TOTAL")
     metrics = dict(
         answers=sum(s.get("answers", 0) for s in stats),
@@ -143,7 +147,10 @@ def dashboard(store, clock, *, shared_start=None, server_clock=None, again=False
             live=live(),
         )
         metrics["budget_status"] = daily_budget_status(
-            binding["limit"], total, day=now.date().isoformat()
+            binding["limit"],
+            total,
+            day=cost_day,
+            legacy_conflict=has_legacy_daily_probe_day(store, cost_day),
         )
     else:
         result["settings_snapshot"] = settings_snapshot(binding, real_now)
@@ -217,9 +224,13 @@ def api_costs(store, clock):
     current = {}
     total = line(limit)
     providers = {name: line(cap) for name, cap in provider_ceilings(limit, day=cost_day).items()}
+    legacy_conflict = False
     for n in range(1, today.day + 1):
         day = today.replace(day=n)
-        row = store.get("PROBE_DAY#" + day.isoformat(), "TOTAL")
+        day_str = day.isoformat()
+        if has_legacy_daily_probe_day(store, day_str):
+            legacy_conflict = True
+        row = store.get("PROBE_DAY#" + day_str, "TOTAL")
         if not row:
             continue
         if day == today:
@@ -237,7 +248,7 @@ def api_costs(store, clock):
             if day == today:
                 amounts.update(today=spent, reserved=held)
     # Older rows may lack attribution. Preserve their full cost without guessing.
-    incomplete = any(
+    incomplete = legacy_conflict or any(
         total[k] != sum(p[k] for p in providers.values())
         for k in ("today", "reserved", "month", "month_reserved")
     )
@@ -246,9 +257,7 @@ def api_costs(store, clock):
         providers=providers,
         total=total,
         incomplete=incomplete,
-        allocation=None
-        if incomplete
-        else breakdown(current, limit, day=cost_day, manual=window(store) is not None),
+        allocation=None if incomplete else breakdown(current, limit, day=cost_day),
     )
 
 
