@@ -122,12 +122,19 @@ def overtaken(saved, issued, listing):
     Both are saved together, so an article can only be behind if it was read first. One that was
     withdrawn since its publication is no longer approved, and never counts as behind.
     """
-    published = issued["ids"] | {item["id"] for item in listing}
+    listed_by_id = {item["id"]: item for item in listing}
+    published = issued["ids"] | listed_by_id.keys()
     for row in saved:
         if row.get("state") == "APPROVED" and row["sk"] in published:
             return True
-        if row["sk"] in issued["question_updates"] and (attachment := approved_attachment(row)):
-            if attachment["activated_revision"] is None:
+        if attachment := approved_attachment(row):
+            if attachment["activated_revision"] is None and (
+                row["sk"] in issued["question_updates"]
+                or (
+                    not row.get("with_question")
+                    and bool(listed_by_id.get(row["sk"], {}).get("question"))
+                )
+            ):
                 return True
     return False
 

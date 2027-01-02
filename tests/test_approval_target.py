@@ -138,6 +138,21 @@ def sign(store, key, **values):
         saved[name] = [new if token == old else token for token in saved[name]]
     saved["digest"] = _snapshot_digest(grant, day, issue["cutoff"], saved)
     change(store, "ISSUE", day, seals=seals, publication_snapshot=saved)
+    if store.target is not None:
+        from pjt03.daily.read_model import read_news_sk, read_pk
+
+        ledger_id = store.target["ledger"]
+        issue_pk = read_pk(ledger_id, "ISSUE")
+        news_pk = read_pk(ledger_id, "NEWS")
+        read_issue = store.get(issue_pk, day)
+        if read_issue:
+            updated_issue = dict(read_issue, pk=issue_pk, seals=seals, publication_snapshot=saved)
+            store.client.put_item(TableName=store.table, Item=pack(updated_issue))
+        body_sk = read_news_sk(key, row["published_revision"], question=False)
+        read_body = store.get(news_pk, body_sk)
+        if read_body:
+            updated_body = dict(read_body, pk=news_pk, seal=row["seal"])
+            store.client.put_item(TableName=store.table, Item=pack(updated_body))
     assert publication_metrics(store.get("ISSUE", day))["publication_integrity"] == "OK"
 
 

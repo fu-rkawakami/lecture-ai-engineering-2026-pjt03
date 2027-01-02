@@ -14,6 +14,7 @@ from pjt03.adapters.dynamo import Conflict, Store, pack
 from pjt03.common.clock import JST, Clock, closed
 from pjt03.common.config import digest, encoded
 from pjt03.daily.desk import Desk
+from pjt03.daily.read_model import ReadModelArticle, read_guards
 from pjt03.editorial.selection import Hold
 from pjt03.entrypoints.journal_web import asset, response
 from pjt03.entrypoints.reader import _pairs, _query, list_query
@@ -132,8 +133,7 @@ def _read_once(desk, clock, subject, role, key):
             deny()
         unchanged += ((trial.CONFIG, trial._id(subject), None),)
     item, news = _public(desk, key)
-    if news is not None:
-        unchanged += (("NEWS", key, news["revision"]),)
+    unchanged += read_guards(store, key, news)
     reader = Reader(DailyShelf(SimpleNamespace(detail=lambda _: item)), clock, lambda: Role.READER)
     conditions = dict(
         active_grant=desk.permit.grant, setup_revision=binding["revision"], unchanged=unchanged
@@ -148,6 +148,25 @@ def _still_open(desk, clock, binding, news, receipt=None):
     An end changes no stored row, so no condition of a write can notice it. This reads nothing.
     """
     now = clock.now()
+    if isinstance(news, ReadModelArticle):
+        limit = last_second(desk, binding, news)
+        if receipt is not None:
+            limit = min(receipt["expires_at"], limit)
+        binding_ok = (
+            isinstance(binding, dict)
+            and binding.get("grant") == desk.permit.grant
+            and binding.get("purpose") == desk.permit.purpose
+            and "paused" not in binding
+            and "revoked" not in binding
+            and not closed(now, binding.get("until"))
+        )
+        if (
+            int(now.timestamp()) >= limit
+            or closed(now, desk.permit.until, ends_at(desk.store))
+            or not binding_ok
+        ):
+            raise ApiError(409, "OPERATION_EXPIRED")
+        return
     ended = receipt is not None and int(now.timestamp()) >= min(
         receipt["expires_at"], last_second(desk, binding, news)
     )

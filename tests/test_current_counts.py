@@ -333,12 +333,16 @@ def test_an_article_withdrawn_long_ago_is_read_once(isolated, ready, monkeypatch
 
 
 def test_a_permission_that_ended_meanwhile_stays_ended(isolated, ready, monkeypatch):
+    from pjt03.daily.read_model import article_stop_row, real_now_ms
+
     decide(isolated, "approve_both")
     move(isolated, 7, 5)
 
     def publish_and_withdraw():
         desk(isolated).publish()
         withdraw_source(isolated)
+        d = desk(isolated)
+        d.store.commit(article_stop_row(d.store, A, real_now_ms(d.store, d.now())))
 
     readings = late_publication(monkeypatch, isolated, publish_and_withdraw)
     row, _, listed, visible = whole(isolated)
@@ -388,10 +392,19 @@ def test_a_damaged_issue_does_not_stop_the_answer(isolated, ready, monkeypatch, 
     assert whole(isolated)[1] == dict(drafts=1, approved=1, published=1)
     store = desk(isolated).store
     store.commit(dict(store.get("ISSUE", str(DUE_DAY)), ids=ids, question_updates=ids))
+    # Stage 4: readers use READ#ISSUE, so damaging SIM#ISSUE leaves READ#ISSUE intact;
+    # damaging READ#ISSUE as well hides all articles fail-closed without stopping admin/desk.
+    from pjt03.adapters.dynamo import pack
+    from pjt03.daily.read_model import read_pk
+
+    issue_pk = read_pk(store.target["ledger"], "ISSUE")
+    read_issue = store.get(issue_pk, str(DUE_DAY))
+    damaged_read = dict(read_issue, pk=issue_pk, ids=ids, question_updates=ids)
+    store.client.put_item(TableName=store.table, Item=pack(damaged_read))
     readings = late_publication(monkeypatch, isolated)
     row, supplement, listed, visible = whole(isolated)
     assert row[: len(FIELDS)] == [3, 2, 0, 0, 2] and len(readings) == 1
     assert supplement == dict(drafts=1, approved=1, published=None)
     assert {k: v[0] for k, v in listed.items()} == {A: "PUBLISHED", B: "READY", key: "PUBLISHED"}
-    assert visible == (1 if ids == [key, {}] else 0)  # Readers only see what the issue names.
+    assert visible == 0  # Strict READ#ISSUE validation rejects damaged ids fail-closed.
     contract.validate(dispatch(isolated, "admin/desk"))

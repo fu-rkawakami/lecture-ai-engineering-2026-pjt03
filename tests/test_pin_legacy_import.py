@@ -976,12 +976,17 @@ def test_malformed_listed_on_new_or_legacy_article_does_not_break_listing_detail
         move(isolated, 7, 5, NEXT_DAY)
         desk(isolated).publish()
         corrupt_id, expected_visible = C, [A, B]
+        c_rev = _raw_get(base, SIM + "NEWS", C)["published_revision"]
+        news_pk = read_pk(RUN, "NEWS")
+        body_sk = read_model.read_news_sk(C, c_rev, question=False)
+        raw = _raw_get(base, news_pk, body_sk)
+        raw["listed"] = bad_listed
+        _raw_put(base, news_pk, body_sk, raw)
     else:
         corrupt_id, expected_visible = A, [B]
-
-    raw = _raw_get(base, SIM + "NEWS", corrupt_id)
-    raw["listed"] = bad_listed
-    _raw_put(base, SIM + "NEWS", corrupt_id, raw)
+        raw = _raw_get(base, SIM + "NEWS", corrupt_id)
+        raw["listed"] = bad_listed
+        _raw_put(base, SIM + "NEWS", corrupt_id, raw)
 
     # Listing succeeds without TypeError and returns healthy articles only.
     listed = dispatch(isolated, "v1/news")

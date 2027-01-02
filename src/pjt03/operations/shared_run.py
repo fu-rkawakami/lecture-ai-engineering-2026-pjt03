@@ -274,13 +274,17 @@ class Scoped(Store):
         if not row:
             return {}
         key = row["pk"], row["sk"]
+        if read_kind(key[0]) in ("ISSUE", "STOP"):
+            self._expired.pop(key, None)
+            return row
         end = row.pop("expires_at", None)
         kind = _kind(*key)
         if kind != "record":
             if type(end) is not int:
                 return {}  # A text without an end is unusable, and nothing may replace it.
             if self.run.clock.now().timestamp() >= end:
-                self._expired[key] = row["revision"]
+                if type(row.get("revision")) is int:
+                    self._expired[key] = row["revision"]
                 return {}
             self._ends[key] = end
         self._expired.pop(key, None)

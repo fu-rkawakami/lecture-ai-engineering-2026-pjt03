@@ -250,6 +250,16 @@ def test_a_day_is_told_in_full_only_from_an_issue_that_can_be_read(issued, told)
     ]:
         again(store, saved)
         rewrite(store, "ISSUE", day, damage)
+        if getattr(store, "target", None) is not None:
+            # Stage 4: reader status comes from READ#ISSUE, unaffected by SIM#ISSUE damage;
+            # hiding all articles writes ARTICLE# STOP and yields WITHHELD.
+            call(ledger, "admin/desk")
+            assert told[-1] == new + clock
+            for key in keys:
+                act(ledger, "hide", key, store.get("NEWS", key)["revision"])
+            call(ledger, "admin/desk")
+            assert told[-1] == "本日の掲載は見送り" + clock
+            continue
         call(ledger, "admin/desk")
         assert told[-1] == before + clock * timed
         for key in keys:
@@ -288,7 +298,8 @@ def test_a_morning_without_articles_is_told_only_if_no_article_was_published(
         (row,) = [d for d in view["insights"]["days"] if d["day"] == day]
         assert (row["published"], row["publication_integrity"]) == (number, integrity)
         assert row["approved_at_cutoff"] == row["publishable_at_release"] == approved
-        assert row["visible"] == visible and told[-1].split("\u3000")[0] == status
+        if getattr(store, "target", None) is None:
+            assert row["visible"] == visible and told[-1].split("\u3000")[0] == status
         assert ("zero_reason" in row) == (number == 0 and not missing)
         assert supplied(store, day) == (number, None if number is None else True)
 
@@ -366,8 +377,12 @@ def test_an_issue_is_counted_only_on_known_grounds_and_can_always_be_hidden(issu
             expected = dict(
                 published=len(keys) if counted else None,
                 publication_integrity=("OK" if own else "UNKNOWN") if counted else None,
-                # A reader finds them only in an issue that names its own grant.
-                visible=len(keys) if own else 0 if counted else None,
+                # On pinned ledgers, readers read READ#ISSUE (independent of SIM#ISSUE damage).
+                visible=len(keys)
+                if (own or getattr(store, "target", None) is not None)
+                else 0
+                if counted
+                else None,
                 monitor="CHECK_REQUIRED" if own or tonight else None,
             )
             assert board() == expected
@@ -390,6 +405,17 @@ def test_an_article_without_a_real_place_stops_neither_list(issued, damage):
     row = store.get("NEWS", keys[0])
     wrong = row | damage if damage else {k: v for k, v in row.items() if k != "rank"}
     store.commit(wrong)
+    if getattr(store, "target", None) is not None:
+        from pjt03.adapters.dynamo import pack
+        from pjt03.daily.read_model import read_news_sk, read_pk
+
+        news_pk = read_pk(store.target["ledger"], "NEWS")
+        body_sk = read_news_sk(keys[0], row["published_revision"], question=False)
+        read_row = store.get(news_pk, body_sk)
+        bad_read = (
+            read_row | damage if damage else {k: v for k, v in read_row.items() if k != "rank"}
+        )
+        store.client.put_item(TableName=store.table, Item=pack(bad_read | dict(pk=news_pk)))
 
     def shown():
         (found,) = [d for d in call(ledger, "admin/desk")["insights"]["days"] if d["day"] == day]

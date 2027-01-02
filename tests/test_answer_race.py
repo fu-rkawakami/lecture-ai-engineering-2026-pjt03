@@ -124,7 +124,12 @@ class Opened:
     def revoke(self):
         """The permission of this article's source alone. The ledger's own grant still stands."""
         if self.manual:
-            withdraw_source(self.ledger)
+            if getattr(self.store, "target", None) is not None:
+                from pjt03.operations import releases
+
+                releases.revoke(desk(self.ledger), self.key, self.article()["revision"])
+            else:
+                withdraw_source(self.ledger)
         else:
             self.store.commit(dict(self.article(), grant="0" * 64))
 
@@ -717,13 +722,36 @@ def test_an_answer_relies_on_the_rows_that_were_graded(opened, monkeypatch, used
     writes = [a["Put"]["Item"]["pk"]["S"].split("#")[-1] for a in actions if "Put" in a]
     assert sorted(writes) == ([] if used else ["OP", "STATS"])
     named = {c["Key"]["pk"]["S"].split("#")[-1]: c for c in checks}
-    expected = {"NEWS", "SETUP"} | ({"OP"} if used else set())
-    expected |= {"OWNER_SETUP"} if opened.manual else {"TRIAL"}
-    assert set(named) == expected and len(checks) == len(expected) + opened.manual
-    values = named["NEWS"]["ExpressionAttributeValues"]
-    assert values == pack({":rev": opened.article()["revision"]})
-    if not opened.manual:
-        assert named["TRIAL"]["ConditionExpression"] == "attribute_not_exists(pk)"
+    if opened.manual and getattr(opened.store, "target", None) is not None:
+        pks = [c["Key"]["pk"]["S"] for c in checks]
+        assert not any(pk.startswith("SIM#") and pk.endswith("#NEWS") for pk in pks)
+        assert not any(pk.startswith("SIM#") and pk.endswith("#ISSUE") for pk in pks)
+        expected = {"NEWS", "ISSUE", "STOP", "SETUP", "OWNER_SETUP"} | ({"OP"} if used else set())
+        assert set(named) == expected
+        read_news_checks = [
+            c
+            for c in checks
+            if c["Key"]["pk"]["S"].startswith("READ#") and c["Key"]["pk"]["S"].endswith("#NEWS")
+        ]
+        assert len(read_news_checks) == 2
+        body_check = next(c for c in read_news_checks if not c["Key"]["sk"]["S"].endswith("#Q"))
+        q_check = next(c for c in read_news_checks if c["Key"]["sk"]["S"].endswith("#Q"))
+        assert body_check["ExpressionAttributeValues"] == pack({":rev": 1})
+        assert q_check["ConditionExpression"] == "attribute_not_exists(pk)"
+        stop_checks = [c for c in checks if c["Key"]["pk"]["S"].endswith("#STOP")]
+        assert any(
+            c["Key"]["sk"]["S"] == f"ARTICLE#{opened.key}"
+            and c["ConditionExpression"] == "attribute_not_exists(pk)"
+            for c in stop_checks
+        )
+    else:
+        expected = {"NEWS", "SETUP"} | ({"OP"} if used else set())
+        expected |= {"OWNER_SETUP"} if opened.manual else {"TRIAL"}
+        assert set(named) == expected and len(checks) == len(expected) + opened.manual
+        values = named["NEWS"]["ExpressionAttributeValues"]
+        assert values == pack({":rev": opened.article()["revision"]})
+        if not opened.manual:
+            assert named["TRIAL"]["ConditionExpression"] == "attribute_not_exists(pk)"
 
 
 @pytest.mark.parametrize("used", [False, True])
