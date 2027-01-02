@@ -154,6 +154,17 @@ def _still_open(desk, clock, binding, news, receipt=None):
         raise ApiError(409, "OPERATION_EXPIRED")
 
 
+def _receipt(desk, subject, secret):
+    """The key of one operation. Once the ledger is pinned, it also names the run and its readers.
+
+    Only the server knows that target. After a change of the run, an old operation is not found.
+    """
+    parts = [subject, secret]
+    if desk.target:
+        parts.append(desk.target)
+    return digest(encoded(parts))
+
+
 def _wait(attempt):
     """Spread out the readers who lost one race together. After the last try, give up instead."""
     if attempt + 1 == TRIES:
@@ -177,7 +188,7 @@ def _detail(desk, clock, subject, role, key, params):
             receipts = [
                 dict(
                     pk="OP",
-                    sk=digest(encoded([subject, secret])),
+                    sk=_receipt(desk, subject, secret),
                     entry=key,
                     versions=list(issue.versions),
                     expires_at=expires_at,
@@ -198,7 +209,7 @@ def _answer(desk, clock, subject, role, question, body):
     """Grade one stored article, and return the result only if it held until the last moment."""
     store = desk.store
     entry, key = body["entry_id"], body["operation_id"]
-    receipt = digest(encoded([subject, key]))
+    receipt = _receipt(desk, subject, key)
     for attempt in range(TRIES):
         bucket = desk.now().date().isoformat() + "#ANSWERS#"
         item, reader, conditions, still_open = _read_once(desk, clock, subject, role, entry)
