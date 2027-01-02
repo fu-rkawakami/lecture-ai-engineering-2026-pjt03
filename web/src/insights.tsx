@@ -14,6 +14,7 @@ import {
   formatSourceReason,
   formatSourcesSummaryLabel,
   jstDateKey,
+  missingVisibleLabel,
   orderSourceOutcomesForDisplay,
   summarizeInitialReachedSources,
   summarizeMonitorRate,
@@ -22,9 +23,12 @@ import {
   type AttentionTarget,
   type NormalizedSourceOutcomes,
   type PipelineStopItem,
+  type ScheduleEvaluation,
 } from "./insights-eval";
 import {
+  canExplainZero,
   isInitialEmptySharedDay,
+  morningZeroReason,
   shouldShowTrend,
   validDiscoveryStops,
   type AdminDay,
@@ -85,8 +89,8 @@ const fields: Record<string, string> = {
 const ratio = (n: number | null | undefined, d: number | null | undefined) =>
   n == null || !d ? "未測定" : (100 * n / d).toFixed(1) + "%（" + n + "/" + d + "）";
 const money = (n: number | null | undefined) => (n == null ? "未確定" : "$" + (n / 1e6).toFixed(6));
-const visibleSummary = (d: Day, publicationMissing: boolean) => {
-  if (d.visible == null) return publicationMissing ? "記録なし" : "配信・追加なし";
+const visibleSummary = (d: Day, schedule: ScheduleEvaluation) => {
+  if (d.visible == null) return missingVisibleLabel(d, schedule);
   const total = d.visible.toLocaleString("ja-JP") + " 件";
   if (!d.features) return total;
   const regular = Math.max(0, d.visible - d.features).toLocaleString("ja-JP");
@@ -683,8 +687,10 @@ export function Performance({
     : 0;
   const asOfClock = snapshotClock(snapshot);
 
-  const explain =
-    d.zero_reason || (d.drafts === 0 && !d.published ? firstRunReason(d) : undefined);
+  const unconfirmed = summary.schedule.publicationUnconfirmed;
+  const explain = morningZeroReason(d) ||
+    (!unconfirmed && canExplainZero(d) && d.drafts === 0 && !d.published
+      ? firstRunReason(d) : undefined);
 
   const jumpTo = (target: AttentionTarget) => {
     if (target === "review") {
@@ -729,6 +735,7 @@ export function Performance({
   };
 
   const integrityText =
+    unconfirmed && d.publication_integrity === "MISSING" ? "掲載対象あり・掲載結果は未確認" :
     d.publication_integrity && Object.hasOwn(integrityLabels, d.publication_integrity)
       ? integrityLabels[d.publication_integrity]
       : d.publication_integrity ?? "";
@@ -1010,7 +1017,8 @@ export function Performance({
                   <p className={ui.note}>
                     補完分（当日の原稿・承認・朝の掲載に含む／二重加算しません）：原稿{" "}
                     {count(d.fact_replay.drafts)}・承認済み {count(d.fact_replay.approved)}・
-                    朝の掲載 {count(d.fact_replay.published)}。初回集計には含みません。
+                    朝の掲載 {d.fact_replay.published !== null ? count(d.fact_replay.published)
+                      : d.published !== null ? "未確定" : summary.schedule.publicationLabel}。初回集計には含みません。
                   </p>
                 )}
               </section>
@@ -1034,7 +1042,7 @@ export function Performance({
                   ))}
                   <div>
                     <dt>現在公開中</dt>
-                    <dd>{visibleSummary(d, summary.schedule.publicationMissing)}</dd>
+                    <dd>{visibleSummary(d, summary.schedule)}</dd>
                   </div>
                 </dl>
               </section>
@@ -1074,7 +1082,7 @@ export function Performance({
                       "掲載1件あたり",
                       d.published && d.cost != null
                         ? money(d.cost / d.published)
-                        : "未測定",
+                        : unconfirmed ? "未確定" : "未測定",
                     ],
                   ]}
                 />
