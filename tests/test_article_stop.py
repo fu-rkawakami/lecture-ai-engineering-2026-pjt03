@@ -219,17 +219,37 @@ def test_stop_and_issue_never_get_ttl_and_stop_rejects_updates_extras_and_erase(
                 {"TableName": store.table, "Key": pack({"pk": bad_pk, "sk": str(DUE_DAY)})},
             )
 
-    # ISSUE read-model partition gets no TTL and rejects explicit TTL fields.
+    # ISSUE read-model partition gets no TTL, rejects explicit TTL fields, and forbids Scoped.erase.
     issue_pk = read_pk(RUN, "ISSUE")
+    valid_issue_row = dict(
+        pk=issue_pk,
+        sk=str(DUE_DAY),
+        at=ts,
+        cutoff=ts,
+        grant=desk(isolated).permit.grant,
+        target=store.target,
+        ids=[],
+        seals=[],
+        first_revisions=[],
+        pending=0,
+        candidates=0,
+        stale=0,
+        carry=0,
+        partial=False,
+        publication_snapshot=dict(version=2, approved_at_cutoff=0, publishable_at_release=0),
+    )
     with pytest.raises(Hold, match="PURPOSE_DENIED"):
-        store.commit(dict(pk=issue_pk, sk=str(DUE_DAY), expires_at=1234567890))
+        store.commit(dict(valid_issue_row, expires_at=1234567890))
     with pytest.raises(Hold, match="PURPOSE_DENIED"):
-        store.commit(dict(pk=issue_pk, sk=str(DUE_DAY), retention_until=1234567890))
-    store.commit(dict(pk=issue_pk, sk=str(DUE_DAY), ids=[]))
+        store.commit(dict(valid_issue_row, retention_until=1234567890))
+    store.commit(valid_issue_row)
     issue_raw = raw_item(store, issue_pk, str(DUE_DAY))
     assert "expires_at" not in issue_raw
     assert "retention_until" not in issue_raw
     assert "sim_expires" not in issue_raw
+    for kind in ("Delete", "Update"):
+        with pytest.raises(Hold, match="PURPOSE_DENIED"):
+            store.erase(kind, {"TableName": store.table, "Key": store.key(issue_pk, str(DUE_DAY))})
 
     # STOP outlives 30-day material retention.
     isolated[1].at = NOW + RETENTION + timedelta(days=5)
