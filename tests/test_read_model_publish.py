@@ -1065,3 +1065,131 @@ def test_plain_daily_never_writes_read_model(env):
     env[1].at = minute(DUE_DAY, 7, 5)
     wake(env)
     assert all_read_items(env[0]) == []
+
+
+def test_forbidden_private_key_check_recurses_into_tuples():
+    """s3b1_r3 optional #1 & s3b2 optional #5: _has_forbidden_private_key handles tuples & Mapping."""
+    from types import MappingProxyType
+
+    from pjt03.daily.read_model import (
+        _has_forbidden_private_key,
+        validate_issue_row,
+        validate_legacy_issues,
+        validate_read_news_row,
+    )
+
+    assert _has_forbidden_private_key(MappingProxyType({"evidence": ["secret"]})) is True
+    assert _has_forbidden_private_key({"nested": (MappingProxyType({"facts": ["x"]}),)}) is True
+    assert _has_forbidden_private_key(MappingProxyType({"title": "ok"})) is False
+
+    end_sec = int((NOW + timedelta(days=5)).timestamp())
+    rn_row = dict(
+        pk=read_pk(RUN, "NEWS"),
+        sk=read_news_sk(A, 2),
+        id=A,
+        first_revision=2,
+        listed=str(DUE_DAY),
+        rank=1,
+        grant="g",
+        target=dict(ledger=RUN, run=RUN, readers="owner"),
+        seal="a" * 64,
+        source_digests=[],
+        item=dict(id=A, title="見出し", nested=({"evidence": ["secret"]},)),
+        expires_at=end_sec,
+        retention_until=end_sec,
+    )
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        validate_read_news_row(rn_row, NOW, max_retention=RETENTION)
+
+    rn_proxy = dict(
+        rn_row, item=dict(id=A, title="見出し", nested=MappingProxyType({"why": "secret"}))
+    )
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        validate_read_news_row(rn_proxy, NOW, max_retention=RETENTION)
+
+    ri_row = dict(
+        pk=read_pk(RUN, "ISSUE"),
+        sk=str(DUE_DAY),
+        at=millis(NOW),
+        cutoff=millis(NOW),
+        grant="g",
+        target=dict(ledger=RUN, run=RUN, readers="owner"),
+        ids=[A],
+        seals=["a" * 64],
+        first_revisions=[2],
+        pending=0,
+        candidates=1,
+        stale=0,
+        carry=0,
+        partial=False,
+        publication_snapshot=dict(nested=({"facts": ["secret"]},)),
+    )
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        validate_issue_row(ri_row)
+
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        validate_legacy_issues(
+            {
+                str(DUE_DAY): dict(
+                    at=1,
+                    grant="g",
+                    entries=[MappingProxyType({"evidence": "secret"})],
+                )
+            },
+            expected_grant="g",
+        )
+
+
+def test_standalone_read_news_commit_clamps_to_cached_news_end(isolated, monkeypatch):
+    """s3b1_r3 optional #2: standalone READ#NEWS commit clamps to Scoped._ends[('NEWS', id)]."""
+    prepare(isolated, monkeypatch, pinned=True, with_question=False)
+    base, _ = isolated
+    d = desk(isolated)
+    store = d.store
+    news_pk = read_pk(RUN, "NEWS")
+    short_end = int((NOW + timedelta(days=2)).timestamp())
+    long_end = int((NOW + timedelta(days=10)).timestamp())
+
+    # Save NEWS with a short physical expiry, then read it through a fresh Scoped store so
+    # ('NEWS', A) is populated in store._ends with short_end.
+    raw_a = raw_item(base, store.partition("NEWS"), A)
+    base.client.put_item(
+        TableName=base.table,
+        Item=pack(dict(raw_a, expires_at=short_end, retention_until=short_end)),
+    )
+    fresh_store = desk(isolated).store
+    assert fresh_store.get("NEWS", A)["sk"] == A
+    assert fresh_store._ends[("NEWS", A)] == short_end
+
+    # Commit ONLY READ#NEWS (no NEWS row in this transaction, no Inputs limit, no bound_end).
+    rn_sk = read_news_sk(A, 2)
+    rn_row = dict(
+        pk=news_pk,
+        sk=rn_sk,
+        id=A,
+        first_revision=2,
+        listed=str(DUE_DAY),
+        rank=1,
+        grant=d.permit.grant,
+        target=fresh_store.target,
+        seal="a" * 64,
+        source_digests=[],
+        item=dict(id=A, title="見出し", summary="要約"),
+        expires_at=long_end,
+        retention_until=long_end,
+    )
+    planned = fresh_store.plan_commit(dict(rn_row))
+    planned_rn = next(
+        unpack(a["Put"]["Item"])
+        for a in planned
+        if "Put" in a and a["Put"]["Item"]["pk"]["S"] == news_pk
+    )
+    assert planned_rn["expires_at"] == short_end
+    assert planned_rn["retention_until"] == short_end
+
+    fresh_store.commit(rn_row)
+    committed = raw_item(base, news_pk, rn_sk)
+    assert committed["expires_at"] == short_end
+    assert committed["retention_until"] == short_end
+    assert rn_row["expires_at"] == short_end
+    assert rn_row["retention_until"] == short_end

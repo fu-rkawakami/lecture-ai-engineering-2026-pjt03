@@ -3,7 +3,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 
-from pjt03.adapters.dynamo import Store
+from pjt03.adapters.dynamo import Store, pack
 from pjt03.common.clock import JST, Clock, closed, millis, utc
 from pjt03.common.config import Hold, OperationsLedger, digest, encoded
 from pjt03.common.rehearsal import RETENTION, rehearsal
@@ -11,7 +11,10 @@ from pjt03.daily import early
 from pjt03.daily.approval import APPROVAL_REVISION
 from pjt03.daily.desk import minute
 from pjt03.daily.read_model import (
+    MAX_ITEM_BYTES,
     allowed_read_pk,
+    build_legacy_issues,
+    ddb_item_size,
     is_source_stopped,
     read_kind,
     source_stop_write,
@@ -163,6 +166,7 @@ def pin(store, clock, owner, run_id, revision):
         or any(type(r) is not int or r < 1 for r in (revision, marker.get("revision")))
         or marker["revision"] != revision
         or "ledger_id" in marker
+        or "legacy_issues" in marker
     ):
         raise ApiError(409, "UNAVAILABLE")
     setup = Run(base, clock, marker).check(stopped=True)
@@ -191,7 +195,18 @@ def pin(store, clock, owner, run_id, revision):
             if row
             else other.absent("SETUP", "READY")
         )
-    base.commit(dict(marker, ledger_id=run_id), extra_checks=checks)
+    legacy_issues = build_legacy_issues(
+        list(store.query(base.prefix + "ISSUE", "")),
+        list(store.query(base.prefix + "NEWS", "")),
+        expected_grant=setup["grant"],
+        real_now=clock.now(),
+    )
+    new_marker = dict(marker, ledger_id=run_id)
+    if legacy_issues:
+        new_marker["legacy_issues"] = legacy_issues
+    if ddb_item_size(pack(dict(new_marker, revision=marker["revision"] + 1))) > MAX_ITEM_BYTES:
+        raise ApiError(409, "UNAVAILABLE")
+    base.commit(new_marker, extra_checks=checks)
     return current(store, clock, owner, stopped=True)
 
 
