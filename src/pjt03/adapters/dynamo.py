@@ -117,6 +117,8 @@ class Store:
             if pk.startswith("PROBE_DAY#"):
                 return pk
             if self.settings.purpose == "daily":
+                if pk.startswith("DAILY#PROBE_DAY#"):
+                    return pk
                 return "DAILY#" + pk
             if pk.startswith("DAILY#"):
                 raise ConfigError("PURPOSE_DENIED")

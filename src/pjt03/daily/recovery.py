@@ -22,7 +22,7 @@ from pjt03.discovery.search import ROUTE as SEARCH_ROUTE
 from pjt03.discovery.search import TOOL_MICROS
 from pjt03.editorial.paper_pilot import DAILY_LIMITS
 from pjt03.editorial.selection import Hold
-from pjt03.run_control.allocations import row_budget_purpose, settle_share
+from pjt03.run_control.allocations import row_budget_purpose, settle_share, settlement_total_pk
 from pjt03.run_control.costs import Attempt, Budget, Route, Usage
 from pjt03.run_control.policy import LEASE_MS
 
@@ -221,7 +221,7 @@ def resolve(store, now, receipt, *, course_grant=None):
                 or store.get("NIGHT", receipt["day"]).get("until", 0) > at
             ):
                 raise Hold("UNSAFE_WINDOW")
-            total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+            total = store.get(settlement_total_pk(store, row), "TOTAL")
             if (
                 not total
                 or total.get("reserved_micro_usd", -1) < row["reserved_micro_usd"]
@@ -283,7 +283,7 @@ def resolve(store, now, receipt, *, course_grant=None):
             or store.get("NIGHT", receipt["day"]).get("until", 0) > at
         ):
             raise Hold("UNSAFE_WINDOW")
-        total = store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        total = store.get(settlement_total_pk(store, row), "TOTAL")
         if not total:
             raise Hold("BUDGET_BLOCKED")
         inputs, previous_cap = DAILY_LIMITS[row["stage"]]

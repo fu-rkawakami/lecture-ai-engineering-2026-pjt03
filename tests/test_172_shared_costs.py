@@ -38,6 +38,7 @@ from pjt03.run_control.costs import (
     Budget,
     TerminalHold,
     Usage,
+    budget_purpose_for_store,
     draft_slot_key,
     owner_window_supply,
     started_draft_events,
@@ -795,16 +796,46 @@ def test_web_search_recovery_overrun_and_legacy_unallocated_settlement(env):
     assert daily.get("PROBE_STOP", "dev_web_search")["stopped"] is True
     assert not daily.get("PROBE_STOP", "web_search").get("stopped")
 
-    # 2. Legacy unallocated TRY#WEB#ja (missing budget_purpose and development) settles cleanly.
+    # 2. Legacy unallocated TRY#WEB#ja (missing budget_purpose and development) settles against
+    #    its legacy DAILY#PROBE_DAY# row, never touching the shared PROBE_DAY# row.
     s_daily = replace(search, budget_purpose="daily")
     row2, _ = s_daily._reserve("TRY#WEB#ja", "q")
+    reserved2 = row2["reserved_micro_usd"]
     row2_saved = daily.get("PROBE#" + day.isoformat(), "TRY#WEB#ja")
     row2_saved.pop("budget_purpose")
     row2_saved.pop("development")
-    total = daily.get("PROBE_DAY#2027-02-07", "TOTAL")
-    total["allocation"].pop("daily", None)
-    daily.commit(row2_saved, total)
+    shared_before = daily.get("PROBE_DAY#2027-02-07", "TOTAL")
+    daily.commit(row2_saved)
     clock.advance(LEASE_MS / 1000)
+    # Without legacy DAILY#PROBE_DAY# TOTAL, fail closed even though shared PROBE_DAY# exists.
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="no_charge",
+                day=day.isoformat(),
+                attempt="TRY#WEB#ja",
+                revision=row2_saved["revision"],
+                evidence=EVIDENCE,
+            ),
+        )
+    assert daily.get("PROBE_DAY#2027-02-07", "TOTAL") == shared_before
+    # Seed legacy DAILY#PROBE_DAY# TOTAL and settle cleanly without touching shared PROBE_DAY#.
+    daily.client.put_item(
+        TableName=daily.table,
+        Item=pack(
+            dict(
+                pk="DAILY#PROBE_DAY#2027-02-07",
+                sk="TOTAL",
+                limit_micro_usd=3_000_000,
+                spent_micro_usd=0,
+                reserved_micro_usd=reserved2,
+                providers={"openai": dict(spent=0, reserved=reserved2)},
+                revision=1,
+            )
+        ),
+    )
     out = resolve(
         daily,
         clock.now(),
@@ -817,7 +848,8 @@ def test_web_search_recovery_overrun_and_legacy_unallocated_settlement(env):
         ),
     )
     assert out["state"] == "RESOLVED"
-    assert daily.get("PROBE_DAY#2027-02-07", "TOTAL")["reserved_micro_usd"] == 0
+    assert daily.get("PROBE_DAY#2027-02-07", "TOTAL") == shared_before
+    assert daily.get("DAILY#PROBE_DAY#2027-02-07", "TOTAL")["reserved_micro_usd"] == 0
 
 
 def test_shared_probe_day_cas_between_daily_and_manual(isolated, monkeypatch):
@@ -864,3 +896,354 @@ def test_shared_probe_day_cas_between_daily_and_manual(isolated, monkeypatch):
     assert total["reserved_micro_usd"] == LUNA.micros(1000, 1000)
     assert total["allocation"]["daily"]["openai"]["reserved"] == LUNA.micros(1000, 1000)
     assert "manual" not in total["allocation"]
+
+
+# ---------------------------------------------------------------------------
+# 6. r2 Must-Fix regressions: unknown Store subclass & legacy DAILY# settlement
+# ---------------------------------------------------------------------------
+
+
+def test_r2_unknown_store_subclass_rejected_as_daily(isolated, monkeypatch):
+    base, clock = isolated
+
+    class CustomPartitionStore(Store):
+        def partition(self, pk: str) -> str:
+            return "CUSTOM#" + pk
+
+    custom = CustomPartitionStore(base.client, OperationsLedger("early"))
+    day = date(2026, 12, 20)
+
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        budget_purpose_for_store(custom)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        Budget(custom, 4_000_000, 8192, 16384).reserve(
+            day,
+            clock.at,
+            "a" * 64,
+            "article",
+            "h1",
+            simulated=False,
+            budget_purpose="daily",
+        )
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        Budget(custom, 4_000_000, 8192, 16384).reserve(
+            day,
+            clock.at,
+            "a" * 64,
+            "article",
+            "h1",
+            simulated=False,
+            budget_purpose="manual",
+        )
+    from pjt03.operations import runtime
+
+    permit = runtime.active(base, clock.now())
+    desk = Desk(custom, clock, permit)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        Calls(desk, day)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        Calls(desk, day, budget_purpose="daily")
+
+    # Search with daily purpose also rejects unknown Store subclasses.
+    clock.at = datetime(2027, 2, 7, 18, tzinfo=JST)
+    custom_daily = CustomPartitionStore(base.client, OperationsLedger("daily"))
+    policy = SearchPolicy(
+        max_inputs=10000, until=millis(clock.now() + timedelta(days=2)), bounds_verified=True
+    )
+    custom_daily.commit(
+        dict(
+            pk="SETUP",
+            sk="READY",
+            purpose="daily",
+            grant="g",
+            limit=3_000_000,
+            until=policy.until,
+            web_search=policy.fingerprint,
+        )
+    )
+    bad_search = Search(
+        custom_daily,
+        clock,
+        date(2027, 2, 8),
+        "g",
+        3_000_000,
+        Mock(return_value="key"),
+        policy=policy,
+        send=Mock(return_value=search_response()),
+        budget_purpose="daily",
+    )
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        bad_search._reserve("TRY#WEB#ja", "q")
+
+    # Window (non-Scoped) is also rejected by budget_purpose_for_store.
+    clock.at = datetime(2027, 1, 10, 12, tzinfo=JST)
+    _, _, win, _ = _setup_window_shared(isolated, monkeypatch, real_at=clock.at)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        budget_purpose_for_store(win)
+
+
+@pytest.mark.parametrize("mode", ["settle_cancel", "resolve_no_charge", "resolve_charged"])
+def test_r2_legacy_daily_model_settlement_never_touches_shared_total(env, mode):
+    from dataclasses import asdict
+
+    from pjt03.common.config import digest, encoded
+
+    daily, clock = env
+    start(env)
+    clock.at = datetime(2027, 2, 7, 18, tzinfo=JST)
+    cost_day = "2027-02-07"
+    due = date(2027, 2, 8)
+    early = Store(daily.client, OperationsLedger("early"))
+
+    # 1. Seed an active early reservation on the shared PROBE_DAY#<cost_day>/TOTAL.
+    b_early = Budget(early, 4_000_000, 8192, 16384)
+    t_early = b_early.reserve(
+        due, clock.at, "e" * 64, "article", "he", simulated=False, budget_purpose="daily"
+    )
+    early_row = early.get(t_early.pk, t_early.sk)
+    early_reserved = early_row["reserved_micro_usd"]
+    shared_before = early.get("PROBE_DAY#" + cost_day, "TOTAL")
+    assert shared_before["reserved_micro_usd"] == early_reserved
+
+    # 2. Seed a pre-#172 daily model reservation (NO budget_purpose) + legacy DAILY#PROBE_DAY# TOTAL.
+    eid = "1" * 64
+    key = digest(encoded([eid, "select", None]))
+    legacy_reserved = LUNA.micros(4096, 2048)
+    attempt_sk = f"TRY#{key}#1"
+    daily.commit(
+        dict(
+            pk="PROBE#" + due.isoformat(),
+            sk="RUN#" + key,
+            status="UNKNOWN",
+            attempt_no=1,
+            max_output=2048,
+            route=asdict(LUNA),
+            request_hash="h" * 64,
+        ),
+        dict(
+            pk="PROBE#" + due.isoformat(),
+            sk=attempt_sk,
+            event_id=eid,
+            stage="select",
+            route=asdict(LUNA),
+            request_hash="h" * 64,
+            cost_day=cost_day,
+            reserved_at=millis(clock.at),
+            max_output=2048,
+            reserved_micro_usd=legacy_reserved,
+            status="UNKNOWN",
+            simulated=False,
+            development=False,
+        ),
+        dict(
+            pk="PROBE_PENDING",
+            sk="PENDING#" + digest(encoded([eid, "select"])),
+            active=key,
+        ),
+    )
+
+    from pjt03.run_control.costs import Attempt
+
+    ticket = Attempt("PROBE#" + due.isoformat(), key, 1)
+    clock.advance(LEASE_MS / 1000)
+
+    # Without legacy DAILY#PROBE_DAY# TOTAL, both settle and resolve fail closed (BUDGET_BLOCKED)
+    # and never touch shared PROBE_DAY#.
+    b_daily = Budget(daily, 1_000_000, 4096, 2048)
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        b_daily.settle(ticket, clock.now(), "CANCELLED", reason="MANUAL_RECONCILIATION")
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="no_charge",
+                day=due.isoformat(),
+                attempt=attempt_sk,
+                revision=1,
+                evidence=EVIDENCE,
+            ),
+        )
+    assert early.get("PROBE_DAY#" + cost_day, "TOTAL") == shared_before
+
+    # Now seed the legacy DAILY#PROBE_DAY#<cost_day>/TOTAL row.
+    daily.client.put_item(
+        TableName=daily.table,
+        Item=pack(
+            dict(
+                pk="DAILY#PROBE_DAY#" + cost_day,
+                sk="TOTAL",
+                limit_micro_usd=1_000_000,
+                spent_micro_usd=0,
+                reserved_micro_usd=legacy_reserved,
+                providers={"openai": dict(spent=0, reserved=legacy_reserved)},
+                allocation={"daily": {"openai": dict(spent=0, reserved=legacy_reserved)}},
+                revision=1,
+            )
+        ),
+    )
+
+    expected_actual = 0
+    if mode == "settle_cancel":
+        assert b_daily.settle(ticket, clock.now(), "CANCELLED", reason="MANUAL_RECONCILIATION") == 0
+    elif mode == "resolve_no_charge":
+        out = resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="no_charge",
+                day=due.isoformat(),
+                attempt=attempt_sk,
+                revision=1,
+                evidence=EVIDENCE,
+            ),
+        )
+        assert out["state"] == "RESOLVED"
+    else:
+        usage = dict(inputs=500, visible=100, thinking=0, cache_read=0, cache_write=0)
+        expected_actual = LUNA.micros(500, 100)
+        out = resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="charged",
+                day=due.isoformat(),
+                attempt=attempt_sk,
+                revision=1,
+                evidence=EVIDENCE,
+                usage=usage,
+            ),
+        )
+        assert out["state"] == "RESOLVED"
+
+    # Shared PROBE_DAY# TOTAL is completely untouched (same reserved, spent, and revision!).
+    assert early.get("PROBE_DAY#" + cost_day, "TOTAL") == shared_before
+    # Legacy DAILY#PROBE_DAY# TOTAL was properly updated.
+    legacy_after = daily.get("DAILY#PROBE_DAY#" + cost_day, "TOTAL")
+    assert legacy_after["reserved_micro_usd"] == 0
+    assert legacy_after["spent_micro_usd"] == expected_actual
+    assert legacy_after["providers"]["openai"] == dict(reserved=0, spent=expected_actual)
+    assert legacy_after["allocation"]["daily"]["openai"] == dict(reserved=0, spent=expected_actual)
+
+
+@pytest.mark.parametrize("mode", ["settle_cancel", "resolve_no_charge", "resolve_charged"])
+def test_r2_legacy_daily_web_search_settlement_never_touches_shared_total(env, mode):
+    from dataclasses import asdict
+
+    from pjt03.common.config import digest, encoded
+
+    daily, clock = env
+    clock.at = datetime(2027, 2, 7, 18, tzinfo=JST)
+    cost_day = "2027-02-07"
+    due = date(2027, 2, 8)
+    early = Store(daily.client, OperationsLedger("early"))
+    search = _make_search(daily, clock, due, budget_purpose="daily", limit=3_000_000)
+
+    # 1. Seed an active early reservation on the shared PROBE_DAY#<cost_day>/TOTAL.
+    b_early = Budget(early, 4_000_000, 8192, 16384)
+    t_early = b_early.reserve(
+        due, clock.at, "f" * 64, "check", "hf", simulated=False, budget_purpose="daily"
+    )
+    early_reserved = early.get(t_early.pk, t_early.sk)["reserved_micro_usd"]
+    shared_before = early.get("PROBE_DAY#" + cost_day, "TOTAL")
+    assert shared_before["reserved_micro_usd"] == early_reserved
+
+    # 2. Seed a pre-#172 daily TRY#WEB#ja row (NO budget_purpose).
+    sk = "TRY#WEB#ja"
+    legacy_reserved = 10 * TOOL_MICROS + SEARCH_ROUTE.micros(10000, 8192)
+    row = dict(
+        pk="PROBE#" + due.isoformat(),
+        sk=sk,
+        stage="web_search",
+        requested_actions=8,
+        action_cap=10,
+        development=False,
+        event_id=digest(encoded(["PROBE#" + due.isoformat(), sk])),
+        route=asdict(SEARCH_ROUTE),
+        cost_day=cost_day,
+        reserved_at=millis(clock.at),
+        request_hash="h" * 64,
+        reserved_micro_usd=legacy_reserved,
+        status="UNKNOWN",
+        simulated=False,
+    )
+    daily.commit(row)
+    clock.advance(LEASE_MS / 1000)
+
+    # Without legacy DAILY#PROBE_DAY# TOTAL, both Search._settle and resolve fail closed
+    # and never touch shared PROBE_DAY#.
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        search._settle(dict(row), Decision("CANCELLED", "MANUAL_RECONCILIATION"))
+    with pytest.raises(Hold, match="BUDGET_BLOCKED"):
+        resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="no_charge",
+                day=due.isoformat(),
+                attempt=sk,
+                revision=row["revision"],
+                evidence=EVIDENCE,
+            ),
+        )
+    assert early.get("PROBE_DAY#" + cost_day, "TOTAL") == shared_before
+
+    # Seed legacy DAILY#PROBE_DAY#<cost_day>/TOTAL.
+    daily.client.put_item(
+        TableName=daily.table,
+        Item=pack(
+            dict(
+                pk="DAILY#PROBE_DAY#" + cost_day,
+                sk="TOTAL",
+                limit_micro_usd=3_000_000,
+                spent_micro_usd=0,
+                reserved_micro_usd=legacy_reserved,
+                providers={"openai": dict(spent=0, reserved=legacy_reserved)},
+                allocation={"daily": {"openai": dict(spent=0, reserved=legacy_reserved)}},
+                revision=1,
+            )
+        ),
+    )
+
+    expected_actual = 0
+    if mode == "settle_cancel":
+        search._settle(daily.get(row["pk"], sk), Decision("CANCELLED", "MANUAL_RECONCILIATION"))
+    elif mode == "resolve_no_charge":
+        out = resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="no_charge",
+                day=due.isoformat(),
+                attempt=sk,
+                revision=row["revision"],
+                evidence=EVIDENCE,
+            ),
+        )
+        assert out["state"] == "RESOLVED"
+    else:
+        usage = dict(inputs=2000, visible=400, thinking=0, cache_read=0, cache_write=0)
+        expected_actual = SEARCH_ROUTE.micros(2000, 400) + 2 * TOOL_MICROS
+        out = resolve(
+            daily,
+            clock.now(),
+            dict(
+                action="charged",
+                day=due.isoformat(),
+                attempt=sk,
+                revision=row["revision"],
+                evidence=EVIDENCE,
+                usage=usage,
+                search_actions=2,
+            ),
+        )
+        assert out["state"] == "RESOLVED"
+
+    # Shared PROBE_DAY# TOTAL is completely untouched!
+    assert early.get("PROBE_DAY#" + cost_day, "TOTAL") == shared_before
+    # Legacy DAILY#PROBE_DAY# TOTAL was properly updated.
+    legacy_after = daily.get("DAILY#PROBE_DAY#" + cost_day, "TOTAL")
+    assert legacy_after["reserved_micro_usd"] == 0
+    assert legacy_after["spent_micro_usd"] == expected_actual
+    assert legacy_after["providers"]["openai"] == dict(reserved=0, spent=expected_actual)
+    assert legacy_after["allocation"]["daily"]["openai"] == dict(reserved=0, spent=expected_actual)

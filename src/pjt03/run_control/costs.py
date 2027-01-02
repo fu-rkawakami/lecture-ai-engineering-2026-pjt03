@@ -27,6 +27,7 @@ from pjt03.run_control.allocations import (
     reserve_share,
     row_budget_purpose,
     settle_share,
+    settlement_total_pk,
     supplement,
     temporary_limits,
     validate_budget_purpose,
@@ -73,13 +74,16 @@ def retry_waiting(store, now: datetime, row: dict) -> bool:
 def budget_purpose_for_store(store, *, development: bool = False) -> str:
     """Derive explicit budget purpose from trusted caller/store identity, never key prefixes."""
     from pjt03.operations.owner_window import window
+    from pjt03.operations.shared_run import Scoped
 
     if type(development) is not bool:
         raise Hold("PURPOSE_DENIED")
     if development:
         return "dev"
-    if window(store) is not None:
+    if type(store) is Scoped and window(store) is not None:
         return "manual"
+    if type(store) is not Store:
+        raise Hold("PURPOSE_DENIED")
     if type(store.settings) is PilotLedger or store.settings.purpose in ("rehearsal", "dev"):
         return "dev"
     if store.settings.purpose in ("daily", "early"):
@@ -747,7 +751,11 @@ class Budget:
                 verified_manual = True
                 window_shared = True
             elif purpose == "daily":
-                if is_window or self.store.settings.purpose not in ("daily", "early"):
+                if (
+                    type(self.store) is not Store
+                    or is_window
+                    or self.store.settings.purpose not in ("daily", "early")
+                ):
                     raise Hold("PURPOSE_DENIED")
                 cost_day = now.astimezone(JST).date().isoformat()
             else:
@@ -1239,9 +1247,18 @@ class Budget:
             if usage is not None:
                 raise Hold("INVALID_OUTCOME")
             actual = 0
-        total_pk = ("DAY#" if simulated else "PROBE_DAY#") + row["cost_day"]
+        total_pk = settlement_total_pk(self.store, row, simulated=simulated)
         total = self.store.get(total_pk, "TOTAL")
-        if not total:
+        if (
+            not total
+            or total.get("reserved_micro_usd", -1) < row["reserved_micro_usd"]
+            or (
+                type(self.store.settings) is OperationsLedger
+                and "providers" in total
+                and total["providers"].get(route.provider, {}).get("reserved", -1)
+                < row["reserved_micro_usd"]
+            )
+        ):
             raise Hold("BUDGET_BLOCKED")
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual

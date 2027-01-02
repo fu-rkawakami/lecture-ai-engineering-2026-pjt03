@@ -53,6 +53,23 @@ def has_legacy_daily_probe_day(store, cost_day: str) -> bool:
     return bool(response.get("Item"))
 
 
+def settlement_total_pk(store, row: dict, *, simulated: bool = False) -> str:
+    """Return the logical pk for the TOTAL row that holds `row`'s reservation.
+
+    Pre-#172 daily-ledger reservations lack `budget_purpose` and were charged to
+    `DAILY#PROBE_DAY#<cost_day>`, so settling them must never touch the shared
+    `PROBE_DAY#<cost_day>` row.
+    """
+    if simulated:
+        return "DAY#" + row["cost_day"]
+    if (
+        getattr(store, "settings", None) == OperationsLedger("daily")
+        and "budget_purpose" not in row
+    ):
+        return "DAILY#PROBE_DAY#" + row["cost_day"]
+    return "PROBE_DAY#" + row["cost_day"]
+
+
 def limit_date(day: str | None) -> date | None:
     """Evaluate the caller-supplied JST cost day directly without rehearsal overrides."""
     if day is None:

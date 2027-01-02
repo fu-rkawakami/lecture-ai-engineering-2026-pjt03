@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import date, timedelta
 
 from pjt03.adapters import models
+from pjt03.adapters.dynamo import Store
 from pjt03.collection.feed import normalize
 from pjt03.collection.materials import ALLOWED_LIVE_FEED_URL
 from pjt03.common.clock import EPOCH, JST, closed, earliest, millis
@@ -170,6 +171,8 @@ class Calls:
                 desk.store, development=bool(getattr(self, "development", False))
             )
         )
+        if self.budget_purpose == "daily" and type(desk.store) is not Store:
+            raise Hold("PURPOSE_DENIED")
         self.start = desk.clock.monotonic()
 
     def limits(self, stage):

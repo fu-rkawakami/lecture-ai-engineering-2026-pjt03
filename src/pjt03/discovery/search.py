@@ -19,6 +19,7 @@ from pjt03.run_control.allocations import (
     reserve_share,
     row_budget_purpose,
     settle_share,
+    settlement_total_pk,
     validate_budget_purpose,
 )
 from pjt03.run_control.costs import ROUTES, TerminalHold, check_provider_totals
@@ -377,6 +378,8 @@ class Search:
         purpose = validate_budget_purpose(purpose)
         if purpose not in ("daily", "dev"):
             raise Hold("PURPOSE_DENIED")
+        if purpose == "daily" and type(self.store) is not Store:
+            raise Hold("PURPOSE_DENIED")
         development = purpose == "dev"
         body = search_body(query, requested=requested)
         pk = "PROBE#" + self.day.isoformat()
@@ -444,7 +447,7 @@ class Search:
             max(self.policy.max_inputs, usage.inputs if usage else 0),
             max(OUTPUT_LIMIT, usage.outputs if usage else 0),
         )
-        total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        total = self.store.get(settlement_total_pk(self.store, row), "TOTAL")
         if not total:
             raise Hold("BUDGET_BLOCKED")
         extra = ceiling - row["reserved_micro_usd"]
@@ -468,19 +471,28 @@ class Search:
                 return
             self.store.commit(row)
             return
-        total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
-        if not total:
+        total = self.store.get(settlement_total_pk(self.store, row), "TOTAL")
+        if (
+            not total
+            or total.get("reserved_micro_usd", -1) < row["reserved_micro_usd"]
+            or (
+                "providers" in total
+                and total["providers"].get("openai", {}).get("reserved", -1)
+                < row["reserved_micro_usd"]
+            )
+        ):
             raise Hold("BUDGET_BLOCKED")
         actual = 0
         if usage:
             actual = ROUTE.micros(usage.inputs, usage.outputs) + count * TOOL_MICROS
             row.update(usage=asdict(usage), search_actions=count)
-        settle_share(total, row, "openai", actual)
+        if "providers" in total:
+            settle_share(total, row, "openai", actual)
+            account = total["providers"]["openai"]
+            account["reserved"] -= row["reserved_micro_usd"]
+            account["spent"] += actual
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
-        account = total["providers"]["openai"]
-        account["reserved"] -= row["reserved_micro_usd"]
-        account["spent"] += actual
         row.update(status="SETTLED", outcome=result.outcome, actual_micro_usd=actual)
         changes = [row, total]
         if (
