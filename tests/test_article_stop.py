@@ -457,9 +457,9 @@ def test_stop_read_is_strongly_consistent_and_only_after_permission_checks(isola
         return orig_get(**kwargs)
 
     monkeypatch.setattr(d.store.client, "get_item", spy_get)
-    # Valid article triggers ConsistentRead=True lookup on READ#NEWS and STOP.
+    # Valid article triggers ConsistentRead=True lookup on READ#NEWS (body + #Q physical check) and STOP.
     assert d.publication(A)[0]["id"] == A
-    assert len(news_reads) == 1 and news_reads[0]["ConsistentRead"] is True
+    assert len(news_reads) == 2 and all(r["ConsistentRead"] is True for r in news_reads)
     assert len(stop_reads) == 1
     assert stop_reads[0]["ConsistentRead"] is True
     assert stop_reads[0]["Key"]["pk"]["S"] == f"READ#{RUN}#owner#STOP"

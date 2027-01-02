@@ -525,7 +525,7 @@ def test_no_fallback_to_sim_on_read_issue_missing_or_tampered(isolated, monkeypa
         elif mutation == "seals_mismatch":
             bad["seals"] = ["0" * 64, bad["seals"][1]]
         elif mutation == "first_revisions_mismatch":
-            bad["first_revisions"] = [999]
+            bad["first_revisions"] = [bad["first_revisions"][0] + 1, *bad["first_revisions"][1:]]
         elif mutation == "tampered_snapshot":
             bad["publication_snapshot"]["digest"] = "0" * 64
         elif mutation == "forbidden_key_why":
@@ -538,12 +538,21 @@ def test_no_fallback_to_sim_on_read_issue_missing_or_tampered(isolated, monkeypa
     assert desk(isolated).store.get("ISSUE", day)["ids"] == [A, B]
     with _block_sim_editorial_access(base.client, monkeypatch):
         listed = dispatch(isolated, "v1/news")
-        assert listed["items"] == []
-        assert listed["status"] == "FAILED"
-        for key in (A, B):
-            with pytest.raises(ApiError) as err:
-                dispatch(isolated, f"v1/news/{key}")
-            assert err.value.status == 404
+        if mutation == "first_revisions_mismatch":
+            # Same-length mismatch on A's first_revision only: A is hidden (404, no fallback), B stays visible.
+            assert [i["entry_id"] for i in listed["items"]] == [B]
+            assert listed["status"] == "PUBLISHED"
+            with pytest.raises(ApiError) as err_a:
+                dispatch(isolated, f"v1/news/{A}")
+            assert err_a.value.status == 404
+            assert dispatch(isolated, f"v1/news/{B}")["article"]["entry_id"] == B
+        else:
+            assert listed["items"] == []
+            assert listed["status"] == "FAILED"
+            for key in (A, B):
+                with pytest.raises(ApiError) as err:
+                    dispatch(isolated, f"v1/news/{key}")
+                assert err.value.status == 404
 
 
 def test_all_six_edition_states_on_read_model(isolated, monkeypatch):
@@ -693,8 +702,8 @@ def test_question_q_failure_modes_ignore_q_and_reject_stale_answers(isolated, mo
             bad_q["question"]["facts"] = ["private"]
         _raw_put(base, news_pk, q_sk, bad_q)
 
-    # Article body remains readable without the invalid/expired #Q, at first_revision.
-    with _block_sim_editorial_access(base.client, monkeypatch):
+        # Article body remains readable without the invalid/expired #Q, at first_revision.
+    with _block_sim_editorial_access(base.client, monkeypatch) as seen_txs:
         item, backing = desk(isolated).publication(A)
         assert item["question"] is None
         assert item["version"] == a_first_rev
@@ -703,17 +712,38 @@ def test_question_q_failure_modes_ignore_q_and_reject_stale_answers(isolated, mo
         # Listing succeeds with updated (non-question) version.
         listed = dispatch(isolated, "v1/news")
         assert [i["entry_id"] for i in listed["items"]] == [A]
+        ver_body = listed["items"][0]["entry_version"]
+
+        # M3: Detail AND interest succeed (200 OK, no 409 Conflict) and never return invalid #Q!
+        det = dispatch(isolated, f"v1/news/{A}")
+        assert det["kind"] == "article"
+        assert "question" not in det
+        assert det["article"]["entry_version"] == ver_body
+
+        # Verify ConditionCheck on #Q: absent when deleted, physical revision match when remaining.
+        detail_checks = {
+            (pk, sk): cond for kind, pk, sk, cond in seen_txs[-1] if kind == "ConditionCheck"
+        }
+        expected_q_cond = "attribute_not_exists(pk)" if case == "delete_q" else "#rev = :rev"
+        assert detail_checks[(news_pk, q_sk)] == expected_q_cond
+
+        assert (
+            dispatch(
+                isolated, f"v1/news/{A}/interest", {"entry_version": ver_body, "interested": True}
+            )["interested"]
+            is True
+        )
+        assert (
+            dispatch(
+                isolated, f"v1/news/{A}/interest", {"entry_version": ver_body, "interested": False}
+            )["interested"]
+            is False
+        )
 
         # Stale answer against the old #Q version is rejected with 409 STALE_QUESTION.
         with pytest.raises(ApiError) as ans_err:
             dispatch(isolated, q_path, sub)
         assert (ans_err.value.status, ans_err.value.code) == (409, "STALE_QUESTION")
-
-        # When #Q is physically absent (TTL deleted), GET detail returns kind="article".
-        if case == "delete_q":
-            det = dispatch(isolated, f"v1/news/{A}")
-            assert det["kind"] == "article"
-            assert "question" not in det
 
 
 @pytest.mark.parametrize(
@@ -1047,3 +1077,367 @@ def test_plain_daily_unchanged(env, monkeypatch):
         assert [i["entry_id"] for i in listed_daily["items"]] == [draft["id"]]
         det_daily = call(env, f"v1/news/{draft['id']}", user=ONE)
         assert det_daily["kind"] == "exercise"
+
+
+@pytest.mark.parametrize(
+    "case_name,mutate",
+    [
+        # Required text & enum fields missing / blank / wrong type
+        ("missing_title", lambda it: it.pop("title")),
+        ("blank_title", lambda it: it.update(title="")),
+        ("int_title", lambda it: it.update(title=123)),
+        ("missing_summary", lambda it: it.pop("summary")),
+        ("blank_summary", lambda it: it.update(summary="   ")),
+        ("missing_explanation", lambda it: it.pop("explanation")),
+        ("blank_explanation", lambda it: it.update(explanation="")),
+        ("missing_focus", lambda it: it.pop("focus")),
+        ("blank_focus", lambda it: it.update(focus="")),
+        ("missing_discussion", lambda it: it.pop("discussion")),
+        ("blank_discussion", lambda it: it.update(discussion="")),
+        ("missing_relation", lambda it: it.pop("relation")),
+        ("blank_relation", lambda it: it.update(relation="")),
+        ("missing_topic", lambda it: it.pop("topic")),
+        ("blank_topic", lambda it: it.update(topic="")),
+        ("missing_news_kind", lambda it: it.pop("news_kind")),
+        ("bad_news_kind", lambda it: it.update(news_kind="blog")),
+        ("bool_news_kind", lambda it: it.update(news_kind=True)),
+        # Lecture fields
+        ("missing_primary", lambda it: it.pop("primary")),
+        ("bool_primary", lambda it: it.update(primary=True)),
+        ("out_of_range_primary_0", lambda it: it.update(primary=0)),
+        ("out_of_range_primary_14", lambda it: it.update(primary=14)),
+        ("related_not_list", lambda it: it.update(related="1")),
+        ("related_bool", lambda it: it.update(related=[True])),
+        ("related_out_of_range", lambda it: it.update(related=[14])),
+        ("related_duplicate", lambda it: it.update(related=[2, 2])),
+        # Source & URL fields
+        ("missing_source", lambda it: it.pop("source")),
+        ("blank_source", lambda it: it.update(source="")),
+        ("list_source", lambda it: it.update(source=[None])),
+        ("missing_url", lambda it: it.pop("url")),
+        ("http_url", lambda it: it.update(url="http://example.org/a")),
+        ("blank_url", lambda it: it.update(url="")),
+        ("bad_source_kind", lambda it: it.update(source_kind="unknown")),
+        ("bad_source_date", lambda it: it.update(source_date="2027-02-31")),
+        ("sources_empty", lambda it: it.update(sources=[])),
+        ("sources_none_elem", lambda it: it.update(sources=[None])),
+        ("sources_bad_url", lambda it: it.update(sources=[{"issuer": "X", "url": "http://x"}])),
+        (
+            "sources_extra_key",
+            lambda it: it.update(sources=[{"issuer": "X", "url": "https://x.org", "extra": 1}]),
+        ),
+        # Question / identity / optional fields
+        ("missing_question_key", lambda it: it.pop("question")),
+        (
+            "bad_question_empty_choices",
+            lambda it: it.update(question=dict(_sample_question(), choices=[])),
+        ),
+        ("bad_announced", lambda it: it.update(announced="not-a-date")),
+        ("partial_body_fields", lambda it: it.update(detail="詳細だけ")),
+        (
+            "overlong_body_detail",
+            lambda it: it.update(detail="あ" * 301, significance="意義", example="例"),
+        ),
+        ("bad_article_format", lambda it: it.update(article_format="seven")),
+        ("six_without_detail", lambda it: it.update(article_format="six")),
+        ("bad_related_note_empty", lambda it: it.update(related_note="")),
+        ("bad_related_note_long", lambda it: it.update(related_note="あ" * 101)),
+        ("private_feature_flag", lambda it: it.update(private_feature=True)),
+        ("bad_state", lambda it: it.update(state="READY")),
+        ("bad_version", lambda it: it.update(version=999)),
+    ],
+)
+def test_m2_item_field_corruptions_isolate_only_broken_article_without_crash(
+    isolated, monkeypatch, case_name, mutate
+):
+    """M2: corrupting any READ#NEWS item key isolates only A; listing returns [B], detail=404."""
+    prepare(isolated, monkeypatch, pinned=True, with_question=False)
+    base, _ = isolated
+    decide(isolated, "approve", A)
+    decide(isolated, "approve", B)
+    publish(isolated)
+
+    news_pk = read_pk(RUN, "NEWS")
+    a_sk = read_news_sk(A, news(isolated, A)["published_revision"], question=False)
+    bad = deepcopy(raw_item(base, news_pk, a_sk))
+    mutate(bad["item"])
+    _raw_put(base, news_pk, a_sk, bad)
+
+    with _block_sim_editorial_access(base.client, monkeypatch):
+        listed = dispatch(isolated, "v1/news")
+        assert [i["entry_id"] for i in listed["items"]] == [B], case_name
+        with pytest.raises(ApiError) as err:
+            dispatch(isolated, f"v1/news/{A}")
+        assert (err.value.status, err.value.code) == (404, "UNAVAILABLE"), case_name
+        assert dispatch(isolated, f"v1/news/{B}")["article"]["entry_id"] == B
+
+
+@pytest.mark.parametrize(
+    "case_name,mutate",
+    [
+        ("missing_situation", lambda q: q.pop("situation")),
+        ("blank_situation", lambda q: q.update(situation="")),
+        ("int_situation", lambda q: q.update(situation=1)),
+        ("missing_choices", lambda q: q.pop("choices")),
+        ("empty_choices", lambda q: q.update(choices=[])),
+        ("short_choices", lambda q: q.update(choices=["a", "b"])),
+        ("none_choice", lambda q: q.update(choices=[None, "b", "c"])),
+        ("blank_choice", lambda q: q.update(choices=["", "b", "c"])),
+        ("missing_reasons", lambda q: q.pop("reasons")),
+        ("empty_reasons", lambda q: q.update(reasons=[])),
+        ("none_reason", lambda q: q.update(reasons=["a", None, "c"])),
+        ("missing_conditions", lambda q: q.pop("conditions")),
+        ("short_conditions", lambda q: q.update(conditions=["a", "b"])),
+        ("blank_condition", lambda q: q.update(conditions=["a", " ", "c"])),
+        ("missing_answer", lambda q: q.pop("answer")),
+        ("short_answer", lambda q: q.update(answer=[0])),
+        ("out_of_range_answer", lambda q: q.update(answer=[0, 3])),
+        ("bool_answer", lambda q: q.update(answer=[True, 0])),
+        ("missing_rationale", lambda q: q.pop("rationale")),
+        ("blank_rationale", lambda q: q.update(rationale="")),
+        ("blank_topic", lambda q: q.update(topic="")),
+        ("extra_unexpected_key", lambda q: q.update(unexpected_field="boom")),
+    ],
+)
+def test_m2_question_field_corruptions_disable_only_question_without_crash(
+    isolated, monkeypatch, case_name, mutate
+):
+    """M2+M3: corrupting any #Q.question key disables only #Q; list, detail, and interest succeed."""
+    prepare(isolated, monkeypatch, pinned=True, with_question=False)
+    base, _ = isolated
+    d = desk(isolated)
+    a_row = d.store.get("NEWS", A)
+    a_row["item"]["question"] = _sample_question()
+    a_row["proof_binding"] = proof_binding(a_row)
+    _raw_put(base, SIM_NEWS, A, dict(a_row, expires_at=a_row["retention_until"]))
+    decide(isolated, "approve", A)
+    publish(isolated)
+    decide(isolated, "approve_question", A)
+    move(isolated, 7, 5, NEXT_DAY)
+    desk(isolated).publish()
+
+    news_pk = read_pk(RUN, "NEWS")
+    a_first_rev = news(isolated, A)["published_revision"]
+    q_sk = read_news_sk(A, a_first_rev, question=True)
+    bad_q = deepcopy(raw_item(base, news_pk, q_sk))
+    mutate(bad_q["question"])
+    _raw_put(base, news_pk, q_sk, bad_q)
+
+    with _block_sim_editorial_access(base.client, monkeypatch):
+        listed = dispatch(isolated, "v1/news")
+        assert [i["entry_id"] for i in listed["items"]] == [A], case_name
+        det = dispatch(isolated, f"v1/news/{A}")
+        assert det["kind"] == "article" and "question" not in det, case_name
+        ver = det["article"]["entry_version"]
+        assert (
+            dispatch(isolated, f"v1/news/{A}/interest", {"entry_version": ver, "interested": True})[
+                "interested"
+            ]
+            is True
+        )
+
+
+def test_m3_corrupted_physical_question_revision_fails_closed(isolated, monkeypatch):
+    """M3: physical #Q with invalid revision (0 or str) fails closed rather than guessing."""
+    prepare(isolated, monkeypatch, pinned=True, with_question=False)
+    base, _ = isolated
+    d = desk(isolated)
+    a_row = d.store.get("NEWS", A)
+    a_row["item"]["question"] = _sample_question()
+    a_row["proof_binding"] = proof_binding(a_row)
+    _raw_put(base, SIM_NEWS, A, dict(a_row, expires_at=a_row["retention_until"]))
+    decide(isolated, "approve", A)
+    publish(isolated)
+    decide(isolated, "approve_question", A)
+    move(isolated, 7, 5, NEXT_DAY)
+    desk(isolated).publish()
+
+    news_pk = read_pk(RUN, "NEWS")
+    a_first_rev = news(isolated, A)["published_revision"]
+    q_sk = read_news_sk(A, a_first_rev, question=True)
+    raw_q = raw_item(base, news_pk, q_sk)
+    for bad_rev in (0, "bad"):
+        _raw_put(base, news_pk, q_sk, dict(raw_q, revision=bad_rev))
+        with pytest.raises(ApiError) as err:
+            dispatch(isolated, f"v1/news/{A}")
+        assert err.value.status == 404
+
+
+@pytest.mark.parametrize("path", ["decide", "revoke", "recovery"])
+def test_m4_expiry_inversion_prevented_and_emergency_takedown_succeeds_after_sim_expiry(
+    isolated, monkeypatch, path
+):
+    """M4: (1) short Inputs on Day 2 publish is rejected to prevent inversion;
+    (2) even if SIM#NEWS expired/missing while READ#NEWS remains, all 3 takedowns write STOP."""
+    from pjt03.daily import recovery
+    from pjt03.operations import releases
+    from pjt03.operations.shared_io import Inputs
+
+    prepare(isolated, monkeypatch, pinned=True, with_question=False)
+    base, clock = isolated
+    d = desk(isolated)
+    a_row = d.store.get("NEWS", A)
+    a_row["item"]["question"] = _sample_question()
+    a_row["proof_binding"] = proof_binding(a_row)
+    _raw_put(base, SIM_NEWS, A, dict(a_row, expires_at=a_row["retention_until"]))
+    decide(isolated, "approve", A)
+    decide(isolated, "approve", B)
+    publish(isolated)
+    decide(isolated, "approve_question", A)
+
+    # M4-2: Day 2 publish with Inputs(until=NOW+1h) < READ#NEWS body expiry MUST be rejected
+    # (both via shared_run.execute and via direct Desk.publish under isolated Inputs)!
+    from pjt03.operations import shared_io
+
+    move(isolated, 7, 0, NEXT_DAY)
+    short_inputs = Inputs(as_of=minute(NEXT_DAY, 7), until=NOW + timedelta(hours=1))
+    with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+        shared_run.execute(current(isolated), inputs=short_inputs)
+    d_direct = desk(isolated)
+    with shared_io.isolated(d_direct.store, d_direct.clock, short_inputs):
+        with pytest.raises(Hold, match="PERMISSION_CHANGED"):
+            d_direct.publish()
+    a_rev = news(isolated, A)["published_revision"]
+    news_pk = read_pk(RUN, "NEWS")
+    assert not raw_item(base, news_pk, read_news_sk(A, a_rev, question=True))
+    # SIM#NEWS/A expiry was NOT shortened below READ#NEWS body expiry.
+    body_end = raw_item(base, news_pk, read_news_sk(A, a_rev, question=False))["expires_at"]
+    sim_end = raw_item(base, SIM_NEWS, A)["expires_at"]
+    assert sim_end >= body_end
+
+    # M4-1: Simulate SIM#NEWS/A having expired early while READ#NEWS/A#<rev> is still alive.
+    expired_ts = int((NOW + timedelta(minutes=30)).timestamp())
+    raw_sim_a = raw_item(base, SIM_NEWS, A)
+    _raw_put(base, SIM_NEWS, A, dict(raw_sim_a, expires_at=expired_ts, retention_until=expired_ts))
+    clock.at = NOW + timedelta(hours=1)
+    assert desk(isolated).store.get("NEWS", A) == {}
+    # Reader STILL sees A because READ#NEWS body has not expired yet!
+    assert dispatch(isolated, f"v1/news/{A}")["article"]["entry_id"] == A
+
+    # Emergency takedown via decide/revoke/recovery MUST succeed within admin IAM and write STOP!
+    stop_pk = read_pk(RUN, "STOP")
+    takedown_real_ms = millis(clock.now())
+    d_take = desk(isolated)
+    if path == "decide":
+        d_take.decide(A, a_rev, "hide", "SIM失効後の緊急取り下げ", confirmed=True)
+    elif path == "revoke":
+        releases.revoke(d_take, A, a_rev)
+    else:
+        res_rec = recovery.resolve(
+            d_take.store,
+            d_take.now(),
+            dict(action="hide", id=A, revision=a_rev, evidence="e" * 64),
+        )
+        assert res_rec["state"] == "RESOLVED"
+
+    stop_row = raw_item(base, stop_pk, article_stop_sk(A))
+    assert set(stop_row) == {"pk", "sk", "revision", "stopped_at"}
+    assert stop_row["stopped_at"] == takedown_real_ms
+
+    # Reader immediately loses access to A while B stays visible!
+    with _block_sim_editorial_access(base.client, monkeypatch):
+        assert [i["entry_id"] for i in dispatch(isolated, "v1/news")["items"]] == [B]
+        with pytest.raises(ApiError) as err:
+            dispatch(isolated, f"v1/news/{A}")
+        assert err.value.status == 404
+
+    # Re-invoking takedown after advancing clock preserves stopped_at via ConditionCheck!
+    clock.at = NOW + timedelta(hours=2)
+    d_again = desk(isolated)
+    if path == "decide":
+        d_again.decide(A, a_rev, "hide", "再実行確認", confirmed=True)
+    elif path == "revoke":
+        releases.revoke(d_again, A, a_rev)
+    else:
+        recovery.resolve(
+            d_again.store,
+            d_again.now(),
+            dict(action="hide", id=A, revision=a_rev, evidence="f" * 64),
+        )
+    assert raw_item(base, stop_pk, article_stop_sk(A))["stopped_at"] == takedown_real_ms
+
+
+def test_recommended_hardenings_source_digests_cap_future_ttl_and_legacy_collision_consistency(
+    isolated, monkeypatch
+):
+    """Verify source_digests<=16 cap, read-time max_retention cap, and legacy collision across all paths."""
+    from pjt03.common.rehearsal import RETENTION
+    from pjt03.daily.read_model import (
+        MAX_SOURCE_DIGESTS,
+        ReadModelArticle,
+        read_guards,
+        validate_read_news_row,
+    )
+
+    prepare(isolated, monkeypatch, pinned=False, with_question=False)
+    base, clock = isolated
+    decide(isolated, "approve", A)
+    publish(isolated)
+    pin(isolated, monkeypatch, current(isolated))
+
+    _add_release_draft(isolated, C, due=NEXT_DAY, with_question=False)
+    decide(isolated, "approve", C)
+    move(isolated, 7, 5, NEXT_DAY)
+    desk(isolated).publish()
+
+    news_pk = read_pk(RUN, "NEWS")
+    issue_pk = read_pk(RUN, "ISSUE")
+    c_rev = news(isolated, C)["published_revision"]
+    c_sk = read_news_sk(C, c_rev, question=False)
+    orig_body = raw_item(base, news_pk, c_sk)
+
+    # 1. source_digests cap: 16 allowed, 17 rejected (write, read, and read_guards).
+    digests_16 = [f"{i:064x}" for i in range(MAX_SOURCE_DIGESTS)]
+    digests_17 = [f"{i:064x}" for i in range(MAX_SOURCE_DIGESTS + 1)]
+    new_row_16 = {
+        k: v for k, v in dict(orig_body, source_digests=digests_16).items() if k != "revision"
+    }
+    validate_read_news_row(new_row_16, clock.now(), max_retention=RETENTION)
+    new_row_17 = dict(new_row_16, source_digests=digests_17)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        validate_read_news_row(new_row_17, clock.now(), max_retention=RETENTION)
+
+    _raw_put(base, news_pk, c_sk, dict(orig_body, source_digests=digests_16))
+    assert desk(isolated).publication(C)[0]["id"] == C
+    _raw_put(base, news_pk, c_sk, dict(orig_body, source_digests=digests_17))
+    with pytest.raises(Hold, match="UNAVAILABLE"):
+        desk(isolated).publication(C)
+    # Defense-in-depth in read_guards:
+    fake_article = ReadModelArticle(
+        issue_pk=issue_pk,
+        news_pk=news_pk,
+        stop_pk=read_pk(RUN, "STOP"),
+        article_id=C,
+        body=dict(orig_body, source_digests=digests_17),
+        issue=raw_item(base, issue_pk, str(NEXT_DAY)),
+    )
+    with pytest.raises(Hold, match="STORAGE_LIMIT"):
+        read_guards(desk(isolated).store, C, fake_article)
+
+    # 2. Read-time far-future expiry cap (expires_at == retention_until > real_now + RETENTION rejected).
+    far_future = int((clock.now() + RETENTION + timedelta(days=1)).timestamp())
+    _raw_put(
+        base, news_pk, c_sk, dict(orig_body, expires_at=far_future, retention_until=far_future)
+    )
+    with pytest.raises(Hold, match="UNAVAILABLE"):
+        desk(isolated).publication(C)
+    _raw_put(base, news_pk, c_sk, orig_body)
+
+    # 3. Legacy ID A smuggled into NEXT_DAY READ#ISSUE.question_updates rejected across listing,
+    #    publication(A), publication(C), AND issue_order() consistently!
+    ri2 = raw_item(base, issue_pk, str(NEXT_DAY))
+    _raw_put(
+        base,
+        issue_pk,
+        str(NEXT_DAY),
+        dict(ri2, question_updates=[dict(id=A, first_revision=1, activated_revision=2)]),
+    )
+    d_col = desk(isolated)
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        d_col.listing()
+    with pytest.raises(Hold, match="PURPOSE_DENIED"):
+        d_col.issue_order()
+    with pytest.raises(Hold, match="UNAVAILABLE"):
+        d_col.publication(A)
+    with pytest.raises(Hold, match="UNAVAILABLE"):
+        d_col.publication(C)

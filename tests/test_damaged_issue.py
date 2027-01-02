@@ -251,14 +251,46 @@ def test_a_day_is_told_in_full_only_from_an_issue_that_can_be_read(issued, told)
         again(store, saved)
         rewrite(store, "ISSUE", day, damage)
         if getattr(store, "target", None) is not None:
-            # Stage 4: reader status comes from READ#ISSUE, unaffected by SIM#ISSUE damage;
-            # hiding all articles writes ARTICLE# STOP and yields WITHHELD.
+            # Stage 4: first verify SIM#ISSUE damage alone does not break READ#ISSUE status,
+            # then apply the same damage to READ#ISSUE and verify strict fail-closed status.
             call(ledger, "admin/desk")
             assert told[-1] == new + clock
+
+            from pjt03.adapters.dynamo import pack
+            from pjt03.daily.read_model import read_pk
+
+            issue_pk = read_pk(store.target["ledger"], "ISSUE")
+            read_issue = store.get(issue_pk, day)
+            damaged_read = damage(read_issue)
+            store.client.put_item(
+                TableName=store.table, Item=pack(damaged_read | dict(pk=issue_pk))
+            )
+            intact_case = damaged_read == read_issue
+            partial_only = (
+                not intact_case
+                and damaged_read.get("partial") is True
+                and damaged_read == (read_issue | dict(partial=True))
+            )
+            exp_before = (
+                new + clock
+                if intact_case
+                else new + "（一部未確認）" + clock
+                if partial_only
+                else "本日の更新は未完了です"
+            )
+            exp_after = (
+                "本日の掲載は見送り" + clock
+                if intact_case
+                else "本日の更新は未完了です" + clock
+                if partial_only
+                else "本日の更新は未完了です"
+            )
+            call(ledger, "admin/desk")
+            assert told[-1] == exp_before
             for key in keys:
                 act(ledger, "hide", key, store.get("NEWS", key)["revision"])
             call(ledger, "admin/desk")
-            assert told[-1] == "本日の掲載は見送り" + clock
+            assert told[-1] == exp_after
             continue
         call(ledger, "admin/desk")
         assert told[-1] == before + clock * timed
@@ -292,14 +324,54 @@ def test_a_morning_without_articles_is_told_only_if_no_article_was_published(
     missing, old = form == "missing", form in ("no_seals", "old")
     approved = len(keys) if missing else None if old else 0
 
+    pinned = getattr(store, "target", None) is not None
+
+    def rewrite_issue_both(fn):
+        rewrite(store, "ISSUE", day, fn)
+        if pinned:
+            from pjt03.adapters.dynamo import pack
+            from pjt03.daily.read_model import read_pk
+
+            issue_pk = read_pk(store.target["ledger"], "ISSUE")
+            ri = store.get(issue_pk, day)
+            damaged = fn(ri)
+            if form == "signed":
+                damaged = damaged | dict(first_revisions=[])
+            store.client.put_item(TableName=store.table, Item=pack(damaged | dict(pk=issue_pk)))
+
+    def mutate_news_both(key, fn):
+        if pinned:
+            from pjt03.adapters.dynamo import pack
+            from pjt03.daily.read_model import read_news_sk, read_pk
+
+            news_pk = read_pk(store.target["ledger"], "NEWS")
+            pub_rev = store.get("NEWS", key)["published_revision"]
+            body_sk = read_news_sk(key, pub_rev, question=False)
+            if fn is None:
+                store.client.delete_item(
+                    TableName=store.table, Key=pack({"pk": news_pk, "sk": body_sk})
+                )
+            else:
+                body = store.get(news_pk, body_sk)
+                if body:
+                    damaged = fn(body)
+                    if "archived_at" in damaged:
+                        # READ#NEWS has no archived_at field; keep body present on today to
+                        # confirm an archived article's READ#NEWS still blocks EMPTY.
+                        damaged = {k: v for k, v in damaged.items() if k != "archived_at"}
+                    store.client.put_item(
+                        TableName=store.table, Item=pack(damaged | dict(pk=news_pk))
+                    )
+        rewrite(store, "NEWS", key, fn) if fn else remove(store, "NEWS", key)
+
     def check(number, integrity, approved, visible, status):
         view = call(ledger, "admin/desk")
         contract.validate(view)
         (row,) = [d for d in view["insights"]["days"] if d["day"] == day]
         assert (row["published"], row["publication_integrity"]) == (number, integrity)
         assert row["approved_at_cutoff"] == row["publishable_at_release"] == approved
-        if getattr(store, "target", None) is None:
-            assert row["visible"] == visible and told[-1].split("\u3000")[0] == status
+        expected_status = "本日の更新は未完了です" if pinned and form != "signed" else status
+        assert row["visible"] == visible and told[-1].split("\u3000")[0] == expected_status
         assert ("zero_reason" in row) == (number == 0 and not missing)
         assert supplied(store, day) == (number, None if number is None else True)
 
@@ -307,7 +379,7 @@ def test_a_morning_without_articles_is_told_only_if_no_article_was_published(
         integrity = "MISSING" if missing else "UNKNOWN"
         check(None, integrity, approved or None, 0, "本日の更新は未完了です")
 
-    rewrite(store, "ISSUE", day, none(form))
+    rewrite_issue_both(none(form))
     unsure()
     for key in keys:
         act(ledger, "hide", key, store.get("NEWS", key)["revision"])
@@ -317,16 +389,16 @@ def test_a_morning_without_articles_is_told_only_if_no_article_was_published(
     for hidden in (True, False):
         if not hidden:
             again(store, saved)
-            rewrite(store, "ISSUE", day, none(form))
+            rewrite_issue_both(none(form))
         for key in keys:
-            rewrite(store, "NEWS", key, having(archived_at=1))
+            mutate_news_both(key, having(archived_at=1))
         unsure()
 
     # One article of that day is enough, whatever follows it.
     again(store, saved)
-    rewrite(store, "ISSUE", day, none(form))
+    rewrite_issue_both(none(form))
     for key in sorted(keys)[1:]:
-        rewrite(store, "NEWS", key, having(listed=before))
+        mutate_news_both(key, having(listed=before))
     unsure()
 
     # None of these was published by this issue. The morning really had no article.
@@ -339,9 +411,9 @@ def test_a_morning_without_articles_is_told_only_if_no_article_was_published(
         lambda row: without("listed", "rank")(row) | dict(state="APPROVED", archived_at=1),
     ):
         again(store, saved)
-        rewrite(store, "ISSUE", day, none(form))
+        rewrite_issue_both(none(form))
         for key in keys:
-            rewrite(store, "NEWS", key, other) if other else remove(store, "NEWS", key)
+            mutate_news_both(key, other)
         if missing:
             check(0, "MISSING", approved, 0, "本日の更新は未完了です")
         else:
@@ -368,6 +440,15 @@ def test_an_issue_is_counted_only_on_known_grounds_and_can_always_be_hidden(issu
         for damage in (intact := having(), *unnamed, other):
             again(store, saved)
             rewrite(store, "ISSUE", day, damage)
+            if getattr(store, "target", None) is not None:
+                from pjt03.adapters.dynamo import pack
+                from pjt03.daily.read_model import read_pk
+
+                issue_pk = read_pk(store.target["ledger"], "ISSUE")
+                ri = store.get(issue_pk, day)
+                store.client.put_item(
+                    TableName=store.table, Item=pack(damage(ri) | dict(pk=issue_pk))
+                )
             if night == "other":
                 rewrite(store, "NIGHT", day, other)
             elif night is None:
@@ -377,12 +458,8 @@ def test_an_issue_is_counted_only_on_known_grounds_and_can_always_be_hidden(issu
             expected = dict(
                 published=len(keys) if counted else None,
                 publication_integrity=("OK" if own else "UNKNOWN") if counted else None,
-                # On pinned ledgers, readers read READ#ISSUE (independent of SIM#ISSUE damage).
-                visible=len(keys)
-                if (own or getattr(store, "target", None) is not None)
-                else 0
-                if counted
-                else None,
+                # A reader finds them only in an issue that names its own grant.
+                visible=len(keys) if own else 0 if counted else None,
                 monitor="CHECK_REQUIRED" if own or tonight else None,
             )
             assert board() == expected

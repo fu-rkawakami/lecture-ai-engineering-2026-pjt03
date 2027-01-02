@@ -5,9 +5,12 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
+from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import earliest, millis, moment
 from pjt03.common.config import Hold
+from pjt03.common.rehearsal import RETENTION
 from pjt03.daily.approval import approved_attachment, is_approved, question_approval
 from pjt03.daily.publication import (
     named,
@@ -15,19 +18,28 @@ from pjt03.daily.publication import (
     publication_metrics,
     read_issue,
 )
+from pjt03.editorial.checks import BODY_FIELDS, article_fields
 from pjt03.reader.contract import ApiError
 
 READ_KINDS = frozenset({"ISSUE", "NEWS", "STOP"})
 MAX_TX_OPS = 100
 MAX_ITEM_BYTES = 390_000
 MAX_TX_BYTES = 3_400_000
+MAX_SOURCE_DIGESTS = 16
 
 _LEDGER_RE = re.compile(r"^[a-f0-9]{32}$")
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _READ_PK_RE = re.compile(r"^READ#([a-f0-9]{32})#owner#(ISSUE|NEWS|STOP)$")
 _SOURCE_STOP_RE = re.compile(r"^SOURCE#[a-f0-9]{64}$")
 _READ_NEWS_SK_RE = re.compile(r"^([^\s#]+)#([1-9][0-9]*)(#Q)?$")
+_NEWS_KINDS = frozenset({"paper", "product"})
+_SOURCE_KINDS = frozenset({"official", "report", "model_card", "release_record", "research"})
+_QUESTION_REQUIRED_KEYS = frozenset(
+    {"situation", "choices", "reasons", "answer", "rationale", "conditions"}
+)
+_QUESTION_ALLOWED_KEYS = _QUESTION_REQUIRED_KEYS | {"topic"}
 
 _FORBIDDEN_PRIVATE_KEYS = frozenset(
     {
@@ -455,6 +467,7 @@ def validate_read_news_row(row: dict, real_now: datetime, *, max_retention: time
         or type(row["seal"]) is not str
         or not row["seal"].strip()
         or not isinstance(row["source_digests"], list)
+        or len(row["source_digests"]) > MAX_SOURCE_DIGESTS
         or any(not is_hex64(d) for d in row["source_digests"])
     ):
         raise Hold("PURPOSE_DENIED")
@@ -994,6 +1007,161 @@ class ReadModelArticle:
     issue: dict
     question: dict | None = None
     question_issue: dict | None = None
+    question_physical_revision: int | None = None
+
+
+def _nonempty_str(value) -> bool:
+    return type(value) is str and bool(value.strip())
+
+
+def _valid_https_uri(value) -> bool:
+    if (
+        type(value) is not str
+        or not value.startswith("https://")
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and bool(parsed.netloc)
+
+
+def _valid_question_dict(quiz) -> bool:
+    """Strictly validate a reader Question dict for DailyShelf/present/feedback/OpenAPI."""
+    if (
+        not isinstance(quiz, dict)
+        or not quiz
+        or _has_forbidden_private_key(quiz)
+        or not _QUESTION_REQUIRED_KEYS.issubset(quiz.keys())
+        or not set(quiz).issubset(_QUESTION_ALLOWED_KEYS)
+    ):
+        return False
+    if "topic" in quiz and not _nonempty_str(quiz["topic"]):
+        return False
+    if not _nonempty_str(quiz["situation"]) or not _nonempty_str(quiz["rationale"]):
+        return False
+    for field in ("choices", "reasons", "conditions"):
+        seq = quiz[field]
+        if not isinstance(seq, list) or len(seq) != 3 or any(not _nonempty_str(x) for x in seq):
+            return False
+    answer = quiz["answer"]
+    if (
+        not isinstance(answer, list | tuple)
+        or len(answer) != 2
+        or any(type(idx) is not int or idx not in (0, 1, 2) for idx in answer)
+    ):
+        return False
+    return True
+
+
+def _valid_source_entry(entry) -> bool:
+    if (
+        not isinstance(entry, dict)
+        or not {"issuer", "url"}.issubset(entry.keys())
+        or not set(entry).issubset({"issuer", "url", "kind", "published"})
+        or not _nonempty_str(entry["issuer"])
+        or not _valid_https_uri(entry["url"])
+    ):
+        return False
+    if "kind" in entry and (type(entry["kind"]) is not str or entry["kind"] not in _SOURCE_KINDS):
+        return False
+    if "published" in entry and not valid_issue_sk(entry["published"]):
+        return False
+    return True
+
+
+def _valid_read_item(item, *, eid: str, listed: str, first_rev: int) -> bool:
+    """Strictly validate READ#NEWS body `item` against DailyShelf, read_article, and OpenAPI."""
+    if (
+        not isinstance(item, dict)
+        or not item
+        or "private_feature" in item
+        or _has_forbidden_private_key(item)
+        or item.get("id") != eid
+        or not _ID_RE.fullmatch(eid)
+        or item.get("date") != listed
+        or item.get("state") != "PUBLISHED"
+        or type(item.get("version")) is not int
+        or item["version"] != first_rev
+        or "question" not in item
+        or type(item.get("news_kind")) is not str
+        or item["news_kind"] not in _NEWS_KINDS
+        or type(item.get("primary")) is not int
+        or not (1 <= item["primary"] <= 13)
+    ):
+        return False
+    for text_field in (
+        "title",
+        "summary",
+        "explanation",
+        "focus",
+        "discussion",
+        "relation",
+        "topic",
+    ):
+        if not _nonempty_str(item.get(text_field)):
+            return False
+    if "related" in item:
+        rel = item["related"]
+        if (
+            not isinstance(rel, list)
+            or any(type(n) is not int or not (1 <= n <= 13) for n in rel)
+            or len(rel) != len(set(rel))
+        ):
+            return False
+    if "announced" in item and item["announced"] is not None:
+        if not valid_issue_sk(item["announced"]):
+            return False
+    try:
+        req_article_fields = article_fields(item)
+    except Hold:
+        return False
+    if not set(req_article_fields).issubset(item.keys()):
+        return False
+    if "article_format" in item:
+        detail = item.get("detail")
+        if (
+            item["article_format"] != "six"
+            or not _nonempty_str(detail)
+            or len(detail) > 300
+            or item["question"] is not None
+        ):
+            return False
+    elif any(k in item for k in BODY_FIELDS):
+        for bf in BODY_FIELDS:
+            val = item.get(bf)
+            if not _nonempty_str(val) or len(val) > 300:
+                return False
+    if "related_note" in item:
+        note = item["related_note"]
+        if not _nonempty_str(note) or len(note) > 100:
+            return False
+    if "sources" in item and item["sources"] is not None:
+        sources = item["sources"]
+        if (
+            not isinstance(sources, list)
+            or not sources
+            or any(not _valid_source_entry(s) for s in sources)
+        ):
+            return False
+        if "source" in item and item["source"] is not None and not _nonempty_str(item["source"]):
+            return False
+        if "url" in item and item["url"] is not None and not _valid_https_uri(item["url"]):
+            return False
+    else:
+        if not _nonempty_str(item.get("source")) or not _valid_https_uri(item.get("url")):
+            return False
+    if "source_kind" in item and item["source_kind"] is not None:
+        if type(item["source_kind"]) is not str or item["source_kind"] not in _SOURCE_KINDS:
+            return False
+    if "source_date" in item and item["source_date"] is not None:
+        if not valid_issue_sk(item["source_date"]):
+            return False
+    if item["question"] is not None and not _valid_question_dict(item["question"]):
+        return False
+    return True
 
 
 def valid_read_target(value, *, expected_target: dict) -> bool:
@@ -1097,6 +1265,7 @@ def valid_read_news_body_row(
     expected_grant: str,
     expected_target: dict,
     real_now: datetime,
+    max_retention: timedelta = RETENTION,
 ) -> bool:
     """Strictly validate one persisted READ#NEWS body row against its READ#ISSUE row."""
     if (
@@ -1111,7 +1280,13 @@ def valid_read_news_body_row(
         return False
     end = row["expires_at"]
     ret = row["retention_until"]
-    if type(end) is not int or type(ret) is not int or end != ret or real_now.timestamp() >= end:
+    max_end = int((real_now + max_retention).timestamp())
+    if (
+        type(end) is not int
+        or type(ret) is not int
+        or end != ret
+        or not real_now.timestamp() < end <= max_end
+    ):
         return False
     eid = row["id"]
     first_rev = row["first_revision"]
@@ -1141,34 +1316,11 @@ def valid_read_news_body_row(
         or issue["seals"][rank - 1] != row["seal"]
         or issue["first_revisions"][rank - 1] != first_rev
         or not isinstance(row["source_digests"], list)
+        or len(row["source_digests"]) > MAX_SOURCE_DIGESTS
         or any(not is_hex64(d) for d in row["source_digests"])
     ):
         return False
-    item = row["item"]
-    if (
-        not isinstance(item, dict)
-        or not item
-        or "private_feature" in item
-        or _has_forbidden_private_key(item)
-        or item.get("id") != eid
-        or item.get("date") != row["listed"]
-        or item.get("state") != "PUBLISHED"
-        or type(item.get("version")) is not int
-        or item["version"] != first_rev
-        or type(item.get("title")) is not str
-        or type(item.get("summary")) is not str
-        or type(item.get("primary")) is not int
-    ):
-        return False
-    if item.get("question") is not None and (
-        not isinstance(item["question"], dict) or not item["question"]
-    ):
-        return False
-    if "related" in item and (
-        not isinstance(item["related"], list) or any(type(n) is not int for n in item["related"])
-    ):
-        return False
-    return True
+    return _valid_read_item(row["item"], eid=eid, listed=row["listed"], first_rev=first_rev)
 
 
 def valid_read_news_question_row(
@@ -1181,6 +1333,7 @@ def valid_read_news_question_row(
     expected_grant: str,
     expected_target: dict,
     real_now: datetime,
+    max_retention: timedelta = RETENTION,
 ) -> bool:
     """Strictly validate one persisted READ#NEWS #Q row against both body and q_issue."""
     if (
@@ -1195,10 +1348,17 @@ def valid_read_news_question_row(
         return False
     end = q_row["expires_at"]
     ret = q_row["retention_until"]
-    if type(end) is not int or type(ret) is not int or end != ret or real_now.timestamp() >= end:
+    max_end = int((real_now + max_retention).timestamp())
+    if (
+        type(end) is not int
+        or type(ret) is not int
+        or end != ret
+        or not real_now.timestamp() < end <= max_end
+    ):
         return False
     if (
         body["item"].get("question") is not None
+        or "article_format" in body["item"]
         or not valid_issue_sk(q_issue.get("sk"))
         or q_issue["sk"] <= body["listed"]
         or qu_entry.get("id") != body["id"]
@@ -1224,11 +1384,10 @@ def valid_read_news_question_row(
         and q_row["scheduled_for"] == q_issue["sk"]
         and named(q_row["question_digest"])
         and isinstance(q_row["source_digests"], list)
+        and len(q_row["source_digests"]) <= MAX_SOURCE_DIGESTS
         and all(is_hex64(d) for d in q_row["source_digests"])
         and q_row["source_digests"] == body["source_digests"]
-        and isinstance(q_row["question"], dict)
-        and bool(q_row["question"])
-        and not _has_forbidden_private_key(q_row["question"])
+        and _valid_question_dict(q_row["question"])
     )
 
 
@@ -1267,6 +1426,8 @@ def read_guards(store, key: str, news) -> tuple[tuple[str, str, int | None], ...
             for digest_val in news.question["source_digests"]:
                 if digest_val not in seen_digests:
                     seen_digests.append(digest_val)
+        if len(seen_digests) > MAX_SOURCE_DIGESTS:
+            raise Hold("STORAGE_LIMIT")
         for digest_val in seen_digests:
             guards.append((news.stop_pk, source_stop_sk(digest_val), None))
         guards.append((news.news_pk, news.body["sk"], news.body["revision"]))
@@ -1274,7 +1435,10 @@ def read_guards(store, key: str, news) -> tuple[tuple[str, str, int | None], ...
             guards.append((news.news_pk, news.question["sk"], news.question["revision"]))
         else:
             q_sk = read_news_sk(news.article_id, news.body["first_revision"], question=True)
-            guards.append((news.news_pk, q_sk, None))
+            q_rev = news.question_physical_revision
+            if q_rev is not None and (type(q_rev) is not int or q_rev < 1):
+                raise Hold("STORE_CONFLICT")
+            guards.append((news.news_pk, q_sk, q_rev))
         guards.append((news.issue_pk, news.issue["sk"], news.issue["revision"]))
         if news.question_issue is not None and news.question_issue["sk"] != news.issue["sk"]:
             guards.append(
@@ -1291,3 +1455,58 @@ def read_guards(store, key: str, news) -> tuple[tuple[str, str, int | None], ...
         for digest_val in digests:
             guards.append((stop, source_stop_sk(digest_val), None))
     return tuple(guards)
+
+
+def find_read_news_body_for_takedown(
+    store, article_id: str, *, expected_grant: str | None = None
+) -> dict | None:
+    """Locate a physical READ#NEWS body row for emergency takedown even if SIM#NEWS expired."""
+    if stop_pk(store) is None or not _valid_read_article_id(article_id):
+        return None
+    news_pk = read_pk(store.target["ledger"], "NEWS")
+    candidates = [
+        row
+        for row in Store.query(store, news_pk, article_id + "#")
+        if type(row.get("sk")) is str
+        and not row["sk"].endswith("#Q")
+        and row.get("id") == article_id
+        and (expected_grant is None or row.get("grant") == expected_grant)
+    ]
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda r: r["first_revision"] if type(r.get("first_revision")) is int else 0,
+    )
+
+
+def takedown_versions(store, article_id: str, read_body: dict) -> set[int]:
+    """Valid revision numbers accepted for emergency takedown when SIM#NEWS already expired."""
+    phys_news = Store.get(store, "NEWS", article_id)
+    return {
+        v
+        for v in (
+            read_body.get("first_revision"),
+            read_body.get("revision"),
+            phys_news.get("revision") if phys_news else None,
+        )
+        if type(v) is int and v >= 1
+    }
+
+
+def takedown_decision_key(
+    store, article_id: str, version: int, now, *, suffix: str = "HIDE"
+) -> dict:
+    """Return a non-colliding DECISION key for read-model-only emergency takedowns."""
+    from pjt03.daily.desk import decision_key
+
+    base = decision_key(store, article_id, version)
+    if not Store.get(store, base["pk"], base["sk"]):
+        return base
+    ts = real_now_ms(store, now)
+    candidate = dict(pk=base["pk"], sk=f"{base['sk']}#{suffix}#{ts}")
+    seq = 1
+    while Store.get(store, candidate["pk"], candidate["sk"]):
+        candidate = dict(pk=base["pk"], sk=f"{base['sk']}#{suffix}#{ts}#{seq}")
+        seq += 1
+    return candidate
