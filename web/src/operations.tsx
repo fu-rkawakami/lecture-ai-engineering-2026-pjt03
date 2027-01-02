@@ -1,8 +1,15 @@
 "use client";
 
-import { ReviewList } from "./review-list";
+import { ReviewList, initialReviewFilters } from "./review-list";
 import { sixKeys } from "./article-format";
-import { countStatus, draftStatus, reviewRows, withoutClosed } from "./review-queue";
+import { countStatus, draftStatus, reviewRows, withoutClosed, type Filters } from "./review-queue";
+import {
+  clearRowDraft,
+  countUnsavedRows,
+  operationsDraftKey,
+  pruneOperationsDrafts,
+  type OperationsDraftStore,
+} from "./operations-drafts";
 import { Explanation } from "./review-panel";
 import { DailyReview } from "./daily-review";
 import {
@@ -10,6 +17,7 @@ import {
   badRequestErrorMessage,
   conflictErrorMessage,
   parseCorrectionErrorBody,
+  shouldDiscardSelectionsOnConflict,
   shouldPollCorrection,
 } from "./correction-model";
 import { repairLabel, type CorrectionSendResult, type Approval, type Draft, type ReviewRecord, type Send, type SendCorrection } from "./review-model";
@@ -251,7 +259,7 @@ const shortTitle = (title: string) => {
   return letters.length > 32 ? letters.slice(0, 32).join("") + "…" : title;
 };
 
-function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, epoch, stopped, sourceDisplayNames }: {
+function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onRefresh, daily, epoch, stopped, sourceDisplayNames, draftStore, onUpdateDraft, filter, onFilterChange, page, onPageChange }: {
   desk: Desk;
   epoch: number;
   stopped: boolean;
@@ -262,6 +270,12 @@ function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onR
   onRefresh?: () => void;
   daily: boolean;
   sourceDisplayNames?: ReadonlyMap<string, string>;
+  draftStore: OperationsDraftStore;
+  onUpdateDraft: (updater: (store: OperationsDraftStore) => OperationsDraftStore) => void;
+  filter: Filters;
+  onFilterChange: (next: Filters) => void;
+  page: number;
+  onPageChange: (next: number) => void;
 }) {
   const rows = reviewRows(desk.articles);
   // An older server cannot tell which approved drafts can still appear.
@@ -283,10 +297,33 @@ function ReviewQueue({ desk, send, sendCorrection, pollStopped, sharedDaily, onR
               掲載中は、読者画面に現在出ている記事です。評価専用は、事実確認だけを記録し、掲載しない原稿です。</p>
           </details>
         </div>}
-      <ReviewList rows={rows} send={send}>
-        {(row, submit) => (
-          <DailyReview duplicateId={row.duplicateId} sharedDaily={sharedDaily ?? desk.shared_daily === true} item={row.item} send={submit} sendCorrection={sendCorrection} pollStopped={pollStopped} onRefresh={onRefresh} daily={daily} epoch={epoch} sourceDisplayNames={sourceDisplayNames} />
-        )}
+      <ReviewList
+        rows={rows}
+        send={send}
+        filter={filter}
+        onFilterChange={onFilterChange}
+        page={page}
+        onPageChange={onPageChange}
+      >
+        {(row, submit) => {
+          const key = operationsDraftKey(row.item, row.duplicateId);
+          return (
+            <DailyReview
+              duplicateId={row.duplicateId}
+              sharedDaily={sharedDaily ?? desk.shared_daily === true}
+              item={row.item}
+              send={submit}
+              sendCorrection={sendCorrection}
+              pollStopped={pollStopped}
+              onRefresh={onRefresh}
+              daily={daily}
+              epoch={epoch}
+              sourceDisplayNames={sourceDisplayNames}
+              rowDraft={key ? draftStore[key] : undefined}
+              onUpdateDraft={onUpdateDraft}
+            />
+          );
+        }}
       </ReviewList>
     </section>
   );
@@ -326,6 +363,9 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
   const [section, setSection] = useState<Section>("原稿");
   const [reportDay, setReportDay] = useState<{day: string; jump?: boolean}>({day: ""});
   const [desk, setDesk] = useState<Desk>();
+  const [draftStore, setDraftStore] = useState<OperationsDraftStore>({});
+  const [reviewFilter, setReviewFilter] = useState<Filters>(initialReviewFilters);
+  const [reviewPage, setReviewPage] = useState(1);
   const [costs, setCosts] = useState<ApiCosts>();
   const costPanel = useRef<HTMLDivElement>(null);
   const revealCosts = useRef(false);
@@ -343,6 +383,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
   const reload = (latest: Desk) => {
     setEpoch(n => n + 1);
     setDesk(current => keepJudged(current, latest));
+    setDraftStore(prev => pruneOperationsDrafts(prev, reviewRows(latest.articles)));
   };
   const unsure = useRef<{ name: string; verb: string; id: unknown; version: unknown; action: unknown }>(undefined);
   const [results, setResults] = useState<{ version: string; closed: boolean }>();
@@ -364,6 +405,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
     } catch (e) {
       if (e === 401 || e === 403) {
         setDesk(undefined);
+        setDraftStore({});
         setCosts(undefined);
       }
       setNotice(
@@ -478,6 +520,16 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         });
         if (!r.ok) throw Error();
         saved = true;
+        if (typeof id === "string" && typeof version === "number") {
+          const savedKey = operationsDraftKey({ id, version });
+          if (path === "edit") {
+            const kind = "kind" in payload ? (payload as { kind?: unknown }).kind : undefined;
+            const scope = kind === "question" ? "question" : kind === "release_hold" ? "release_hold" : "article";
+            setDraftStore(prev => clearRowDraft(prev, savedKey, scope));
+          } else if (path === "decision" || path === "release/revoke") {
+            setDraftStore(prev => clearRowDraft(prev, savedKey, "all"));
+          }
+        }
         setResults(undefined);
         setReport("");
         setCosts(undefined);
@@ -499,6 +551,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         }
         if (saved && (error === 401 || error === 403)) {
           setDesk(undefined);
+          setDraftStore({});
           return (approved ? done : "保存しました。") + "最新の情報を確認するにはログインし直してください。";
         }
         // Do not remount unrelated edits after a confirmed save followed by a failed read.
@@ -538,6 +591,9 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
     try {
       const res = await adminCorrection(path, payload);
       if (res.ok) {
+        if (path === "release/revisions") {
+          setDraftStore(prev => clearRowDraft(prev, operationsDraftKey(payload), "correction"));
+        }
         setPollStopped(false);
         setResults(undefined);
         setReport("");
@@ -554,6 +610,7 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
         } catch (readError) {
           if (readError === 401 || readError === 403) {
             setDesk(undefined);
+            setDraftStore({});
             setNotice("受付しました。最新の情報を確認するにはログインし直してください。");
           } else {
             setStale(true);
@@ -565,9 +622,13 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
       } else {
         if (res.status === 401 || res.status === 403) {
           setDesk(undefined);
+          setDraftStore({});
           setPollStopped(true);
           setNotice("操作権限を確認できません。ログインし直してください。");
         } else if (res.status === 409) {
+          if (shouldDiscardSelectionsOnConflict(res.code)) {
+            setDraftStore(prev => clearRowDraft(prev, operationsDraftKey(payload), "correction"));
+          }
           setPollStopped(true);
           setNotice(conflictErrorMessage(res.code, res.retry_at));
         } else if (res.status === 400) {
@@ -616,12 +677,16 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
           const epoch = deskEpoch.current;
           try {
             const latest = await loadDesk();
-            if (!disposed && epoch === deskEpoch.current) setDesk(current => keepJudged(current, latest));
+            if (!disposed && epoch === deskEpoch.current) {
+              setDesk(current => keepJudged(current, latest));
+              setDraftStore(prev => pruneOperationsDrafts(prev, reviewRows(latest.articles)));
+            }
           } catch (error) {
             if (disposed) return;
             if (epoch === deskEpoch.current) {
               if (error === 401 || error === 403) {
                 setDesk(undefined);
+                setDraftStore({});
                 setPollStopped(true);
                 setNotice("操作権限を確認できません。ログインし直してください。");
                 return;
@@ -683,6 +748,11 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
   const limited = privateFeatures || desk?.early;
   // A stopped delivery returns no drafts and zero published articles. Without control it is not set up.
   const stopped = control?.enabled === false;
+  const activeReviewRows = useMemo(() => (desk ? reviewRows(desk.articles) : []), [desk]);
+  const unsavedCount = useMemo(
+    () => countUnsavedRows(draftStore, activeReviewRows),
+    [draftStore, activeReviewRows],
+  );
   const sections = tabs.filter((t) => {
     if (t === "原稿") return true;
     if (t === "運転実績") return hasPerformance(desk);
@@ -812,20 +882,43 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
               <div className={styles.railLabel}>運営メニュー</div>
               {sections.map(t => {
                 const Icon = sectionIcons[t];
+                const hasUnsaved = t === "原稿" && unsavedCount > 0;
                 return (
-                  <button key={t} aria-pressed={section === t} onClick={() => {
-                    if (t !== "運転実績") setReportDay({day: ""});
-                    setSection(t);
-                    if (window.matchMedia("(min-width: 1160px)").matches) window.scrollTo(0, 0);
-                  }}>
+                  <button
+                    key={t}
+                    aria-pressed={section === t}
+                    title={hasUnsaved ? `未保存の編集・入力が${unsavedCount}件あります` : undefined}
+                    onClick={() => {
+                      if (t !== "運転実績") setReportDay({day: ""});
+                      setSection(t);
+                      if (window.matchMedia("(min-width: 1160px)").matches) window.scrollTo(0, 0);
+                    }}
+                  >
                     <Icon size={18} strokeWidth={1.8} aria-hidden />
                     {t}
+                    {hasUnsaved && <span className={styles.unsavedDot} aria-hidden="true" />}
                   </button>
                 );
               })}
             </div>
             <div className={styles.mainPanel}>
               <div id="api-costs" ref={costPanel} className={styles.costPanel}>{costs && <CostTable data={costs} sharedDaily={isSharedDaily} />}</div>
+              {section !== "原稿" && unsavedCount > 0 && (
+                <div className={`${styles.note} ${styles.unsavedBanner}`} data-tone="action">
+                  <span>原稿タブに未保存の編集・入力が{unsavedCount}件あります。</span>
+                  <button
+                    type="button"
+                    className={styles.flagJump}
+                    onClick={() => {
+                      setReportDay({ day: "" });
+                      setSection("原稿");
+                      if (window.matchMedia("(min-width: 1160px)").matches) window.scrollTo(0, 0);
+                    }}
+                  >
+                    原稿タブに戻る
+                  </button>
+                </div>
+              )}
               {desk.manual_day ? null : !control ? (
                 <p className={styles.note} data-tone={limited ? undefined : "action"}>{limited ? "記事の準備中です。" : "配信は未設定です。設定から利用許可と前回の取得状態を登録してください。"}</p>
               ) : (!control.enabled || !control.live) && (
@@ -877,7 +970,24 @@ export function Operations({ run, opened, privateFeatures, sharedDaily, actions 
                       「運転実績」を確認してください。
                     </p>
                   )}
-                  <ReviewQueue desk={desk} epoch={epoch + opened} stopped={stopped} send={send} sendCorrection={sendCorrection} pollStopped={pollStopped} sharedDaily={isSharedDaily} onRefresh={() => void refresh()} sourceDisplayNames={sourceDisplayNames} daily={sharedDaily || !limited || !!desk.discovery_enabled} />
+                  <ReviewQueue
+                    desk={desk}
+                    epoch={epoch + opened}
+                    stopped={stopped}
+                    send={send}
+                    sendCorrection={sendCorrection}
+                    pollStopped={pollStopped}
+                    sharedDaily={isSharedDaily}
+                    onRefresh={() => void refresh()}
+                    sourceDisplayNames={sourceDisplayNames}
+                    daily={sharedDaily || !limited || !!desk.discovery_enabled}
+                    draftStore={draftStore}
+                    onUpdateDraft={setDraftStore}
+                    filter={reviewFilter}
+                    onFilterChange={setReviewFilter}
+                    page={reviewPage}
+                    onPageChange={setReviewPage}
+                  />
                 </>
               )}
               {section === "情報源" && (

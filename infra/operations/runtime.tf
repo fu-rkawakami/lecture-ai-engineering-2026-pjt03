@@ -130,9 +130,12 @@ locals {
     }] : []
   )
   # Until cutover the current run selects the ledger. Afterwards IAM pins that same prefix.
-  pinned       = var.editorial_ledger_id != null
-  manual_run   = "SIM#${coalesce(var.editorial_ledger_id, "????????????????????????????????")}#"
-  manual_setup = local.pinned ? "MANUAL#SETUP" : "MANUAL#*"
+  pinned                = var.editorial_ledger_id != null
+  manual_run            = "SIM#${coalesce(var.editorial_ledger_id, "????????????????????????????????")}#"
+  manual_setup          = local.pinned ? "MANUAL#SETUP" : "MANUAL#*"
+  owner_stop            = local.pinned ? "READ#${var.editorial_ledger_id}#owner#STOP" : null
+  owner_read_models     = local.pinned ? ["READ#${var.editorial_ledger_id}#owner#ISSUE", "READ#${var.editorial_ledger_id}#owner#NEWS"] : []
+  owner_stop_attributes = ["pk", "sk", "revision", "stopped_at"]
   manual_environment = merge(
     { MANUAL_ENABLED = "true" },
     local.pinned ? { EDITORIAL_LEDGER_ID = var.editorial_ledger_id } : {}
@@ -158,7 +161,66 @@ locals {
       { actions = ["dynamodb:PutItem"], keys = [for k in ["NEWS", "REVIEW", "DECISION#*", "DECISION", "INSPECTION", "CACHE", "QA_HOLD", "QA_SCORE"] : "${local.manual_run}${k}"] }
     ]
   }
-  manual_access = { for role, entries in local.manual_scope : role => [
+  # Pinned owner read-model permissions:
+  # - STOP forbids UpdateItem/DeleteItem and TTL attributes via IAM; overwrite prevention
+  #   (attribute_not_exists) and sk format are enforced in application code.
+  # - ISSUE/NEWS are strictly read-only for web and admin (admin may never write reader projections
+  #   except STOP), and editor receives no ISSUE/NEWS access.
+  owner_read_access = local.pinned && var.manual_enabled ? {
+    editor = [{
+      Effect = "Allow", Action = ["dynamodb:GetItem"], Resource = local.database
+      Condition = {
+        Null                        = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [local.owner_stop] }
+      }
+    }]
+    web = [
+      {
+        Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], Resource = local.database
+        Condition = {
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [local.owner_stop] }
+        }
+      },
+      {
+        Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:ConditionCheckItem"], Resource = local.database
+        Condition = {
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = local.owner_read_models }
+        }
+      }
+    ]
+    admin = [
+      {
+        Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"], Resource = local.database
+        Condition = {
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [local.owner_stop] }
+        }
+      },
+      {
+        Effect = "Allow", Action = ["dynamodb:PutItem"], Resource = local.database
+        Condition = {
+          Null = {
+            "dynamodb:LeadingKeys" = "false"
+            "dynamodb:Attributes"  = "false"
+          }
+          "ForAllValues:StringEquals" = {
+            "dynamodb:LeadingKeys" = [local.owner_stop]
+            "dynamodb:Attributes"  = local.owner_stop_attributes
+          }
+        }
+      },
+      {
+        Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:Query"], Resource = local.database
+        Condition = {
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = local.owner_read_models }
+        }
+      }
+    ]
+  } : {}
+  manual_access = { for role, entries in local.manual_scope : role => concat([
     for e in entries : {
       Effect = "Allow", Action = e.actions, Resource = local.database
       Condition = {
@@ -166,7 +228,7 @@ locals {
         "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = e.keys }
       }
     } if var.manual_enabled
-  ] if role != "editor" || local.editor }
+  ], try(local.owner_read_access[role], [])) if role != "editor" || local.editor }
   runtime_access = {
     web = concat(local.web_access, local.december ? [local.feature_access] : [], local.shared_web_access)
     admin = concat(

@@ -20,6 +20,7 @@
 .report ol.plot {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));list-style:none;margin:0;padding:0}
 .plot button {display:grid;text-align:center;width:100%;font-weight:600;gap:6px;font-size:14px}
 .plot button[data-cell="missing"] .plotLabel {color:#a12814;font-weight:700}
+.plot button[data-cell="unconfirmed"] .plotLabel,
 .plot button[data-cell="waiting"] .plotLabel {color:#87450a}
 .plot button[data-cell="before"] .plotLabel,
 .plot button[data-cell="unmeasured"] .plotLabel {color:var(--muted);font-weight:500}
