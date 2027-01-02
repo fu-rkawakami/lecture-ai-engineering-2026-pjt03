@@ -312,13 +312,14 @@ def recheck(desk, day):
     if desk.store.settings != OperationsLedger("early"):
         return None
     from pjt03.operations import correction, correction_worker
+    from pjt03.run_control.costs import real_now_ms, retry_waiting
 
     for entry in _entries(desk, day):
         row = entry["draft"]
         proposal = correction.proposing(row)
         revising = "pending_revision" in row
-        if (not proposal and row["state"] != "RECHECK") or row.get("retry_at", 0) > millis(
-            desk.now()
+        if (not proposal and row["state"] != "RECHECK") or retry_waiting(
+            desk.store, desk.now(), row
         ):
             continue
         try:
@@ -377,7 +378,14 @@ def recheck(desk, day):
         except Pause as exc:
             if proposal or revising:
                 correction_worker.pause(desk, day, row, exc)
+            elif exc.real_clock:
+                row.update(
+                    retry_at=max(exc.retry_at, real_now_ms(desk.store, desk.now())),
+                    retry_at_clock="real",
+                    issue=exc.reason,
+                )
             else:
+                row.pop("retry_at_clock", None)
                 row.update(
                     retry_at=max(exc.retry_at, millis(desk.now()) + 900_000), issue=exc.reason
                 )

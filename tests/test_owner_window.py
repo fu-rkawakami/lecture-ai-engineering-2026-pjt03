@@ -59,6 +59,7 @@ def reserve(budget, run, event, *, day=date(2027, 1, 13)):
         event,
         route=SOL,
         simulated=False,
+        budget_purpose="manual",
         repair_phase="initial",
     )
 
@@ -339,7 +340,8 @@ def test_the_whole_day_is_available_to_the_micro_dollar(isolated, started, at, c
     budget = Budget(store, permit.limit, 8192, 16384)
     costs = call(isolated, "admin/costs")
     assert costs["day"] == day
-    assert costs["allocation"]["openai"]["development_available"] == cap
+    assert costs["allocation"]["openai"]["manual_available"] == cap
+    assert costs["allocation"]["openai"]["development_limit"] == cap * 20 // 100
     with shared_io.isolated(store, sim, inputs(started)):
         spend(base, day, cap - AMOUNT + 1)
         with pytest.raises(Hold, match="BUDGET_BLOCKED"):
@@ -408,6 +410,7 @@ def test_starting_over_keeps_the_day_total(isolated, started, monkeypatch):
     manual.switch(started.base, started.clock, "owner", started.marker["run_id"], enabled=True)
     active = current(isolated)
     store, sim, _ = shared_run.session(active)
+    clock.advance(LEASE_MS / 1000)
     shared_run.move(active, sim.now() + timedelta(milliseconds=LEASE_MS))
     active = current(isolated)
     store, sim, _ = shared_run.session(active)
@@ -432,7 +435,10 @@ def test_starting_over_keeps_the_day_total(isolated, started, monkeypatch):
     run = begin(isolated, monkeypatch, run_id="e" * 32, replace=active.marker["revision"])
     costs = call(isolated, "admin/costs")
     assert costs["total"]["today"] == actual and costs["total"]["reserved"] == 0
-    assert costs["allocation"]["openai"]["development_available"] == 3_500_000 - actual
+    assert costs["allocation"]["openai"]["manual"] == dict(spent=actual, reserved=0)
+    assert costs["allocation"]["openai"]["development"] == dict(spent=0, reserved=0)
+    assert costs["allocation"]["openai"]["manual_available"] == 3_500_000 - actual
+    assert costs["allocation"]["openai"]["development_available"] == 700_000
     store, sim, permit = shared_run.session(run)
     with shared_io.isolated(store, sim, inputs(run)):
         reserve(Budget(store, permit.limit, 8192, 16384), run, "5" * 64)
@@ -443,5 +449,5 @@ def test_starting_over_keeps_the_day_total(isolated, started, monkeypatch):
 def test_other_development_work_keeps_its_small_share():
     for day, limit in (("2026-12-27", 700_000), ("2027-01-12", 700_000), ("2027-01-15", 600_000)):
         shares = breakdown({}, 3_500_000, day=day)["openai"]
-        assert shares["development_limit"] in (limit, 700_000)
-        assert shares["development_available"] <= 700_000
+        assert shares["development_limit"] == limit
+        assert shares["development_available"] == limit

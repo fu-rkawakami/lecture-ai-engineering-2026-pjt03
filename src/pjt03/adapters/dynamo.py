@@ -114,6 +114,8 @@ class Store:
 
     def partition(self, pk: str) -> str:
         if isinstance(self.settings, OperationsLedger):
+            if pk.startswith("PROBE_DAY#"):
+                return pk
             if self.settings.purpose == "daily":
                 return "DAILY#" + pk
             if pk.startswith("DAILY#"):

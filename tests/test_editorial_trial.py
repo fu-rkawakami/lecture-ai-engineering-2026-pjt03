@@ -124,6 +124,7 @@ def test_trial_scope_and_settlement(session):
             "b" * 64,
             route=route,
             simulated=False,
+            budget_purpose="manual",
             repair_phase="initial",
         )
 
@@ -169,6 +170,7 @@ def test_rewrite_settles_at_luna_rate_after_leaving_trial(session):
             "article",
             "d" * 64,
             simulated=False,
+            budget_purpose="manual",
             route=LUNA,
             rewrite_version=1,
         )
@@ -195,6 +197,7 @@ def test_trial_never_borrows_from_google_or_scheduled_allowance(session):
             key * 64,
             route=SOL,
             simulated=False,
+            budget_purpose="manual",
             repair_phase="initial",
         )
 

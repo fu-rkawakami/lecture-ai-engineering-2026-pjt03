@@ -121,7 +121,9 @@ def test_resolve_legacy_article_uses_its_original_reservation(job, monkeypatch):
     with monkeypatch.context() as previous:
         previous.setitem(costs.ROUTES, "article", NEON)
         previous.setitem(costs._APPROVED_ROUTES, "article", (NEON,))
-        ticket = old.reserve(day, clock.now(), "a" * 64, "article", "b" * 64, simulated=False)
+        ticket = old.reserve(
+            day, clock.now(), "a" * 64, "article", "b" * 64, simulated=False, budget_purpose="daily"
+        )
     old.settle(ticket, clock.now(), "UNKNOWN")
     row = store.get(ticket.pk, ticket.sk)
     assert row["reserved_micro_usd"] == 55_296

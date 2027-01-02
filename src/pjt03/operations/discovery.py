@@ -111,6 +111,7 @@ def _journal(store, clock, day, permit, plan):
             lambda: runtime.credential("search"),
             policy=SearchPolicy(131072, plan["until"], plan["search_bounds_verified"]),
             send=send_search,
+            budget_purpose="daily",
         )
     return Journal(
         Runs(store, clock, day, permit.grant, get=safe_get, search=search), permit, _policies(plan)

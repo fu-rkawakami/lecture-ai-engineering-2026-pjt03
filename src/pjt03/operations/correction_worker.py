@@ -193,11 +193,23 @@ def failed(row, exc):
 
 
 def pause(desk, day, row, exc: Pause):
-    retry = max(exc.retry_at, millis(desk.now()) + 900_000)
+    from pjt03.run_control.costs import real_now_ms
+
     proposal = correction.proposing(row)
-    if retry >= millis(minute(day, 6, 30 if proposal else 45)):
-        failed(row, Hold("BUDGET_LIMIT" if exc.reason == "BUDGET_BLOCKED" else "WINDOW_CLOSED"))
-        return
-    row["retry_at"] = retry
+    cutoff = millis(minute(day, 6, 30 if proposal else 45))
+    if exc.real_clock:
+        if millis(desk.now()) >= cutoff:
+            failed(row, Hold("BUDGET_LIMIT" if exc.reason == "BUDGET_BLOCKED" else "WINDOW_CLOSED"))
+            return
+        retry = max(exc.retry_at, real_now_ms(desk.store, desk.now()))
+        row["retry_at"] = retry
+        row["retry_at_clock"] = "real"
+    else:
+        retry = max(exc.retry_at, millis(desk.now()) + 900_000)
+        if retry >= cutoff:
+            failed(row, Hold("BUDGET_LIMIT" if exc.reason == "BUDGET_BLOCKED" else "WINDOW_CLOSED"))
+            return
+        row.pop("retry_at_clock", None)
+        row["retry_at"] = retry
     if proposal:
         row["proposal_set"]["retry_at"] = correction._time(retry)

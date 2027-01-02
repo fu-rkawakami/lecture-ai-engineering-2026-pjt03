@@ -449,7 +449,7 @@ def test_recheck_waits_during_retry_blocked_with_real_credential(isolated, draft
     shared_run.move(run, minute(run.day, 0, 3))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
-    retry_at = millis(sim.now()) + 3_600_000
+    retry_at = millis(isolated[1].now()) + 3_600_000
     store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=retry_at))
     # Keep runtime.credential as the real implementation; forbid any secret/network access.
     monkeypatch.setattr(runtime, "credential", REAL_CREDENTIAL)
@@ -484,6 +484,7 @@ def test_recheck_waits_during_retry_blocked_with_real_credential(isolated, draft
         return models.WireReply(200, dict(text=json.dumps(reply, ensure_ascii=False)))
 
     monkeypatch.setattr(models, "send_once", fake_check)
+    isolated[1].advance(3601)
     shared_run.move(run, minute(run.day, 1, 18))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
@@ -528,7 +529,7 @@ def test_recheck_retries_after_cooldown_and_night_draft_waits(isolated, monkeypa
     shared_run.move(run, minute(run.day, 18, 3))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
-    retry_at = millis(sim.now()) + 3_600_000
+    retry_at = millis(clock.now()) + 3_600_000
     store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=retry_at))
     real_credential = runtime.credential
     calls = mock_services((store, sim), monkeypatch, lambda at, **kw: ir(at=at, **kw))
@@ -539,7 +540,7 @@ def test_recheck_retries_after_cooldown_and_night_draft_waits(isolated, monkeypa
     assert night["state"] == "WAITING" and night["reason"] == "RETRY_BLOCKED"
     assert not [c for c in calls if c != "rss"]
     assert not list(store.query("REVIEW", ""))
-    # Move simulated time past cooldown and verify night run completes.
+    # Move real time past cooldown and verify night run completes.
     from pjt03.adapters import models
     from pjt03.editorial.selection import ROOT
     from pjt03.run_control.costs import ROUTES
@@ -566,6 +567,7 @@ def test_recheck_retries_after_cooldown_and_night_draft_waits(isolated, monkeypa
         return models.WireReply(200, dict(text=json.dumps(result, ensure_ascii=False)))
 
     monkeypatch.setattr(models, "send_once", fake_send)
+    clock.advance(3601)
     shared_run.move(run, minute(run.day, 19, 18))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
@@ -599,7 +601,7 @@ def test_post_reserve_retry_blocked_cancel_holds_immediately(isolated, draft, mo
     shared_run.move(run, minute(run.day, 0, 3))
     run = current(isolated)
     store, sim, _ = shared_run.session(run)
-    retry_at = millis(sim.now()) + 3_600_000
+    retry_at = millis(isolated[1].now()) + 3_600_000
     store.commit(dict(pk="PROBE_STOP", sk="dev_openai", stopped=False, retry_at=0))
     monkeypatch.setattr(runtime, "credential", REAL_CREDENTIAL)
     monkeypatch.setattr(runtime, "client", lambda *a, **k: pytest.fail("unexpected AWS call"))

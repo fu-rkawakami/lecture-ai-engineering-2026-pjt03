@@ -73,7 +73,7 @@ class Transport:
         if not self.inputs or not self.inputs.send or self.inputs.send_until is None:
             raise Hold("PERMISSION_DENIED")
         end = _first(self.retention_deadline(), self.inputs.send_until, self.source_until)
-        self.store.check_openai_stops(self.clock.now())
+        self.store.check_openai_stops(self.store.run.clock.now())
         # A reply and its settlement must both fit before the end.
         if utc(self.store.run.clock.now()) + SEND_MARGIN >= end:
             raise Hold("PERMISSION_CHANGED")

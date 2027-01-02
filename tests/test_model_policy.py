@@ -34,7 +34,9 @@ def budget(make_run):
 def test_http_400_diagnostics_keep_reservation_policy(budget, code, outcome):
     decision = classify_failure("openai", 400, code, "", NOW)
     assert decision.outcome == outcome and decision.retry_at == 0
-    t = budget.reserve(DAY, NOW, "fixture", "select", "digest", simulated=False)
+    t = budget.reserve(
+        DAY, NOW, "fixture", "select", "digest", simulated=False, budget_purpose="dev"
+    )
     settlement = budget.settle(
         t,
         NOW,
@@ -49,7 +51,9 @@ def test_http_400_diagnostics_keep_reservation_policy(budget, code, outcome):
     if outcome == "UNKNOWN":
         assert row["status"] == "UNKNOWN" and row["reserved_micro_usd"] > 0
         with pytest.raises(Hold):
-            budget.reserve(DAY, NOW, "fixture", "select", "digest", simulated=False)
+            budget.reserve(
+                DAY, NOW, "fixture", "select", "digest", simulated=False, budget_purpose="dev"
+            )
 
 
 def test_nova_lite_pricing_and_usage():
@@ -74,10 +78,16 @@ def test_nova_lite_pricing_and_usage():
 
 
 def test_route_pinning_and_stage_overrides(budget):
-    assert budget.reserve(DAY, NOW, "e1", "article", "h1", route=NOVA_LITE, simulated=False)
-    assert budget.reserve(DAY, NOW, "e2", "question", "h2", route=HYDROGEN, simulated=False)
+    assert budget.reserve(
+        DAY, NOW, "e1", "article", "h1", route=NOVA_LITE, simulated=False, budget_purpose="dev"
+    )
+    assert budget.reserve(
+        DAY, NOW, "e2", "question", "h2", route=HYDROGEN, simulated=False, budget_purpose="dev"
+    )
     assert budget.reserve(DAY, NOW, "e3", "article", "h3", route=NOVA_LITE, simulated=True)
-    assert budget.reserve(DAY, NOW, "e4", "check", "h4", route=ROUTES["check"], simulated=False)
+    assert budget.reserve(
+        DAY, NOW, "e4", "check", "h4", route=ROUTES["check"], simulated=False, budget_purpose="dev"
+    )
 
     for stage, bad_route, sim in [
         ("select", NOVA_LITE, True),
@@ -95,18 +105,36 @@ def test_route_pinning_and_stage_overrides(budget):
         ("select", Route("openai", "gpt-4o", "low", 100, 500), False),
     ]:
         with pytest.raises(Hold, match="ROUTE_DENIED"):
-            budget.reserve(DAY, NOW, "bad", stage, "h", route=bad_route, simulated=sim)
+            budget.reserve(
+                DAY,
+                NOW,
+                "bad",
+                stage,
+                "h",
+                route=bad_route,
+                simulated=sim,
+                **({} if sim else dict(budget_purpose="dev")),
+            )
 
     for kwargs in [dict(limit_micro_usd=0), dict(limit_micro_usd=None), dict(limit_micro_usd=107)]:
         with pytest.raises(Hold, match="BUDGET_BLOCKED"):
             replace(budget, **kwargs).reserve(
-                DAY, NOW, "lim", "article", "h", route=NOVA_LITE, simulated=False
+                DAY,
+                NOW,
+                "lim",
+                "article",
+                "h",
+                route=NOVA_LITE,
+                simulated=False,
+                budget_purpose="dev",
             )
 
 
 def test_partition_probe_vs_fixture_and_real_charges(budget):
     t_sim = budget.reserve(DAY, NOW, "same", "select", "h1")
-    t_probe = budget.reserve(DAY, NOW, "same", "article", "h1", route=NOVA_LITE, simulated=False)
+    t_probe = budget.reserve(
+        DAY, NOW, "same", "article", "h1", route=NOVA_LITE, simulated=False, budget_purpose="dev"
+    )
     assert budget.settle(t_sim, NOW, "DONE", usage=SIM_USAGE) == 12
     assert budget.settle(t_probe, NOW, "DONE", usage=BEDROCK_USAGE) == 18
 
@@ -121,7 +149,14 @@ def test_partition_probe_vs_fixture_and_real_charges(budget):
     # Same-day limit check cannot be bypassed across Budget instances on probe ledger.
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
         replace(budget, limit_micro_usd=5000).reserve(
-            DAY, NOW, "other", "article", "h2", route=NOVA_LITE, simulated=False
+            DAY,
+            NOW,
+            "other",
+            "article",
+            "h2",
+            route=NOVA_LITE,
+            simulated=False,
+            budget_purpose="dev",
         )
 
 
@@ -240,7 +275,14 @@ def test_probe_retries_route_isolation_and_stop(budget):
     at = NOW
     for n in (1, 2, 3):
         ticket = budget.reserve(
-            DAY, at, "retry-ev", "article", "h1", route=NOVA_LITE, simulated=False
+            DAY,
+            at,
+            "retry-ev",
+            "article",
+            "h1",
+            route=NOVA_LITE,
+            simulated=False,
+            budget_purpose="dev",
         )
         assert ticket.number == n
         dec = classify_failure("bedrock", 429, "ThrottlingException", "901", at)
@@ -257,14 +299,26 @@ def test_probe_retries_route_isolation_and_stop(budget):
                 "h1",
                 route=NOVA_LITE,
                 simulated=False,
+                budget_purpose="dev",
             )
         at += timedelta(minutes=30)
 
     with pytest.raises(Hold, match="RETRY_BLOCKED"):
-        budget.reserve(DAY, at, "retry-ev", "article", "h1", route=NOVA_LITE, simulated=False)
+        budget.reserve(
+            DAY,
+            at,
+            "retry-ev",
+            "article",
+            "h1",
+            route=NOVA_LITE,
+            simulated=False,
+            budget_purpose="dev",
+        )
 
     # Temporary failure does not stop fresh requests; explicit billing stop locks provider only.
-    t_fresh = budget.reserve(DAY, at, "fresh-ev", "article", "h2", route=NOVA_LITE, simulated=False)
+    t_fresh = budget.reserve(
+        DAY, at, "fresh-ev", "article", "h2", route=NOVA_LITE, simulated=False, budget_purpose="dev"
+    )
     stop_dec = classify_failure("bedrock", 402, "ServiceQuotaExceededException", "", at)
     assert (
         budget.settle(
@@ -274,13 +328,31 @@ def test_probe_retries_route_isolation_and_stop(budget):
     )
 
     with pytest.raises(Hold, match="BILLING_BLOCKED"):
-        budget.reserve(DAY, at, "another-ev", "article", "h3", route=NOVA_LITE, simulated=False)
+        budget.reserve(
+            DAY,
+            at,
+            "another-ev",
+            "article",
+            "h3",
+            route=NOVA_LITE,
+            simulated=False,
+            budget_purpose="dev",
+        )
 
     # Unrelated providers and simulated traffic remain unlocked.
     t_openai = budget.reserve(
-        DAY, at, "another-ev", "select", "h3", route=ROUTES["select"], simulated=False
+        DAY,
+        at,
+        "another-ev",
+        "select",
+        "h3",
+        route=ROUTES["select"],
+        simulated=False,
+        budget_purpose="dev",
     )
-    t_google = budget.reserve(DAY, at, "another-ev", "article", "h3", route=HELIUM, simulated=False)
+    t_google = budget.reserve(
+        DAY, at, "another-ev", "article", "h3", route=HELIUM, simulated=False, budget_purpose="dev"
+    )
     t_sim = budget.reserve(DAY, at, "another-ev", "select", "h3", simulated=True)
     assert t_openai.number == t_google.number == t_sim.number == 1
 
@@ -288,12 +360,23 @@ def test_probe_retries_route_isolation_and_stop(budget):
     auth_dec = classify_failure("openai", 401, "invalid_api_key", "", at)
     budget.settle(t_openai, at, auth_dec.outcome, stop_route=auth_dec.stop, reason=auth_dec.reason)
     with pytest.raises(Hold, match="AUTH_BLOCKED"):
-        budget.reserve(DAY, at, "check-ev", "check", "h4", route=ROUTES["check"], simulated=False)
+        budget.reserve(
+            DAY,
+            at,
+            "check-ev",
+            "check",
+            "h4",
+            route=ROUTES["check"],
+            simulated=False,
+            budget_purpose="dev",
+        )
     assert budget.reserve(DAY, at, "sim-check", "check", "h4", simulated=True).number == 1
 
 
 def test_atomic_concurrent_stop_guards_reserve_across_midnight(budget, monkeypatch):
-    t1 = budget.reserve(DAY, NOW, "first", "article", "h1", route=NOVA_LITE, simulated=False)
+    t1 = budget.reserve(
+        DAY, NOW, "first", "article", "h1", route=NOVA_LITE, simulated=False, budget_purpose="dev"
+    )
     after_midnight = NOW + timedelta(hours=7)
     commit = budget.store.commit
 
@@ -305,26 +388,46 @@ def test_atomic_concurrent_stop_guards_reserve_across_midnight(budget, monkeypat
     monkeypatch.setattr(budget.store, "commit", interleave)
     with pytest.raises(Hold, match="RESERVATION_CONFLICT"):
         budget.reserve(
-            DAY, after_midnight, "second", "article", "h2", route=NOVA_LITE, simulated=False
+            DAY,
+            after_midnight,
+            "second",
+            "article",
+            "h2",
+            route=NOVA_LITE,
+            simulated=False,
+            budget_purpose="dev",
         )
     with pytest.raises(Hold, match="AUTH_BLOCKED"):
         budget.reserve(
-            DAY, after_midnight, "second", "article", "h2", route=NOVA_LITE, simulated=False
+            DAY,
+            after_midnight,
+            "second",
+            "article",
+            "h2",
+            route=NOVA_LITE,
+            simulated=False,
+            budget_purpose="dev",
         )
     assert budget.totals(DAY, simulated=False) == (0, 0)
 
 
 def test_unknown_holds_reservation_and_usage_unknown_on_bedrock_thinking(budget):
-    t = budget.reserve(DAY, NOW, "ambig", "article", "h1", route=HELIUM, simulated=False)
+    t = budget.reserve(
+        DAY, NOW, "ambig", "article", "h1", route=HELIUM, simulated=False, budget_purpose="dev"
+    )
     dec = classify_failure("google", 429, "RESOURCE_EXHAUSTED", "10", NOW)
     assert budget.settle(t, NOW, dec.outcome, reason=dec.reason) is None
     assert budget.totals(DAY, simulated=False) == (0, 3000)
     with pytest.raises(Hold, match="OUTCOME_UNKNOWN"):
-        budget.reserve(DAY, NOW, "ambig", "article", "h2", route=HELIUM, simulated=False)
+        budget.reserve(
+            DAY, NOW, "ambig", "article", "h2", route=HELIUM, simulated=False, budget_purpose="dev"
+        )
     assert budget.settle(t, NOW, "STOPPED", stop_route=True, reason="BILLING_BLOCKED") == 0
     assert budget.totals(DAY, simulated=False) == (0, 0)
 
-    t_nova = budget.reserve(DAY, NOW, "nova-u", "article", "h1", route=NOVA_LITE, simulated=False)
+    t_nova = budget.reserve(
+        DAY, NOW, "nova-u", "article", "h1", route=NOVA_LITE, simulated=False, budget_purpose="dev"
+    )
     with pytest.raises(Hold, match="USAGE_UNKNOWN"):
         budget.settle(t_nova, NOW, "DONE", usage=Usage(10, 5, 1, 0, 0))
     with pytest.raises(Hold, match="INVALID_OUTCOME"):

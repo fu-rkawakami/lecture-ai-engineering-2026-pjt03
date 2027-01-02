@@ -18,14 +18,18 @@ from pjt03.common.config import (
 )
 from pjt03.common.rehearsal import policy_day, rehearsal
 from pjt03.editorial.selection import Hold
+from pjt03.run_control.allocations import BUDGET_PURPOSES as BUDGET_PURPOSES
 from pjt03.run_control.allocations import PROVIDER_LIMITS as PROVIDER_LIMITS
 from pjt03.run_control.allocations import (
     effective_limit,
+    has_legacy_daily_probe_day,
     provider_limit,
     reserve_share,
+    row_budget_purpose,
     settle_share,
     supplement,
     temporary_limits,
+    validate_budget_purpose,
 )
 from pjt03.run_control.model_policy import request_issue
 
@@ -44,16 +48,65 @@ def budgeted_supply(settings, day):
     )
 
 
-def draft_slot_key(store, day: date, *, development: bool = False) -> str:
-    """Return the exact draft slot key used by Budget.reserve for this store and day."""
-    pk = "PROBE#" + day.isoformat()
-    if type(store.settings) is OperationsLedger and (
-        development
-        or store.settings.purpose == "rehearsal"
-        or store.partition(pk).removeprefix("DAILY#") != pk
-    ):
+def real_now(store, fallback: datetime) -> datetime:
+    """Return the real wall clock for manual Window runs, else the caller's clock."""
+    from pjt03.operations.owner_window import window
+
+    if window(store) is not None:
+        return store.run.clock.now()
+    return fallback
+
+
+def real_now_ms(store, fallback: datetime) -> int:
+    return millis(real_now(store, fallback))
+
+
+def retry_waiting(store, now: datetime, row: dict) -> bool:
+    """Check whether a saved retry_at is still in the future on its recorded clock."""
+    retry_at = row.get("retry_at", 0)
+    if not retry_at:
+        return False
+    ref = real_now_ms(store, now) if row.get("retry_at_clock") == "real" else millis(now)
+    return retry_at > ref
+
+
+def budget_purpose_for_store(store, *, development: bool = False) -> str:
+    """Derive explicit budget purpose from trusted caller/store identity, never key prefixes."""
+    from pjt03.operations.owner_window import window
+
+    if type(development) is not bool:
+        raise Hold("PURPOSE_DENIED")
+    if development:
+        return "dev"
+    if window(store) is not None:
+        return "manual"
+    if type(store.settings) is PilotLedger or store.settings.purpose in ("rehearsal", "dev"):
+        return "dev"
+    if store.settings.purpose in ("daily", "early"):
+        return "daily"
+    raise Hold("PURPOSE_DENIED")
+
+
+def draft_slot_key(store, day: date, *, purpose: str) -> str:
+    """Return the exact draft slot key for an explicit budget purpose (never inferred from keys)."""
+    purpose = validate_budget_purpose(purpose)
+    if purpose == "dev":
         return "DEV_DRAFTS"
+    if purpose == "manual":
+        return "MANUAL_DRAFTS"
     return "DRAFTS"
+
+
+def started_draft_events(store, day: date, *, purpose: str) -> set[str]:
+    """Return all events that already consumed a draft slot for this business day and purpose."""
+    purpose = validate_budget_purpose(purpose)
+    pk = "PROBE#" + day.isoformat()
+    key = draft_slot_key(store, day, purpose=purpose)
+    events = set(store.get(pk, key).get("events", ()))
+    if purpose == "manual":
+        # Pre-#172 manual drafts were written under DEV_DRAFTS; keep counting them on resume.
+        events.update(store.get(pk, "DEV_DRAFTS").get("events", ()))
+    return events
 
 
 def _owner_window_state(store, day: date) -> str:
@@ -350,16 +403,24 @@ def _verified_window_shared(store) -> tuple[str, str]:
         not isinstance(marker, dict)
         or marker.get("shared_daily") is not True
         or marker.get("run_id") != store.run.base.run_id
+        or marker.get("ledger_id") != store.run.base.ledger_id
     ):
         raise TerminalHold("ROUTE_DENIED")
     try:
-        store.check()
+        store.run.base.confirm()
+        owner_setup = store.run.check()
         binding = store.get("SETUP", "READY")
     except Hold:
         raise
     except Exception:
         raise TerminalHold("PERMISSION_CHANGED") from None
-    if not binding or "paused" in binding or "revoked" in binding:
+    if (
+        not binding
+        or binding.get("grant") != owner_setup["grant"]
+        or binding.get("purpose") != store.settings.purpose
+        or "paused" in binding
+        or "revoked" in binding
+    ):
         raise TerminalHold("PERMISSION_CHANGED")
     real_day = store.run.clock.now().astimezone(JST).date().isoformat()
     return marker["run_id"], real_day
@@ -399,9 +460,12 @@ class Budget:
         if conf.env != "local" or conf.purpose != "dev" or conf.fetch_enabled:
             raise ConfigError("PURPOSE_DENIED")
 
-    def _commit(self, *rows):
+    def _commit(self, *rows, unchanged=()):
         try:
-            self.store.commit(*rows)
+            if unchanged:
+                self.store.commit(*rows, unchanged=unchanged)
+            else:
+                self.store.commit(*rows)
         except Conflict:
             raise Hold("RESERVATION_CONFLICT") from None
 
@@ -540,6 +604,11 @@ class Budget:
         total = self.store.get(total_pk, "TOTAL")
         if row:
             _strict_iso_date(row.get("cost_day"))
+        purpose_ok = (
+            row.get("budget_purpose") == "manual"
+            if "budget_purpose" in row
+            else row.get("development") is True
+        )
         if (
             not row
             or not run
@@ -549,7 +618,7 @@ class Budget:
             or run.get("attempt_no") != ticket.number
             or row.get("simulated") is not False
             or row.get("comparison")
-            or row.get("development") is not True
+            or not purpose_ok
             or row.get("event_id") != event_id
             or row.get("stage") != stage
             or row.get("request_hash") != request_hash
@@ -566,7 +635,7 @@ class Budget:
             or total.get("providers", {}).get(route.provider, {}).get("reserved", -1) < amount
         ):
             raise TerminalHold("OUTCOME_UNKNOWN")
-        at = millis(now)
+        at = real_now_ms(self.store, now)
         resumable = ticket.number < 3
         rollover_sk = _rollover_cancel_sk(ticket.key, ticket.number)
         total["reserved_micro_usd"] -= amount
@@ -639,11 +708,13 @@ class Budget:
         route: Route | None = None,
         simulated: bool = True,
         review_version: int | None = None,
-        development: bool = False,
+        budget_purpose: str | None = None,
         rewrite_version: int | None = None,
         correction_version: int | None = None,
         repair_phase: str | None = None,
     ) -> Attempt:
+        from pjt03.operations.owner_window import window
+
         if (
             not all(
                 type(n) is int and n > 0
@@ -652,27 +723,45 @@ class Budget:
             or stage not in ROUTES
         ):
             raise Hold("BUDGET_BLOCKED")
-        if type(simulated) is not bool or type(development) is not bool:
+        if type(simulated) is not bool:
             raise Hold("ROUTE_DENIED")
+        if simulated:
+            purpose = None if budget_purpose is None else validate_budget_purpose(budget_purpose)
+        else:
+            purpose = validate_budget_purpose(budget_purpose)
         expected = editorial_route(
             stage,
             repair_phase=repair_phase,
             rewrite_version=rewrite_version,
             correction_version=correction_version,
         )
-        cost_day = now.astimezone(JST).date().isoformat()
-        trial = openai_editorial()
-        window_shared = not simulated and _is_window_shared_store(self.store)
+        is_window = window(self.store) is not None
+        verified_manual = False
+        window_shared = False
         window_run_id = ""
+        if not simulated:
+            if purpose == "manual":
+                if not is_window or not _is_window_shared_store(self.store):
+                    raise Hold("PURPOSE_DENIED")
+                window_run_id, cost_day = _verified_window_shared(self.store)
+                verified_manual = True
+                window_shared = True
+            elif purpose == "daily":
+                if is_window or self.store.settings.purpose not in ("daily", "early"):
+                    raise Hold("PURPOSE_DENIED")
+                cost_day = now.astimezone(JST).date().isoformat()
+            else:
+                cost_day = real_now(self.store, now).astimezone(JST).date().isoformat()
+        else:
+            cost_day = now.astimezone(JST).date().isoformat()
+        trial = openai_editorial()
         if trial:
             io = rehearsal.get()
             if io is not None:
                 authorized = io.store is self.store and self.store.settings == OperationsLedger(
                     "early"
                 )
-                from pjt03.operations.owner_window import window
-
-                if authorized and window(self.store):
+                if authorized and is_window:
                     try:
                         self.store.check()
                         binding = self.store.get("SETUP", "READY")
@@ -682,10 +771,7 @@ class Budget:
                         raise Hold("PERMISSION_CHANGED") from None
                     if not binding or "paused" in binding or "revoked" in binding:
                         raise Hold("PERMISSION_CHANGED")
-                    development = True
                     cost_day = io.store.run.clock.now().astimezone(JST).date().isoformat()
-                    if window_shared:
-                        window_run_id, _ = _verified_window_shared(self.store)
             else:
                 authorized = _scheduled_store.get() is self.store
                 if authorized and not temporary_limits(cost_day):
@@ -695,10 +781,9 @@ class Budget:
             selected = expected
         else:
             selected = _approved_route(stage, route)
-        if window_shared and not window_run_id:
-            window_run_id, _ = _verified_window_shared(self.store)
         amount = selected.micros(self.max_inputs, self.max_outputs)
         now_ms = millis(now)
+        stop_now_ms = millis(real_now(self.store, now))
         pk = ("EDIT#" if simulated else "PROBE#") + day.isoformat()
         if review_version is not None and (
             stage != "check" or simulated or type(review_version) is not int or review_version < 1
@@ -791,27 +876,27 @@ class Budget:
             # completed failure forever or send the same correction again.
             prior = self.store.get(pk, Attempt(pk, key, run["attempt_no"]).sk)
             raise Hold(prior.get("reason") or "ROUTE_BLOCKED")
-        if type(self.store.settings) is OperationsLedger:
-            # Historical owner probes use an isolated run partition but share TOTAL.
-            development = bool(
-                development
-                or self.store.settings.purpose == "rehearsal"
-                or self.store.partition(pk).removeprefix("DAILY#") != pk
-            )
+        if not simulated and has_legacy_daily_probe_day(self.store, cost_day):
+            raise Hold("BUDGET_BLOCKED")
         dev_stop = None
         stop_row = None
+        unchanged: list[tuple[str, str, int | None]] = []
         if not simulated:
-            if development and type(self.store.settings) is OperationsLedger:
+            if purpose in ("dev", "manual") and type(self.store.settings) is OperationsLedger:
                 scope = "dev_" + selected.provider
-                dev_stop = self.store.get("PROBE_STOP", scope) or dict(pk="PROBE_STOP", sk=scope)
-                if dev_stop.get("stopped"):
+                existing_dev_stop = self.store.get("PROBE_STOP", scope)
+                if existing_dev_stop.get("stopped"):
                     raise Hold("ROUTE_BLOCKED")
-                if dev_stop.get("retry_at", 0) > now_ms:
+                if existing_dev_stop.get("retry_at", 0) > stop_now_ms:
                     raise Hold("RETRY_BLOCKED")
+                if purpose == "dev":
+                    dev_stop = existing_dev_stop or dict(pk="PROBE_STOP", sk=scope)
+                else:
+                    unchanged.append(("PROBE_STOP", scope, existing_dev_stop.get("revision")))
             stop_row = self.store.get("PROBE_STOP", selected.provider) or dict(
                 pk="PROBE_STOP", sk=selected.provider, stopped=False
             )
-            if stop_row.get("retry_at", 0) > now_ms:
+            if stop_row.get("retry_at", 0) > stop_now_ms:
                 raise Hold("RETRY_BLOCKED")
             if stop_row.get("stopped"):
                 reason = stop_row.get("reason")
@@ -820,6 +905,7 @@ class Budget:
                     if reason in ("AUTH_BLOCKED", "BILLING_BLOCKED", "COST_OVERRUN")
                     else "ROUTE_BLOCKED"
                 )
+        run_now_ms = stop_now_ms if (is_window or run.get("retry_at_clock") == "real") else now_ms
         rollover_record = None
         rollover_sk = run.get("rollover_cancel_sk")
         if rollover_sk is not None:
@@ -829,7 +915,7 @@ class Budget:
                 raise TerminalHold("OUTCOME_UNKNOWN")
             if run["attempt_no"] >= 3:
                 raise TerminalHold("RETRY_BLOCKED")
-            if now_ms < run.get("retry_at", 0):
+            if run_now_ms < run.get("retry_at", 0):
                 raise Hold("RETRY_BLOCKED")
             expected_sk = _rollover_cancel_sk(key, run["attempt_no"])
             if rollover_sk != expected_sk:
@@ -875,7 +961,7 @@ class Budget:
             if (
                 run["status"] not in ("READY", "WAITING")
                 or run["attempt_no"] >= 3
-                or now_ms < run.get("retry_at", 0)
+                or run_now_ms < run.get("retry_at", 0)
             ):
                 raise Hold("RETRY_BLOCKED")
             if window_shared and run["status"] == "WAITING" and run["attempt_no"] > 0:
@@ -923,7 +1009,7 @@ class Budget:
             check_provider_totals(total)
             if (
                 selected.provider == "google"
-                and not development
+                and purpose == "daily"
                 and not simulated
                 and self.store.settings == OperationsLedger("early")
                 and day == date(2026, 12, 23)
@@ -942,9 +1028,9 @@ class Budget:
                 total,
                 selected.provider,
                 amount,
-                development=development,
+                purpose=purpose or "dev",
                 day=None if simulated else cost_day,
-                manual=bool(window_run_id),
+                verified_manual=verified_manual,
             )
             provider["reserved"] += amount
         total["reserved_micro_usd"] += amount
@@ -962,7 +1048,7 @@ class Budget:
             rollover_record.update(
                 consumed=True,
                 successor_attempt_no=run["attempt_no"],
-                consumed_at=now_ms,
+                consumed_at=stop_now_ms,
                 successor_cost_day=cost_day,
             )
         token = (
@@ -988,16 +1074,18 @@ class Budget:
             route=asdict(selected),
             request_hash=request_hash,
             cost_day=cost_day,
-            reserved_at=now_ms,
+            reserved_at=stop_now_ms,
             max_output=self.max_outputs,
             reserved_micro_usd=amount,
             status="RESERVED",
             simulated=simulated,
         )
+        if not simulated:
+            attempt["budget_purpose"] = purpose
         if trial:
             attempt["editorial_trial"] = True
         if type(self.store.settings) is OperationsLedger:
-            attempt["development"] = development
+            attempt["development"] = purpose == "dev"
         if repair_phase is not None:
             attempt.update(repair_phase=repair_phase, repair_policy=REPAIR_POLICY)
         if correction_version is not None:
@@ -1012,11 +1100,14 @@ class Budget:
         if dev_stop is not None:
             changes.append(dev_stop)
         if stage == "article":
-            slot_key = (
-                "DRAFTS" if simulated else draft_slot_key(self.store, day, development=development)
-            )
+            slot_key = "DRAFTS" if simulated else draft_slot_key(self.store, day, purpose=purpose)
             slots = self.store.get(pk, slot_key) or dict(pk=pk, sk=slot_key, events=[])
-            if event_id not in slots["events"]:
+            started = set(slots["events"])
+            legacy_slots = {}
+            if not simulated and purpose == "manual":
+                legacy_slots = self.store.get(pk, "DEV_DRAFTS")
+                started.update(legacy_slots.get("events", ()))
+            if event_id not in started:
                 active_supply = _owner_supply.get()
                 allow_owner_supply = False
                 if active_supply is not None:
@@ -1029,6 +1120,7 @@ class Budget:
                         raise Hold("ROUTE_DENIED")
                     if (
                         not simulated
+                        and purpose == "manual"
                         and rewrite_version is None
                         and correction_version is None
                         and repair_phase in (None, "initial")
@@ -1036,14 +1128,17 @@ class Budget:
                         if _owner_window_state(self.store, day) != "eligible":
                             raise Hold("ROUTE_DENIED")
                         allow_owner_supply = True
-                if len(slots["events"]) >= MAX_DRAFT_EVENTS and (
+                if len(started) >= MAX_DRAFT_EVENTS and (
                     simulated
-                    or (development and not allow_owner_supply)
+                    or purpose == "dev"
+                    or (purpose == "manual" and not allow_owner_supply)
                     or not budgeted_supply(self.store.settings, day)
                 ):
                     raise Hold("DRAFT_LIMIT")
                 slots["events"].append(event_id)
                 changes.append(slots)
+                if not simulated and purpose == "manual":
+                    unchanged.append((pk, "DEV_DRAFTS", legacy_slots.get("revision")))
         if window_shared:
             # The limits above belong to cost_day. Never save them after midnight.
             io = rehearsal.get()
@@ -1051,7 +1146,7 @@ class Budget:
             if io is None or io.store is not self.store or wall.date().isoformat() != cost_day:
                 raise Hold("PERMISSION_CHANGED")
             io.check_send()
-        self._commit(*changes)
+        self._commit(*changes, unchanged=tuple(unchanged))
         return ticket
 
     def settle(
@@ -1112,6 +1207,10 @@ class Budget:
         if stop_route and outcome in ("DONE", "TEMPORARY_FAILURE"):
             raise Hold("INVALID_OUTCOME")
         at = millis(now)
+        stop_at_ms = millis(real_now(self.store, now))
+        from pjt03.operations.owner_window import window
+
+        is_window = window(self.store) is not None
         simulated = row.get("simulated", True)
         route = Route(**row["route"])
         if outcome in ("DONE", "CHARGED_FAILURE"):
@@ -1142,6 +1241,8 @@ class Budget:
             actual = 0
         total_pk = ("DAY#" if simulated else "PROBE_DAY#") + row["cost_day"]
         total = self.store.get(total_pk, "TOTAL")
+        if not total:
+            raise Hold("BUDGET_BLOCKED")
         total["reserved_micro_usd"] -= row["reserved_micro_usd"]
         total["spent_micro_usd"] += actual
         if type(self.store.settings) is OperationsLedger and "providers" in total:
@@ -1171,8 +1272,17 @@ class Budget:
             and ticket.number < 3
             and row.get("repair_phase") not in ("repair", "editor_check", "targeted")
         ):
-            run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
+            if is_window:
+                run.update(
+                    status="WAITING",
+                    retry_at=max((stop_at_ms // 900000 + 1) * 900000, retry_at),
+                    retry_at_clock="real",
+                )
+            else:
+                run.pop("retry_at_clock", None)
+                run.update(status="WAITING", retry_at=max((at // 900000 + 1) * 900000, retry_at))
         else:
+            run.pop("retry_at_clock", None)
             run.update(status="SETTLED" if outcome == "DONE" and not stop_route else "STOPPED")
         pending.pop("active")
         changes = [run, row, total, pending]
@@ -1186,7 +1296,11 @@ class Budget:
                 raise Hold("INVALID_OUTCOME")
             changes.append(resolution)
         scope = route.provider
-        if row.get("development") and reason not in ("AUTH_BLOCKED", "BILLING_BLOCKED"):
+        if (
+            type(self.store.settings) is OperationsLedger
+            and row_budget_purpose(row) == "dev"
+            and reason not in ("AUTH_BLOCKED", "BILLING_BLOCKED")
+        ):
             scope = "dev_" + scope
         if not simulated and outcome == "TEMPORARY_FAILURE":
             pause = self.store.get("PROBE_STOP", scope) or dict(
@@ -1199,7 +1313,7 @@ class Budget:
             stop_row.update(
                 stopped=True,
                 reason=reason or stop_row.get("reason") or "ROUTE_BLOCKED",
-                stopped_at=at,
+                stopped_at=stop_at_ms,
             )
             changes.append(stop_row)
         self._commit(*changes)

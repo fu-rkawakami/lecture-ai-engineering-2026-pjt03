@@ -77,6 +77,7 @@ def search():
             Mock(return_value="private-key"),
             policy=policy,
             send=Mock(return_value=response()),
+            budget_purpose="daily",
         )
 
 
@@ -740,7 +741,13 @@ def test_web_overrun_stops_only_search_and_resume_keeps_ledger(search, partial):
     budget = Budget(search.store, search.limit_micro_usd, 128, 128)
     for stage in ("select", "check"):
         task = budget.reserve(
-            search.day, search.clock.now(), "event", stage, "fixed", simulated=False
+            search.day,
+            search.clock.now(),
+            "event",
+            stage,
+            "fixed",
+            simulated=False,
+            budget_purpose="daily",
         )
         budget.settle(task, search.clock.now(), "CANCELLED")
     key = ("PROBE#2027-02-08", "TRY#WEB#ja")
@@ -769,7 +776,7 @@ def test_diagnostic_overrun_does_not_disable_regular_search(search):
     output[:0] = [output[0]] * 25
     search.send.return_value = wire
     with pytest.raises(Hold, match="COST_OVERRUN"):
-        search._request("TRY#WEB#DIAGNOSTIC#ONCE", "diagnostic")
+        search._request("TRY#WEB#DIAGNOSTIC#ONCE", "diagnostic", budget_purpose="dev")
     assert search.store.get("PROBE_STOP", "dev_web_search")["stopped"]
     search.send.return_value = response()
     search("ja")

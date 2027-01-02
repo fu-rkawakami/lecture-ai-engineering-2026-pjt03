@@ -14,11 +14,14 @@ from pjt03.daily.harvest import DAILY_START
 from pjt03.run_control.allocations import (
     effective_limit,
     extend_share,
+    has_legacy_daily_probe_day,
     provider_limit,
     reserve_share,
+    row_budget_purpose,
     settle_share,
+    validate_budget_purpose,
 )
-from pjt03.run_control.costs import ROUTES, check_provider_totals
+from pjt03.run_control.costs import ROUTES, TerminalHold, check_provider_totals
 from pjt03.run_control.model_policy import Decision, classify_failure
 
 from .parsers import citations
@@ -316,6 +319,7 @@ class Search:
     key: Callable[[], str] = field(repr=False)
     policy: SearchPolicy | None = None
     send: Callable[[dict, str], models.WireReply] = field(default=send_search, repr=False)
+    budget_purpose: str | None = None
 
     def _check(self, *, reservation=None):
         from pjt03.operations.owner_window import window
@@ -367,16 +371,22 @@ class Search:
             rows.append(stop)
         return rows
 
-    def _reserve(self, sk, query):
+    def _reserve(self, sk, query, *, budget_purpose: str | None = None):
         now, (requested, cap), binding = self._check()
+        purpose = self.budget_purpose if budget_purpose is None else budget_purpose
+        purpose = validate_budget_purpose(purpose)
+        if purpose not in ("daily", "dev"):
+            raise Hold("PURPOSE_DENIED")
+        development = purpose == "dev"
         body = search_body(query, requested=requested)
         pk = "PROBE#" + self.day.isoformat()
         old = self.store.get(pk, sk)
         if old:
             raise Hold("ALREADY_SETTLED" if old["status"] == "SETTLED" else "OUTCOME_UNKNOWN")
-        development = sk.startswith("TRY#WEB#DIAGNOSTIC#")
-        stops = self._stops(now, development)
         cost_day = now.date().isoformat()
+        if has_legacy_daily_probe_day(self.store, cost_day):
+            raise Hold("BUDGET_BLOCKED")
+        stops = self._stops(now, development)
         total_pk = "PROBE_DAY#" + cost_day
         total = self.store.get(total_pk, "TOTAL") or dict(
             pk=total_pk,
@@ -398,7 +408,7 @@ class Search:
             total, "openai", day=cost_day
         ):
             raise Hold("BUDGET_BLOCKED")
-        reserve_share(total, "openai", amount, development=development, day=cost_day)
+        reserve_share(total, "openai", amount, purpose=purpose, day=cost_day)
         account["reserved"] += amount
         total["reserved_micro_usd"] += amount
         row = dict(
@@ -407,6 +417,7 @@ class Search:
             stage="web_search",
             requested_actions=body["max_tool_calls"],
             action_cap=cap,
+            budget_purpose=purpose,
             development=development,
             event_id=digest(encoded([pk, sk])),
             route=asdict(ROUTE),
@@ -434,15 +445,15 @@ class Search:
             max(OUTPUT_LIMIT, usage.outputs if usage else 0),
         )
         total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        if not total:
+            raise Hold("BUDGET_BLOCKED")
         extra = ceiling - row["reserved_micro_usd"]
-        if "development" in row:
-            extend_share(total, "openai", extra, development=row["development"])
+        extend_share(total, "openai", extra, row=row)
         total["reserved_micro_usd"] += extra
         total["providers"]["openai"]["reserved"] += extra
         row.update(reason="COST_OVERRUN", reserved_micro_usd=ceiling)
-        stop = self.store.get(
-            "PROBE_STOP", "dev_web_search" if row.get("development") else "web_search"
-        )
+        is_dev = row_budget_purpose(row) == "dev"
+        stop = self.store.get("PROBE_STOP", "dev_web_search" if is_dev else "web_search")
         stop.update(stopped=True, reason=row["reason"], stopped_at=row["finished_at"])
         self.store.commit(row, total, stop)
 
@@ -458,6 +469,8 @@ class Search:
             self.store.commit(row)
             return
         total = self.store.get("PROBE_DAY#" + row["cost_day"], "TOTAL")
+        if not total:
+            raise Hold("BUDGET_BLOCKED")
         actual = 0
         if usage:
             actual = ROUTE.micros(usage.inputs, usage.outputs) + count * TOOL_MICROS
@@ -478,10 +491,11 @@ class Search:
             row.update(reason="COST_OVERRUN", outcome="CHARGED_FAILURE")
         if result.stop or result.retry_at or row["reason"] == "COST_OVERRUN":
             # Keep genuine authorization and billing failures account-wide.
+            is_dev = row_budget_purpose(row) == "dev"
             scope = (
                 "openai"
                 if result.reason in ("AUTH_BLOCKED", "BILLING_BLOCKED")
-                else ("dev_web_search" if row.get("development") else "web_search")
+                else ("dev_web_search" if is_dev else "web_search")
             )
             stop = self.store.get("PROBE_STOP", scope)
             if result.stop or row["reason"] == "COST_OVERRUN":
@@ -496,12 +510,12 @@ class Search:
             raise Hold("ROUTE_DENIED")
         return self._request("TRY#WEB#" + language, QUERIES[language])
 
-    def _request(self, sk, query, *, guard=None):
+    def _request(self, sk, query, *, guard=None, budget_purpose: str | None = None):
         """Shared reservation and single send for fixed, locally defined requests."""
         if guard:
             guard()
         try:
-            row, body = self._reserve(sk, query)
+            row, body = self._reserve(sk, query, budget_purpose=budget_purpose)
         except Conflict:
             raise Hold("RESERVATION_CONFLICT") from None
         try:
@@ -515,9 +529,13 @@ class Search:
             if guard:
                 guard()
             now, _, _ = self._check(reservation=row)
-            if now.date().isoformat() != row["cost_day"]:
+            reserved_d = date.fromisoformat(row["cost_day"])
+            observed_d = now.date()
+            if observed_d < reserved_d:
+                raise TerminalHold("RESERVATION_DAY_CHANGED")
+            if observed_d > reserved_d:
                 raise Hold("RESERVATION_DAY_CHANGED")
-            self._stops(now, row["development"])
+            self._stops(now, row_budget_purpose(row) == "dev")
         except Hold as exc:
             self._settle(row, Decision("CANCELLED", exc.reason))
             raise

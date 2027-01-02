@@ -34,11 +34,13 @@ from pjt03.run_control.costs import (
     MAX_DRAFT_EVENTS,
     NEON,
     SOL,
+    budget_purpose_for_store,
     budgeted_supply,
     can_repair,
-    draft_slot_key,
     editorial_route,
     owner_window_supply,
+    retry_waiting,
+    started_draft_events,
 )
 from pjt03.run_control.policy import LEASE_MS
 
@@ -112,7 +114,7 @@ def _night(desk, day):
     now = desk.now()
     if run.get("state") in ("DONE", "PARTIAL", "FAILED"):
         return run
-    if millis(now) < max(run.get("until", 0), run.get("retry_at", 0)):
+    if millis(now) < run.get("until", 0) or retry_waiting(store, now, run):
         return dict(state="WAITING", reason=run.get("reason", ""), retry_at=run.get("retry_at", 0))
     run.update(state="RUNNING", owner=uuid4().hex, until=millis(now) + LEASE_MS)
     store.commit(run)
@@ -234,8 +236,8 @@ def _night(desk, day):
         resumed = [r for r in existing if r.get("night_pass", {}).get("day") == key]
         # An interrupted event may still be eligible. Replaying its cache uses
         # its original slot. Budget.reserve enforces the limit atomically.
-        started = store.get("PROBE#" + key, draft_slot_key(store, day)).get("events", ())
-        elsewhere = len(set(started).difference(eligible))
+        started = started_draft_events(store, day, purpose=budget_purpose_for_store(store))
+        elsewhere = len(started.difference(eligible))
         limit = desk.review_limit(day)
         budgeted = budgeted_supply(store.settings, day)
         capacity = count if budgeted else max(0, MAX_DRAFT_EVENTS - elsewhere)
@@ -479,6 +481,7 @@ def _night(desk, day):
             run["generation_counts"] = pipeline.generation_counts(rows, checked)
             run["validation_counts"] = pipeline.validation_counts(rows, checked)
     except HarvestError as exc:
+        run.pop("retry_at_clock", None)
         run.update(
             state="WAITING" if exc.retry_at and not exc.block else "FAILED",
             retry_at=exc.retry_at,
@@ -486,6 +489,10 @@ def _night(desk, day):
         )
     except Pause as exc:
         run.update(state="WAITING", reason=exc.reason, retry_at=exc.retry_at)
+        if exc.real_clock:
+            run["retry_at_clock"] = "real"
+        else:
+            run.pop("retry_at_clock", None)
     route_outcomes.capture(store, run, tally)
     run.update(until=0, finished=millis(desk.now()))
     store.commit(run)

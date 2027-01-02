@@ -15,7 +15,13 @@ def test_development_limit_does_not_block_daily_work(isolated):
 
     def reserve(key, dev):
         return b.reserve(
-            clock.at.date(), clock.at, key, "article", key, simulated=False, development=dev
+            clock.at.date(),
+            clock.at,
+            key,
+            "article",
+            key,
+            simulated=False,
+            budget_purpose="dev" if dev else "daily",
         )
 
     t = reserve("test", True)
@@ -48,7 +54,7 @@ def test_cancellation_and_aggregate_guard(isolated):
             "question",
             "request",
             simulated=False,
-            development=dev,
+            budget_purpose="dev" if dev else "daily",
         )
 
     t = reserve(1, True)
@@ -77,8 +83,12 @@ def test_legacy_usage_is_not_relabelled(isolated):
     )
     b = Budget(store, 4_000_000, 8192, 16384)
     with pytest.raises(Hold, match="BUDGET_BLOCKED"):
-        b.reserve(clock.at.date(), clock.at, "a", "article", "x", simulated=False, development=True)
-    b.reserve(clock.at.date(), clock.at, "b", "article", "y", simulated=False)
+        b.reserve(
+            clock.at.date(), clock.at, "a", "article", "x", simulated=False, budget_purpose="dev"
+        )
+    b.reserve(
+        clock.at.date(), clock.at, "b", "article", "y", simulated=False, budget_purpose="daily"
+    )
     g = call(isolated, "admin/costs")["allocation"]["google"]
     assert g["unallocated"]["reserved"] == 100000
     assert g["daily"]["reserved"] == 135168
@@ -89,13 +99,15 @@ def test_development_overrun_and_slots_are_isolated(isolated):
     store, clock = isolated
     budget = Budget(store, 4000000, 8192, 8192)
     day = clock.at.date()
-    t = budget.reserve(day, clock.at, "example", "article", "r", simulated=False, development=True)
+    t = budget.reserve(
+        day, clock.at, "example", "article", "r", simulated=False, budget_purpose="dev"
+    )
     budget.settle(t, clock.at, "CHARGED_FAILURE", usage=Usage(8192, 9000, 0, 0, 0))
     assert store.get("PROBE_STOP", "dev_google")["stopped"]
     assert not store.get("PROBE_STOP", "google").get("stopped")
     with pytest.raises(Hold, match="ROUTE_BLOCKED"):
-        budget.reserve(day, clock.at, "new", "article", "r", simulated=False, development=True)
-    budget.reserve(day, clock.at, "live", "article", "r", simulated=False)
+        budget.reserve(day, clock.at, "new", "article", "r", simulated=False, budget_purpose="dev")
+    budget.reserve(day, clock.at, "live", "article", "r", simulated=False, budget_purpose="daily")
     assert store.get("PROBE#" + day.isoformat(), "DRAFTS")["events"] == ["live"]
 
 
@@ -106,7 +118,7 @@ def test_dated_google_development_grant_does_not_borrow_daily_capacity(isolated)
 
     def reserve(name):
         return budget.reserve(
-            day, clock.at, name, "article", name, simulated=False, development=True
+            day, clock.at, name, "article", name, simulated=False, budget_purpose="dev"
         )
 
     budget.settle(reserve("first"), clock.at, "UNKNOWN")
