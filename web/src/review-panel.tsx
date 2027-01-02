@@ -4,6 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import legacyTopics from "../../config/topics.json";
 import { lectures } from "./meta";
 import type { Draft, Question, ReviewArticle } from "./review-model";
+import type { RowUnsavedIndicator } from "./operations-drafts";
 import { toneOfStatus, unknownDay } from "./review-queue";
 import { storySections } from "./story-sections";
 import { sixFields } from "./article-format";
@@ -30,10 +31,11 @@ export function Explanation({ children }: { children: ReactNode }) {
   return <p className="text-sm text-slate-600">{children}</p>;
 }
 
-export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, publication, flagCount, warnings }: {
+export function ReviewSummary({ status, title, primary, origin, date, version, position, reserve, publication, flagCount, warnings, unsaved }: {
   status: string; title: string; primary: number | null; origin: string;
   date: string; version: number; position?: string; reserve?: string; publication?: string; flagCount?: number;
   warnings?: { open: number; evidence: number; numbers: number; fix: number };
+  unsaved?: RowUnsavedIndicator;
 }) {
   const ready = ["READY", "CARRIED", "REAPPROVE"].includes(status);
   const showFlags = Boolean(flagCount && flagCount > 0 && (ready || status === "HELD"));
@@ -47,6 +49,8 @@ export function ReviewSummary({ status, title, primary, origin, date, version, p
         <span className={ui.byline}>
           <b>{origin}</b>{primary != null && <span>第{primary}回</span>}
           <span>原稿 v{version}</span>
+          {unsaved === "edit" && <b className={ui.unsaved}>未保存</b>}
+          {unsaved === "memo" && <b className={ui.drafting}>入力中</b>}
           {status === "APPROVED" && position && <span>{position}</span>}
           {reserve && <b className={ui.reserve}>{reserve}</b>}
           {showFlags && <b className={ui.flagged}>要照合 {flagCount}件</b>}

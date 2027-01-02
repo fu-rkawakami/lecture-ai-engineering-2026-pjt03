@@ -23,6 +23,7 @@ import {
   type DecisionChoice,
 } from "./correction-model";
 import { ChangePreview } from "./review";
+import type { CorrectionDraft } from "./operations-drafts";
 import type { SendCorrection } from "./review-model";
 import { Button } from "./ui/button";
 import styles from "./operations.module.css";
@@ -47,6 +48,8 @@ export function CorrectionPanel({
   editingDirect = false,
   onRefresh,
   onUnsentChange,
+  draft,
+  onDraftChange,
 }: {
   item: AdminCorrectionArticle;
   sendCorrection?: SendCorrection;
@@ -55,6 +58,8 @@ export function CorrectionPanel({
   editingDirect?: boolean;
   onRefresh?: () => void;
   onUnsentChange?: (dirty: boolean) => void;
+  draft?: CorrectionDraft;
+  onDraftChange?: (next: CorrectionDraft | null) => void;
 }) {
   const uid = useId();
   const fields = correctionLabels(item);
@@ -64,8 +69,37 @@ export function CorrectionPanel({
   const containsDiscussion = activeItems.some(p => p.field === "discussion");
   const psetKey = pset?.state === "READY_TO_REVIEW" ? pset.id : "";
 
-  const [decisions, setDecisions] = useState<Record<string, DecisionChoice | undefined>>({});
-  const [instruction, setInstruction] = useState("");
+  const [localDecisions, setLocalDecisions] = useState<Record<string, DecisionChoice | undefined>>({});
+  const [localInstruction, setLocalInstruction] = useState("");
+  const controlled = Boolean(onDraftChange);
+  const decisions: Record<string, DecisionChoice | undefined> = controlled
+    ? (psetKey && draft?.proposalSetId === psetKey ? draft.decisions : {})
+    : localDecisions;
+  const instruction = controlled
+    ? (psetKey && draft?.proposalSetId === psetKey ? draft.instruction : "")
+    : localInstruction;
+
+  function applyDraft(nextDecisions: Record<string, DecisionChoice | undefined>, nextInstruction: string) {
+    if (!controlled) {
+      setLocalDecisions(nextDecisions);
+      setLocalInstruction(nextInstruction);
+      return;
+    }
+    const cleaned: Record<string, DecisionChoice> = {};
+    for (const [id, choice] of Object.entries(nextDecisions)) {
+      if (choice === "accept" || choice === "skip") cleaned[id] = choice;
+    }
+    if (!psetKey || (Object.keys(cleaned).length === 0 && nextInstruction.length === 0)) {
+      onDraftChange?.(null);
+    } else {
+      onDraftChange?.({
+        proposalSetId: psetKey,
+        decisions: cleaned,
+        instruction: nextInstruction,
+      });
+    }
+  }
+
   const [feedback, setFeedback] = useState<{
     tone: "action" | "stop";
     text: string;
@@ -76,13 +110,21 @@ export function CorrectionPanel({
   // Keep idempotency keys per logical submission so 503/network retries reuse the exact key.
   const proposalKeyRef = useRef<{ version: number; key: string } | null>(null);
   const revisionKeyRef = useRef<{ psetId: string; version: number; sig: string; key: string } | null>(null);
+  const prevPsetKeyRef = useRef(psetKey);
 
   useEffect(() => {
-    setDecisions({});
-    setInstruction("");
-    revisionKeyRef.current = null;
-    onUnsentChange?.(false);
-  }, [psetKey]);
+    if (prevPsetKeyRef.current !== psetKey) {
+      prevPsetKeyRef.current = psetKey;
+      revisionKeyRef.current = null;
+      if (!controlled) {
+        setLocalDecisions({});
+        setLocalInstruction("");
+      } else if (draft && draft.proposalSetId !== psetKey) {
+        onDraftChange?.(null);
+      }
+      onUnsentChange?.(false);
+    }
+  }, [psetKey, controlled, draft, onDraftChange, onUnsentChange]);
 
   useEffect(() => {
     setFeedback(null);
@@ -186,8 +228,7 @@ export function CorrectionPanel({
     if ("cancelled" in res) return;
     if (res.ok) {
       revisionKeyRef.current = null;
-      setDecisions({});
-      setInstruction("");
+      applyDraft({}, "");
       setFeedback(null);
       onUnsentChange?.(false);
       return;
@@ -198,8 +239,7 @@ export function CorrectionPanel({
     } else if (res.status === 409) {
       const discard = shouldDiscardSelectionsOnConflict(res.code);
       if (discard) {
-        setDecisions({});
-        setInstruction("");
+        applyDraft({}, "");
         onUnsentChange?.(false);
       }
       setFeedback({
@@ -326,7 +366,7 @@ export function CorrectionPanel({
                 type="button"
                 variant="outline"
                 disabled={reloadRequired || containsDiscussion}
-                onClick={() => setDecisions(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "accept"])))}
+                onClick={() => applyDraft(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "accept"])), instruction)}
               >
                 すべて採用
               </Button>
@@ -334,10 +374,22 @@ export function CorrectionPanel({
                 type="button"
                 variant="outline"
                 disabled={reloadRequired}
-                onClick={() => setDecisions(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "skip"])))}
+                onClick={() => applyDraft(Object.fromEntries(activeItems.map((p) => [p.proposal_id, "skip"])), instruction)}
               >
                 すべて見送り
               </Button>
+              {hasUnsent && !reloadRequired && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    revisionKeyRef.current = null;
+                    applyDraft({}, "");
+                  }}
+                >
+                  選択をリセット
+                </Button>
+              )}
             </div>
           </div>
 
@@ -369,7 +421,7 @@ export function CorrectionPanel({
                         value="accept"
                         disabled={containsDiscussion}
                         checked={isAccept}
-                        onChange={() => setDecisions((prev) => ({ ...prev, [p.proposal_id]: "accept" }))}
+                        onChange={() => applyDraft({ ...decisions, [p.proposal_id]: "accept" }, instruction)}
                       />
                       採用
                     </label>
@@ -379,7 +431,7 @@ export function CorrectionPanel({
                         name={`${uid}-proposal-${p.proposal_id}`}
                         value="skip"
                         checked={isSkip}
-                        onChange={() => setDecisions((prev) => ({ ...prev, [p.proposal_id]: "skip" }))}
+                        onChange={() => applyDraft({ ...decisions, [p.proposal_id]: "skip" }, instruction)}
                       />
                       見送り
                     </label>
@@ -434,7 +486,7 @@ export function CorrectionPanel({
               aria-invalid={evaluated.instructionTooLong || undefined}
               aria-describedby={`${uid}-instruction-help${evaluated.instructionTooLong ? ` ${uid}-instruction-error` : ""}`}
               placeholder="例：要約の第1文の語尾を「〜と報告しています」に整えてください。"
-              onChange={(e) => setInstruction(e.target.value)}
+              onChange={(e) => applyDraft(decisions, e.target.value)}
             />
             <p id={`${uid}-instruction-help`} className={ui.correctionHint}>
               全案を見送って追加指示だけで依頼する場合は、提案対象の<strong>項目名と文番号</strong>を明記してください（曖昧な場合は変更されません）。個人情報・秘密情報・禁止語は入力しないでください。

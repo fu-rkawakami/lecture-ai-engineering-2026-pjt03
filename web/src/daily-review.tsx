@@ -1,6 +1,6 @@
 import { freshnessHours, freshnessLabel } from "./freshness";
 import { damaged, draftStatus, publicationLabel, reserveLabel, slotStatus, warningCounts } from "./review-queue";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { canHideDamagedDraft, isSix, reapprovalOf, sixFields, sixKeys, validSixText } from "./article-format";
 import { ExternalLink } from "lucide-react";
 import { Explanation, ReviewContent, ReviewSummary } from "./review-panel";
@@ -8,6 +8,19 @@ import {
   canDirectEditHold, hasMalformedCorrection, isCorrectionArticle,
 } from "./correction-model";
 import { CorrectionPanel, LastRevisionPanel } from "./correction-panel";
+import {
+  activeProposalSetIdOf,
+  editorInputKind,
+  hasCorrectionDraft,
+  operationsDraftKey,
+  rowUnsavedIndicator,
+  setCorrectionDraft,
+  setDecisionReasonDraft,
+  setEditorDraft,
+  type EditorDraft,
+  type OperationsDraftStore,
+  type RowDraft,
+} from "./operations-drafts";
 import { WarningPanel } from "./warning-review";
 import {
   articleFields, editableFields, questionFields, repairLabel, type Draft, type Send, type SendCorrection, type WarningReview,
@@ -23,15 +36,15 @@ import ui from "./review.module.css";
 
 type FieldValues = Record<string, string | string[] | number[]>;
 
-// What an editor holds. A reason alone cannot be saved, and stops nothing while editing is open.
-type Input = "changes" | "reason" | undefined;
+const EMPTY_VALUES: Record<string, string> = {};
 
 // `closed` keeps what was typed after the draft stopped taking edits, only to read and discard it.
-function Editor({ item, send, quiz = false, setInput, blocked, closed, unsentProposalWarning = false }: {
+function Editor({ item, send, quiz = false, draft, onDraftChange, blocked, closed, unsentProposalWarning = false }: {
   item: Draft;
   send: Send;
   quiz?: boolean;
-  setInput: (input: Input) => void;
+  draft?: EditorDraft;
+  onDraftChange: (next: EditorDraft | null) => void;
   blocked: boolean;
   closed: boolean;
   unsentProposalWarning?: boolean;
@@ -44,17 +57,26 @@ function Editor({ item, send, quiz = false, setInput, blocked, closed, unsentPro
     ]),
   );
   const [invalid, setInvalid] = useState("");
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [reason, setReason] = useState("");
+  const values = draft?.values ?? EMPTY_VALUES;
+  const reason = draft?.reason ?? "";
   const dirty = Object.keys(values).length > 0;
-  function change(values: Record<string, string>, reason: string) {
-    setValues(values);
-    setReason(reason);
-    setInput(Object.keys(values).length > 0 ? "changes" : reason.trim() ? "reason" : undefined);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const restoredOpenRef = useRef(dirty || reason.trim().length > 0);
+  useEffect(() => {
+    if (restoredOpenRef.current && detailsRef.current) {
+      detailsRef.current.open = true;
+    }
+  }, []);
+  function change(nextValues: Record<string, string>, nextReason: string) {
+    if (Object.keys(nextValues).length === 0 && nextReason.length === 0) {
+      onDraftChange(null);
+    } else {
+      onDraftChange({ values: nextValues, reason: nextReason });
+    }
   }
   const title = quiz ? "設問を編集" : "原稿を編集";
   return (
-    <details>
+    <details ref={detailsRef}>
       <summary>{title}{closed ? "（未保存・保存できません）" : dirty && "（未保存）"}</summary>
       <form
         autoComplete="off"
@@ -205,14 +227,25 @@ type ReviewProps = {
   // Changes after every reload, every approval and every reopening of the run.
   epoch?: number;
   sourceDisplayNames?: ReadonlyMap<string, string>;
+  rowDraft?: RowDraft;
+  onUpdateDraft?: (updater: (store: OperationsDraftStore) => OperationsDraftStore) => void;
 };
 
 export function DailyReview(props: ReviewProps) {
   return damaged(props) ? <DamagedReview {...props} /> : <ReviewForm {...props} />;
 }
 
-function DamagedReview({ item, duplicateId, send }: ReviewProps) {
-  const [reason, setReason] = useState("");
+function DamagedReview({ item, duplicateId, send, rowDraft, onUpdateDraft }: ReviewProps) {
+  const draftKey = operationsDraftKey(item, duplicateId);
+  const [localReason, setLocalReason] = useState("");
+  const reason = draftKey && onUpdateDraft ? (rowDraft?.decisionReason ?? "") : localReason;
+  const setReason = (value: string) => {
+    if (draftKey && onUpdateDraft) {
+      onUpdateDraft((store) => setDecisionReasonDraft(store, draftKey, value));
+    } else {
+      setLocalReason(value);
+    }
+  };
   const canHide = canHideDamagedDraft(item, duplicateId);
   const timed = canHide && !!item.judge;
   const timer = useReviewClock(timed, false);
@@ -248,10 +281,21 @@ function DamagedReview({ item, duplicateId, send }: ReviewProps) {
   );
 }
 
-function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily, sharedDaily, epoch, sourceDisplayNames }: ReviewProps) {
+function ReviewForm({ item, duplicateId, send, sendCorrection, pollStopped, onRefresh, daily, sharedDaily, epoch, sourceDisplayNames, rowDraft, onUpdateDraft }: ReviewProps) {
   const uid = useId();
   const q = item.question;
-  const [reason, setReason] = useState("");
+  const draftKey = operationsDraftKey(item, duplicateId);
+  const [localDraft, setLocalDraft] = useState<RowDraft>({});
+  const effectiveDraft = draftKey && onUpdateDraft ? rowDraft : localDraft;
+  const updateRowDraft = (updater: (store: OperationsDraftStore) => OperationsDraftStore) => {
+    if (draftKey && onUpdateDraft) {
+      onUpdateDraft(updater);
+    } else if (draftKey) {
+      setLocalDraft((prev) => updater({ [draftKey]: prev })[draftKey] ?? {});
+    }
+  };
+  const reason = effectiveDraft?.decisionReason ?? "";
+  const setReason = (value: string) => updateRowDraft((store) => setDecisionReasonDraft(store, draftKey, value));
   const six = isSix(item);
   const fields: Record<string, string> = six ? sixFields : articleFields;
   // The earlier approval does not count here. Everything is confirmed once more.
@@ -296,9 +340,11 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
   const { checked, decisions } = confirmation;
   const blocked = warnings?.some(w => decisions[w.id] !== "ok");
   const counts = warningCounts(warnings, decisions);
-  const [articleInput, setArticleInput] = useState<Input>();
-  const [questionInput, setQuestionInput] = useState<Input>();
-  const [unsentProposal, setUnsentProposal] = useState(false);
+  const articleInput = editorInputKind(effectiveDraft?.article);
+  const questionInput = editorInputKind(effectiveDraft?.question);
+  const activeProposalSetId = activeProposalSetIdOf(item);
+  const unsentProposal = hasCorrectionDraft(effectiveDraft, activeProposalSetId);
+  const unsaved = rowUnsavedIndicator({ key: draftKey ?? "", item, duplicateId }, effectiveDraft);
   const [claimsOpen, setClaimsOpen] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const matched = sourcesFor(item, selected);
@@ -367,7 +413,7 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
       <ReviewSummary
         status={draftStatus(item)} title={item.title} primary={item.primary}
         origin={origin} position={position} reserve={reserve} publication={publication} flagCount={item.flags?.length ?? 0}
-        warnings={counts}
+        warnings={counts} unsaved={unsaved}
         date={publication || item.approval_closed ? item.date : item.approval_day ?? item.date} version={edition}
       />
       {position && (waiting || item.publication_closed) && <p className={styles.note} data-tone="action">{position}</p>}
@@ -422,7 +468,8 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
           pollStopped={pollStopped}
           editingDirect={canEdit && (editingArticle || editingQuestion)}
           onRefresh={onRefresh}
-          onUnsentChange={setUnsentProposal}
+          draft={effectiveDraft?.correction}
+          onDraftChange={(next) => updateRowDraft((store) => setCorrectionDraft(store, draftKey, next))}
         />
       )}
       {correctionArticle?.correction.last_revision && (
@@ -591,13 +638,22 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
           closed={!canEdit}
           item={item}
           send={submit}
-          setInput={setArticleInput}
+          draft={effectiveDraft?.article}
+          onDraftChange={(next) => updateRowDraft((store) => setEditorDraft(store, draftKey, "article", next))}
           blocked={editingQuestion}
           unsentProposalWarning={unsentProposal && Boolean(correctionArticle) && item.state === "HELD"}
         />
       )}
       {(canEditQuestion || editingQuestion) && (
-        <Editor closed={!canEditQuestion} item={item} send={submit} quiz setInput={setQuestionInput} blocked={editingArticle} />
+        <Editor
+          closed={!canEditQuestion}
+          item={item}
+          send={submit}
+          quiz
+          draft={effectiveDraft?.question}
+          onDraftChange={(next) => updateRowDraft((store) => setEditorDraft(store, draftKey, "question", next))}
+          blocked={editingArticle}
+        />
       )}
       {(editingArticle || editingQuestion) && (
         <p className={styles.note} data-tone="action">{(editingArticle && !canEdit) || (editingQuestion && !canEditQuestion)
@@ -715,6 +771,11 @@ function ReviewForm({ item, send, sendCorrection, pollStopped, onRefresh, daily,
                 {label}
               </Button>
             ))}
+            {reason.trim().length > 0 && (
+              <Button type="button" variant="ghost" onClick={() => setReason("")}>
+                メモを消去
+              </Button>
+            )}
           </div>
         </div>
       )}

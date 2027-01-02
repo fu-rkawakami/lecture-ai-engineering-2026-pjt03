@@ -3132,7 +3132,9 @@ def check(browser, out, role, width, *, early=False, shared=False):
             expect(page.locator(".result-count .fresh")).to_have_text("今日の新着 2件")
             expect(page.locator(".story-card .sample-badge")).to_have_count(0)
             page.locator(".story-card .save").first.click()
-            expect(page.locator(".save-notice")).to_contain_text("再読み込みで消えます")
+            expect(page.locator(".save-notice")).to_contain_text(
+                "このブラウザの「あとで読む」に保存しました。"
+            )
             page.get_by_role("link", name=product["title"]).click()
             expect(page.locator(".article-meta .news-kind")).to_have_text("ニュース")
             expect(page.locator(".story-body")).to_have_count(0)
