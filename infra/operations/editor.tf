@@ -24,6 +24,12 @@ locals {
   }
 }
 
+resource "aws_cloudwatch_log_group" "editor" {
+  count             = local.editor ? 1 : 0
+  name              = "/aws/lambda/${local.editor_name}"
+  retention_in_days = 7
+}
+
 resource "aws_iam_role" "editor" {
   count = local.editor ? 1 : 0
   name  = local.editor_name
@@ -38,8 +44,12 @@ resource "aws_iam_role_policy" "editor" {
   role  = aws_iam_role.editor[0].name
   name  = "manual-editor"
   policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = concat(local.manual_access.editor, [local.editor_secret])
+    Version = "2012-10-17"
+    Statement = concat([{
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "${aws_cloudwatch_log_group.editor[0].arn}:log-stream:*"
+    }], local.manual_access.editor, [local.editor_secret])
   })
 }
 
@@ -62,7 +72,7 @@ resource "aws_lambda_function" "editor" {
       OPENAI_SECRET_ARN = var.openai_secret_arn
     })
   }
-  depends_on = [aws_iam_role_policy.editor]
+  depends_on = [aws_cloudwatch_log_group.editor, aws_iam_role_policy.editor]
 }
 
 resource "aws_lambda_function_event_invoke_config" "editor" {
