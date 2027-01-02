@@ -54,6 +54,10 @@ verify-reader:
 test-local:
 	sh scripts/test_local.sh $(RUN) python -m pytest --dynamodb-local -q
 
+.PHONY: test-local-shard
+test-local-shard:
+	sh scripts/test_local.sh $(RUN) python scripts/ci_checks.py --exec-shard "$(SHARD)" -- -m pytest --dynamodb-local -q
+
 lint:
 	$(RUN) ruff check src tests scripts
 	$(RUN) ruff format --check src tests scripts

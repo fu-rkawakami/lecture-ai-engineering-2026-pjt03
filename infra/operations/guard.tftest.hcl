@@ -701,14 +701,22 @@ run "private_manual_editor" {
       alltrue([for e in local.manual_scope.editor : alltrue([for k in e.keys :
         startswith(k, local.manual_run) || k == "PROBE_DAY#????-??-??" ||
         (k == "MANUAL#SETUP" && !contains(e.actions, "dynamodb:PutItem"))
-      ])])
+      ])]) &&
+      !strcontains(aws_iam_role_policy.runtime["web"].policy, "READ#") &&
+      !strcontains(aws_iam_role_policy.runtime["admin"].policy, "READ#") &&
+      !strcontains(aws_iam_role_policy.editor[0].policy, "READ#")
     )
-    error_message = "The editor must stay isolated from the schedule and cannot grant itself permission."
+    error_message = "The editor must stay isolated from the schedule, cannot grant itself permission, and unpinned roles must have no READ# grant."
   }
 }
 
 run "pinned_owner_ledger" {
   command = apply
+  # The default mock gives every role the same ARN, hiding a miswired reader.
+  override_resource {
+    target = aws_iam_role.runtime["web"]
+    values = { arn = "arn:aws:iam::000000000000:role/test-web" }
+  }
   variables {
     early               = true
     manual_enabled      = true
@@ -724,23 +732,188 @@ run "pinned_owner_ledger" {
       ]) &&
       !contains(keys(aws_lambda_function.runtime["job"].environment[0].variables), "EDITORIAL_LEDGER_ID") &&
       try(toset(one(jsondecode(aws_iam_role_policy.runtime["job"].policy).Statement).Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]), false) &&
+      alltrue([for role, p in aws_iam_role_policy.runtime :
+        try(toset(one(jsondecode(p.policy).Statement).Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]), false)
+        if !contains(["web", "admin"], role)
+      ]) &&
       alltrue([for job in aws_scheduler_schedule.job : job.state == "DISABLED"])
     )
-    error_message = "Only the three owner functions may receive the pinned ledger. The former worker must retain only logging."
+    error_message = "Only the three owner functions may receive the pinned ledger. The former workers must retain only logging."
   }
   assert {
     condition = alltrue([for policy in [
       aws_iam_role_policy.runtime["web"].policy, aws_iam_role_policy.runtime["admin"].policy, aws_iam_role_policy.editor[0].policy
       ] : strcontains(policy, "SIM#${var.editorial_ledger_id}#") && alltrue([
         for rule in jsondecode(policy).Statement : try(
-          rule.Resource == local.database && rule.Condition.Null["dynamodb:LeadingKeys"] == "false" &&
-          alltrue([for key in rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] :
-            startswith(key, "SIM#${var.editorial_ledger_id}#") || contains(["MANUAL#SETUP", "PROBE_DAY#*", "PROBE_DAY#????-??-??"], key)
-          ]), false
+          rule.Resource == local.database && rule.Condition.Null["dynamodb:LeadingKeys"] == "false" && (
+            try(alltrue([for key in rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] :
+              startswith(key, "SIM#${var.editorial_ledger_id}#") || contains(["MANUAL#SETUP", "PROBE_DAY#*", "PROBE_DAY#????-??-??"], key)
+            ]), false) ||
+            try(
+              rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] == ["READ#${var.editorial_ledger_id}#owner#STOP"] &&
+              !contains(keys(rule.Condition), "ForAllValues:StringLike"),
+              false
+            )
+          ), false
         ) if rule.Action != "secretsmanager:GetSecretValue" && !try(toset(rule.Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]), false)
       ])
     ])
-    error_message = "No owner role may retain an unscoped table grant or a wildcard across old ledgers."
+    error_message = "No owner role may retain an unscoped table grant, a wildcard across old ledgers, or any READ# key other than exact owner STOP."
+  }
+  assert {
+    condition = (
+      aws_apigatewayv2_route.http["ANY /api/admin/{proxy+}"].target == "integrations/${aws_apigatewayv2_integration.http["admin"].id}" &&
+      alltrue([for path, route in aws_apigatewayv2_route.http :
+        route.target == "integrations/${aws_apigatewayv2_integration.http["web"].id}" if path != "ANY /api/admin/{proxy+}"
+      ]) &&
+      alltrue([for role in ["web", "admin"] :
+        aws_apigatewayv2_integration.http[role].integration_uri == aws_lambda_function.runtime[role].invoke_arn
+      ])
+    )
+    error_message = "The owner APIs must call the current web and admin functions directly."
+  }
+  assert {
+    condition = (
+      aws_lambda_function.runtime["web"].handler == "bootstrap.web" &&
+      aws_lambda_function.runtime["web"].role == aws_iam_role.runtime["web"].arn &&
+      alltrue([for name, policy in aws_iam_role_policy.runtime : policy.role == aws_iam_role.runtime[name].name]) &&
+      aws_iam_role_policy.editor[0].role == aws_iam_role.editor[0].name
+    )
+    error_message = "The web function must use the reader role, and each inline policy must stay on its own role."
+  }
+  # A ledger prefix alone would also permit editing articles. Check each action and key together.
+  assert {
+    condition = try(toset(flatten([
+      for rule in jsondecode(aws_iam_role_policy.runtime["web"].policy).Statement : [
+        for pair in setproduct(
+          rule.Action,
+          coalesce(
+            try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+            try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null)
+          )
+        ) : "${pair[0]} ${pair[1]}"
+      ] if rule.Effect == "Allow" && toset(rule.Action) != toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+      ])) == toset(concat(
+      ["dynamodb:GetItem MANUAL#SETUP", "dynamodb:ConditionCheckItem MANUAL#SETUP"],
+      ["dynamodb:GetItem READ#${var.editorial_ledger_id}#owner#STOP"],
+      [for pair in setproduct(
+        ["GetItem", "Query", "ConditionCheckItem"],
+        ["OWNER_SETUP", "OWNER_CONTROL", "SETUP", "CONTROL", "NEWS", "ISSUE", "OP", "STATS"]
+      ) : "dynamodb:${pair[0]} SIM#${var.editorial_ledger_id}#${pair[1]}"],
+      [for key in ["OP", "STATS"] : "dynamodb:PutItem SIM#${var.editorial_ledger_id}#${key}"]
+    )), false)
+    error_message = "The pinned reader may write only receipts and usage, and may read only the listed owner keys plus exact STOP."
+  }
+  # Web and editor may only GetItem on exact owner STOP, with exact Effect, Resource, and Condition keys.
+  assert {
+    condition = alltrue([
+      for policy in [
+        aws_iam_role_policy.runtime["web"].policy,
+        aws_iam_role_policy.editor[0].policy,
+        ] : try(
+        one([
+          for rule in jsondecode(policy).Statement : {
+            effect    = rule.Effect
+            resource  = rule.Resource
+            actions   = toset(rule.Action)
+            cond_keys = toset(keys(rule.Condition))
+            null_keys = toset(keys(rule.Condition.Null))
+            null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
+            eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
+            keys      = rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
+            } if anytrue([for k in coalesce(
+              try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+              try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+              []
+          ) : startswith(k, "READ#")])
+          ]) == {
+          effect    = "Allow"
+          resource  = local.database
+          actions   = toset(["dynamodb:GetItem"])
+          cond_keys = toset(["Null", "ForAllValues:StringEquals"])
+          null_keys = toset(["dynamodb:LeadingKeys"])
+          null_key  = "false"
+          eq_keys   = toset(["dynamodb:LeadingKeys"])
+          keys      = ["READ#${var.editorial_ledger_id}#owner#STOP"]
+        },
+        false
+      )
+    ])
+    error_message = "Pinned web and editor STOP access must match exact Allow GetItem on exact owner STOP without extra conditions."
+  }
+  # Admin STOP access must have exact Effect, Resource, Condition keys, and isolate PutItem to strictly 4 non-TTL attributes.
+  assert {
+    condition = (
+      try(length([
+        for rule in jsondecode(aws_iam_role_policy.runtime["admin"].policy).Statement : rule
+        if anytrue([for k in coalesce(
+          try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+          try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+          []
+        ) : startswith(k, "READ#")])
+      ]) == 2, false) &&
+      try(
+        one([
+          for rule in jsondecode(aws_iam_role_policy.runtime["admin"].policy).Statement : {
+            effect    = rule.Effect
+            resource  = rule.Resource
+            actions   = toset(rule.Action)
+            cond_keys = toset(keys(rule.Condition))
+            null_keys = toset(keys(rule.Condition.Null))
+            null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
+            eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
+            keys      = rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
+            } if !contains(rule.Action, "dynamodb:PutItem") && anytrue([for k in coalesce(
+              try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+              try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+              []
+          ) : startswith(k, "READ#")])
+          ]) == {
+          effect    = "Allow"
+          resource  = local.database
+          actions   = toset(["dynamodb:GetItem", "dynamodb:ConditionCheckItem"])
+          cond_keys = toset(["Null", "ForAllValues:StringEquals"])
+          null_keys = toset(["dynamodb:LeadingKeys"])
+          null_key  = "false"
+          eq_keys   = toset(["dynamodb:LeadingKeys"])
+          keys      = ["READ#${var.editorial_ledger_id}#owner#STOP"]
+        },
+        false
+      ) &&
+      try(
+        one([
+          for rule in jsondecode(aws_iam_role_policy.runtime["admin"].policy).Statement : {
+            effect    = rule.Effect
+            resource  = rule.Resource
+            actions   = toset(rule.Action)
+            cond_keys = toset(keys(rule.Condition))
+            null_keys = toset(keys(rule.Condition.Null))
+            null_key  = rule.Condition.Null["dynamodb:LeadingKeys"]
+            null_att  = rule.Condition.Null["dynamodb:Attributes"]
+            eq_keys   = toset(keys(rule.Condition["ForAllValues:StringEquals"]))
+            keys      = rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
+            attrs     = toset(rule.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"])
+            } if contains(rule.Action, "dynamodb:PutItem") && anytrue([for k in coalesce(
+              try(rule.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"], null),
+              try(rule.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], null),
+              []
+          ) : startswith(k, "READ#")])
+          ]) == {
+          effect    = "Allow"
+          resource  = local.database
+          actions   = toset(["dynamodb:PutItem"])
+          cond_keys = toset(["Null", "ForAllValues:StringEquals"])
+          null_keys = toset(["dynamodb:LeadingKeys", "dynamodb:Attributes"])
+          null_key  = "false"
+          null_att  = "false"
+          eq_keys   = toset(["dynamodb:LeadingKeys", "dynamodb:Attributes"])
+          keys      = ["READ#${var.editorial_ledger_id}#owner#STOP"]
+          attrs     = toset(["pk", "sk", "revision", "stopped_at"])
+        },
+        false
+      )
+    )
+    error_message = "Pinned admin STOP statements must match exact Allow GetItem/ConditionCheckItem and 4-attribute PutItem on exact STOP without extra conditions."
   }
 }
 

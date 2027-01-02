@@ -8,6 +8,7 @@ import yaml
 
 _MOD = runpy.run_path(str(Path(__file__).resolve().parent.parent / "scripts" / "ci_checks.py"))
 plan, detect = _MOD["plan"], _MOD["detect"]
+parse_shard, shard_tests, ci_main = _MOD["parse_shard"], _MOD["shard_tests"], _MOD["main"]
 
 ALL = {"python": True, "infra": True, "web": True}
 NONE = {"python": False, "infra": False, "web": False}
@@ -174,6 +175,13 @@ def test_ci_workflow_contract() -> None:
     pr_types = _WORKFLOW["on"]["pull_request"]["types"]
     assert len(pr_types) == 4
     assert set(pr_types) == {"opened", "synchronize", "reopened", "edited"}
+    check = _WORKFLOW["jobs"]["check"]
+    assert check["strategy"]["fail-fast"] == "false"
+    assert check["strategy"]["matrix"]["shard"] == ["1", "2", "3", "4"]
+    check_runs = "\n".join(step.get("run", "") for step in check["steps"])
+    assert "make lint" in check_runs
+    assert "make demo" in check_runs
+    assert "make test-local-shard" in check_runs
     gate = _WORKFLOW["jobs"]["gate"]
     assert "always()" in gate["if"]
     assert len(gate["needs"]) == 5
@@ -181,6 +189,95 @@ def test_ci_workflow_contract() -> None:
     assert "github.event_name == 'workflow_dispatch' && 'Manual CI Gate'" in gate["name"]
     assert "'CI Gate'" in gate["name"]
     assert "'Branch Submission Gate'" in gate["name"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [("1/4", (1, 4)), ("4/4", (4, 4)), ("1/1", (1, 1))],
+)
+def test_parse_shard_valid(spec: str, expected: tuple[int, int]) -> None:
+    assert parse_shard(spec) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "0/4", "5/4", "1/0", "1", "1/2/3", " 1/4", "1/4 ", "a/4", "-1/4", "１/4"],
+)
+def test_parse_shard_rejects_invalid(bad: str) -> None:
+    with pytest.raises(ValueError):
+        parse_shard(bad)
+
+
+def test_shard_tests_partitions_real_tests_completely_and_disjointly() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    tests_dir = repo_root / "tests"
+    shards = [shard_tests(tests_dir, idx, 4) for idx in range(1, 5)]
+    assert all(len(s) > 0 for s in shards)
+    flat = [item for s in shards for item in s]
+    assert len(flat) == len(set(flat))
+
+    expected = sorted(
+        p.relative_to(repo_root).as_posix()
+        for p in tests_dir.rglob("*.py")
+        if p.is_file()
+        and not any(
+            part == "__pycache__" or part.startswith(".") for part in p.relative_to(tests_dir).parts
+        )
+        and (p.name.startswith("test_") or p.name.endswith("_test.py"))
+    )
+    assert sorted(flat) == expected
+
+
+def test_shard_tests_works_inside_hidden_parent_dir_and_ignores_helpers(tmp_path: Path) -> None:
+    repo = tmp_path / ".worktree" / "repo"
+    tests_dir = repo / "tests"
+    (tests_dir / "nested").mkdir(parents=True)
+    (tests_dir / ".hidden").mkdir()
+    (tests_dir / "__pycache__").mkdir()
+
+    (tests_dir / "test_big.py").write_text("x = 1\n" * 100, encoding="utf-8")
+    (tests_dir / "test_small.py").write_text("x = 1\n", encoding="utf-8")
+    (tests_dir / "nested" / "extra_test.py").write_text("x = 1\n" * 20, encoding="utf-8")
+    (tests_dir / "conftest.py").write_text("", encoding="utf-8")
+    (tests_dir / "helper.py").write_text("", encoding="utf-8")
+    (tests_dir / ".hidden" / "test_skip.py").write_text("", encoding="utf-8")
+    (tests_dir / "__pycache__" / "test_skip.py").write_text("", encoding="utf-8")
+
+    s1 = shard_tests(tests_dir, 1, 2)
+    s2 = shard_tests(tests_dir, 2, 2)
+    assert sorted(s1 + s2) == [
+        "tests/nested/extra_test.py",
+        "tests/test_big.py",
+        "tests/test_small.py",
+    ]
+    assert set(s1).isdisjoint(set(s2))
+    assert "tests/test_big.py" in s1
+    with pytest.raises(ValueError, match="no assigned test files"):
+        shard_tests(tests_dir, 4, 4)
+
+
+def test_exec_shard_runs_selected_files_and_rejects_bad_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_a.py").write_text("a = 1\n", encoding="utf-8")
+    (tests_dir / "test_b.py").write_text("b = 1\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    seen: list[list[str]] = []
+
+    def fake_run(cmd: list[str], *, check: bool = False) -> subprocess.CompletedProcess[str]:
+        assert check is False
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert ci_main(["--exec-shard", "1/2", "--", "-m", "pytest", "-q"]) == 0
+    assert len(seen) == 1
+    assert seen[0][1:5] == ["-m", "pytest", "-q", "tests/test_a.py"]
+    assert ci_main(["--exec-shard", "0/2", "--", "-m", "pytest"]) == 2
+    assert ci_main(["--unknown"]) == 2
 
 
 @pytest.mark.parametrize("script", ("ci_checks.py", "check_submission.py"))
