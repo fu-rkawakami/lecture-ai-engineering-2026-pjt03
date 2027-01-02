@@ -65,22 +65,24 @@ def test_the_permission_to_publish_ends_first(isolated, monkeypatch, pinned, use
         assert not opened.answer()["already_counted"]
         assert opened.answer()["already_counted"]
     isolated[1].at = shown
-    assert opened.refused() == REFUSED
+    # On a pinned ledger, READ#NEWS expires at the floored integer second (`shown`).
+    assert opened.refused() == (GONE if pinned else REFUSED)
     isolated[1].at = shown + PART - timedelta(milliseconds=1)
-    assert opened.refused() == REFUSED
+    assert opened.refused() == (GONE if pinned else REFUSED)
     isolated[1].at = shown + PART
     assert opened.refused() == GONE
     isolated[1].at = NOW
     assert opened.total() == used
 
 
+@pytest.mark.parametrize("pinned", [False, True])
 @pytest.mark.parametrize("moment", ["before", "sending"])
 @pytest.mark.parametrize("used", [False, True])
-def test_that_second_may_come_at_the_write(isolated, monkeypatch, used, moment):
-    whole_page(isolated, monkeypatch, NOW + timedelta(seconds=120) + PART)
+def test_that_second_may_come_at_the_write(isolated, monkeypatch, pinned, used, moment):
+    whole_page(isolated, monkeypatch, NOW + timedelta(seconds=120) + PART, pinned=pinned)
     opened = Opened(isolated, A, "owner", desk(isolated).store)
     end = NOW + timedelta(seconds=120)
-    check_an_end(opened, monkeypatch, moment, used, end, REFUSED)
+    check_an_end(opened, monkeypatch, moment, used, end, GONE if pinned else REFUSED)
 
 
 @pytest.mark.parametrize("minutes", [5, 20])
@@ -148,12 +150,14 @@ def test_an_end_that_was_set_after_the_page_was_opened(opened, field, used):
     assert opened.refused() == GONE  # The text itself has ended.
 
 
-def test_a_page_without_a_question_is_shown_until_its_own_end(isolated, monkeypatch):
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_page_without_a_question_is_shown_until_its_own_end(isolated, monkeypatch, pinned):
     end = NOW + timedelta(seconds=120) + PART
-    whole_page(isolated, monkeypatch, end, with_question=False)
-    isolated[1].at = end - timedelta(milliseconds=1)
+    whole_page(isolated, monkeypatch, end, pinned=pinned, with_question=False)
+    cutoff = NOW + timedelta(seconds=120) if pinned else end
+    isolated[1].at = cutoff - timedelta(milliseconds=1)
     assert "operation" not in call(isolated, "v1/news/" + A)
-    isolated[1].at = end
+    isolated[1].at = cutoff
     with pytest.raises(ApiError) as exc:
         call(isolated, "v1/news/" + A)
     assert (exc.value.status, exc.value.code) == GONE

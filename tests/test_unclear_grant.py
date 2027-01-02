@@ -40,7 +40,16 @@ def test_one_published_article_of_an_unclear_grant_stops_nothing_else(issued, ca
     user = "owner" if keys[1:] else "fictional-reader-one"
     bad, *rest = keys
     title = store.get("NEWS", bad)["item"]["title"]
+    first_rev = store.get("NEWS", bad).get("published_revision")
     rewrite(store, "NEWS", bad, damage)
+    if getattr(store, "target", None) is not None:
+        from pjt03.adapters.dynamo import pack
+        from pjt03.daily.read_model import read_news_sk, read_pk
+
+        news_pk = read_pk(store.target["ledger"], "NEWS")
+        body_sk = read_news_sk(bad, first_rev, question=False)
+        read_row = store.get(news_pk, body_sk)
+        store.client.put_item(TableName=store.table, Item=pack(damage(read_row) | dict(pk=news_pk)))
     row = store.get("NEWS", bad)
     for path, user_ in (("admin/desk", "owner"), ("v1/news", user)):
         view, lines = reports(caplog, ledger, path, user_)

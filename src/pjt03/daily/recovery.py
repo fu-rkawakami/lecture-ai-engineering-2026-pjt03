@@ -8,7 +8,14 @@ from pjt03.common.config import DailyLedger, OperationsLedger, Settings, digest,
 from pjt03.daily.desk import decision_key
 from pjt03.daily.inbox import pk_for
 from pjt03.daily.publication import named
-from pjt03.daily.read_model import article_stop_write, real_now_ms
+from pjt03.daily.read_model import (
+    article_stop_write,
+    find_read_news_body_for_takedown,
+    real_now_ms,
+    stop_pk,
+    takedown_decision_key,
+    takedown_versions,
+)
 from pjt03.editorial.paper_pilot import DAILY_LIMITS
 from pjt03.editorial.selection import Hold
 from pjt03.run_control.costs import Attempt, Budget, Usage
@@ -47,6 +54,39 @@ def resolve(store, now, receipt, *, course_grant=None):
         if set(receipt) != common | {"id"} or not named(receipt.get("id")):
             raise Hold("INVALID_RECEIPT")
         row = store.get("NEWS", receipt["id"])
+        if not row and stop_pk(store) is not None:
+            read_body = find_read_news_body_for_takedown(store, receipt["id"])
+            if read_body is None or receipt["revision"] not in takedown_versions(
+                store, receipt["id"], read_body
+            ):
+                raise Hold("REVISION_MISMATCH")
+            grant, seal = read_body.get("grant"), read_body.get("seal")
+            if named(grant) and grant != binding.get("grant"):
+                raise Hold("PERMISSION_CHANGED")
+            key = takedown_decision_key(
+                store, receipt["id"], receipt["revision"], now, suffix="HIDE"
+            )
+            log = dict(
+                **key,
+                at=at,
+                action="hide",
+                evidence=receipt["evidence"],
+                read_model_only=True,
+            )
+            missing = []
+            if named(grant):
+                log["grant"] = grant
+            else:
+                missing.append("grant")
+            if named(seal):
+                log["seal"] = seal
+            else:
+                missing.append("seal")
+            if missing:
+                log["missing_fields"] = missing
+            extra, stop_checks = article_stop_write(store, receipt["id"], real_now_ms(store, now))
+            store.commit(log, audit, *extra, unchanged=stop_checks)
+            return dict(state="RESOLVED", reference=reference)
         if (
             not row
             or "archived_at" in row

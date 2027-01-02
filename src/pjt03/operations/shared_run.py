@@ -17,6 +17,8 @@ from pjt03.daily.read_model import (
     ddb_item_size,
     is_source_stopped,
     read_kind,
+    read_news_sk,
+    read_pk,
     source_stop_write,
     stop_pk,
     validate_issue_row,
@@ -274,13 +276,17 @@ class Scoped(Store):
         if not row:
             return {}
         key = row["pk"], row["sk"]
+        if read_kind(key[0]) in ("ISSUE", "STOP"):
+            self._expired.pop(key, None)
+            return row
         end = row.pop("expires_at", None)
         kind = _kind(*key)
         if kind != "record":
             if type(end) is not int:
                 return {}  # A text without an end is unusable, and nothing may replace it.
             if self.run.clock.now().timestamp() >= end:
-                self._expired[key] = row["revision"]
+                if type(row.get("revision")) is int:
+                    self._expired[key] = row["revision"]
                 return {}
             self._ends[key] = end
         self._expired.pop(key, None)
@@ -380,6 +386,19 @@ class Scoped(Store):
                 saved["expires_at"] = row["expires_at"]
             elif kind == "material":
                 end = self._material_end(row, now, limit, dry_run=dry_run)
+                if (
+                    key[0] == "NEWS"
+                    and row.get("state") != "HIDDEN"
+                    and stop_pk(self) is not None
+                    and type(row.get("published_revision")) is int
+                    and row["published_revision"] >= 1
+                ):
+                    body_pk = read_pk(self.target["ledger"], "NEWS")
+                    body_sk = read_news_sk(key[1], row["published_revision"], question=False)
+                    phys_body = Store.get(self, body_pk, body_sk)
+                    body_end = phys_body.get("expires_at") if phys_body else None
+                    if type(body_end) is int and now.timestamp() < body_end and end < body_end:
+                        raise Hold("PERMISSION_CHANGED")
                 saved.update(expires_at=end, retention_until=end)
                 if key[0] == "NEWS":
                     news_ends[key[1]] = end

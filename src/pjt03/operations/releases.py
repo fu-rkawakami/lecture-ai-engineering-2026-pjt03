@@ -1,12 +1,23 @@
 """Opt-in editorial path for one operator-matched release. No scheduled retries."""
 
+from pjt03.adapters.dynamo import Store
 from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import material_end
 from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute, stored_ends
-from pjt03.daily.read_model import any_source_stopped, article_stop_write, real_now_ms
+from pjt03.daily.read_model import (
+    ReadModelArticle,
+    any_source_stopped,
+    article_stop_write,
+    find_read_news_body_for_takedown,
+    read_model_expiry_sec,
+    real_now_ms,
+    stop_pk,
+    takedown_decision_key,
+    takedown_versions,
+)
 
 from . import fulltext
 from .release_identity import announcement_key, coverage_key
@@ -128,9 +139,20 @@ def publication_end(row, binding, permit, *, published=False):
 def last_second(desk, binding, news):
     """From this second, no operation on this article is valid. It is never rounded up."""
     ends = [desk.permit.until, ends_at(desk.store)]
-    if news is not None:
+    if isinstance(news, ReadModelArticle):
+        if not isinstance(binding, dict) or "until" not in binding:
+            raise Hold("PERMISSION_CHANGED")
+        binding_until = binding["until"]
+        if binding_until is not None and type(binding_until) is not int:
+            raise Hold("PERMISSION_CHANGED")
+        ends.append(binding_until)
+        ends.append(read_model_expiry_sec(news) * 1000)
+    elif news is not None:
         ends.append(publication_end(news, binding, desk.permit, published=True))
-    return earliest(*ends) // 1000
+    end = earliest(*ends)
+    if type(end) is not int:
+        raise Hold("PERMISSION_CHANGED")
+    return end // 1000
 
 
 class ReleaseCalls(Calls):
@@ -166,6 +188,45 @@ def revoke(desk, identifier, version):
     desk.check(now)
     row = desk.store.get("NEWS", identifier)
     binding = desk.store.get("SETUP", "READY")
+    if not row and stop_pk(desk.store) is not None:
+        read_body = find_read_news_body_for_takedown(
+            desk.store, identifier, expected_grant=desk.permit.grant
+        )
+        if (
+            read_body is None
+            or read_body.get("item", {}).get("news_kind") != "product"
+            or version not in takedown_versions(desk.store, identifier, read_body)
+        ):
+            raise Hold("REVISION_MISMATCH")
+        phys_news = Store.get(desk.store, "NEWS", identifier)
+        fingerprint = (
+            phys_news.get("release", {}).get("rights", {}).get("approval")
+            if isinstance(phys_news, dict)
+            else None
+        )
+        rows = []
+        if fingerprint and fingerprint in binding.get("release_grants", {}):
+            del binding["release_grants"][fingerprint]
+            rows.append(binding)
+        key = takedown_decision_key(desk.store, identifier, version, now, suffix="REVOKE")
+        log = dict(
+            **key,
+            at=millis(now),
+            grant=desk.permit.grant,
+            action="revoke_release",
+            read_model_only=True,
+        )
+        extra, stop_checks = article_stop_write(
+            desk.store, identifier, real_now_ms(desk.store, now)
+        )
+        conditions = dict(unchanged=stop_checks)
+        if not rows:
+            conditions.update(
+                active_grant=desk.permit.grant,
+                setup_revision=binding["revision"],
+            )
+        desk.store.commit(*rows, log, *extra, **conditions)
+        return
     if (
         "release" not in row
         or row.get("revision") != version

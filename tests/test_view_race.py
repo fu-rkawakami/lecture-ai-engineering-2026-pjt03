@@ -185,9 +185,37 @@ def test_one_write_holds_the_receipt_the_view_and_every_condition(page, monkeypa
     assert sorted(writes) == (["OP", "STATS"] if asks else ["STATS"])
     checks = [a["ConditionCheck"] for a in actions if "ConditionCheck" in a]
     named = {c["Key"]["pk"]["S"].split("#")[-1]: c for c in checks}
-    assert set(named) == {"NEWS", "SETUP"} | ({"OWNER_SETUP"} if page.manual else {"TRIAL"})
-    revision = pack({":rev": page.article()["revision"]})
-    assert named["NEWS"]["ExpressionAttributeValues"] == revision
+    if page.manual and getattr(page.store, "target", None) is not None:
+        pks = [c["Key"]["pk"]["S"] for c in checks]
+        assert not any(pk.startswith("SIM#") and pk.endswith("#NEWS") for pk in pks)
+        assert not any(pk.startswith("SIM#") and pk.endswith("#ISSUE") for pk in pks)
+        assert set(named) == {"NEWS", "ISSUE", "STOP", "SETUP", "OWNER_SETUP"}
+        read_news_checks = [
+            c
+            for c in checks
+            if c["Key"]["pk"]["S"].startswith("READ#") and c["Key"]["pk"]["S"].endswith("#NEWS")
+        ]
+        assert len(read_news_checks) == 2
+        body_check = next(c for c in read_news_checks if not c["Key"]["sk"]["S"].endswith("#Q"))
+        q_check = next(c for c in read_news_checks if c["Key"]["sk"]["S"].endswith("#Q"))
+        assert body_check["ExpressionAttributeValues"] == pack({":rev": 1})
+        assert q_check["ConditionExpression"] == "attribute_not_exists(pk)"
+        assert any(
+            c["Key"]["pk"]["S"].endswith("#STOP")
+            and c["Key"]["sk"]["S"] == f"ARTICLE#{page.key}"
+            and c["ConditionExpression"] == "attribute_not_exists(pk)"
+            for c in checks
+        )
+        assert any(
+            c["Key"]["pk"]["S"].endswith("#ISSUE")
+            and c["Key"]["pk"]["S"].startswith("READ#")
+            and c["ExpressionAttributeValues"] == pack({":rev": 1})
+            for c in checks
+        )
+    else:
+        assert set(named) == {"NEWS", "SETUP"} | ({"OWNER_SETUP"} if page.manual else {"TRIAL"})
+        revision = pack({":rev": page.article()["revision"]})
+        assert named["NEWS"]["ExpressionAttributeValues"] == revision
     assert page.saved() == (2, 2 * asks)
 
 

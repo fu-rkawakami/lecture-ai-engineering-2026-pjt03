@@ -445,24 +445,35 @@ def test_stop_read_is_strongly_consistent_and_only_after_permission_checks(isola
     _setup_published(isolated, monkeypatch, pinned=True)
     d = desk(isolated)
     stop_reads = []
+    news_reads = []
     orig_get = d.store.client.get_item
 
     def spy_get(**kwargs):
-        if kwargs["Key"]["pk"]["S"].startswith("READ#"):
+        pk = kwargs["Key"]["pk"]["S"]
+        if pk.endswith("#STOP"):
             stop_reads.append(kwargs)
+        elif pk.endswith("#NEWS") and pk.startswith("READ#"):
+            news_reads.append(kwargs)
         return orig_get(**kwargs)
 
     monkeypatch.setattr(d.store.client, "get_item", spy_get)
-    # Valid article triggers ConsistentRead=True lookup on STOP.
+    # Valid article triggers ConsistentRead=True lookup on READ#NEWS (body + #Q physical check) and STOP.
     assert d.publication(A)[0]["id"] == A
+    assert len(news_reads) == 2 and all(r["ConsistentRead"] is True for r in news_reads)
     assert len(stop_reads) == 1
     assert stop_reads[0]["ConsistentRead"] is True
     assert stop_reads[0]["Key"]["pk"]["S"] == f"READ#{RUN}#owner#STOP"
     assert stop_reads[0]["Key"]["sk"]["S"] == f"ARTICLE#{A}"
 
-    # Corrupt seal on A -> denied BEFORE reading STOP.
+    # Corrupt seal on READ#NEWS/A -> denied BEFORE reading STOP.
     stop_reads.clear()
-    rewrite(d.store, "NEWS", A, having(seal="0" * 64))
+    from pjt03.daily.read_model import read_news_sk
+
+    a_rev = d.store.get("NEWS", A)["published_revision"]
+    body_sk = read_news_sk(A, a_rev, question=False)
+    news_pk = read_pk(RUN, "NEWS")
+    tampered = dict(raw_item(d.store, news_pk, body_sk), seal="0" * 64)
+    d.store.client.put_item(TableName=d.store.table, Item=pack(tampered))
     with pytest.raises(Hold, match="UNAVAILABLE"):
         d.publication(A)
     assert stop_reads == []
@@ -646,15 +657,22 @@ def test_absent_stop_never_bypasses_missing_permission_or_invalid_approval(isola
     _setup_published(isolated, monkeypatch, pinned=True)
     d = desk(isolated)
     assert not is_article_stopped(d.store, A)
+    from pjt03.daily.read_model import read_news_sk
 
-    # Corrupt seal -> denied even though STOP is absent.
-    rewrite(d.store, "NEWS", A, having(seal="0" * 64))
+    news_pk = read_pk(RUN, "NEWS")
+    a_sk = read_news_sk(A, d.store.get("NEWS", A)["published_revision"], question=False)
+    b_sk = read_news_sk(B, d.store.get("NEWS", B)["published_revision"], question=False)
+
+    # Corrupt seal on READ#NEWS -> denied even though STOP is absent (and never falls back to SIM#NEWS).
+    a_raw = dict(raw_item(d.store, news_pk, a_sk), seal="0" * 64)
+    d.store.client.put_item(TableName=d.store.table, Item=pack(a_raw))
     with pytest.raises(Hold, match="UNAVAILABLE"):
         desk(isolated).publication(A)
     assert [i["entry_id"] for i in call(isolated, "v1/news")["items"]] == [B]
 
-    # Missing grant -> denied even though STOP is absent.
-    rewrite(d.store, "NEWS", B, without("grant"))
+    # Missing grant on READ#NEWS -> denied even though STOP is absent.
+    b_raw = without("grant")(raw_item(d.store, news_pk, b_sk))
+    d.store.client.put_item(TableName=d.store.table, Item=pack(b_raw))
     with pytest.raises(Hold, match="UNAVAILABLE"):
         desk(isolated).publication(B)
     assert call(isolated, "v1/news")["items"] == []
