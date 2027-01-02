@@ -40,7 +40,12 @@ from pjt03.daily.read_model import (
     build_read_model_rows,
     check_tx_limits,
     is_article_stopped,
+    is_legacy_article_id,
+    legacy_article_days,
+    legacy_article_matches,
+    legacy_issue_matches,
     real_now_ms,
+    validate_legacy_issues,
 )
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, legacy_fields, plain
@@ -412,6 +417,10 @@ class Desk:
                 if not all(self.readable(row, at=now) for row in rows[1:] if row["pk"] == NEWS):
                     raise Hold("PERMISSION_CHANGED")
             if any(
+                is_legacy_article_id(self.store, row["sk"]) for row in rows[1:] if row["pk"] == NEWS
+            ):
+                raise Hold("PURPOSE_DENIED")
+            if any(
                 is_article_stopped(self.store, row["sk"]) or any_source_stopped(self.store, row)
                 for row in rows[1:]
                 if row["pk"] == NEWS
@@ -462,6 +471,7 @@ class Desk:
         if (
             eid in self.permit.excluded
             or is_article_stopped(self.store, eid)
+            or is_legacy_article_id(self.store, eid)
             or (release and any_source_stopped(self.store, release["rights"], is_rights=True))
             or record["status"] != "DRAFT"
             or record["event_id"] != eid
@@ -713,6 +723,7 @@ class Desk:
             or (row.get("deadline") and row["deadline"] <= millis(update))
             or not self.readable(row, at=update)
             or is_article_stopped(self.store, row["sk"])
+            or is_legacy_article_id(self.store, row["sk"])
             or any_source_stopped(self.store, row)
         ):
             return None
@@ -944,7 +955,11 @@ class Desk:
         ):
             raise Hold("PERMISSION_CHANGED")
         if action in ("approve", "approve_both", "approve_question", "rewrite"):
-            if is_article_stopped(self.store, id) or any_source_stopped(self.store, row):
+            if (
+                is_article_stopped(self.store, id)
+                or is_legacy_article_id(self.store, id)
+                or any_source_stopped(self.store, row)
+            ):
                 raise Hold("PERMISSION_CHANGED")
             six = check_news_version(self.store, row)
             if six and action in ("approve_both", "approve_question"):
@@ -1120,6 +1135,7 @@ class Desk:
         sim_candidate = deepcopy(candidate_row)
         sim_candidate["revision"] = candidate_row.get("revision", 0) + 1
         found_rows = [r for part in self.found() for r in part]
+        legacy_ids = set(legacy_article_days(self.store))
         sim_approvals = ((*APPROVAL_REVISION, approval_rev),)
         for day_str in days:
             day = date.fromisoformat(day_str)
@@ -1137,6 +1153,7 @@ class Desk:
                     and self._known(cur)
                     and self.readable(cur, binding, at=sim_at)
                     and not is_article_stopped(self.store, cur["sk"])
+                    and cur["sk"] not in legacy_ids
                     and not any_source_stopped(self.store, cur)
                 ):
                     eligible.append(cur)
@@ -1203,6 +1220,7 @@ class Desk:
             revision = self.store.get(*APPROVAL_REVISION).get("revision")
             approvals = ((*APPROVAL_REVISION, revision),)
         # One without a state or grant is only looked at while its text may still be shown.
+        legacy_ids = set(legacy_article_days(self.store))
         eligible = [
             row
             for part in self.found()
@@ -1210,6 +1228,7 @@ class Desk:
             if "archived_at" not in row
             and (self._known(row), self.readable(row))[1]
             and not is_article_stopped(self.store, row["sk"])
+            and row["sk"] not in legacy_ids
             and not any_source_stopped(self.store, row)
         ]
         night = self.store.get("NIGHT", key)
@@ -1268,21 +1287,42 @@ class Desk:
                 purpose=self.permit.purpose, target_day=row.get("listed"), error_type=error_type
             )
 
+    def _legacy_issues(self):
+        """Return validated CURRENT.legacy_issues on a pinned owner ledger, or None."""
+        run = getattr(self.store, "run", None)
+        if run is None or self.target is None:
+            return None
+        if "legacy_issues" not in run.marker:
+            return None
+        return validate_legacy_issues(run.marker["legacy_issues"], expected_grant=self.permit.grant)
+
     def detail(self, id):
         return self.publication(id)[0]
 
     def publication(self, id):
         """Return the public projection and its exact backing row for conditional writes."""
+        legacy_issues = self._legacy_issues()
+        legacy_days = (
+            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
+            if legacy_issues is not None
+            else {}
+        )
         row = self.store.get(NEWS, id)
-        if (
-            not row
-            or "archived_at" in row
-            or not self._known(row)
-            or row["state"] != "PUBLISHED"
-            or not self._reader_approved(row, lambda day: self.store.get(ISSUE, day))
-            or not self.readable(row)
-        ):
+        if not row or "archived_at" in row or not self._known(row) or row["state"] != "PUBLISHED":
             raise Hold("UNAVAILABLE")
+        day = row.get("listed")
+        issue = self.store.get(ISSUE, day) if named(day) else {}
+        if not self._reader_approved(row, lambda _: issue) or not self.readable(row):
+            raise Hold("UNAVAILABLE")
+        if legacy_issues is not None:
+            if named(day) and day in legacy_issues:
+                legacy = legacy_issues[day]
+                if not legacy_issue_matches(legacy, issue) or not legacy_article_matches(
+                    legacy, row
+                ):
+                    raise Hold("UNAVAILABLE")
+            elif row["sk"] in legacy_days:
+                raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
         if is_article_stopped(self.store, row["sk"]) or any_source_stopped(self.store, row):
             raise Hold("UNAVAILABLE")
@@ -1368,7 +1408,17 @@ class Desk:
                 raise ValueError
         except TypeError, ValueError:
             raise Hold("INVALID_FILTER") from None
+        legacy_issues = self._legacy_issues()
+        legacy_days = (
+            {e["id"]: d for d, rec in legacy_issues.items() for e in rec["entries"]}
+            if legacy_issues is not None
+            else {}
+        )
         today, issues, rows, had_article = self._reader_edition()
+        if legacy_issues is not None:
+            for legacy_day, legacy in legacy_issues.items():
+                if not legacy_issue_matches(legacy, issues.get(legacy_day, {})):
+                    raise Hold("PURPOSE_DENIED")
         matches = []
         visible = 0
         for row in rows:
@@ -1377,7 +1427,17 @@ class Desk:
                 or not self._known(row)
                 or row["state"] != "PUBLISHED"
                 or not self._reader_approved(row, lambda day: issues.get(day, {}))
-                or not self.readable(row)
+            ):
+                continue
+            day = row.get("listed")
+            if legacy_issues is not None:
+                if named(day) and day in legacy_issues:
+                    if not legacy_article_matches(legacy_issues[day], row):
+                        raise Hold("PURPOSE_DENIED")
+                elif row["sk"] in legacy_days:
+                    raise Hold("PURPOSE_DENIED")
+            if (
+                not self.readable(row)
                 or is_article_stopped(self.store, row["sk"])
                 or any_source_stopped(self.store, row)
             ):

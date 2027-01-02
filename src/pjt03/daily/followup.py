@@ -10,7 +10,7 @@ from pjt03.daily import early, policy, quality, warnings
 from pjt03.daily.approval import bind_draft, proof_binding
 from pjt03.daily.calls import Calls, Pause
 from pjt03.daily.desk import NEWS, check_news_version, minute, occupied
-from pjt03.daily.read_model import any_source_stopped, is_article_stopped
+from pjt03.daily.read_model import any_source_stopped, is_article_stopped, is_legacy_article_id
 from pjt03.daily.revision import _context, fields_for
 from pjt03.editorial.events import Event, Story
 from pjt03.editorial.paper_pilot import GROUNDED_EDITION, generate_selected
@@ -379,7 +379,11 @@ def _refill(desk, day, rows):
     while batch["entries"]:
         item = batch["entries"].pop(0)
         eid = item["sk"]
-        if store.get(NEWS, eid) or is_article_stopped(store, eid):
+        if (
+            store.get(NEWS, eid)
+            or is_article_stopped(store, eid)
+            or is_legacy_article_id(store, eid)
+        ):
             continue
         # A paused refill must retain its original, lightweight selection receipt.
         row = dict(item)

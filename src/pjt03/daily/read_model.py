@@ -1,10 +1,18 @@
 """Owner read-model partition rules and immutable STOP records for pinned ledgers."""
 
 import re
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 
 from pjt03.common.clock import earliest, millis
 from pjt03.common.config import Hold
+from pjt03.daily.approval import approved_attachment, is_approved, question_approval
+from pjt03.daily.publication import (
+    named,
+    names_article,
+    read_issue,
+)
+from pjt03.reader.contract import ApiError
 
 READ_KINDS = frozenset({"ISSUE", "NEWS", "STOP"})
 MAX_TX_OPS = 100
@@ -89,6 +97,10 @@ _READ_ISSUE_REQUIRED_KEYS = frozenset(
     }
 )
 _READ_ISSUE_ALLOWED_KEYS = _READ_ISSUE_REQUIRED_KEYS | {"question_updates"}
+_LEGACY_ISSUE_KEYS = frozenset({"at", "grant", "entries"})
+_LEGACY_ENTRY_REQUIRED_KEYS = frozenset({"id", "rank", "first_revision", "seal", "withdrawn"})
+_LEGACY_ENTRY_QUESTION_KEYS = frozenset({"question_revision", "question_digest"})
+_LEGACY_ENTRY_ALLOWED_KEYS = _LEGACY_ENTRY_REQUIRED_KEYS | _LEGACY_ENTRY_QUESTION_KEYS
 
 
 def is_hex64(value) -> bool:
@@ -337,12 +349,12 @@ def valid_read_news_sk(sk) -> bool:
 
 
 def _has_forbidden_private_key(value) -> bool:
-    """Recursively detect any forbidden private key inside nested dicts or lists."""
-    if isinstance(value, dict):
+    """Recursively detect any forbidden private key inside nested mappings, lists, or tuples."""
+    if isinstance(value, Mapping):
         if _FORBIDDEN_PRIVATE_KEYS & value.keys():
             return True
         return any(_has_forbidden_private_key(v) for v in value.values())
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return any(_has_forbidden_private_key(elem) for elem in value)
     return False
 
@@ -708,3 +720,260 @@ def check_tx_limits(
         seen_keys.add(key)
     if total_bytes > max_tx_bytes:
         raise Hold("STORAGE_LIMIT")
+
+
+def validate_legacy_issues(legacy_issues, *, expected_grant: str | None = None) -> dict:
+    """Strictly validate CURRENT.legacy_issues; reject any malformed or incompatible structure."""
+    if (
+        type(legacy_issues) is not dict
+        or not legacy_issues
+        or _has_forbidden_private_key(legacy_issues)
+    ):
+        raise Hold("PURPOSE_DENIED")
+    seen_ids: set[str] = set()
+    for day, record in legacy_issues.items():
+        if (
+            not valid_issue_sk(day)
+            or type(record) is not dict
+            or set(record) != _LEGACY_ISSUE_KEYS
+            or type(record["at"]) is not int
+            or record["at"] <= 0
+            or not named(record["grant"])
+            or (expected_grant is not None and record["grant"] != expected_grant)
+            or type(record["entries"]) is not list
+        ):
+            raise Hold("PURPOSE_DENIED")
+        for expected_rank, entry in enumerate(record["entries"], 1):
+            if (
+                type(entry) is not dict
+                or not _LEGACY_ENTRY_REQUIRED_KEYS.issubset(entry.keys())
+                or not set(entry).issubset(_LEGACY_ENTRY_ALLOWED_KEYS)
+            ):
+                raise Hold("PURPOSE_DENIED")
+            q_keys = set(entry) & _LEGACY_ENTRY_QUESTION_KEYS
+            if q_keys and q_keys != _LEGACY_ENTRY_QUESTION_KEYS:
+                raise Hold("PURPOSE_DENIED")
+            eid = entry["id"]
+            first_rev = entry["first_revision"]
+            if (
+                type(eid) is not str
+                or not eid.strip()
+                or eid != eid.strip()
+                or eid in seen_ids
+                or type(entry["rank"]) is not int
+                or entry["rank"] != expected_rank
+                or type(first_rev) is not int
+                or first_rev < 1
+                or not named(entry["seal"])
+                or type(entry["withdrawn"]) is not bool
+            ):
+                raise Hold("PURPOSE_DENIED")
+            if q_keys and (
+                type(entry["question_revision"]) is not int
+                or entry["question_revision"] <= first_rev
+                or not named(entry["question_digest"])
+            ):
+                raise Hold("PURPOSE_DENIED")
+            seen_ids.add(eid)
+    return legacy_issues
+
+
+def legacy_issue_matches(legacy_record: dict, issue: dict) -> bool:
+    """Whether a stored ISSUE row still matches the pinned non-body legacy_issues digest."""
+    if (
+        not isinstance(issue, dict)
+        or not issue
+        or type(issue.get("at")) is not int
+        or issue.get("at") != legacy_record["at"]
+        or issue.get("grant") != legacy_record["grant"]
+    ):
+        return False
+    entries, metrics = read_issue(issue, False)
+    if entries is None or len(entries) != len(legacy_record["entries"]):
+        return False
+    for (eid, eseal), expected in zip(entries, legacy_record["entries"], strict=True):
+        if eid != expected["id"] or eseal not in (None, expected["seal"]):
+            return False
+    return metrics["publication_integrity"] in (None, "OK")
+
+
+def legacy_article_days(store) -> dict[str, str]:
+    """Return {article_id: legacy_day} from validated CURRENT.legacy_issues on a pinned store."""
+    run = getattr(store, "run", None)
+    if run is None or stop_pk(store) is None or "legacy_issues" not in run.marker:
+        return {}
+    legacy_issues = validate_legacy_issues(
+        run.marker["legacy_issues"], expected_grant=run.permit.grant
+    )
+    return {
+        entry["id"]: day for day, record in legacy_issues.items() for entry in record["entries"]
+    }
+
+
+def is_legacy_article_id(store, article_id: str) -> bool:
+    """Whether `article_id` is already recorded in CURRENT.legacy_issues (including withdrawn)."""
+    return type(article_id) is str and article_id in legacy_article_days(store)
+
+
+def legacy_article_matches(legacy_record: dict, row: dict) -> bool:
+    """Whether a published NEWS row on a legacy day still matches its pinned digest."""
+    eid = row.get("sk")
+    entry = next((e for e in legacy_record["entries"] if e["id"] == eid), None)
+    if entry is None or entry["withdrawn"] is not False or "supplement" in row:
+        return False
+    if (
+        row.get("grant") != legacy_record["grant"]
+        or type(row.get("rank")) is not int
+        or row.get("rank") != entry["rank"]
+        or type(row.get("published_revision")) is not int
+        or row.get("published_revision") != entry["first_revision"]
+        or row.get("seal") != entry["seal"]
+        or type(row.get("revision")) is not int
+        or row["revision"] < entry["first_revision"]
+    ):
+        return False
+    if "question_revision" in entry:
+        try:
+            qa = approved_attachment(row)
+        except KeyError, TypeError, ValueError, AttributeError:
+            return False
+        return (
+            qa is not None
+            and type(qa.get("activated_revision")) is int
+            and qa.get("activated_revision") == entry["question_revision"]
+            and qa.get("digest") == entry["question_digest"]
+        )
+    return "question_approval" not in row
+
+
+def build_legacy_issues(
+    issues: list[dict], news_rows: list[dict], *, expected_grant: str, real_now: datetime
+) -> dict:
+    """Scan pre-pin ISSUE and NEWS rows and build non-body legacy_issues digests (fail-closed)."""
+    news_by_id: dict[str, dict] = {}
+    for row in news_rows:
+        sk = row.get("sk")
+        if type(sk) is not str or not sk or sk in news_by_id:
+            raise ApiError(409, "UNAVAILABLE")
+        news_by_id[sk] = row
+
+    legacy_issues: dict[str, dict] = {}
+    claimed_ids: set[str] = set()
+    now_ts = real_now.timestamp()
+    for issue in sorted(issues, key=lambda r: str(r.get("sk", ""))):
+        day = issue.get("sk")
+        at = issue.get("at")
+        entries, metrics = read_issue(issue, False)
+        if (
+            not valid_issue_sk(day)
+            or day in legacy_issues
+            or issue.get("grant") != expected_grant
+            or type(at) is not int
+            or at <= 0
+            or entries is None
+            or metrics["publication_integrity"] not in (None, "OK")
+        ):
+            raise ApiError(409, "UNAVAILABLE")
+        day_entries = []
+        for rank, (article_id, issue_seal) in enumerate(entries, 1):
+            if article_id in claimed_ids:
+                raise ApiError(409, "UNAVAILABLE")
+            row = news_by_id.get(article_id)
+            if not row or "archived_at" in row or "supplement" in row:
+                raise ApiError(409, "UNAVAILABLE")
+            raw_end = row.get("expires_at")
+            rev = row.get("revision")
+            first_rev = row.get("published_revision")
+            seal = row.get("seal")
+            if (
+                type(raw_end) is not int
+                or now_ts >= raw_end
+                or type(rev) is not int
+                or rev < 1
+                or type(first_rev) is not int
+                or not (0 < first_rev <= rev)
+                or row.get("grant") != expected_grant
+                or row.get("listed") != day
+                or row.get("rank") != rank
+                or not named(seal)
+                or (issue_seal is not None and seal != issue_seal)
+            ):
+                raise ApiError(409, "UNAVAILABLE")
+            try:
+                if not names_article(issue, row):
+                    raise ApiError(409, "UNAVAILABLE")
+            except KeyError, TypeError, ValueError, AttributeError:
+                raise ApiError(409, "UNAVAILABLE") from None
+
+            state = row.get("state")
+            qa_entry = None
+            if state == "PUBLISHED":
+                try:
+                    if not is_approved(row):
+                        raise ApiError(409, "UNAVAILABLE")
+                    if "question_approval" in row:
+                        qa = approved_attachment(row)
+                        if qa is None or type(qa.get("activated_revision")) is not int:
+                            raise ApiError(409, "UNAVAILABLE")
+                        qa_entry = qa
+                except KeyError, TypeError, ValueError, AttributeError:
+                    raise ApiError(409, "UNAVAILABLE") from None
+                withdrawn = False
+            elif state == "HIDDEN":
+                if "question_approval" in row:
+                    qa = row.get("question_approval")
+                    if (
+                        type(qa) is not dict
+                        or type(qa.get("approved_at")) is not int
+                        or not valid_issue_sk(qa.get("scheduled_for"))
+                        or type(qa.get("activated_revision")) is not int
+                        or not (first_rev < qa["activated_revision"] <= rev)
+                        or not named(qa.get("digest"))
+                    ):
+                        raise ApiError(409, "UNAVAILABLE")
+                    try:
+                        expected_qa = question_approval(
+                            row,
+                            qa["approved_at"],
+                            qa["scheduled_for"],
+                            activated_revision=qa["activated_revision"],
+                            approval=qa.get("approval"),
+                        )
+                    except KeyError, TypeError, ValueError, AttributeError:
+                        raise ApiError(409, "UNAVAILABLE") from None
+                    if qa != expected_qa:
+                        raise ApiError(409, "UNAVAILABLE")
+                    qa_entry = qa
+                withdrawn = True
+            else:
+                raise ApiError(409, "UNAVAILABLE")
+
+            entry = dict(
+                id=article_id,
+                rank=rank,
+                first_revision=first_rev,
+                seal=seal,
+                withdrawn=withdrawn,
+            )
+            if qa_entry is not None:
+                entry["question_revision"] = qa_entry["activated_revision"]
+                entry["question_digest"] = qa_entry["digest"]
+            day_entries.append(entry)
+            claimed_ids.add(article_id)
+        legacy_issues[day] = dict(at=at, grant=expected_grant, entries=day_entries)
+
+    for sk, row in news_by_id.items():
+        if sk in claimed_ids:
+            continue
+        if "question_approval" in row or "listed" in row:
+            raise ApiError(409, "UNAVAILABLE")
+        archived = "archived_at" in row and type(row.get("archived_at")) is int
+        if row.get("state") == "PUBLISHED" and not archived:
+            raise ApiError(409, "UNAVAILABLE")
+
+    if legacy_issues:
+        try:
+            validate_legacy_issues(legacy_issues, expected_grant=expected_grant)
+        except Hold:
+            raise ApiError(409, "UNAVAILABLE") from None
+    return legacy_issues

@@ -24,7 +24,7 @@ from pjt03.daily.calls import Calls, Pause, daily_limits, paper_check_cap
 from pjt03.daily.desk import Desk, minute, occupied
 from pjt03.daily.harvest import DAILY_START, EXTENDED_END, HarvestError
 from pjt03.daily.inbox import collect
-from pjt03.daily.read_model import is_article_stopped
+from pjt03.daily.read_model import is_article_stopped, legacy_article_days
 from pjt03.daily.retention import expire
 from pjt03.daily.revision import recheck
 from pjt03.daily.web_check import check_delivery, confirmed_at, verify
@@ -192,12 +192,14 @@ def _night(desk, day):
         received = (*events, *products)
         age = early.intake_age(day) if permit.purpose in ("daily", "early") else early.MAX_AGE
         within_age = [e for e in received if 0 <= millis(release) - e.lead.published_at <= age]
+        legacy_ids = set(legacy_article_days(store))
         eligible = {
             e.event_id: e
             for e in within_age
             if e.event_id not in permit.excluded
             and e.event_id not in recovered
             and not is_article_stopped(store, e.event_id)
+            and e.event_id not in legacy_ids
             and not store.get("NEWS", e.event_id)
             and retryable(store.get("REVIEW", e.event_id), key)
         }
