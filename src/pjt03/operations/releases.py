@@ -6,6 +6,7 @@ from pjt03.common.rehearsal import material_end
 from pjt03.daily import early
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import decision_key, minute, stored_ends
+from pjt03.daily.read_model import any_source_stopped, article_stop_write, real_now_ms
 
 from . import fulltext
 from .release_identity import announcement_key, coverage_key
@@ -150,6 +151,7 @@ class ReleaseCalls(Calls):
             or self.rights["day"] != self.day.isoformat()
             or self.rights["approval"] != self.approval.fingerprint
             or not allowed(self.desk.store.get("SETUP", "READY"), self.rights, now)
+            or any_source_stopped(self.desk.store, self.rights, is_rights=True)
         ):
             raise Hold("PERMISSION_CHANGED")
         # Reconfirm the immutable evidence and exact grant even on a cache hit.
@@ -171,6 +173,7 @@ def revoke(desk, identifier, version):
         or not desk._usable(row, binding)
     ):
         raise Hold("REVISION_MISMATCH")
+    was_published = row["state"] == "PUBLISHED"
     fingerprint = row["release"]["rights"]["approval"]
     del binding["release_grants"][fingerprint]
     row.pop("rewrite_note", None)
@@ -183,5 +186,10 @@ def revoke(desk, identifier, version):
         grant=desk.permit.grant,
         action="revoke_release",
     )
+    extra, stop_checks = (
+        article_stop_write(desk.store, identifier, real_now_ms(desk.store, now))
+        if was_published
+        else ((), ())
+    )
     # SETUP's own CAS protects both the grant and the row from concurrent approval.
-    desk.store.commit(binding, row, log)
+    desk.store.commit(binding, row, log, *extra, unchanged=stop_checks)

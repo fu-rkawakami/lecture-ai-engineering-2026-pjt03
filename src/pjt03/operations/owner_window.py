@@ -5,6 +5,7 @@ import re
 
 from pjt03.adapters.dynamo import Store
 from pjt03.common.config import Hold, OperationsLedger
+from pjt03.daily.read_model import allowed_read_pk, read_kind, validate_stop_row
 
 CURRENT = ("MANUAL#SETUP", "OWNER_RUN")
 SEND_KEY = (CURRENT[0], "SEND")
@@ -58,6 +59,8 @@ class Window(Store):
             return self.prefix + "OWNER_" + pk
         if pk in (CURRENT[0], self.prefix + "SETUP", self.prefix + "CONTROL"):
             return pk
+        if allowed_read_pk(pk, self.ledger_id) and read_kind(pk) == "STOP":
+            return pk
         raise Hold("PURPOSE_DENIED")
 
     def get(self, pk, sk):
@@ -66,7 +69,20 @@ class Window(Store):
     def _extra_checks(self):
         return list(self._pending_checks)
 
+    def erase(self, kind, request):
+        key = request.get("Key", {}) if isinstance(request, dict) else {}
+        pk_attr = key.get("pk", {}) if isinstance(key, dict) else {}
+        pk = pk_attr.get("S", "") if isinstance(pk_attr, dict) else ""
+        if isinstance(pk, str) and pk.startswith("READ#"):
+            raise Hold("PURPOSE_DENIED")
+        super().erase(kind, request)
+
     def commit(self, *rows, extra_checks=(), **conditions):
+        for row in rows:
+            pk = row["pk"]
+            if isinstance(pk, str) and pk.startswith("READ#"):
+                self.partition(pk)
+                validate_stop_row(row)
         self._pending_checks = tuple(extra_checks)
         try:
             super().commit(*rows, **conditions)

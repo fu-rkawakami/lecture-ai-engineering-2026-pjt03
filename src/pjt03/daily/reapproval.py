@@ -8,6 +8,7 @@ from pjt03.common.config import digest, encoded
 from pjt03.daily import early, warnings
 from pjt03.daily.approval import is_approved, proof_binding
 from pjt03.daily.desk import approval_cutoff, check_news_version, decision_key
+from pjt03.daily.read_model import any_source_stopped, is_article_stopped
 from pjt03.editorial.selection import Hold
 
 TARGET_CHANGED = "TARGET_CHANGED"
@@ -75,7 +76,12 @@ def propose(desk, row, now, mornings=None, binding=None):
 
     The list passes what it has read already, which is the same for all of its articles.
     """
-    if not desk.target or row["state"] != "APPROVED":
+    if (
+        not desk.target
+        or row["state"] != "APPROVED"
+        or is_article_stopped(desk.store, row["sk"])
+        or any_source_stopped(desk.store, row)
+    ):
         return None
     try:
         if (

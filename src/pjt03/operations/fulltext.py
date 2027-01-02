@@ -6,6 +6,7 @@ from dataclasses import replace
 from pjt03.common.clock import closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import bind_source_end
+from pjt03.daily.read_model import any_source_stopped, is_hex64
 from pjt03.discovery import bulletins
 from pjt03.discovery.fulltext import extract
 from pjt03.discovery.primary import evidence_hash
@@ -92,6 +93,70 @@ def register(
     binding["fulltext_grants"] = grants
 
 
+def add(
+    store,
+    clock,
+    name,
+    event_id,
+    version,
+    url,
+    *,
+    basis,
+    fetch_until,
+    store_until,
+    ai_until,
+    publish_until,
+    checked,
+    owner_approved,
+):
+    """Persist one fulltext grant atomically across manual or live setup."""
+    from .shared_run import sync_manual_setup
+
+    now = clock.now()
+
+    def _mutate(binding):
+        register(
+            binding,
+            name,
+            event_id,
+            version,
+            url,
+            now,
+            basis=basis,
+            fetch_until=fetch_until,
+            store_until=store_until,
+            ai_until=ai_until,
+            publish_until=publish_until,
+            checked=checked,
+            owner_approved=owner_approved,
+        )
+        return binding["fulltext_grants"][event_id]["key"]
+
+    return sync_manual_setup(store, _mutate, stopped=False, check_digest=lambda key: key)
+
+
+def revoke(store, event_id, *, key=None):
+    """Revoke one fulltext grant atomically, writing SOURCE# STOP on pinned ledgers."""
+    from .shared_run import sync_manual_setup
+
+    def _mutate(binding):
+        if not binding or "revoked" in binding:
+            raise Hold("PERMISSION_CHANGED")
+        grants = binding.get("fulltext_grants")
+        if not isinstance(grants, dict) or event_id not in grants:
+            raise Hold("PERMISSION_CHANGED")
+        rule = grants[event_id]
+        if not isinstance(rule, dict):
+            raise Hold("PERMISSION_CHANGED")
+        digest_val = rule.get("key")
+        if not is_hex64(digest_val) or (key is not None and digest_val != key):
+            raise Hold("PERMISSION_CHANGED")
+        del grants[event_id]
+        return digest_val
+
+    return sync_manual_setup(store, _mutate, stopped=True, stop_digest=lambda val: val)
+
+
 def bind(binding, rights):
     """Freeze the choice at discovery. Later revocation cannot switch a draft to excerpts."""
     grants = binding.get("fulltext_grants", {})
@@ -169,6 +234,7 @@ def _live(sender, event, *, fetching=False):
         or rule["store"] < rights.get("carry_until", rights["review_until"]) * 1000
         or not within_deadlines(desk.store, rule, now, fetching=fetching)
         or (rule["name"] != "gcp" and rule["url"] != event.lead.url)
+        or any_source_stopped(desk.store, rights, is_rights=True)
     ):
         raise Hold("PERMISSION_CHANGED")
     return binding, rule

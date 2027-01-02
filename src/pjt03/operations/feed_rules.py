@@ -2,6 +2,7 @@
 
 import re
 from collections import Counter
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 
@@ -9,6 +10,7 @@ from pjt03.administration.policy import public_url
 from pjt03.common.clock import JST, closed, earliest, millis
 from pjt03.common.config import Hold, digest, encoded
 from pjt03.daily.desk import minute
+from pjt03.daily.read_model import is_hex64, is_source_stopped
 from pjt03.discovery.hub_card import validate_scope
 from pjt03.discovery.matching import inside
 from pjt03.discovery.primary import protected_domain
@@ -141,16 +143,90 @@ def _key(rule):
 
 def manage(store, clock, data):
     from .discovery import _plan
+    from .manual import Run
+    from .owner_window import Window
+    from .shared_run import Scoped, sync_manual_setup
 
+    if isinstance(store, Window):
+        raise Hold("PURPOSE_DENIED")
     now = clock.now().astimezone(JST)
+    if not isinstance(data, dict):
+        raise Hold("INVALID_PERMISSION")
+    if isinstance(store, (Run, Scoped)):
+        run = store if isinstance(store, Run) else store.run
+        action = data.get("action")
+        if action == "remove":
+            exact(data, "action id")
+            rule_id = data["id"]
+            if not is_hex64(rule_id):
+                raise Hold("PERMISSION_CHANGED")
+
+            def _remove(binding):
+                target_rules = binding.get("feed_rules")
+                if not isinstance(target_rules, dict) or rule_id not in target_rules:
+                    raise Hold("PERMISSION_CHANGED")
+                del target_rules[rule_id]
+                return rule_id
+
+            return sync_manual_setup(run, _remove, stopped=True, stop_digest=rule_id)
+        if action != "add":
+            raise Hold("INVALID_PERMISSION")
+        owner_setup = run.check(stopped=False)
+        plan = _plan(run.base, owner_setup, now)
+        if not plan:
+            raise Hold("PERMISSION_DENIED")
+        rules = owner_setup.get("feed_rules", {})
+        hub_card = _validate(data, now, _limit(owner_setup))
+        if "discover_from_feed" in data and (
+            owner_setup.get("purpose") != "early"
+            or not direct_feed.eligible(data)
+            or (
+                not media_feed.opted_in(data)
+                and any(
+                    r.get("discover_from_feed") and not media_feed.opted_in(r)
+                    for r in rules.values()
+                )
+            )
+        ):
+            raise Hold("INVALID_PERMISSION")
+        if any(
+            x["rule"]["feed"] == data["feed"]
+            for x in owner_setup.get("bulletin_grants", {}).values()
+        ):
+            raise Hold("INVALID_PERMISSION")
+        if len(rules) >= MAX_RULES or any(r["feed"] == data["feed"] for r in rules.values()):
+            raise Hold("INVALID_PERMISSION")
+        rule = dict(
+            **{k: data[k] for k in _fields(data).split()},
+            reviewed=now.date().isoformat(),
+            registered_at=millis(now),
+            grant=run.permit.grant,
+            plan=digest(encoded(plan)),
+            revision=owner_setup["revision"],
+        )
+        if hub_card:
+            rule["hub_card"] = True  # New opt-in only. Never widen an existing grant.
+        rule_key = _key(rule)
+        run.permit.check(clock.now())
+
+        def _add(binding):
+            target_rules = binding.setdefault("feed_rules", {})
+            if (
+                rule_key in target_rules
+                or len(target_rules) >= MAX_RULES
+                or any(r["feed"] == data["feed"] for r in target_rules.values())
+            ):
+                raise Hold("INVALID_PERMISSION")
+            target_rules[rule_key] = deepcopy(rule)
+            return rule_key
+
+        return sync_manual_setup(run, _add, stopped=False, check_digest=rule_key)
     binding = store.get("SETUP", "READY")
     plan = _plan(store, binding, now)
     if not plan:
         raise Hold("PERMISSION_DENIED")
     permit = runtime.active(store, now)
     rules = binding.setdefault("feed_rules", {})
-    if not isinstance(data, dict):
-        raise Hold("INVALID_PERMISSION")
     if data.get("action") == "add":
         hub_card = _validate(data, now, _limit(binding))
         if "discover_from_feed" in data and (
@@ -247,8 +323,10 @@ def _read(journal, binding, key, rule):
 
     def check():
         current = journal.runs.check()
-        if current["revision"] != binding["revision"] or not active(
-            current, key, journal.runs.clock.now()
+        if (
+            current["revision"] != binding["revision"]
+            or not active(current, key, journal.runs.clock.now())
+            or is_source_stopped(journal.runs.store, key)
         ):
             raise Hold("PERMISSION_CHANGED")
 
@@ -306,7 +384,9 @@ def apply_rules(desk, journal, board, binding, day, cache, *, prior):
         desk.store.commit(board, active_grant=desk.permit.grant, setup_revision=binding["revision"])
     if not binding.get("feed_rules"):
         return
-    scopes = list(_scopes(binding, board, day))
+    scopes = [
+        (k, r) for k, r in _scopes(binding, board, day) if not is_source_stopped(desk.store, k)
+    ]
     if not scopes:
         return
     direct = {

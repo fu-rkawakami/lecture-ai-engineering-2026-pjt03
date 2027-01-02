@@ -10,6 +10,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import bind_source_end
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
+from pjt03.daily.read_model import any_source_stopped, is_hex64, is_source_stopped
 from pjt03.discovery.board import token
 from pjt03.discovery.brief_review import _event
 from pjt03.discovery.briefs import (
@@ -99,6 +100,55 @@ def new_model_grant(
         until=until,
     )
     return grant_id(binding, rule), rule
+
+
+def add_model_grant(
+    store,
+    *,
+    issued_at,
+    until,
+    terms_and_robots_checked,
+    release_day_verified,
+    owner_approved,
+):
+    """Persist one record grant atomically across manual or live setup."""
+    from .shared_run import sync_manual_setup
+
+    def _mutate(binding):
+        key, rule = new_model_grant(
+            binding,
+            issued_at=issued_at,
+            until=until,
+            terms_and_robots_checked=terms_and_robots_checked,
+            release_day_verified=release_day_verified,
+            owner_approved=owner_approved,
+        )
+        grants = binding.setdefault("record_grants", {})
+        if key in grants:
+            raise Hold("INVALID_PERMISSION")
+        grants[key] = rule
+        return key
+
+    return sync_manual_setup(store, _mutate, stopped=False, check_digest=lambda key: key)
+
+
+def revoke(store, grant_key):
+    """Remove one record grant atomically, writing SOURCE# STOP on pinned ledgers."""
+    from .shared_run import sync_manual_setup
+
+    if not is_hex64(grant_key):
+        raise Hold("PERMISSION_CHANGED")
+
+    def _mutate(binding):
+        if not binding or "revoked" in binding:
+            raise Hold("PERMISSION_CHANGED")
+        grants = binding.get("record_grants")
+        if not isinstance(grants, dict) or grant_key not in grants:
+            raise Hold("PERMISSION_CHANGED")
+        del grants[grant_key]
+        return grant_key
+
+    return sync_manual_setup(store, _mutate, stopped=True, stop_digest=grant_key)
 
 
 def match(hit, note, key, rule):
@@ -287,6 +337,11 @@ def snapshot(desk, day, binding, board, batch, data):
                 ):
                     reasons[key] = "expires_before_review"
                     continue
+                if (store := getattr(desk, "store", None)) is not None and is_source_stopped(
+                    store, key
+                ):
+                    reasons[key] = "permission"
+                    continue
             except RecordHold as exc:
                 reasons[key] = exc.category
                 continue
@@ -401,6 +456,7 @@ class RecordCalls(Calls):
             event != self.expected
             or event.event_id in self.desk.permit.excluded
             or not allowed(binding, rights, now)
+            or any_source_stopped(self.desk.store, rights, is_rights=True)
         ):
             raise Hold("PERMISSION_CHANGED")
         brief = _read(self.desk.store, self.day, rights["ref"], rights["version"], now)
@@ -463,7 +519,12 @@ def collect(desk, day, board, prior):
             continue
         key = brief.decision.grant_id
         rule = binding.get("record_grants", {}).get(key)
-        if not rule or not active(binding, dict(record_grant=key)) or brief.version != version:
+        if (
+            not rule
+            or not active(binding, dict(record_grant=key))
+            or brief.version != version
+            or is_source_stopped(desk.store, key)
+        ):
             continue
         event = _event(brief, binding)
         eid = event.event_id

@@ -8,6 +8,7 @@ from pjt03.common.config import Hold, digest, encoded
 from pjt03.common.rehearsal import bind_source_end, grant_time, policy_day, review_date
 from pjt03.daily.calls import Calls
 from pjt03.daily.desk import minute
+from pjt03.daily.read_model import any_source_stopped, is_hex64, is_source_stopped
 from pjt03.discovery import cloud_notes as cloud
 from pjt03.discovery.pipeline import Approval
 from pjt03.discovery.primary import evidence_hash, evidence_version
@@ -63,6 +64,47 @@ def garden_enabled(binding, key, day):
         and binding.get("garden_grant") == garden_grant(key, binding["grant"])
         and day >= GARDEN_EDITION
     )
+
+
+def add_garden(store, rule_key):
+    """Persist one Model Garden grant atomically across manual or live setup."""
+    from .shared_run import sync_manual_setup
+
+    if not is_hex64(rule_key):
+        raise Hold("INVALID_PERMISSION")
+
+    def _mutate(binding):
+        if (
+            not binding
+            or binding.get("purpose") != "early"
+            or "paused" in binding
+            or "revoked" in binding
+            or rule_key not in binding.get("feed_rules", {})
+            or "garden_grant" in binding
+        ):
+            raise Hold("INVALID_PERMISSION")
+        grant_obj = garden_grant(rule_key, binding["grant"])
+        binding["garden_grant"] = grant_obj
+        return digest(encoded(grant_obj))
+
+    return sync_manual_setup(store, _mutate, stopped=False, check_digest=lambda key: key)
+
+
+def revoke_garden(store):
+    """Revoke the Model Garden grant atomically, writing SOURCE# STOP on pinned ledgers."""
+    from .shared_run import sync_manual_setup
+
+    def _mutate(binding):
+        if not binding or "revoked" in binding:
+            raise Hold("PERMISSION_CHANGED")
+        current = binding.get("garden_grant")
+        if not isinstance(current, dict) or not current:
+            raise Hold("PERMISSION_CHANGED")
+        digest_val = digest(encoded(current))
+        del binding["garden_grant"]
+        return digest_val
+
+    return sync_manual_setup(store, _mutate, stopped=True, stop_digest=lambda val: val)
 
 
 class _NoteApproval(Approval):
@@ -143,6 +185,7 @@ class NoteCalls(Calls):
             )
             or not event.lead.source.permitted(millis(now), review_date(now.date()))
             or event.lead.description_hash != evidence_hash(event.lead.facts)
+            or any_source_stopped(self.desk.store, self.rights, is_rights=True)
         ):
             raise Hold("PERMISSION_CHANGED")
 
@@ -241,12 +284,18 @@ def collect(desk, day, journal, *, recovery_title=None, metrics=None):
     marker = store.get(pk, day.isoformat())
     binding = store.get("SETUP", "READY")
     choice = scope(binding, day)
+    if choice and is_source_stopped(store, choice[0]):
+        choice = None
     if not choice:
         if marker:
             raise Hold("PERMISSION_CHANGED")
         return [], {}
     key, rule = choice
-    garden = garden_enabled(binding, key, day) and recovery_title is None
+    garden = (
+        garden_enabled(binding, key, day)
+        and recovery_title is None
+        and not is_source_stopped(store, digest(encoded(binding["garden_grant"])))
+    )
     if marker:
         return _resume(desk, day, key, rule, marker, metrics=metrics)
     if not journal.reserve_endpoint(

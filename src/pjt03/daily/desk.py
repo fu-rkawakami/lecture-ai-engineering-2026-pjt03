@@ -3,6 +3,7 @@
 from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
 
+from pjt03.adapters.dynamo import Conflict
 from pjt03.common.attribution import PRODUCT_KINDS, publisher_name
 from pjt03.common.clock import JST, closed, earliest, millis, moment, morning_times, utc
 from pjt03.common.config import OperationsLedger, digest, encoded
@@ -31,6 +32,12 @@ from pjt03.daily.publication import (
     publication_metrics,
     published_day,
     read_issue,
+)
+from pjt03.daily.read_model import (
+    any_source_stopped,
+    article_stop_write,
+    is_article_stopped,
+    real_now_ms,
 )
 from pjt03.editorial.flags import review_flags
 from pjt03.editorial.selection import ISSUE_LIMIT, Hold, fold, lecture, legacy_fields, plain
@@ -344,6 +351,14 @@ class Desk:
             binding = self.store.get("SETUP", "READY")
             now = self.now()
             if not all(self.readable(r, binding, at=now) for r in protected):
+                if rows[0]["pk"] == ISSUE and any(
+                    any_source_stopped(self.store, r) for r in protected
+                ):
+                    raise Conflict
+                raise Hold("PERMISSION_CHANGED")
+            if any(any_source_stopped(self.store, r) for r in protected):
+                if rows[0]["pk"] == ISSUE:
+                    raise Conflict
                 raise Hold("PERMISSION_CHANGED")
             for row in protected:
                 if row["state"] != "PUBLISHED" or "record_grant" not in row["release"]["rights"]:
@@ -388,6 +403,12 @@ class Desk:
             elif self.permit.purpose == "daily":
                 if not all(self.readable(row, at=now) for row in rows[1:] if row["pk"] == NEWS):
                     raise Hold("PERMISSION_CHANGED")
+            if any(
+                is_article_stopped(self.store, row["sk"]) or any_source_stopped(self.store, row)
+                for row in rows[1:]
+                if row["pk"] == NEWS
+            ):
+                raise Conflict
             issue["at"] = millis(now)
         if end is not None and self._real_at() // 1000 >= end:
             raise Hold("PERMISSION_CHANGED")
@@ -415,7 +436,13 @@ class Desk:
             raise Hold("PURPOSE_DENIED")
         if release and "document" in release["rights"] and "fulltext" not in release["rights"]:
             raise Hold("EVIDENCE_REQUIRED")
-        if eid in self.permit.excluded or record["status"] != "DRAFT" or record["event_id"] != eid:
+        if (
+            eid in self.permit.excluded
+            or is_article_stopped(self.store, eid)
+            or (release and any_source_stopped(self.store, release["rights"], is_rights=True))
+            or record["status"] != "DRAFT"
+            or record["event_id"] != eid
+        ):
             raise Hold("PURPOSE_DENIED")
         if self.store.get(NEWS, eid):
             return False
@@ -662,6 +689,8 @@ class Desk:
             closed(update, self.permit.until)
             or (row.get("deadline") and row["deadline"] <= millis(update))
             or not self.readable(row, at=update)
+            or is_article_stopped(self.store, row["sk"])
+            or any_source_stopped(self.store, row)
         ):
             return None
         issue = self.store.get(ISSUE, row["listed"])
@@ -842,7 +871,11 @@ class Desk:
 
         items = []
         for row in sorted(rows, key=lambda r: (r["state"] != "READY", -r["published_at"])):
-            if self.readable(row) and ("supplement" not in row or self._reader_approved(row)):
+            if (
+                self.readable(row)
+                and not any_source_stopped(self.store, row)
+                and ("supplement" not in row or self._reader_approved(row))
+            ):
                 items.append(current(row))
         if self.permit.purpose == "early":
             from pjt03.daily.reserve import suggest_reserve
@@ -888,6 +921,8 @@ class Desk:
         ):
             raise Hold("PERMISSION_CHANGED")
         if action in ("approve", "approve_both", "approve_question", "rewrite"):
+            if is_article_stopped(self.store, id) or any_source_stopped(self.store, row):
+                raise Hold("PERMISSION_CHANGED")
             six = check_news_version(self.store, row)
             if six and action in ("approve_both", "approve_question"):
                 raise Hold("REVIEW_REQUIRED")
@@ -939,12 +974,19 @@ class Desk:
             }
             row.update(state=again.row["state"], proof_binding=again.row["proof_binding"])
         related = ()
+        stop_checks = ()
+        was_published = row["state"] == "PUBLISHED"
         if action == "rewrite":
             from pjt03.daily.followup import request_rewrite
 
             related = request_rewrite(self, row, note, confirmed)
         elif action == "hide" and row["state"] in ("PUBLISHED", "APPROVED"):
             row.update(state="HIDDEN", hidden_at=millis(now))
+            if was_published:
+                stop_rows, stop_checks = article_stop_write(
+                    self.store, id, real_now_ms(self.store, now)
+                )
+                related = (*related, *stop_rows)
         elif schedule:
             day = self._question_day(row, now)
             if not day:
@@ -1040,7 +1082,9 @@ class Desk:
             # Saved with every approval, so that an issue selected before it is selected again.
             pk, sk = APPROVAL_REVISION
             related = (*related, self.store.get(pk, sk) or dict(pk=pk, sk=sk))
-        self._commit(row, log, *related, unchanged=still_open, end=again and again.end)
+        self._commit(
+            row, log, *related, unchanged=(*still_open, *stop_checks), end=again and again.end
+        )
 
     def select(self, rows, night, at, limit):
         """Choose an issue, or preview one, by the same rules."""
@@ -1076,7 +1120,10 @@ class Desk:
             row
             for part in self.found()
             for row in part
-            if "archived_at" not in row and (self._known(row), self.readable(row))[1]
+            if "archived_at" not in row
+            and (self._known(row), self.readable(row))[1]
+            and not is_article_stopped(self.store, row["sk"])
+            and not any_source_stopped(self.store, row)
         ]
         night = self.store.get("NIGHT", key)
         # Each row can enter and then leave its time window at most once.
@@ -1150,6 +1197,8 @@ class Desk:
         ):
             raise Hold("UNAVAILABLE")
         self.check(self.now(), row["grant"])
+        if is_article_stopped(self.store, row["sk"]) or any_source_stopped(self.store, row):
+            raise Hold("UNAVAILABLE")
         return _view(row), row
 
     def answer(self, id, version, choice, reason):
@@ -1242,6 +1291,8 @@ class Desk:
                 or row["state"] != "PUBLISHED"
                 or not self._reader_approved(row, lambda day: issues.get(day, {}))
                 or not self.readable(row)
+                or is_article_stopped(self.store, row["sk"])
+                or any_source_stopped(self.store, row)
             ):
                 continue
             item = _view(row)

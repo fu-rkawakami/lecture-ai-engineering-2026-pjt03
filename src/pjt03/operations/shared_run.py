@@ -1,5 +1,6 @@
 """The manual run's ledger and clock. Business decisions stay with the daily worker."""
 
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 
 from pjt03.adapters.dynamo import Store
@@ -9,6 +10,14 @@ from pjt03.common.rehearsal import RETENTION, rehearsal
 from pjt03.daily import early
 from pjt03.daily.approval import APPROVAL_REVISION
 from pjt03.daily.desk import minute
+from pjt03.daily.read_model import (
+    allowed_read_pk,
+    is_source_stopped,
+    read_kind,
+    source_stop_write,
+    stop_pk,
+    validate_stop_row,
+)
 from pjt03.operations import runtime
 from pjt03.operations.manual import Run, current, plain, rules
 from pjt03.operations.owner_window import CURRENT, Window, same_revision, without_end
@@ -45,6 +54,7 @@ def _kind(pk, sk):
         or (pk, sk) == APPROVAL_REVISION
         or pk.startswith(("PROBE#", "PROBE_DAY#"))
         or (pk.startswith("INBOX#") and sk == "STATE")
+        or read_kind(pk) in ("STOP", "ISSUE")
     ):
         return "record"
     return "material"
@@ -204,6 +214,12 @@ class Scoped(Store):
 
     def partition(self, pk):
         self.run.base.confirm()
+        if pk.startswith("READ#"):
+            if self.run.marker.get("ledger_id") != self.run.base.ledger_id or not allowed_read_pk(
+                pk, self.run.base.ledger_id
+            ):
+                raise Hold("PURPOSE_DENIED")
+            return pk
         # The day's spending is one row for every run, so starting over never resets the limit.
         return ("" if pk.startswith("PROBE_DAY#") else self.prefix) + super().partition(pk)
 
@@ -225,6 +241,13 @@ class Scoped(Store):
         ]
 
     def erase(self, kind, request):
+        key = request.get("Key", {}) if isinstance(request, dict) else {}
+        pk_attr = key.get("pk", {}) if isinstance(key, dict) else {}
+        pk = pk_attr.get("S", "") if isinstance(pk_attr, dict) else ""
+        if isinstance(pk, str) and pk.startswith("READ#"):
+            self.partition(pk)
+            if read_kind(pk) == "STOP":
+                raise Hold("PURPOSE_DENIED")
         self._transact([{kind: request}, *self._extra_checks()])
 
     def _logical(self, row):
@@ -301,6 +324,13 @@ class Scoped(Store):
         physical = []
         for row in rows:
             key = row["pk"], row["sk"]
+            if key[0].startswith("READ#"):
+                self.partition(key[0])
+            rk = read_kind(key[0])
+            if rk == "STOP":
+                validate_stop_row(row)
+            elif rk == "ISSUE" and ("expires_at" in row or "retention_until" in row):
+                raise Hold("PURPOSE_DENIED")
             kind = _kind(*key)
             saved = {k: v for k, v in row.items() if k != "expires_at"}
             if "expires_at" in row:
@@ -312,6 +342,8 @@ class Scoped(Store):
                 end = self._material_end(row, now, limit)
                 saved.update(expires_at=end, retention_until=end)
             if not row.get("revision") and key in self._expired:
+                if key[0] == "NEWS":
+                    raise Hold("PURPOSE_DENIED")
                 saved["revision"] = self._expired[key]
             physical.append(saved)
         super().commit(*physical, **conditions)
@@ -332,6 +364,64 @@ def session(run):
         raise ApiError(409, "UNAVAILABLE")
     store = Scoped(run)
     return store, BusinessClock(at), runtime.active(store, at)
+
+
+def sync_manual_setup(store, mutate, *, stopped=False, stop_digest=None, check_digest=None):
+    """Apply a source-permission change atomically across OWNER_SETUP, Scoped SETUP, CURRENT.rules and STOP.
+
+    On plain daily/early stores, mutates and commits SETUP/READY directly with no STOP.
+    On manual Run/Scoped stores, commits through Window (`run.base.commit`) so `Scoped._extra_checks()`
+    never duplicates CURRENT/OWNER_SETUP keys. Preserves `paused` on OWNER_SETUP.
+    """
+    if isinstance(store, Window):
+        raise Hold("PURPOSE_DENIED")
+    run = store if isinstance(store, Run) else (store.run if isinstance(store, Scoped) else None)
+    if run is None:
+        binding = store.get("SETUP", "READY")
+        result = mutate(binding)
+        if len(encoded(binding)) > 340_000:
+            raise Hold("INVALID_PERMISSION")
+        store.commit(binding)
+        return result
+    owner_setup = run.check(stopped=stopped)
+    scoped_key = run.base.prefix + "SETUP"
+    scoped_setup = without_end("SETUP", "READY", run.base.get(scoped_key, "READY"))
+    if (
+        not scoped_setup
+        or scoped_setup.get("grant") != owner_setup["grant"]
+        or "revoked" in scoped_setup
+        or rules(dict(scoped_setup, pk="SETUP")) != rules(owner_setup)
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    owner_copy = deepcopy(owner_setup)
+    scoped_copy = deepcopy(dict(scoped_setup, pk="SETUP"))
+    owner_result = mutate(owner_copy)
+    scoped_result = mutate(scoped_copy)
+    if (
+        owner_result != scoped_result
+        or rules(owner_copy) != rules(scoped_copy)
+        or ("paused" in owner_copy) != ("paused" in owner_setup)
+    ):
+        raise Hold("PERMISSION_CHANGED")
+    if len(encoded(owner_copy)) > 340_000 or len(encoded(scoped_copy)) > 340_000:
+        raise Hold("INVALID_PERMISSION")
+    target = run.target
+    pk = stop_pk(run) if target is not None else None
+    if check_digest is not None:
+        check_value = check_digest(owner_result) if callable(check_digest) else check_digest
+        if pk is not None and is_source_stopped(run.base, check_value, pk=pk):
+            raise Hold("INVALID_PERMISSION")
+    stop_rows, stop_checks = (), ()
+    if stop_digest is not None and pk is not None:
+        digest_value = stop_digest(owner_result) if callable(stop_digest) else stop_digest
+        stop_rows, stop_checks = source_stop_write(
+            run.base, digest_value, millis(run.clock.now()), pk=pk
+        )
+    extra_checks = [run.base.expect(p, s, r) for p, s, r in stop_checks]
+    new_marker = dict(run.marker, rules=digest(encoded(rules(owner_copy))))
+    scoped_row = dict(scoped_copy, pk=scoped_key)
+    run.base.commit(new_marker, owner_copy, scoped_row, *stop_rows, extra_checks=extra_checks)
+    return owner_result
 
 
 def _save(run, at):
